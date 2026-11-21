@@ -1,0 +1,6 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #f4f7f6; color: #182f2a; font-family: Arial, sans-serif; }
+.app-shell { min-height: 100vh; }
+.app-header { padding: 24px clamp(20px, 5vw, 64px); border-bottom: 1px solid #dce5e1; font-weight: 700; letter-spacing: 0.12em; }
+.app-content { max-width: 960px; margin: 64px auto; padding: 0 20px; }
+@media (max-width: 600px) { .app-content { margin-top: 32px; } }

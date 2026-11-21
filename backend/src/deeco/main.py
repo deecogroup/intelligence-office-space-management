@@ -1,0 +1,45 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from deeco.core.config import Settings
+from deeco.core.database import build_engine
+from deeco.core.exceptions import ConflictError, NotFoundError
+from deeco.modules.users.router import router as users_router
+from deeco.modules.workspaces.router import router as workspaces_router
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.engine = build_engine(settings.database_url)
+        try:
+            yield
+        finally:
+            app.state.engine.dispose()
+
+    app = FastAPI(title=settings.app_name, lifespan=lifespan)
+
+    @app.exception_handler(NotFoundError)
+    async def not_found_handler(request: Request, exc: NotFoundError) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+    @app.exception_handler(ConflictError)
+    async def conflict_handler(request: Request, exc: ConflictError) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    @app.get("/health", tags=["health"])
+    def health() -> dict[str, str]:
+        # Liveness only. It intentionally does not promise database readiness.
+        return {"status": "ok"}
+
+    app.include_router(workspaces_router, prefix="/api/v1")
+    app.include_router(users_router, prefix="/api/v1")
+    return app
+
+
+app = create_app()

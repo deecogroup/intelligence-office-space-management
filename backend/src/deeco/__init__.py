@@ -1,0 +1,1 @@
+"""DeeCo modular monolith."""

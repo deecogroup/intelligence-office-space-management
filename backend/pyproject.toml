@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "deeco-sandbox"
+version = "0.1.0"
+description = "A small FastAPI modular monolith for the DeeCo team"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi[standard-no-fastapi-cloud-cli]>=0.115,<1",
+    "pydantic-settings>=2.7,<3",
+    "pydantic[email]>=2.7,<3",
+    "psycopg[binary]>=3.2,<4",
+    "sqlalchemy>=2.0.36,<2.1",
+    "alembic>=1.14,<2",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28,<1",
+    "pytest>=8.3,<10",
+    "ruff>=0.11,<1",
+    "pre-commit>=4,<5",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/deeco"]
+
+[tool.fastapi]
+entrypoint = "deeco.main:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --import-mode=importlib"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["deeco"]

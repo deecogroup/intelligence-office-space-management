@@ -1,0 +1,14 @@
+repos:
+  # Use the project's uv.lock for the same Ruff version locally and in CI.
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: Ruff lint
+        entry: uv run --project backend --locked ruff check --fix
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: Ruff format
+        entry: uv run --project backend --locked ruff format
+        language: system
+        types_or: [python, pyi]
