@@ -1,184 +1,213 @@
 ---
 name: git-branching-workflow
-description: Follow the repository's two-environment DEV/PROD Git branch, pull request, CI, promotion, release and hotfix policy. Use when starting a ticket, creating a branch or PR, reviewing, merging, deploying to DEV, preparing a PROD release, or fixing production.
+description: Follow the repository's develop/main Git branch, pull request, CI, release and hotfix policy. Use when starting a ticket, creating a branch or PR, reviewing, merging, deploying to DEV, preparing a PROD release, or fixing production.
 ---
 
-# Git branching workflow — DEV and PROD
+# Git branching workflow — develop and main
 
-Read `docs/BRANCHING_STRATEGY.md`, `docs/HOW_TO_USE_SKILL.md`, and `.github/PULL_REQUEST_TEMPLATE.md` before taking action. This skill is an instruction, **not** a GitHub permission enforcement mechanism.
+Read `docs/BRANCHING_STRATEGY.md`, `docs/HOW_TO_USE_SKILL.md`, and
+`.github/PULL_REQUEST_TEMPLATE.md` when they exist before taking action. This
+skill is an instruction, **not** a GitHub permission enforcement mechanism.
 
 Read `docs/TEAM_WORKFLOW_AGREEMENT.md` for proposed checks and pending team
-decisions. Verify real rulesets and CI before claiming enforcement. This
-repository uses `dev` for integration. Branch protection for `dev` is unavailable
-on the current plan; enforce the branch-and-PR workflow in agent behavior even
-when GitHub accepts direct pushes. References to protected branches in supporting
-documents describe desired settings, not actual enforcement. For branch names,
-commit prefixes, merge method and selective PROD releases, this updated skill
-supersedes older examples in those supporting documents. Documentation-only changes need relevant
-local checks; report application tests as not applicable when no application exists.
+decisions. Verify real rulesets and CI before claiming enforcement. Branch
+protection may be unavailable on the current plan; enforce the branch-and-PR
+workflow in agent behavior even when GitHub accepts direct pushes. For branch
+names, bases, PR targets and merge methods, this skill supersedes older
+examples in those supporting documents. Documentation-only changes need
+relevant local checks; report application tests as not applicable when no
+application exists.
 
-## Branch model
+## Branches and targets
 
-- `dev`: integration branch without server-enforced protection; changes enter only via reviewed, authorized PR merges; successful authorized merges trigger DEV CI/deployment.
-- `main`: PROD code branch; verify actual protection settings; tagged releases are eligible for PROD after explicit approval.
-- `<FEATURE-ID>.<description>_<type>`: branch from latest `dev`; PR to `dev`. Example: `H10P-755.payment-api_feature`. Use lowercase kebab-case for description and `feature`, `fix`, `refactor`, `chore`, `docs` or `test` for type. Multiple branches for one feature share the same feature ID and use distinct descriptions.
-- `release/vX.Y.Z`: branch from the verified currently deployed PROD tag/commit; cherry-pick only selected, QA-approved feature changes from `dev`; PR into `main` using **merge commit**. Never base a selective release on `dev` or merge all of `dev` into it. Release branch names are an explicit exception to the feature naming format.
-- `<FEATURE-ID>.<description>_hotfix`: branch from **actual deployed PROD tag/commit**, not blindly latest main; PR to `main`; backport to `dev` via PR.
+| Change | Branch name | Base | PR target | Merge method |
+| --- | --- | --- | --- | --- |
+| Feature | `feature/H10P-765.amount-per-visit` | `develop` | `develop` | Squash |
+| Bug fix | `fix/H10P-763.template-order` | `develop` | `develop` | Squash |
+| Refactor / chore / docs / test | `refactor/H10P-801.cleanup`, `chore/...`, `docs/...`, `test/...` | `develop` | `develop` | Squash |
+| Release | `release/v1.4.0` | QA-accepted `develop` commit | `main` | Merge commit (preserve ancestry) |
+| Hotfix | `hotfix/H10P-800.critical-error` | Actual deployed PROD tag | `main` | Merge commit preferred; propagate fix to `develop` |
+
+- `develop`: integration branch. Changes enter only via reviewed, authorized
+  PR merges; successful merges trigger DEV CI/deployment.
+- `main`: PROD code branch. Verify actual protection settings. Tagged releases
+  are eligible for PROD after explicit approval.
+
+### Branch naming
+
+- Format: `<type>/<TICKET-ID>.<description>`.
+- `<type>` is one of `feature`, `fix`, `refactor`, `chore`, `docs`, `test`,
+  `release`, `hotfix`.
+- `<TICKET-ID>` is `<PREFIX>-<number>`, e.g. `DC-99` →
+  `feature/DC-99.parking`.
+  - `<PREFIX>` is the project's ticket prefix from the `create-github-issue`
+    configuration: `configs/<project-slug>.json` in
+    `deecogroup/dee-co-claude-skills`, field `prefix` (2 to 4 uppercase
+    letters, e.g. `DC` for DeeCo). Read it locally if the repo is checked
+    out, otherwise with
+    `gh api repos/deecogroup/dee-co-claude-skills/contents/configs/<project-slug>.json --jq .content | base64 -d`.
+  - The prefix belongs to the project, not the repository. If the project is
+    not clear from the request or the repository, list `configs/` and ask
+    which project. Never invent a prefix.
+  - If the user gives a full ID (e.g. `DC-99` or an issue title
+    `[DC-0099] ...`), copy it exactly. If the user gives only a number
+    (e.g. `99`), add the project prefix and keep the number as given:
+    `DC-99`.
+- `<description>` is short lowercase kebab-case, e.g. `amount-per-visit`.
+- Multiple branches for one ticket share the ID and use distinct
+  descriptions, e.g. `feature/H10P-755.payment-api` and
+  `feature/H10P-755.payment-ui`.
+- Release branches are `release/vX.Y.Z` (no ticket ID).
+- Use `chore` for onboarding/administration and `docs` for documentation.
 
 ## Mandatory branch safeguards
 
-- Never create implementation commits directly on `dev` or `main`, including
-  documentation, skill, configuration, quick fixes and revert changes. Never
-  push a local branch or commit directly to either remote integration/PROD
-  branch. Update them through reviewed, authorized PR merges only.
+- Never create implementation commits directly on `develop` or `main`,
+  including documentation, skill, configuration, quick fixes and reverts.
+  Never push a local branch or commit directly to either remote branch. Update
+  them through reviewed, authorized PR merges only.
 - Before editing task files, inspect the current branch and worktree. If on
-  `dev` or `main`, create or switch to the appropriate task branch first.
+  `develop` or `main`, create or switch to the appropriate task branch first.
   For an existing dirty worktree, preserve changes and move them to the task
   branch only when safe; do not reset, discard or automatically stash them.
   If switching is blocked, stop dependent edits/commits and report the blocker.
 - Immediately before every commit and push, recheck `git branch --show-current`
   and `git status --short`. Stop if HEAD is detached or the current branch is
-  `dev` or `main`. Push the task branch using an explicit same-name refspec,
-  e.g. `git push -u origin HEAD:refs/heads/H10P-755.amount-per-visit_feature`;
-  never use an implicit push or a refspec targeting `dev` or `main`.
-- If task commits already exist locally on `dev` or `main`, preserve them on a
-  task branch and report the situation. Do not push them to the shared branch,
-  reset shared history or force-push to repair it. If already published,
-  prepare a reviewed correction/revert PR.
+  `develop` or `main`. Push the task branch using an explicit same-name
+  refspec, e.g. `git push -u origin HEAD:refs/heads/feature/H10P-765.amount-per-visit`;
+  never use an implicit push or a refspec targeting `develop` or `main`.
+- If task commits already exist locally on `develop` or `main`, preserve them
+  on a task branch and report the situation. Do not push them to the shared
+  branch, reset shared history or force-push to repair it. If already
+  published, prepare a reviewed correction/revert PR.
 - A successful push is not evidence of policy compliance or branch protection.
-  Missing protection never permits skipping PR, CI or human review. These
-  instructions guide the agent; they cannot prevent pushes by other clients.
+  Missing protection never permits skipping PR, CI or human review.
 
-## Required sequence
-
-### Start a ticket: read requirements and create the branch
+## Start a ticket: create the branch
 
 When the user invokes this skill with a ticket, read the ticket title and
 requirements already supplied in the conversation or available locally. Use
-them to identify the shared feature ID, branch type and a short lowercase
-kebab-case description.
-Do not ask for requirements, acceptance criteria, completion status, account
-details or GitHub connectivity before creating the branch. Do not require a
-GitHub integration when the user has provided the ticket text.
+them to pick the branch type, ticket ID and a short kebab-case description.
+Do not ask for requirements, acceptance criteria, account details or GitHub
+connectivity before creating the branch.
 
-Create the local branch as the default outcome of starting a ticket. Do not
-implement code, perform onboarding, update issues, commit, push or open a PR
-unless the user separately requests those actions. The later workflow steps
-apply only when that additional work is requested.
+Creating the local branch is the default outcome of starting a ticket. Do not
+implement code, update issues, commit, push or open a PR unless the user
+separately requests it.
 
-- Preserve the feature ID, e.g. `H10P-755`. All related task branches use
-  that same ID, even when their individual task IDs differ. Retain task IDs in
-  PR details. If only a GitHub issue number is supplied, use that number as the
-  feature ID; never invent an H10P ID.
-- Use `<FEATURE-ID>.<description>_<type>`, e.g.
-  `H10P-755.payment-api_feature` and `H10P-755.payment-ui_feature`.
-  Use `chore` for onboarding/administration and `docs` for documentation.
-- If only an ID is available, use `<FEATURE-ID>.task_chore`.
-  If no feature ID can be established, inspect available ticket context and
-  request the missing ID before creating a branch or commit.
-- Inspect status and refs, fetch `origin` when available, then branch from
-  `origin/dev`. If fetching is unavailable, use an existing `origin/dev` or
-  local `dev` and disclose that its freshness was not verified. Do not silently
-  use `main` when no integration ref exists; report the missing base.
-- Preserve unrelated changes. If switching would overwrite them, create the
-  branch ref without switching; do not stash, reset or discard user work.
-- If the branch already exists, reuse it without resetting it. Report the
-  branch name, base and whether it is checked out. Report actual Git errors
-  rather than replacing the requested branch action with a requirements interview.
+1. Choose the type from the ticket: new behavior → `feature`, defect → `fix`,
+   production emergency → `hotfix`, restructuring → `refactor`, admin or
+   tooling → `chore`, documentation → `docs`, tests only → `test`. If only an
+   ID is available, use `chore/<TICKET-ID>.task`. If no ID can be established,
+   ask for it before creating a branch.
+   Build `<TICKET-ID>` as `<PREFIX>-<number>` using the project prefix from
+   the `create-github-issue` config (see **Branch naming**), e.g. ticket `99`
+   in DeeCo → `feature/DC-99.parking`.
+2. Inspect `git status` and refs, then `git fetch origin` when available.
+3. Pick the base from the table:
+   - `feature`, `fix`, `refactor`, `chore`, `docs`, `test` → `origin/develop`.
+     If fetching is unavailable, use existing `origin/develop` or local
+     `develop` and disclose that freshness was not verified. Never silently
+     fall back to `main`; report the missing base.
+   - `hotfix` → the actual deployed PROD tag (e.g. `v1.4.0`). Confirm it from
+     deployment records or the user; do not assume latest `main` or latest tag.
+     If it cannot be verified, ask before creating the branch.
+   - `release` → the QA-accepted `develop` commit SHA. Confirm the SHA with
+     the user/QA record; do not use the moving tip of `develop` unless it is
+     confirmed as the accepted commit.
+4. Create the branch, e.g.
+   `git switch -c feature/H10P-765.amount-per-visit origin/develop`.
+5. Preserve unrelated changes. If switching would overwrite them, create the
+   branch ref without switching (`git branch <name> <base>`); do not stash,
+   reset or discard user work.
+6. If the branch already exists, reuse it without resetting it. Report the
+   branch name, base (ref and SHA), and whether it is checked out. Report
+   actual Git errors rather than replacing the action with an interview.
 
-### Implementation, PR and release (when requested)
+## Implementation and PR (when requested)
 
-1. Inspect repo, current branch, clean/dirty worktree, CI and existing rulesets; never overwrite uncommitted work. Identify ticket and deployment target. Check that `dev` and `main` match the documented model.
-2. For normal work, fetch `origin` and create a short-lived ticket branch from `origin/dev` (use the documented offline fallback when needed), then implement the change and tests. Do not implement or commit on local `dev`. Prefix every commit subject with `[<FEATURE-ID>]`, followed by a Conventional Commit subject, e.g. `[H10P-755] feat: add payment API`. This applies to fixes, docs, merges, reverts and release fixes, not just the first commit. PR titles use the same prefix. For multi-feature release merge commits, include every included ID as a leading bracketed prefix; never create an unlabelled release commit.
-3. Before PR, run configured lint, build, unit tests and relevant integration/security checks. Never claim passing checks without evidence. Scan diff for credentials.
-4. Open **draft PR to `dev`** with issue, summary, test evidence, rollout risk and rollback; request human reviewers. Don't self-approve or treat AI review as approval.
-5. Merge only when required checks pass, threads are resolved, and human approval is confirmed; obtain explicit authorization. Use **Create a merge commit** for PRs into `dev`, not squash or rebase. Ensure the merge commit subject starts with the shared feature prefix, e.g. `[H10P-755] merge: payment API (#42)`. Preserve that prefix on every source commit too. Verify the final merge message before merging; do not assume GitHub's default message contains it.
-6. Confirm DEV deployment completion and QA/UAT acceptance before release promotion. Never claim DEV is deployed without deployment evidence.
-7. Prepare the selective release using the procedure below. Cherry-pick the selected feature PR merge commits from `dev` onto `release/vX.Y.Z`, test the resulting combination, then PR to `main` using **merge commit**. Propagate release-only fixes back to `dev` through a reviewed PR. Never include unrelated features implicitly.
-8. After release approval, tag the reviewed `main` commit as `vX.Y.Z`, deploy **that exact tag** via protected PROD environment with authorized approval; perform smoke tests and record rollback target. Do not create tags or deploy on your own authority.
-9. For emergency hotfix, branch from deployed PROD tag, get expedited PR + CI + reviewer approval, merge to `main`, tag PATCH and deploy with approval. Follow with a PR bringing the fix to `dev`. Check for unreleased commits in `main` and resolve release scope before deployment.
+1. Inspect repo, current branch, worktree, CI and rulesets; never overwrite
+   uncommitted work.
+2. Implement on the task branch. Prefix every commit subject with
+   `[<TICKET-ID>]` followed by a Conventional Commit subject, e.g.
+   `[H10P-765] feat: support amount per visit`. PR titles use the same prefix.
+3. Before the PR, run configured lint, build, unit tests and relevant
+   integration/security checks. Never claim passing checks without evidence.
+   Scan the diff for credentials.
+4. Open a **draft PR to `develop`** with issue, summary, test evidence,
+   rollout risk and rollback; request human reviewers. Don't self-approve or
+   treat AI review as approval.
+5. Merge only when required checks pass, threads are resolved, and human
+   approval is confirmed; obtain explicit authorization. Use **Squash and
+   merge** into `develop`. Verify the squash commit subject is the PR title
+   with the ticket prefix, e.g. `[H10P-765] feat: support amount per visit (#42)`.
+6. Confirm DEV deployment and QA/UAT acceptance before release. Never claim
+   DEV is deployed without deployment evidence.
 
-## Selective release / deploy PROD
+## Release to PROD (when requested)
 
-1. Identify requested feature IDs and source branch names from the request,
-   PRs or local history. Resolve each branch to its shared feature ID; a deleted
-   branch is not required. Fetch `origin` and pin the DEV source SHA and the
-   actual deployed PROD tag/commit. Do not infer PROD from latest `main`.
-2. Find candidate feature PR merges on the DEV first-parent history:
+1. Get the QA-accepted `develop` commit SHA. Fetch `origin` and verify the
+   SHA exists on `origin/develop`.
+2. Create `release/vX.Y.Z` from that SHA:
+   `git switch -c release/v1.4.0 <QA_ACCEPTED_SHA>`. If it already exists,
+   inspect its base and reuse it without resetting.
+3. Only release-stabilization fixes go on the release branch, each via a
+   reviewed PR into `release/vX.Y.Z`. Do not add new features.
+4. List the tickets included (`git log <PROD_TAG>..release/vX.Y.Z --oneline`)
+   and record them, the base SHA, tests and the rollback tag in the release PR.
+5. Open a PR from `release/vX.Y.Z` to `main` and merge with **Create a merge
+   commit** to preserve ancestry. Never squash or rebase a release.
+6. After approval, tag the merged `main` commit `vX.Y.Z` and deploy **that
+   exact tag** with authorized approval; smoke test and record the rollback
+   target. Do not create tags or deploy on your own authority.
+7. If the release branch received fixes, bring them back to `develop` via a
+   reviewed PR (merge `main` or the release branch into a sync branch, then PR
+   to `develop`).
 
-   ```bash
-   git log <PINNED_DEV_SHA> --first-parent --merges --reverse --oneline \
-     --fixed-strings --grep='[H10P-755]'
-   ```
+## Hotfix (when requested)
 
-   This finds all related branch PRs using that feature ID. Search the full
-   DEV history by the same prefix as a cross-check for legacy squash/rebase
-   commits or missing merge labels; inspect PR metadata and diffs to resolve
-   gaps. A text match is a candidate, not proof of completeness or readiness.
-3. Build an ordered manifest of source PRs/branches, feature IDs and SHAs.
-   Include subsequent QA fixes and reverts; inspect dependencies on other
-   features. Exclude changes already present in the PROD base or current
-   release, using prior release manifests, `-x` provenance and patch comparison;
-   ancestry alone is insufficient after cherry-picking. Never silently add an
-   unrequested dependent feature: report the dependency and resolve release
-   scope before proceeding.
-4. Create `release/vX.Y.Z` from the verified PROD base. If it already exists,
-   inspect its base, contents and provenance; reuse without resetting it.
-   If `main` contains unreleased changes outside the scope, resolve that
-   divergence before merging/tagging; never deploy them accidentally.
-5. Apply selected PR merge commits oldest first:
-
-   ```bash
-   git cherry-pick -m 1 -x <DEV_PR_MERGE_SHA>
-   ```
-
-   Verify parent 1 is the DEV state immediately before the PR merge. This
-   applies the PR's net change, including merge resolutions. Do not also pick
-   its constituent commits. For a legacy non-merge commit, use
-   `git cherry-pick -x <SHA>` instead. Preserve feature prefixes. On conflicts,
-   inspect and resolve with relevant tests; stop for ambiguous business logic.
-   Inspect empty picks before skipping; never discard work automatically.
-6. Run relevant checks on the complete release combination and obtain release
-   QA acceptance; DEV acceptance alone is insufficient. Record PROD base,
-   pinned DEV SHA, ordered source-to-release SHA mapping, feature IDs,
-   dependencies, tests and rollback tag in the release PR to `main`.
-7. Merge/tag/deploy only with the required human approval and explicit
-   authorization. Deploy the exact reviewed tag, not `dev` or a moving branch.
-   Keep the manifest in the PR even after source branches are deleted.
+1. Verify the actual deployed PROD tag; branch from it:
+   `git switch -c hotfix/H10P-800.critical-error v1.4.0`.
+2. Fix, test, and open an expedited PR to `main` with CI and reviewer
+   approval. Prefer **Create a merge commit**.
+3. Before merging, check whether `main` has commits not in the deployed tag;
+   resolve scope so no unreleased changes ship by accident.
+4. After approval, tag a PATCH version (e.g. `v1.4.1`) and deploy with approval.
+5. Propagate the fix to `develop` via a reviewed PR (e.g. a
+   `chore/H10P-800.backport-hotfix` branch from `origin/develop` with the fix
+   merged or cherry-picked with `-x`).
 
 ## Suggested checks and review gates (must be confirmed by team)
 
-- Both `dev` and `main`: prohibit direct commits/pushes by workflow, even without server enforcement; proposed review gates are required `lint`, `unit-tests`, `build`, `security-scan`, resolved conversations, at least 1 non-author human approval.
-- Sensitive paths/production promotions: at least 2 human approvals with code owner(s) as defined by actual repository policy.
-- PROD deployments: GitHub environment `production` manual reviewer approval and release-tag pinning.
+- `develop` and `main`: no direct commits/pushes; proposed required checks
+  `lint`, `unit-tests`, `build`, `security-scan`, resolved conversations, at
+  least 1 non-author human approval.
+- Sensitive paths/production promotions: at least 2 human approvals with code
+  owner(s) as defined by actual repository policy.
+- PROD deployments: GitHub environment `production` manual approval and
+  release-tag pinning.
 - `integration-tests` required where supported; never enforce a nonexistent job.
 
 ## Safe agent behavior
 
-- Explain the Git actions before executing; prefer suggesting commands and preparing PR drafts.
-- No force pushes to shared branches; no bypass of branch protections; no auto-merge, tags or deploy without explicit permission.
-- If team policies conflict, ask a maintainer to decide before irreversible changes.
-- GitHub CODEOWNERS alone does not guarantee one approval from **each** listed team; validate actual review rules.
+- Explain the Git actions before executing; prefer suggesting commands and
+  preparing PR drafts.
+- No force pushes to shared branches; no bypass of branch protections; no
+  auto-merge, tags or deploy without explicit permission.
+- If team policies conflict, ask a maintainer to decide before irreversible
+  changes.
 
 ## Walkthrough
 
-Feature `H10P-755`, normal feature:
-
 ```bash
 git fetch origin
-git switch -c H10P-755.amount-per-visit_feature origin/dev
+git switch -c feature/H10P-765.amount-per-visit origin/develop
 # implement and run tests
-git branch --show-current # must be the task branch, never dev/main
+git branch --show-current   # must be the task branch, never develop/main
 git status --short
 git add <reviewed-files>
-git commit -m "[H10P-755] feat: support amount per visit"
-git branch --show-current # recheck before push
-git status --short
-git push -u origin HEAD:refs/heads/H10P-755.amount-per-visit_feature
-gh pr create --base dev --draft --title "[H10P-755] feat: support amount per visit"
+git commit -m "[H10P-765] feat: support amount per visit"
+git push -u origin HEAD:refs/heads/feature/H10P-765.amount-per-visit
+gh pr create --base develop --draft --title "[H10P-765] feat: support amount per visit"
+# after approval: Squash and merge into develop
 ```
-
-When selected features pass DEV QA, follow **Selective release / deploy PROD**:
-create the release branch from the actual PROD base, cherry-pick the reviewed
-feature PR merges from `dev`, retest, and open a PR to `main`. Never promote
-all of `dev` merely because the user requested a production deployment.
