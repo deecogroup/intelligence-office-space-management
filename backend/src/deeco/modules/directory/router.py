@@ -1,0 +1,169 @@
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Query, status
+
+from deeco.core.database import SessionDep
+from deeco.core.tenancy import STAFF_ACTOR, TenantIdDep
+from deeco.modules.directory import service
+from deeco.modules.directory.schemas import (
+    CompanyCreate,
+    CompanyListItem,
+    CompanyRead,
+    CompanyUpdate,
+    Deactivate,
+    MemberCreate,
+    MemberListItem,
+    MemberRead,
+    MemberUpdate,
+    VehicleCreate,
+    VehicleListItem,
+    VehicleRead,
+    VehicleUpdate,
+)
+from deeco.modules.parking import service as parking
+
+router = APIRouter(prefix="/directory", tags=["directory"])
+
+Search = Annotated[str | None, Query(max_length=100)]
+
+
+# Companies
+
+
+@router.get("/companies")
+def list_companies(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    search: Search = None,
+    include_inactive: bool = False,
+) -> list[CompanyListItem]:
+    return service.list_companies(
+        session, tenant_id, search=search, include_inactive=include_inactive
+    )
+
+
+@router.post("/companies", status_code=status.HTTP_201_CREATED)
+def create_company(data: CompanyCreate, tenant_id: TenantIdDep, session: SessionDep) -> CompanyRead:
+    return service.create_company(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.patch("/companies/{company_id}")
+def update_company(
+    company_id: uuid.UUID, data: CompanyUpdate, tenant_id: TenantIdDep, session: SessionDep
+) -> CompanyRead:
+    return service.update_company(session, tenant_id, company_id, data, STAFF_ACTOR)
+
+
+@router.post("/companies/{company_id}/deactivate")
+def deactivate_company(
+    company_id: uuid.UUID, data: Deactivate, tenant_id: TenantIdDep, session: SessionDep
+) -> CompanyRead:
+    return service.deactivate_company(session, tenant_id, company_id, data.reason, STAFF_ACTOR)
+
+
+@router.post("/companies/{company_id}/reactivate")
+def reactivate_company(
+    company_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> CompanyRead:
+    return service.reactivate_company(session, tenant_id, company_id, STAFF_ACTOR)
+
+
+# Members
+
+
+@router.get("/members")
+def list_members(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    company_id: uuid.UUID | None = None,
+    search: Search = None,
+    include_inactive: bool = False,
+) -> list[MemberListItem]:
+    return service.list_members(
+        session, tenant_id, company_id=company_id, search=search, include_inactive=include_inactive
+    )
+
+
+@router.post("/members", status_code=status.HTTP_201_CREATED)
+def create_member(data: MemberCreate, tenant_id: TenantIdDep, session: SessionDep) -> MemberRead:
+    return service.create_member(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.patch("/members/{member_id}")
+def update_member(
+    member_id: uuid.UUID, data: MemberUpdate, tenant_id: TenantIdDep, session: SessionDep
+) -> MemberRead:
+    return service.update_member(session, tenant_id, member_id, data, STAFF_ACTOR)
+
+
+@router.post("/members/{member_id}/deactivate")
+def deactivate_member(
+    member_id: uuid.UUID, data: Deactivate, tenant_id: TenantIdDep, session: SessionDep
+) -> MemberRead:
+    return service.deactivate_member(session, tenant_id, member_id, data.reason, STAFF_ACTOR)
+
+
+@router.post("/members/{member_id}/reactivate")
+def reactivate_member(
+    member_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> MemberRead:
+    return service.reactivate_member(session, tenant_id, member_id, STAFF_ACTOR)
+
+
+# Vehicles
+
+
+@router.get("/vehicles")
+def list_vehicles(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    company_id: uuid.UUID | None = None,
+    member_id: uuid.UUID | None = None,
+    search: Search = None,
+    include_inactive: bool = False,
+) -> list[VehicleListItem]:
+    return service.list_vehicles(
+        session,
+        tenant_id,
+        company_id=company_id,
+        member_id=member_id,
+        search=search,
+        include_inactive=include_inactive,
+    )
+
+
+@router.post("/vehicles", status_code=status.HTTP_201_CREATED)
+def create_vehicle(data: VehicleCreate, tenant_id: TenantIdDep, session: SessionDep) -> VehicleRead:
+    return service.create_vehicle(session, tenant_id, data, STAFF_ACTOR)
+
+
+# The vehicle rules below need Parking's view of the vehicle. Directory's service cannot
+# import Parking (Parking reads Directory), so the router asks Parking and passes the answer.
+
+
+@router.patch("/vehicles/{vehicle_id}")
+def update_vehicle(
+    vehicle_id: uuid.UUID, data: VehicleUpdate, tenant_id: TenantIdDep, session: SessionDep
+) -> VehicleRead:
+    allocated = parking.has_active_allocation(session, tenant_id, vehicle_id)
+    return service.update_vehicle(
+        session, tenant_id, vehicle_id, data, STAFF_ACTOR, has_active_allocation=allocated
+    )
+
+
+@router.post("/vehicles/{vehicle_id}/deactivate")
+def deactivate_vehicle(
+    vehicle_id: uuid.UUID, data: Deactivate, tenant_id: TenantIdDep, session: SessionDep
+) -> VehicleRead:
+    allocated = parking.has_active_allocation(session, tenant_id, vehicle_id)
+    return service.deactivate_vehicle(
+        session, tenant_id, vehicle_id, data.reason, STAFF_ACTOR, has_active_allocation=allocated
+    )
+
+
+@router.post("/vehicles/{vehicle_id}/reactivate")
+def reactivate_vehicle(
+    vehicle_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> VehicleRead:
+    return service.reactivate_vehicle(session, tenant_id, vehicle_id, STAFF_ACTOR)

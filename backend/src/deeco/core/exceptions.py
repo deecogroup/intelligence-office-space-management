@@ -4,3 +4,7 @@ class NotFoundError(Exception):
 
 class ConflictError(Exception):
     """The requested operation conflicts with existing data."""
+
+
+class BusinessRuleError(Exception):
+    """The request is well-formed but a business rule refuses it (HTTP 422)."""

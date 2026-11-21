@@ -2,6 +2,8 @@ from alembic import context
 
 from deeco.core.config import Settings
 from deeco.core.database import Base, build_engine
+from deeco.modules.directory import models as directory_models  # noqa: F401
+from deeco.modules.parking import models as parking_models  # noqa: F401
 from deeco.modules.users import models as user_models  # noqa: F401
 from deeco.modules.workspaces import models as workspace_models  # noqa: F401
 
