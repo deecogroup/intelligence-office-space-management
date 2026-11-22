@@ -12,6 +12,8 @@ TABLES = {
     "directory_companies",
     "directory_members",
     "directory_vehicles",
+    "directory_company_emails",
+    "directory_member_identities",
     "parking_zones",
     "parking_spaces",
     "parking_allocations",

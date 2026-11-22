@@ -13,6 +13,7 @@ from deeco.modules.directory.schemas import (
     CompanyUpdate,
     Deactivate,
     MemberCreate,
+    MemberDeactivate,
     MemberListItem,
     MemberRead,
     MemberUpdate,
@@ -99,9 +100,16 @@ def update_member(
 
 @router.post("/members/{member_id}/deactivate")
 def deactivate_member(
-    member_id: uuid.UUID, data: Deactivate, tenant_id: TenantIdDep, session: SessionDep
+    member_id: uuid.UUID, data: MemberDeactivate, tenant_id: TenantIdDep, session: SessionDep
 ) -> MemberRead:
-    return service.deactivate_member(session, tenant_id, member_id, data.reason, STAFF_ACTOR)
+    return service.deactivate_member(
+        session,
+        tenant_id,
+        member_id,
+        data.reason,
+        STAFF_ACTOR,
+        confirm_no_administrator=data.confirm_no_administrator,
+    )
 
 
 @router.post("/members/{member_id}/reactivate")

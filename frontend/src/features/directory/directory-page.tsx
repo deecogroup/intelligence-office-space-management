@@ -21,7 +21,7 @@ import type { TableColumnsType } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import type { CompanyListItem, MemberListItem, VehicleListItem } from "./types";
 
 type Kind = "companies" | "members" | "vehicles";
@@ -129,7 +129,33 @@ function ActionsCell({
   );
 }
 
-/** Shared add/edit modal: `initial` null means add. */
+/**
+ * Sends a change and, when the server asks for confirmation (a company's last
+ * administrator), asks staff and sends it again. False when staff decline.
+ */
+function useConfirmedSend() {
+  const { modal } = App.useApp();
+  return async (send: (confirmed: boolean) => Promise<unknown>): Promise<boolean> => {
+    try {
+      await send(false);
+      return true;
+    } catch (error) {
+      if (!(error instanceof ApiError && error.code === "confirmation_required")) throw error;
+      const confirmed = await modal.confirm({
+        title: "Công ty sẽ không còn quản trị viên",
+        content: error.detail,
+        okText: "Vẫn tiếp tục",
+        okButtonProps: { danger: true },
+        cancelText: "Hủy",
+      });
+      if (!confirmed) return false;
+      await send(true);
+      return true;
+    }
+  };
+}
+
+/** Shared add/edit modal: `initial` null means add; `onSubmit` returns false when cancelled. */
 function EditModal<T extends object>({
   title,
   open,
@@ -167,7 +193,7 @@ function EditModal<T extends object>({
         onFinish={async (values) => {
           setSaving(true);
           try {
-            await onSubmit(values);
+            if ((await onSubmit(values)) === false) return;
             message.success("Đã lưu.");
             onClose();
           } catch (error) {
@@ -185,6 +211,7 @@ function EditModal<T extends object>({
 
 function useRowActions(tenantId: string, kind: Kind, reload: () => void) {
   const { message, modal } = App.useApp();
+  const confirmedSend = useConfirmedSend();
 
   function deactivate(row: Row, label: string) {
     let reason = "";
@@ -208,9 +235,13 @@ function useRowActions(tenantId: string, kind: Kind, reload: () => void) {
           throw new Error("reason required");
         }
         try {
-          await tenantRequest(tenantId, `/v1/directory/${kind}/${row.id}/deactivate`, "POST", {
-            reason,
-          });
+          const done = await confirmedSend((confirmed) =>
+            tenantRequest(tenantId, `/v1/directory/${kind}/${row.id}/deactivate`, "POST", {
+              reason,
+              ...(confirmed && { confirm_no_administrator: true }),
+            }),
+          );
+          if (!done) return;
           message.success("Đã ngưng dùng.");
           reload();
         } catch (error) {
@@ -370,6 +401,7 @@ function MembersTab({ tenantId }: { tenantId: string }) {
     companyId ? `company_id=${companyId}` : "",
   );
   const { deactivate, reactivate } = useRowActions(tenantId, "members", reload);
+  const confirmedSend = useConfirmedSend();
   const [editing, setEditing] = useState<MemberListItem | "new" | null>(null);
   const companies = useCompanyOptions(tenantId);
 
@@ -441,9 +473,15 @@ function MembersTab({ tenantId }: { tenantId: string }) {
         onClose={() => setEditing(null)}
         onSubmit={async (values) => {
           const body = blanksToNull(values);
-          await (current
-            ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", body)
-            : tenantRequest(tenantId, "/v1/directory/members", "POST", body));
+          const saved = await confirmedSend((confirmed) =>
+            current
+              ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", {
+                  ...body,
+                  ...(confirmed && { confirm_no_administrator: true }),
+                })
+              : tenantRequest(tenantId, "/v1/directory/members", "POST", body),
+          );
+          if (!saved) return false;
           reload();
         }}
       >

@@ -313,8 +313,8 @@ def test_seed_loads_twice_without_duplicates(session: Session) -> None:
     parking_seed.seed(session)
     parking_seed.seed(session)
     counts = (
-        (Company, 4),
-        (Member, 18),
+        (Company, 6),
+        (Member, 22),
         (Vehicle, 20),
         (Zone, 4),
         (Space, 18),
