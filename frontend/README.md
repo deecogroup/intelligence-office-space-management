@@ -1,13 +1,13 @@
 # DeeCo Frontend
 
-Next.js App Router + TypeScript + Ant Design, khởi tạo bằng `create-next-app`
-và tích hợp theo [hướng dẫn Ant Design chính thức](https://ant.design/docs/react/use-with-next/).
-Không dùng Refine. Database và nghiệp vụ thuộc FastAPI trong `../backend/`.
+Next.js App Router + TypeScript + Ant Design, bootstrapped with `create-next-app`
+and integrated following the [official Ant Design guide](https://ant.design/docs/react/use-with-next/).
+Refine is not used. The database and business logic belong to FastAPI in `../backend/`.
 
-## Cài đặt
+## Setup
 
-Dùng Node.js 22 LTS (`.nvmrc`), npm và `package-lock.json`.
-Chạy trong `frontend/`:
+Use Node.js 22 LTS (`.nvmrc`), npm and `package-lock.json`.
+Run in `frontend/`:
 
 ```bash
 npm ci
@@ -15,49 +15,50 @@ test -f .env.local || cp .env.example .env.local
 npm run dev
 ```
 
-Mở <http://localhost:3000>. Khởi động FastAPI ở terminal riêng theo
-[Backend README](../backend/README.md). Trang đầu có nút kiểm tra kết nối API.
+Open <http://localhost:3000>. Start FastAPI in a separate terminal following the
+[Backend README](../backend/README.md). The first page has a button to check the API connection.
 
-## Cấu hình API
+## API configuration
 
-`BACKEND_URL=http://127.0.0.1:8000` là biến chỉ dùng phía server Next.js.
-Không thêm `NEXT_PUBLIC_` vào biến này. Restart Next.js sau khi thay đổi; khi build
-production, cung cấp URL của backend đích trong môi trường build.
+`BACKEND_URL=http://127.0.0.1:8000` is a server-side-only variable for Next.js.
+Do not add `NEXT_PUBLIC_` to this variable. Restart Next.js after changing it; for
+production builds, provide the target backend URL in the build environment.
 
-- Trình duyệt gọi `/api/v1/*`, Next.js chuyển tiếp đến FastAPI `/api/v1/*`.
-- `/api/health` chuyển tiếp đến FastAPI `/health` để kiểm tra liveness.
-- Cấu hình trong `next.config.ts`; frontend không cần gọi chéo origin trực tiếp.
-- `src/lib/api.ts` là HTTP helper **dành cho browser**, nhận đường dẫn như
-  `/v1/users` và thêm prefix `/api`. Không dùng URL tương đối này trong Server Components.
+- The browser calls `/api/v1/*`, and Next.js forwards to FastAPI `/api/v1/*`.
+- `/api/health` is forwarded to FastAPI `/health` for a liveness check.
+- Configured in `next.config.ts`; the frontend does not need to call another origin directly.
+- `src/lib/api.ts` is the HTTP helper **for the browser**; it takes paths such as
+  `/v1/users` and adds the `/api` prefix. Do not use this relative URL in Server Components.
 
-Proxy không thay thế xác thực/phân quyền. Chưa có cơ chế auth trong backend mẫu.
-Không đưa secrets vào biến `NEXT_PUBLIC_*` hoặc commit `.env.local`.
+The proxy does not replace authentication/authorization. The sample backend has no
+auth mechanism yet. Do not put secrets in `NEXT_PUBLIC_*` variables or commit `.env.local`.
 
-## Tổ chức code
+## Code organization
 
 ```text
 src/
   app/
-    layout.tsx                 AntdRegistry và provider toàn ứng dụng
+    layout.tsx                 AntdRegistry and app-wide providers
     (dashboard)/
-      layout.tsx               Ghép AppShell
-      page.tsx                 Ghép HomePage, URL vẫn là /
-  components/app-shell.tsx     Layout dùng chung
-  features/home/home-page.tsx  Màn hình khởi đầu và kiểm tra kết nối
-  providers/antd-provider.tsx  ConfigProvider, Antd App, locale và theme
-  lib/api.ts                  HTTP helper cho browser
+      layout.tsx               Composes AppShell
+      page.tsx                 Composes HomePage, URL stays /
+  components/app-shell.tsx     Shared layout
+  features/home/home-page.tsx  Start screen and connection check
+  providers/antd-provider.tsx  ConfigProvider, Antd App, locale and theme
+  lib/api.ts                  HTTP helper for the browser
 public/                       Static assets
 ```
 
-`app/` chứa route/layout, `features/<nghiep-vu>/` chứa màn hình và logic theo
-nghiệp vụ, `components/` chứa UI dùng chung. Khi thêm users/workspaces, tạo
-feature và route tương ứng lúc triển khai; chưa tạo sẵn màn hình CRUD.
+`app/` holds routes/layouts, `features/<domain>/` holds screens and logic per
+business domain, and `components/` holds shared UI. When adding users/workspaces,
+create the matching feature and route at implementation time; CRUD screens are
+not pre-created.
 
-`AntdRegistry` inject CSS vào HTML render đầu tiên. Các component tương tác dùng
-`"use client"`; giữ route/layout làm Server Components khi có thể. Dùng Ant Design
-cho UI; CSS thông thường cho bố cục, không có Tailwind.
+`AntdRegistry` injects CSS into the first rendered HTML. Interactive components use
+`"use client"`; keep routes/layouts as Server Components when possible. Use Ant Design
+for UI; plain CSS for layout, no Tailwind.
 
-## Kiểm tra và production
+## Checks and production
 
 ```bash
 npm run lint
@@ -66,14 +67,15 @@ npm run build
 npm run start
 ```
 
-`npm run start` cần chạy build trước. `npm run typecheck` tạo route types rồi
-kiểm tra TypeScript. CI dùng `npm ci` theo lockfile.
+`npm run start` requires a build first. `npm run typecheck` generates route types
+and then checks TypeScript. CI uses `npm ci` per the lockfile.
 
-Tham khảo: [Next.js project structure](https://nextjs.org/docs/app/getting-started/project-structure).
+Reference: [Next.js project structure](https://nextjs.org/docs/app/getting-started/project-structure).
 
-## Ghi chú dependencies tại thời điểm setup
+## Dependency notes at setup time
 
-`npm audit --omit=dev` không phát hiện lỗ hổng. Audit đầy đủ còn 14 cảnh báo mức
-high trong chuỗi ESLint liên quan `picomatch` (GHSA-fc5q-39xc-vjpf).
-`npm audit fix` chưa giải quyết được; không dùng `--force` vì đề xuất downgrade
-`eslint-config-next` sang major cũ. Rà soát lại khi upstream phát hành bản vá.
+`npm audit --omit=dev` found no vulnerabilities. The full audit still shows 14
+high-severity warnings in the ESLint chain related to `picomatch` (GHSA-fc5q-39xc-vjpf).
+`npm audit fix` could not resolve them; do not use `--force` because it suggests
+downgrading `eslint-config-next` to an older major. Re-check when upstream
+releases a fix.
