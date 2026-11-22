@@ -8,6 +8,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Link href="/">DEECO INITIATIVES</Link>
         <nav className="app-nav">
           <Link href="/users">Người dùng</Link>
+          <Link href="/parking/vehicles">Đăng ký đậu xe</Link>
+          <Link href="/directory">Công ty &amp; xe</Link>
         </nav>
       </header>
       <main className="app-content">{children}</main>

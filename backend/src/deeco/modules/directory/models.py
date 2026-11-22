@@ -1,0 +1,132 @@
+"""Directory tables, fields as in issue #23.
+
+Like Parking, every table has `tenant_id` with row-level security (set up in the
+migration), a unique `(tenant_id, id)` and composite foreign keys including `tenant_id`.
+Rows are deactivated, never deleted.
+"""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    false,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from deeco.core.database import Base
+from deeco.core.tenancy import TenantRow
+
+
+class _Deactivatable:
+    deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deactivated_reason: Mapped[str | None] = mapped_column(Text)
+
+
+def _deactivation_check() -> CheckConstraint:
+    return CheckConstraint(
+        "deactivated_at IS NULL OR deactivated_reason IS NOT NULL", name="deactivated_reason"
+    )
+
+
+class Company(TenantRow, _Deactivatable, Base):
+    __tablename__ = "directory_companies"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_directory_companies_tenant_id_id"),
+        CheckConstraint("name = trim(name) AND name <> ''", name="name_trimmed"),
+        CheckConstraint("language IS NULL OR language IN ('vi', 'en')", name="language"),
+        _deactivation_check(),
+        Index(
+            "uq_directory_companies_tenant_id_name",
+            "tenant_id",
+            func.lower(text("name")),
+            unique=True,
+        ),
+    )
+
+    # Template "Tên CTY".
+    name: Mapped[str] = mapped_column(Text)
+    # Mã số thuế and billing address are required before the first notice (Billing checks).
+    tax_code: Mapped[str | None] = mapped_column(Text)
+    billing_address: Mapped[str | None] = mapped_column(Text)
+    phone: Mapped[str | None] = mapped_column(Text)
+    # Floor or office in the building.
+    unit: Mapped[str | None] = mapped_column(Text)
+    # Notice language; null means Vietnamese.
+    language: Mapped[str | None] = mapped_column(Text)
+
+
+class Member(TenantRow, _Deactivatable, Base):
+    __tablename__ = "directory_members"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_directory_members_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "company_id"],
+            ["directory_companies.tenant_id", "directory_companies.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("full_name = trim(full_name) AND full_name <> ''", name="name_trimmed"),
+        CheckConstraint("email = lower(trim(email)) AND email LIKE '%_@_%'", name="email"),
+        CheckConstraint("language IS NULL OR language IN ('vi', 'en')", name="language"),
+        _deactivation_check(),
+        # One email per member, across active and deactivated rows.
+        UniqueConstraint("tenant_id", "email", name="uq_directory_members_tenant_id_email"),
+        Index("ix_directory_members_company_id", "company_id"),
+    )
+
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # Template "Chủ xe".
+    full_name: Mapped[str] = mapped_column(Text)
+    email: Mapped[str] = mapped_column(Text)
+    phone: Mapped[str | None] = mapped_column(Text)
+    # administrator or member; checked in code so new roles need no migration.
+    role: Mapped[str] = mapped_column(Text, server_default="member")
+    job_title: Mapped[str | None] = mapped_column(Text)
+    is_company_contact: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    language: Mapped[str | None] = mapped_column(Text)
+
+
+class Vehicle(TenantRow, _Deactivatable, Base):
+    __tablename__ = "directory_vehicles"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_directory_vehicles_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "member_id"],
+            ["directory_members.tenant_id", "directory_members.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("vehicle_type IN ('car', 'scooter')", name="vehicle_type"),
+        CheckConstraint("plate = upper(plate) AND plate <> ''", name="plate_normalised"),
+        _deactivation_check(),
+        Index(
+            "uq_directory_vehicles_tenant_id_plate_active",
+            "tenant_id",
+            "plate",
+            unique=True,
+            postgresql_where=text("deactivated_at IS NULL"),
+            sqlite_where=text("deactivated_at IS NULL"),
+        ),
+        Index("ix_directory_vehicles_member_id", "member_id"),
+    )
+
+    # The owner. A vehicle has no company of its own: it is the member's company.
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # Normalised by `service.normalise_plate`, e.g. "51A12345"; template "Số xe".
+    plate: Mapped[str] = mapped_column(Text)
+    # As entered or imported, e.g. "51A-123.45".
+    plate_raw: Mapped[str] = mapped_column(Text)
+    # True when the plate passes the Vietnamese format check, or staff confirmed it.
+    plate_verified: Mapped[bool] = mapped_column(Boolean)
+    # Template "Xe 04 bánh" (car) / "Xe 02 bánh" (scooter).
+    vehicle_type: Mapped[str] = mapped_column(Text)
+    # Template "Loại nhãn hiệu xe".
+    brand_model: Mapped[str | None] = mapped_column(Text)

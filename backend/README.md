@@ -86,3 +86,19 @@ uv run --locked alembic check
 Đăng ký model mới trong `migrations/env.py`; không tạo bảng ở startup.
 Chỉ thử downgrade trên database tạm. Không xoá revision đã áp dụng trên môi trường
 chung. Quản lý Docker Compose tại gốc repo; không dùng `down -v` nếu cần giữ dữ liệu.
+
+## Directory (#23) và Parking (#28)
+
+Migration `0003` tạo `directory_companies`, `directory_members`, `directory_vehicles`
+(bản tối thiểu; `company_emails`, `member_identities` và CRUD do owner #23 làm tiếp).
+Migration `0004` tạo `parking_zones`, `parking_spaces`, `parking_allocations`,
+`parking_cards`, có khoá ngoại sang Directory. Trên PostgreSQL migration bật `btree_gist` (Azure: thêm vào
+`azure.extensions` trước), thêm exclusion constraint chống đặt trùng chỗ/xe và
+row-level security theo `tenant_id` (`app.tenant_id`, xem `core/tenancy.py`).
+Nạp dữ liệu mẫu Directory và Parking (chạy lại nhiều lần không bị trùng):
+
+```bash
+uv run --locked python -m deeco.modules.parking.seed
+```
+
+Test Directory/Parking cần PostgreSQL (`TEST_DATABASE_URL`); trên SQLite chúng được skip.
