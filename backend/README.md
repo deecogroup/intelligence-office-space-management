@@ -1,24 +1,25 @@
 # DeeCo Backend
 
-FastAPI modular monolith, Python 3.12, SQLAlchemy đồng bộ, Alembic và PostgreSQL 16.
-Các module hiện có: `users` và `workspaces`.
+FastAPI modular monolith, Python 3.12, synchronous SQLAlchemy, Alembic and PostgreSQL 16.
+Existing modules: `users` and `workspaces`.
 
-## Cài đặt và chạy
+## Setup and run
 
-Khởi động PostgreSQL từ **gốc repository**:
+Start PostgreSQL from the **repository root**:
 
 ```bash
 test -f .env || cp .env.example .env
-# Đổi POSTGRES_PASSWORD trong cấu hình mới trước khi tạo DB.
+# Change POSTGRES_PASSWORD in the new config before creating the DB.
 test -f backend/.env || cp .env backend/.env
 docker compose up -d --wait db
 ```
 
-Cấu hình `.env` ở gốc dùng cho Compose; `backend/.env` dùng cho API.
-Hai file phải có cùng thông tin kết nối PostgreSQL. `backend/.env.example` là
-mẫu cấu hình API cho môi trường riêng; không copy đè cấu hình đã có.
+The root `.env` is used by Compose; `backend/.env` is used by the API.
+Both files must contain the same PostgreSQL connection details.
+`backend/.env.example` is a template of the API config for a separate environment;
+do not copy it over an existing config.
 
-Trong thư mục `backend/`:
+In the `backend/` directory:
 
 ```bash
 uv sync --locked
@@ -28,33 +29,34 @@ uv run --locked fastapi dev
 
 - API: <http://127.0.0.1:8000>
 - Swagger: <http://127.0.0.1:8000/docs>
-- Health: `/health` chỉ kiểm tra tiến trình, không đảm bảo database sẵn sàng.
+- Health: `/health` only checks the process; it does not guarantee the database is ready.
 
-Khi cổng bận: `uv run --locked fastapi dev --port 8001`, rồi đổi `BACKEND_URL`
-của frontend cho tương ứng và restart Next.js.
+When the port is busy: `uv run --locked fastapi dev --port 8001`, then change the
+frontend's `BACKEND_URL` accordingly and restart Next.js.
 
-## Cấu trúc
+## Structure
 
 ```text
 src/deeco/
-  main.py                 App, routers và ánh xạ lỗi HTTP
+  main.py                 App, routers and HTTP error mapping
   core/                   Settings, database, application errors
-  shared/                 Helpers trung lập dùng chung khi cần
+  shared/                 Neutral shared helpers when needed
   modules/
     users/                router.py, schemas.py, service.py, models.py
     workspaces/           router.py, schemas.py, service.py, models.py
-migrations/               Alembic revisions và model registration
-tests/                    API tests và migration round-trip
-scripts/smoke-users.sh     Kiểm tra users trên API đang chạy
+migrations/               Alembic revisions and model registration
+tests/                    API tests and migration round-trip
+scripts/smoke-users.sh     Checks users on a running API
 ```
 
-Router xử lý HTTP; service chứa nghiệp vụ và truy vấn. Module gọi public service
-và schemas của module khác. Không import ORM models hoặc query bảng của nhau.
-Chi tiết: [kiến trúc backend](../docs/PYTHON_BACKEND.md).
+Routers handle HTTP; services contain business logic and queries. Modules call
+each other's public services and schemas. They must not import each other's ORM
+models or query each other's tables.
+Details: [backend architecture](../docs/PYTHON_BACKEND.md).
 
-## Kiểm tra
+## Checks
 
-Chạy từ `backend/`:
+Run from `backend/`:
 
 ```bash
 uv run --locked ruff check .
@@ -64,41 +66,45 @@ uv run --locked alembic heads
 uv build
 ```
 
-Tests mặc định dùng SQLite tạm, không đụng database local. Để chạy API tests trên
-PostgreSQL với schema riêng cho từng test:
+Tests use a temporary SQLite database by default and do not touch the local
+database. To run API tests on PostgreSQL with a separate schema per test:
 
 ```bash
 uv run --locked python -c 'import os, subprocess; from deeco.core.config import Settings; raise SystemExit(subprocess.call(["pytest"], env={**os.environ, "TEST_DATABASE_URL": Settings().database_url}))'
 ```
 
-Smoke test khi API đang chạy: `sh scripts/smoke-users.sh`. Script tạo user mẫu
-trong DB local. Chưa có xác thực/phân quyền; không public dữ liệu nghiệp vụ.
+Smoke test while the API is running: `sh scripts/smoke-users.sh`. The script
+creates a sample user in the local DB. There is no authentication/authorization
+yet; do not expose business data publicly.
 
-## Migration
+## Migrations
 
 ```bash
 uv run --locked alembic revision --autogenerate -m "describe schema change"
-# Review upgrade/downgrade trước khi áp dụng.
+# Review upgrade/downgrade before applying.
 uv run --locked alembic upgrade head
 uv run --locked alembic check
 ```
 
-Đăng ký model mới trong `migrations/env.py`; không tạo bảng ở startup.
-Chỉ thử downgrade trên database tạm. Không xoá revision đã áp dụng trên môi trường
-chung. Quản lý Docker Compose tại gốc repo; không dùng `down -v` nếu cần giữ dữ liệu.
+Register new models in `migrations/env.py`; do not create tables at startup.
+Only try downgrades on a temporary database. Do not delete revisions that have
+been applied in a shared environment. Manage Docker Compose from the repo root;
+do not use `down -v` if you need to keep the data.
 
-## Directory (#23) và Parking (#28)
+## Directory (#23) and Parking (#28)
 
-Migration `0003` tạo `directory_companies`, `directory_members`, `directory_vehicles`
-(bản tối thiểu; `company_emails`, `member_identities` và CRUD do owner #23 làm tiếp).
-Migration `0004` tạo `parking_zones`, `parking_spaces`, `parking_allocations`,
-`parking_cards`, có khoá ngoại sang Directory. Trên PostgreSQL migration bật `btree_gist` (Azure: thêm vào
-`azure.extensions` trước), thêm exclusion constraint chống đặt trùng chỗ/xe và
-row-level security theo `tenant_id` (`app.tenant_id`, xem `core/tenancy.py`).
-Nạp dữ liệu mẫu Directory và Parking (chạy lại nhiều lần không bị trùng):
+Migration `0003` creates `directory_companies`, `directory_members` and
+`directory_vehicles` (minimal version; `company_emails`, `member_identities` and
+CRUD are continued by the #23 owner).
+Migration `0004` creates `parking_zones`, `parking_spaces`, `parking_allocations`
+and `parking_cards`, with foreign keys to Directory. On PostgreSQL the migration
+enables `btree_gist` (Azure: add it to `azure.extensions` first), adds exclusion
+constraints that prevent double-booking a space/vehicle, and row-level security
+by `tenant_id` (`app.tenant_id`, see `core/tenancy.py`).
+Load the Directory and Parking sample data (safe to re-run, no duplicates):
 
 ```bash
 uv run --locked python -m deeco.modules.parking.seed
 ```
 
-Test Directory/Parking cần PostgreSQL (`TEST_DATABASE_URL`); trên SQLite chúng được skip.
+Directory/Parking tests need PostgreSQL (`TEST_DATABASE_URL`); on SQLite they are skipped.
