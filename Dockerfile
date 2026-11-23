@@ -28,7 +28,7 @@ RUN useradd --system --create-home app
 WORKDIR /app
 COPY --from=deps /app/.venv /app/.venv
 COPY backend/alembic.ini ./
-COPY backend/migrations ./migrations
+COPY backend/model-db-sync ./model-db-sync
 COPY --from=web /web/out /app/static
 ENV PATH="/app/.venv/bin:$PATH" \
     APP_ENV=production \
