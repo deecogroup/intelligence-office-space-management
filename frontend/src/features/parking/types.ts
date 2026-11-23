@@ -27,14 +27,14 @@ export type Availability = {
 };
 
 export const VEHICLE_TYPE_NAMES: Record<VehicleType, string> = {
-  car: "Ô tô (xe 04 bánh)",
-  scooter: "Xe máy (xe 02 bánh)",
+  car: "Car",
+  scooter: "Scooter",
 };
 
 export const END_REASONS = {
-  ended_by_staff: "Nhân viên kết thúc",
-  cancelled: "Khách hủy",
-  swapped: "Đổi sang chỗ khác",
+  ended_by_staff: "Ended by staff",
+  cancelled: "Cancelled by customer",
+  swapped: "Swapped to another space",
 } as const;
 
 export function localToday() {
