@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.modules.channels.router import router as channels_router
 from deeco.modules.directory.router import router as directory_router
 from deeco.modules.parking.router import router as parking_router
 from deeco.modules.users.router import router as users_router
@@ -47,6 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(users_router, prefix="/api/v1")
     app.include_router(directory_router, prefix="/api/v1")
     app.include_router(parking_router, prefix="/api/v1")
+    app.include_router(channels_router, prefix="/api/v1")
     return app
 
 

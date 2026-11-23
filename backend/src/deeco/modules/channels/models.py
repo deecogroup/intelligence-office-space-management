@@ -1,0 +1,222 @@
+"""Channels tables: the #38 data model (channel accounts, requests, messages, status
+history) and the two #41 helper tables US-01 needs (poll state, ignored messages).
+
+Channel-neutral: shared columns never hold email-only fields; provider fields go in
+`channel_data`. Every table except `channel_accounts` has row-level security by
+`tenant_id` (set up in the migration). `channel_accounts` is the endpoint registry the
+poller reads across tenants before it knows the tenant, so it holds no personal data and
+no secret (only the Key Vault secret name).
+"""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from deeco.core.database import Base
+from deeco.core.tenancy import TenantRow
+from deeco.modules.channels.statuses import STATUSES
+
+Json = JSON().with_variant(JSONB(), "postgresql")
+
+ACCOUNT_STATUSES = ("active", "disabled")
+DIRECTIONS = ("in", "out")
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class ChannelAccount(TenantRow, Base):
+    """One of BeBee's endpoints. Version 1: one row, the parking mailbox."""
+
+    __tablename__ = "channel_accounts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_channel_accounts_tenant_id_id"),
+        # Across tenants: an incoming message carries only the endpoint id.
+        UniqueConstraint("channel", "external_id", name="uq_channel_accounts_channel"),
+        CheckConstraint(_in("status", ACCOUNT_STATUSES), name="status"),
+    )
+
+    # email, zalo, slack, teams: checked in code, not a database enum.
+    channel: Mapped[str] = mapped_column(Text)
+    # The endpoint's own id; for email the mailbox address, lower-cased.
+    external_id: Mapped[str] = mapped_column(Text)
+    display_name: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="active")
+    # Key Vault secret name, never the secret itself.
+    secret_ref: Mapped[str | None] = mapped_column(Text)
+
+
+class Request(TenantRow, Base):
+    __tablename__ = "requests"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_requests_tenant_id_id"),
+        UniqueConstraint("tenant_id", "request_number", name="uq_requests_tenant_id_number"),
+        CheckConstraint(_in("status", STATUSES), name="status"),
+        Index("ix_requests_tenant_id_status", "tenant_id", "status"),
+    )
+
+    # Per-tenant counter shown to staff ("#12").
+    request_number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Text, server_default="new")
+    # Why processing stopped (stall statuses only), e.g. empty_body.
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    # Filled by US-03 labelling.
+    type: Mapped[str | None] = mapped_column(Text)
+    type_source: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str | None] = mapped_column(Text)
+    summary: Mapped[str | None] = mapped_column(Text)
+    summary_en: Mapped[str | None] = mapped_column(Text)
+    extracted: Mapped[dict | None] = mapped_column(Json)
+    # Raw sender of the first message; matched member fields are filled by US-02.
+    sender_external_id: Mapped[str] = mapped_column(Text)
+    # Directory ids: plain uuid columns until Directory and Platform users merge (#38).
+    member_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    company_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    last_customer_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_staff_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    assigned_to: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    reminder_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handled_note: Mapped[str | None] = mapped_column(Text)
+
+
+class RequestMessage(TenantRow, Base):
+    """Append-only, except that the send path later fills `sent_by` and
+    `outbound_message_id`."""
+
+    __tablename__ = "request_messages"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_messages_tenant_id_id"),
+        # The dedupe key.
+        UniqueConstraint(
+            "channel_account_id",
+            "external_message_id",
+            name="uq_request_messages_channel_account_id",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "channel_account_id"],
+            ["channel_accounts.tenant_id", "channel_accounts.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("direction", DIRECTIONS), name="direction"),
+        Index("ix_request_messages_request_id", "request_id"),
+        Index("ix_request_messages_thread", "channel_account_id", "external_thread_id"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel: Mapped[str] = mapped_column(Text)
+    channel_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    direction: Mapped[str] = mapped_column(Text)
+    external_message_id: Mapped[str] = mapped_column(Text)
+    external_thread_id: Mapped[str | None] = mapped_column(Text)
+    # Always stored, even when no member matches (US-02).
+    sender_external_id: Mapped[str] = mapped_column(Text)
+    sender_name: Mapped[str | None] = mapped_column(Text)
+    # Directory identity matched by US-02; empty for an unknown sender.
+    member_identity_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # Received time for `in`, sent time for `out`; the provider's own time.
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    subject: Mapped[str | None] = mapped_column(Text)
+    body_text: Mapped[str] = mapped_column(Text, server_default="")
+    body_raw: Mapped[str | None] = mapped_column(Text)
+    has_text: Mapped[bool] = mapped_column(Boolean)
+    # Metadata only: name, content type, size, provider attachment id.
+    attachments: Mapped[list] = mapped_column(Json, default=list)
+    channel_data: Mapped[dict] = mapped_column(Json, default=dict)
+    sent_by: Mapped[str | None] = mapped_column(Text)
+    outbound_message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+class RequestStatusHistory(TenantRow, Base):
+    __tablename__ = "request_status_history"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_status_history_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        Index("ix_request_status_history_request_id", "request_id"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    from_status: Mapped[str | None] = mapped_column(Text)
+    to_status: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+
+
+class ChannelPollState(Base):
+    """Poll cursor and health per account (#41); the cursor stays out of channel_accounts."""
+
+    __tablename__ = "channel_poll_state"
+    __table_args__ = (
+        # One row per account, so the account id is this table's id (#20 asks for
+        # unique (tenant_id, id) on every table).
+        UniqueConstraint(
+            "tenant_id", "channel_account_id", name="uq_channel_poll_state_tenant_id_account"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "channel_account_id"],
+            ["channel_accounts.tenant_id", "channel_accounts.id"],
+            ondelete="RESTRICT",
+        ),
+    )
+
+    channel_account_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # Largest provider receive time in the last saved batch.
+    cursor: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A short error code, never message text.
+    last_error: Mapped[str | None] = mapped_column(Text)
+    error_count: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class InboundIgnored(Base):
+    """Messages that never become requests (automatic replies, own notices). No body."""
+
+    __tablename__ = "inbound_ignored"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_inbound_ignored_tenant_id_id"),
+        UniqueConstraint(
+            "channel_account_id",
+            "external_message_id",
+            name="uq_inbound_ignored_channel_account_id",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "channel_account_id"],
+            ["channel_accounts.tenant_id", "channel_accounts.id"],
+            ondelete="RESTRICT",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    channel_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    external_message_id: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

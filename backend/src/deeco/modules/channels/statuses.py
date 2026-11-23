@@ -1,0 +1,64 @@
+"""Request statuses: one list of 14, agreed 21 Nov 2026 (#38).
+
+Groups are a fixed mapping in code, used by the staff queue. Only
+`service.set_request_status` changes a request's status.
+"""
+
+NEW = "new"
+NO_TEXT = "no_text"
+UNKNOWN_SENDER = "unknown_sender"
+NOT_LABELLED = "not_labelled"
+NOT_AUTHORISED = "not_authorised"
+NEEDS_REVIEW = "needs_review"
+AI_DRAFT_READY = "ai_draft_ready"
+NEEDS_INFO = "needs_info"
+WAITING_FOR_REPLY = "waiting_for_reply"
+SENT = "sent"
+HANDLED_MANUALLY = "handled_manually"
+CLOSED_NO_REPLY = "closed_no_reply"
+FORWARDED = "forwarded"
+CLOSED = "closed"
+
+STATUSES = (
+    NEW,
+    NO_TEXT,
+    UNKNOWN_SENDER,
+    NOT_LABELLED,
+    NOT_AUTHORISED,
+    NEEDS_REVIEW,
+    AI_DRAFT_READY,
+    NEEDS_INFO,
+    WAITING_FOR_REPLY,
+    SENT,
+    HANDLED_MANUALLY,
+    CLOSED_NO_REPLY,
+    FORWARDED,
+    CLOSED,
+)
+
+GROUP_NEEDS_STAFF = "needs_staff"
+GROUP_WAITING_ON_CUSTOMER = "waiting_on_customer"
+GROUP_CLOSED = "closed"
+
+GROUPS: dict[str, tuple[str, ...]] = {
+    GROUP_NEEDS_STAFF: (
+        NEW,
+        NO_TEXT,
+        UNKNOWN_SENDER,
+        NOT_LABELLED,
+        NOT_AUTHORISED,
+        NEEDS_REVIEW,
+        AI_DRAFT_READY,
+    ),
+    GROUP_WAITING_ON_CUSTOMER: (NEEDS_INFO, WAITING_FOR_REPLY),
+    GROUP_CLOSED: (SENT, HANDLED_MANUALLY, CLOSED_NO_REPLY, FORWARDED, CLOSED),
+}
+
+STATUS_GROUP = {status: group for group, members in GROUPS.items() for status in members}
+
+# A customer message on one of these moves the request back to staff (`needs_review`).
+REOPEN_ON_CUSTOMER_MESSAGE = (*GROUPS[GROUP_WAITING_ON_CUSTOMER], *GROUPS[GROUP_CLOSED])
+
+# Why processing stopped; stored in `requests.status_reason`.
+REASON_EMPTY_BODY = "empty_body"
+REASON_CUSTOMER_REPLIED = "customer_replied"
