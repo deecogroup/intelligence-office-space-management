@@ -6,4 +6,8 @@ body { margin: 0; background: #f4f7f6; color: #182f2a; font-family: Arial, sans-
 @media (max-width: 600px) { .app-content { margin-top: 32px; } }
 .app-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .app-header a { color: inherit; text-decoration: none; }
-.app-nav { font-weight: 400; letter-spacing: normal; }
+.app-nav { display: flex; gap: 20px; font-weight: 400; letter-spacing: normal; }
+.filter-field { display: flex; flex-direction: column; gap: 4px; }
+.app-content:has(.parking-sheet) { max-width: 1400px; }
+.parking-sheet.ant-table-wrapper .ant-table-thead > tr > th { font-weight: 700; font-style: italic; text-align: center; }
+.parking-sheet.ant-table-wrapper .parking-sheet-total td { font-weight: 700; background: #f6faf3; }

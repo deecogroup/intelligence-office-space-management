@@ -6,6 +6,20 @@ from sqlalchemy import inspect
 
 from deeco.core.database import build_engine
 
+TABLES = {
+    "workspaces",
+    "users",
+    "directory_companies",
+    "directory_members",
+    "directory_vehicles",
+    "directory_company_emails",
+    "directory_member_identities",
+    "parking_zones",
+    "parking_spaces",
+    "parking_allocations",
+    "parking_cards",
+}
+
 
 def test_migration_round_trip(tmp_path: Path) -> None:
     database_url = f"sqlite:///{tmp_path / 'migrations.db'}"
@@ -15,10 +29,10 @@ def test_migration_round_trip(tmp_path: Path) -> None:
     command.check(config)
     engine = build_engine(database_url)
     try:
-        assert {"workspaces", "users"} <= set(inspect(engine).get_table_names())
+        assert TABLES <= set(inspect(engine).get_table_names())
         command.downgrade(config, "base")
-        assert not {"workspaces", "users"} & set(inspect(engine).get_table_names())
+        assert not TABLES & set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
-        assert {"workspaces", "users"} <= set(inspect(engine).get_table_names())
+        assert TABLES <= set(inspect(engine).get_table_names())
     finally:
         engine.dispose()

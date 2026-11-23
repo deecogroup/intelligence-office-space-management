@@ -27,6 +27,9 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/deeco"]
 
+[project.scripts]
+deeco-worker = "deeco.worker:main"
+
 [tool.fastapi]
 entrypoint = "deeco.main:app"
 
