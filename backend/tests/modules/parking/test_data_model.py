@@ -346,3 +346,19 @@ def test_seed_loads_twice_without_duplicates(session: Session) -> None:
 
     card = session.scalar(select(Card).where(Card.tenant_id == bebee, Card.code == "0006"))
     assert (card.issued_on, card.warranty_ends_on) == (date(2026, 9, 15), date(2027, 3, 15))
+
+
+def test_free_space_zones_load_twice_and_are_all_free(session: Session) -> None:
+    parking_seed.seed(session, free_spaces=True)
+    parking_seed.seed(session, free_spaces=True)
+    bebee = parking_seed.BEBEE_TENANT_ID
+    # Per tenant: C1, S1 plus C2 (10 car spaces) and S2 (15 scooter spaces).
+    assert session.scalar(select(func.count()).select_from(Zone)) == 8
+    assert session.scalar(select(func.count()).select_from(Space)) == 18 + 2 * 25
+
+    cars = check_availability(session, bebee, VehicleType.CAR, date(2026, 11, 21), limit=50)
+    assert cars.free_count == 11  # C1-05 and C2-01 .. C2-10
+    assert [c.number for c in cars.candidates] == ["C1-05"] + [f"C2-{n:02d}" for n in range(1, 11)]
+    scooters = check_availability(session, bebee, VehicleType.SCOOTER, date(2026, 11, 21))
+    assert scooters.free_count == 15
+    assert scooters.candidates[0].number == "S2-01"

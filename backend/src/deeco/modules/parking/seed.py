@@ -11,6 +11,10 @@ Per tenant:
   S1-03 changed vehicle and kept its card.
 - 12 cards: 6 active, 1 locked, 1 lost, 4 in stock.
 
+The command line also loads free spaces to work with (`seed(..., free_spaces=True)`):
+zone C2 with 10 car spaces and zone S2 with 15 scooter spaces, none allocated. Tests call
+`seed(session)` without them, so "C1-05 is the only free car space" and "S1 is full" hold.
+
 The Directory seed (companies, members, vehicles) is loaded first, since allocations and
 cards point at its rows. The waitlist entries come with US-08 and the vehicle history row
 for S1-03 with US-10.
@@ -31,6 +35,9 @@ from deeco.shared.seed import BEBEE_TENANT_ID, OTHER_TENANT_ID, TENANTS, seed_id
 
 __all__ = ["BEBEE_TENANT_ID", "OTHER_TENANT_ID", "TENANTS", "seed", "seed_id"]
 
+
+# Zones of free spaces for local use: name -> (vehicle type, number of spaces).
+FREE_ZONES = {"C2": ("car", 10), "S2": ("scooter", 15)}
 
 # space, allocation key, member, vehicle, company, start, end, end reason, voided reason
 ALLOCATIONS = [
@@ -150,11 +157,34 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
     session.flush()
 
 
-def seed(session: Session) -> None:
-    """Load the Directory and Parking seed data for every tenant in one transaction."""
+def seed_free_spaces(session: Session, tenant_id: uuid.UUID) -> None:
+    """Zones C2 and S2 with free, numbered spaces (C2-01, S2-01, ...)."""
+    set_tenant(session, tenant_id)
+    for name, (vehicle_type, count) in FREE_ZONES.items():
+        zone_id = seed_id(tenant_id, f"zone:{name}")
+        session.merge(Zone(id=zone_id, tenant_id=tenant_id, name=name, vehicle_type=vehicle_type))
+        session.flush()
+        for n in range(1, count + 1):
+            number = f"{name}-{n:02d}"
+            session.merge(
+                Space(
+                    id=seed_id(tenant_id, f"space:{number}"),
+                    tenant_id=tenant_id,
+                    zone_id=zone_id,
+                    number=number,
+                )
+            )
+    session.flush()
+
+
+def seed(session: Session, *, free_spaces: bool = False) -> None:
+    """Load the Directory and Parking seed data for every tenant in one transaction;
+    `free_spaces` adds zones C2 and S2 of free spaces."""
     for tenant_id in TENANTS:
         directory_seed.seed_tenant(session, tenant_id)
         seed_tenant(session, tenant_id)
+        if free_spaces:
+            seed_free_spaces(session, tenant_id)
     session.commit()
 
 
@@ -162,10 +192,10 @@ def main() -> None:
     engine = build_engine(Settings().database_url)
     try:
         with Session(engine) as session:
-            seed(session)
+            seed(session, free_spaces=True)
     finally:
         engine.dispose()
-    print("Directory and Parking seed data loaded.")
+    print("Directory and Parking seed data loaded (with free zones C2 and S2).")
 
 
 if __name__ == "__main__":
