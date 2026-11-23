@@ -2,32 +2,28 @@
 
 ## 1. Install into a repository
 
-Copy these **including hidden files** into the repository root:
+The Skill itself is not stored in this repository: install the `git-branching-workflow`
+plugin from the Dee-Co plugins (`deecogroup/dee-co-claude-skills`). Copy these
+**including hidden files** into the repository root:
 
 ```text
-.github/skills/git-branching-workflow/SKILL.md
 .github/PULL_REQUEST_TEMPLATE.md
 .github/CODEOWNERS.example  # edit and rename to CODEOWNERS
  docs/BRANCHING_STRATEGY.md
  docs/HOW_TO_USE_SKILL.md
 ```
 
-On macOS Finder: press **Cmd + Shift + .** to show `.github`. In a terminal:
-
-```bash
-unzip -l git-branching-workflow.zip
-ls -la .github/skills/git-branching-workflow
-```
+On macOS Finder: press **Cmd + Shift + .** to show `.github`.
 
 Commit the files via PR. Set up branches `develop` and `main` if not already present, and then configure GitHub rulesets and a `production` environment. **Do not enable example CODEOWNERS verbatim**; replace owners with real GitHub teams. Review all proposed checks; required job names must match real CI jobs.
 
 ## 2. Invoke the Skill with an agent
 
-Ask the assistant to **use `git-branching-workflow`**. Supported tools discover repository Skills according to their own version/configuration. If a tool doesn't load `.github/skills` automatically, point it at the `SKILL.md` path or copy/symlink instructions into that tool's supported Skills location. Verify the agent cites the policy file before making Git changes.
+Ask the assistant to **use `git-branching-workflow`**. Supported tools discover repository Skills according to their own version/configuration. If a tool doesn't load the plugin automatically, point it at the plugin's `SKILL.md` or copy the instructions into that tool's supported Skills location. Verify the agent cites the policy file before making Git changes.
 
 Example start-a-ticket prompt:
 
-> Use `.github/skills/git-branching-workflow/SKILL.md` and follow `docs/BRANCHING_STRATEGY.md`. Implement H10P-765 on a feature branch from `develop`, add tests, prepare a draft PR targeting `develop`. Do not merge, tag or deploy.
+> Use `git-branching-workflow` and follow `docs/BRANCHING_STRATEGY.md`. Implement H10P-765 on a feature branch from `develop`, add tests, prepare a draft PR targeting `develop`. Do not merge, tag or deploy.
 
 Example release prompt:
 
@@ -104,7 +100,7 @@ Deploy the immutable `v1.4.0` tag through a GitHub Actions job with `production`
 
 ## 5. Validation checklist
 
-- [ ] Skill present at `.github/skills/git-branching-workflow/SKILL.md`
+- [ ] `git-branching-workflow` plugin installed
 - [ ] Agent can find or is explicitly directed to Skill
 - [ ] Branch feature PR base is `develop`, not `main`
 - [ ] CI and reviewer conditions actually block merging

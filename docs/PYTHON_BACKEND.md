@@ -25,7 +25,7 @@ uv run --locked alembic upgrade head
 uv run --locked fastapi dev
 ```
 
-Tất cả đường dẫn `src/`, `tests/`, `migrations/`, `scripts/` và lệnh `uv` trong
+Tất cả đường dẫn `src/`, `tests/`, `model-db-sync/`, `scripts/` và lệnh `uv` trong
 các phần bên dưới đều tính từ `backend/`. Lệnh Docker Compose chạy ở gốc repo.
 uv tự tải Python 3.12 nếu thiếu. Cài hook từ gốc repo bằng
 `uv run --project backend --locked pre-commit install`.
@@ -76,13 +76,12 @@ dee-co-group-initiatives/
 │   │   └── modules/
 │   │       ├── users/            # router, schemas, service, models
 │   │       └── workspaces/       # router, schemas, service, models
-│   ├── migrations/
+│   ├── model-db-sync/
 │   │   ├── env.py
 │   │   └── versions/
 │   ├── tests/
 │   └── scripts/smoke-users.sh
 ├── .github/workflows/            # Python và frontend CI
-├── .agents/skills/
 ├── .pre-commit-config.yaml
 ├── compose.yaml
 ├── .env                          # private, cấu hình PostgreSQL Compose
@@ -148,7 +147,7 @@ Tạo `src/deeco/modules/<name>/` theo ví dụ `workspaces`, chỉ thêm file c
 Đăng ký router tại `create_app` với `/api/v1`. Thêm tests vào
 `tests/modules/<name>/` cho thành công, validate, lỗi nghiệp vụ và persistence.
 
-Nếu có model mới, import nó trong `migrations/env.py`, rồi chạy:
+Nếu có model mới, import nó trong `model-db-sync/env.py`, rồi chạy:
 
 ```bash
 uv run --locked alembic revision --autogenerate -m "create bookings"
@@ -180,7 +179,7 @@ File mới chưa track không thuộc `pre-commit --all-files`: chạy Ruff tr�
 
 ## Skill và nguồn tham khảo
 
-Skill riêng của repo: `.agents/skills/fastapi-modular-monolith/SKILL.md`.
+Skill `fastapi-modular-monolith` cài từ plugin Dee-Co (`deecogroup/dee-co-claude-skills`), không lưu trong repo.
 Gọi `$fastapi-modular-monolith` khi thêm/review code FastAPI. Không cài skill
 bên ngoài vào cấu hình cá nhân; nội dung dưới đây là tham khảo, không sao chép
 nguyên bộ template:
