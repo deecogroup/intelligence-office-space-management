@@ -4,14 +4,14 @@ Status: pending team review. No approvals or GitHub enforcement are claimed.
 
 ## Proposed baseline
 
-- Integration: `dev`; production history: `main`.
+- Integration: `develop`; production history: `main`.
 - Normal PRs: merge commit with a shared feature prefix, one non-author human approval.
 - Selective releases: branch from actual PROD, cherry-pick selected DEV PR merge commits with -m 1 -x, and retest.
 - Release PRs: merge commit, two human approvals including relevant owners.
 - Every commit and PR title begins with the shared feature ID, e.g. [DC-7].
 - Invalidate stale approvals and require resolved conversations and checks on
   the final candidate before merging.
-- No direct commits/pushes to dev or main. DEV branch protection is unavailable; agents must enforce the PR workflow.
+- No direct commits/pushes to develop or main. DEV branch protection is unavailable; agents must enforce the PR workflow.
 - Production: approved immutable `vX.Y.Z` tag and environment approval.
 
 ## Checks to agree
