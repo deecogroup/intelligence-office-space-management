@@ -1,0 +1,172 @@
+"""Fictional, repeatable Parking seed data for BeBee and a second tenant.
+
+Run from `backend/` after migrations: `uv run --locked python -m deeco.modules.parking.seed`.
+Ids are derived with uuid5, so a second run updates the same rows instead of adding more.
+
+Per tenant:
+- Zone C1 (cars), 5 spaces: C1-01 open-ended, C1-02 ending in the future, C1-03 with an
+  ended allocation (card locked) and a future-start allocation, C1-04 disabled, C1-05 free
+  (it only has a voided allocation).
+- Zone S1 (scooters), 4 spaces, all allocated. S1-02 lost its first card and has a new one;
+  S1-03 changed vehicle and kept its card.
+- 12 cards: 6 active, 1 locked, 1 lost, 4 in stock.
+
+The Directory seed (companies, members, vehicles) is loaded first, since allocations and
+cards point at its rows. The waitlist entries come with US-08 and the vehicle history row
+for S1-03 with US-10.
+"""
+
+import uuid
+from datetime import UTC, date, datetime
+
+from sqlalchemy.orm import Session
+
+from deeco.core.config import Settings
+from deeco.core.database import build_engine
+from deeco.core.tenancy import set_tenant
+from deeco.modules.directory import seed as directory_seed
+from deeco.modules.parking.models import Allocation, Card, Space, Zone
+from deeco.modules.parking.service import CARD_WARRANTY_MONTHS, _add_months
+from deeco.shared.seed import BEBEE_TENANT_ID, OTHER_TENANT_ID, TENANTS, seed_id
+
+__all__ = ["BEBEE_TENANT_ID", "OTHER_TENANT_ID", "TENANTS", "seed", "seed_id"]
+
+
+# space, allocation key, member, vehicle, company, start, end, end reason, voided reason
+ALLOCATIONS = [
+    ("C1-01", "c1-01", "anh", "car-anh", "acme", date(2026, 6, 1), None, None, None),
+    ("C1-02", "c1-02", "binh", "car-binh", "acme", date(2026, 7, 1), date(2027, 6, 30), None, None),
+    (
+        "C1-03",
+        "c1-03-ended",
+        "chi",
+        "car-chi",
+        "lotus",
+        date(2026, 3, 1),
+        date(2026, 10, 31),
+        "cancelled",
+        None,
+    ),
+    ("C1-03", "c1-03-future", "dung", "car-dung", "lotus", date(2027, 1, 1), None, None, None),
+    (
+        "C1-05",
+        "c1-05-voided",
+        "em",
+        "car-em",
+        "acme",
+        date(2026, 11, 1),
+        None,
+        None,
+        "Approved for the wrong space",
+    ),
+    ("S1-01", "s1-01", "giang", "scooter-giang", "acme", date(2026, 5, 1), None, None, None),
+    ("S1-02", "s1-02", "hoa", "scooter-hoa", "lotus", date(2026, 3, 1), None, None, None),
+    ("S1-03", "s1-03", "khanh", "scooter-khanh-new", "lotus", date(2026, 11, 1), None, None, None),
+    ("S1-04", "s1-04", "linh", "scooter-linh", "acme", date(2026, 9, 1), None, None, None),
+]
+
+# code, status, allocation key (None in stock), issued on
+CARDS = [
+    ("0001", "active", "c1-01", date(2026, 6, 1)),
+    ("0002", "active", "c1-02", date(2026, 7, 1)),
+    ("0003", "locked", "c1-03-ended", date(2026, 3, 1)),
+    ("0004", "active", "s1-01", date(2026, 5, 1)),
+    ("0005", "lost", "s1-02", date(2026, 3, 1)),
+    ("0006", "active", "s1-02", date(2026, 9, 15)),
+    ("0007", "active", "s1-03", date(2026, 11, 1)),  # kept after the vehicle change
+    ("0008", "active", "s1-04", date(2026, 9, 1)),
+    ("0009", "in_stock", None, None),
+    ("0010", "in_stock", None, None),
+    ("0011", "in_stock", None, None),
+    ("0012", "in_stock", None, None),
+]
+
+
+def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
+    set_tenant(session, tenant_id)
+
+    def sid(key: str) -> uuid.UUID:
+        return seed_id(tenant_id, key)
+
+    zones = {"C1": "car", "S1": "scooter"}
+    for name, vehicle_type in zones.items():
+        session.merge(
+            Zone(id=sid(f"zone:{name}"), tenant_id=tenant_id, name=name, vehicle_type=vehicle_type)
+        )
+    spaces = [f"C1-0{n}" for n in range(1, 6)] + [f"S1-0{n}" for n in range(1, 5)]
+    for number in spaces:
+        disabled = number == "C1-04"
+        session.merge(
+            Space(
+                id=sid(f"space:{number}"),
+                tenant_id=tenant_id,
+                zone_id=sid(f"zone:{number[:2]}"),
+                number=number,
+                status="disabled" if disabled else "active",
+                disabled_reason="Pillar repair" if disabled else None,
+            )
+        )
+    session.flush()
+
+    vehicle_of: dict[str, uuid.UUID] = {}
+    for space, key, member, vehicle, company, start, end, reason, voided in ALLOCATIONS:
+        vehicle_of[key] = sid(f"vehicle:{vehicle}")
+        ended = end is not None and end < date(2026, 11, 21)
+        session.merge(
+            Allocation(
+                id=sid(f"allocation:{key}"),
+                tenant_id=tenant_id,
+                space_id=sid(f"space:{space}"),
+                member_id=sid(f"member:{member}"),
+                vehicle_id=vehicle_of[key],
+                company_id=sid(f"company:{company}"),
+                start_date=start,
+                end_date=end,
+                end_reason=reason,
+                approved_by="system",
+                approved_at=datetime(start.year, start.month, 1, tzinfo=UTC),
+                ended_processed_at=datetime(2026, 11, 1, tzinfo=UTC) if ended else None,
+                voided_at=datetime(2026, 11, 2, tzinfo=UTC) if voided else None,
+                voided_reason=voided,
+            )
+        )
+    session.flush()
+
+    for code, status, allocation_key, issued_on in CARDS:
+        session.merge(
+            Card(
+                id=sid(f"card:{code}"),
+                tenant_id=tenant_id,
+                code=code,
+                status=status,
+                allocation_id=sid(f"allocation:{allocation_key}") if allocation_key else None,
+                vehicle_id=vehicle_of[allocation_key] if allocation_key else None,
+                issued_on=issued_on,
+                warranty_ends_on=_add_months(issued_on, CARD_WARRANTY_MONTHS)
+                if issued_on
+                else None,
+            )
+        )
+    session.flush()
+
+
+def seed(session: Session) -> None:
+    """Load the Directory and Parking seed data for every tenant in one transaction."""
+    for tenant_id in TENANTS:
+        directory_seed.seed_tenant(session, tenant_id)
+        seed_tenant(session, tenant_id)
+    session.commit()
+
+
+def main() -> None:
+    engine = build_engine(Settings().database_url)
+    try:
+        with Session(engine) as session:
+            seed(session)
+    finally:
+        engine.dispose()
+    print("Directory and Parking seed data loaded.")
+
+
+if __name__ == "__main__":
+    main()

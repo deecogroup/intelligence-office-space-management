@@ -1,47 +1,48 @@
 # DeeCo Initiatives
 
-Monorepo gồm frontend Next.js + Ant Design và backend FastAPI modular monolith.
-PostgreSQL 16 chạy bằng Docker Compose. Mỗi ứng dụng có dependencies, lockfile
-và quy trình kiểm tra riêng.
+Monorepo with a Next.js + Ant Design frontend and a FastAPI modular monolith backend.
+PostgreSQL 16 runs via Docker Compose. Each application has its own dependencies,
+lockfile and verification workflow.
 
-## Cấu trúc
+## Structure
 
 ```text
 frontend/       Next.js App Router, TypeScript, Ant Design
 backend/        FastAPI, SQLAlchemy, Alembic, API tests
-docs/           Tài liệu kiến trúc và quy trình Git
-.github/        CI và hướng dẫn Git
-.agents/        Skills của dự án
-compose.yaml    PostgreSQL local, giữ volume postgres_data
+docs/           Architecture and Git workflow documentation
+.github/        CI and Git guidelines
+compose.yaml    Local PostgreSQL, keeps the postgres_data volume
 ```
 
-- [Frontend README](frontend/README.md): cài đặt, cấu hình và phát triển UI.
-- [Backend README](backend/README.md): chạy API, migrations và kiểm tra.
-- [Kiến trúc backend](docs/PYTHON_BACKEND.md).
+- [Frontend README](frontend/README.md): setup, configuration and UI development.
+- [Backend README](backend/README.md): running the API, migrations and checks.
+- [Backend architecture](docs/PYTHON_BACKEND.md).
 
-## Chạy lần đầu
+## First run
 
-Cần Docker Desktop, uv và Node.js 22 LTS + npm (frontend yêu cầu tối thiểu
-Node.js 20.9). Chạy các lệnh đầu tiên ở gốc repo:
+Requires Docker Desktop, uv and Node.js 22 LTS + npm (the frontend requires at
+least Node.js 20.9). Run the first commands from the repo root:
 
 ```bash
 test -f .env || cp .env.example .env
 ```
 
-Đổi `POSTGRES_PASSWORD` trong file mới trước khi khởi tạo database.
-`.env` ở gốc dành cho Docker Compose; `backend/.env` dành cho FastAPI.
-Khi tạo cấu hình backend lần đầu, copy cấu hình gốc để URL kết nối khớp database:
+Change `POSTGRES_PASSWORD` in the new file before initializing the database.
+The root `.env` is for Docker Compose; `backend/.env` is for FastAPI.
+When creating the backend config for the first time, copy the root config so the
+connection URL matches the database:
 
 ```bash
 test -f backend/.env || cp .env backend/.env
 docker compose up -d --wait db
 ```
 
-Giữ đồng bộ thông tin database giữa hai file khi thay đổi cấu hình. Không ghi đè
-`.env` có sẵn. Các biến PostgreSQL chỉ khởi tạo user/database khi volume trống;
-đổi file môi trường không đổi tài khoản đã tồn tại trong database.
+Keep the database credentials in sync between the two files when changing
+configuration. Do not overwrite an existing `.env`. The PostgreSQL variables only
+initialize the user/database when the volume is empty; changing the environment
+file does not change accounts that already exist in the database.
 
-Terminal backend:
+Backend terminal:
 
 ```bash
 cd backend
@@ -50,7 +51,7 @@ uv run --locked alembic upgrade head
 uv run --locked fastapi dev
 ```
 
-Terminal frontend:
+Frontend terminal:
 
 ```bash
 cd frontend
@@ -61,15 +62,15 @@ npm run dev
 
 - Frontend: <http://localhost:3000>
 - Swagger UI: <http://127.0.0.1:8000/docs>
-- Health: <http://127.0.0.1:8000/health> (liveness, không kiểm tra database).
+- Health: <http://127.0.0.1:8000/health> (liveness only, does not check the database).
 
-Frontend gọi `/api/v1/*` qua Next.js proxy tới FastAPI. `BACKEND_URL` trong
-`frontend/.env.local` mặc định là `http://127.0.0.1:8000`.
+The frontend calls `/api/v1/*` through the Next.js proxy to FastAPI. `BACKEND_URL`
+in `frontend/.env.local` defaults to `http://127.0.0.1:8000`.
 
-## Kiểm tra và Git hooks
+## Checks and Git hooks
 
 ```bash
-# Ở gốc repository
+# At the repository root
 uv run --project backend --locked pre-commit install
 
 # Backend
@@ -80,7 +81,7 @@ uv run --locked pytest
 uv build
 ```
 
-Trong terminal khác:
+In another terminal:
 
 ```bash
 cd frontend
@@ -89,16 +90,17 @@ npm run typecheck
 npm run build
 ```
 
-Git hooks ở gốc dùng môi trường uv trong `backend/`. GitHub Actions kiểm tra
-frontend và backend riêng. Chưa có auth/phân quyền ứng dụng; bổ sung trước khi
-public dữ liệu nghiệp vụ. Không commit `.env`, dependencies hoặc build artifacts.
+Git hooks at the root use the uv environment in `backend/`. GitHub Actions checks
+the frontend and backend separately. There is no application auth/authorization
+yet; add it before exposing business data publicly. Do not commit `.env`,
+dependencies or build artifacts.
 
 # Two-environment Git branching workflow (DEV + PROD)
 
 **Starter template — team approval required before enforcing.**
 
 ## Files
-- `.github/skills/git-branching-workflow/SKILL.md`: reusable AI Agent Skill.
+- `git-branching-workflow` skill: installed from the Dee-Co plugins (`deecogroup/dee-co-claude-skills`), not stored in this repository.
 - `docs/BRANCHING_STRATEGY.md`: branch, PR, promotion, hotfix policy.
 - `docs/HOW_TO_USE_SKILL.md`: install, invoke, validate and example prompts.
 - `.github/PULL_REQUEST_TEMPLATE.md`: PR checklist.
@@ -124,4 +126,4 @@ hotfix/* (from production tag) -> PR -> main -> PATCH tag -> PROD
 - Require human approval and passing CI for both branches.
 - Team must approve review counts, branch promotion procedure, and tag/deployment ownership first.
 
-Start with `docs/HOW_TO_USE_SKILL.md`.
+Start with `docs/HOW_TO_USE_SKILL.md`. 

@@ -20,3 +20,9 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConflictError)
     async def conflict_handler(request: Request, exc: ConflictError) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+class BusinessRuleError(Exception):
+    """The request is well-formed but a business rule refuses it (HTTP 422)."""
+
+
+class ConfirmationRequiredError(BusinessRuleError):
+    """Refused unless staff confirm (HTTP 422 with code `confirmation_required`)."""
