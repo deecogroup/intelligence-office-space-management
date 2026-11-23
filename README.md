@@ -2,7 +2,7 @@
 
 Monorepo with a Next.js + Ant Design frontend and a FastAPI modular monolith backend.
 PostgreSQL 16 runs via Docker Compose. Each application has its own dependencies,
-lockfile and verification workflow.
+lockfile and verification workflow. 
 
 ## Structure
 
