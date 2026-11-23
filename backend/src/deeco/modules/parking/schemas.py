@@ -30,6 +30,12 @@ class Availability(BaseModel):
     checked_at: datetime
 
 
+# How much of a month is billed (BeBee rule, 23 Nov 2026; day 15 counts as "after"):
+# start before the 15th -> full month, from the 15th -> half; end before the 15th -> half,
+# from the 15th -> full.
+MonthBasis = Literal["full", "half"]
+
+
 class ParkedVehicle(BaseModel):
     """A vehicle holding a space in the period, with its current card.
 
@@ -54,6 +60,9 @@ class ParkedVehicle(BaseModel):
     card_code: str | None
     card_status: str | None
     end_reason: str | None = None
+    # Fee basis of the first and (when an end date is set) the last month.
+    first_month: MonthBasis | None = None
+    last_month: MonthBasis | None = None
 
 
 class CompanyVehicles(BaseModel):
@@ -66,6 +75,9 @@ class CompanyVehicles(BaseModel):
 
 EndReason = Literal["cancelled", "ended_by_staff", "swapped"]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+CardCode = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_upper=True, min_length=1, max_length=50)
+]
 
 
 class AllocationCreate(BaseModel):
@@ -78,15 +90,27 @@ class AllocationCreate(BaseModel):
     space_id: uuid.UUID
     start_date: date
     end_date: date | None = None
-    # Take the next card from stock and issue it to the vehicle.
+    # Issue a card: `card_code` when the building issued a specific card (taken from stock,
+    # or added when it is not there yet), otherwise the next card in stock.
     issue_card: bool = True
+    card_code: CardCode | None = None
+    # A card is registered 1 day before the start date; an earlier start needs this.
+    confirm_short_notice: bool = False
     source_request_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> "AllocationCreate":
         if self.end_date is not None and self.end_date < self.start_date:
             raise ValueError("Ngày kết thúc phải từ ngày bắt đầu trở đi.")
+        if self.card_code is not None and not self.issue_card:
+            raise ValueError("Bỏ mã thẻ khi không cấp thẻ.")
         return self
+
+
+class CardStock(BaseModel):
+    in_stock: int
+    # The card the approval suggests: the lowest code in stock.
+    next_code: str | None
 
 
 class AllocationUpdate(BaseModel):

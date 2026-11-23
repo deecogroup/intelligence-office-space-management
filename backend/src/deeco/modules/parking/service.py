@@ -1,7 +1,7 @@
 """Public Parking functions. Other modules call these; they never query Parking tables."""
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, exists, func, or_, select
@@ -9,7 +9,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from deeco.core import audit
-from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.core.exceptions import (
+    BusinessRuleError,
+    ConfirmationRequiredError,
+    ConflictError,
+    NotFoundError,
+)
 from deeco.modules.directory import service as directory
 from deeco.modules.parking.models import Allocation, Card, Space, Zone
 from deeco.modules.parking.schemas import (
@@ -17,7 +22,9 @@ from deeco.modules.parking.schemas import (
     AllocationEnd,
     AllocationUpdate,
     Availability,
+    CardStock,
     CompanyVehicles,
+    MonthBasis,
     ParkedVehicle,
     SpaceCandidate,
     VehicleType,
@@ -29,8 +36,29 @@ CARD_WARRANTY_MONTHS = 6
 TENANT_TIME_ZONE = ZoneInfo("Asia/Ho_Chi_Minh")
 
 
+# BeBee: a card is registered 1 day before the start date.
+CARD_NOTICE_DAYS = 1
+# BeBee fee rule: the 15th and later count as the second half of the month.
+HALF_MONTH_FROM_DAY = 15
+
+
 def tenant_today() -> date:
     return datetime.now(TENANT_TIME_ZONE).date()
+
+
+def earliest_start_date(requested_on: date) -> date:
+    """The first start date that leaves the building a day to register the card."""
+    return requested_on + timedelta(days=CARD_NOTICE_DAYS)
+
+
+def first_month_basis(start_date: date) -> MonthBasis:
+    """Starting before the 15th bills a full month; from the 15th, half a month."""
+    return "full" if start_date.day < HALF_MONTH_FROM_DAY else "half"
+
+
+def last_month_basis(end_date: date) -> MonthBasis:
+    """Ending (cancelling) before the 15th bills half a month; from the 15th, a full month."""
+    return "half" if end_date.day < HALF_MONTH_FROM_DAY else "full"
 
 
 def check_availability(
@@ -152,6 +180,8 @@ def list_vehicles(
             card_code=card_code,
             card_status=card_status,
             end_reason=allocation.end_reason,
+            first_month=first_month_basis(allocation.start_date),
+            last_month=last_month_basis(allocation.end_date) if allocation.end_date else None,
         )
         for allocation, vehicle_type, zone_name, space_number, card_code, card_status in rows
     ]
@@ -240,12 +270,23 @@ def create_allocation(
     if _overlaps(
         session, tenant_id, Allocation.space_id == space.id, data.start_date, data.end_date
     ):
-        raise ConflictError(f"Chỗ {space.number} đã có người đăng ký trong khoảng ngày này.")
+        raise ConflictError(
+            f"Chỗ {space.number} không còn trống trong khoảng ngày này."
+            + _next_free_hint(session, tenant_id, zone.vehicle_type, data.start_date, space.id)
+        )
     if _overlaps(
         session, tenant_id, Allocation.vehicle_id == vehicle.id, data.start_date, data.end_date
     ):
         raise ConflictError("Xe này đã có chỗ đậu trong khoảng ngày này.")
+    earliest = earliest_start_date(tenant_today())
+    if data.start_date < earliest and not data.confirm_short_notice:
+        raise ConfirmationRequiredError(
+            "Thẻ xe cần đăng ký trước 1 ngày, nên ngày bắt đầu sớm nhất là "
+            f"{earliest:%d/%m/%Y}. Xác nhận nếu vẫn muốn duyệt với ngày "
+            f"{data.start_date:%d/%m/%Y}."
+        )
 
+    zone_type = zone.vehicle_type
     now = datetime.now(UTC)
     allocation = Allocation(
         tenant_id=tenant_id,
@@ -261,8 +302,15 @@ def create_allocation(
         created_by=actor,
     )
     session.add(allocation)
-    _flush_or_conflict(session)
-    if data.issue_card:
+    try:
+        _flush_or_conflict(session)
+    except ConflictError as exc:
+        # Another approval took the space between the check above and this insert.
+        hint = _next_free_hint(session, tenant_id, zone_type, data.start_date)
+        raise ConflictError(f"{exc}{hint}") from exc
+    if data.card_code:
+        _issue_card_by_code(session, tenant_id, allocation, data.card_code, actor)
+    elif data.issue_card:
         _take_card_from_stock(session, tenant_id, allocation, actor)
     audit.record(
         tenant_id=tenant_id,
@@ -400,6 +448,32 @@ def count_cards_in_stock(session: Session, tenant_id: uuid.UUID) -> int:
     )
 
 
+def card_stock(session: Session, tenant_id: uuid.UUID) -> CardStock:
+    """Cards in stock and the one an approval suggests (the lowest code)."""
+    next_code = session.scalar(
+        select(Card.code)
+        .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
+        .order_by(Card.code)
+        .limit(1)
+    )
+    return CardStock(in_stock=count_cards_in_stock(session, tenant_id), next_code=next_code)
+
+
+def _next_free_hint(
+    session: Session,
+    tenant_id: uuid.UUID,
+    vehicle_type: str,
+    start_date: date,
+    skip_space_id: uuid.UUID | None = None,
+) -> str:
+    """ " Chỗ trống tiếp theo: ..." for a refused approval, so staff can pick another."""
+    found = check_availability(session, tenant_id, VehicleType(vehicle_type), start_date, limit=2)
+    other = next((c for c in found.candidates if c.space_id != skip_space_id), None)
+    if other is None:
+        return f" Không còn chỗ trống cho {_TYPE_NAMES[vehicle_type]} từ ngày này."
+    return f" Chỗ trống tiếp theo: {other.number} ({other.zone_name})."
+
+
 _TYPE_NAMES = {"car": "ô tô", "scooter": "xe máy"}
 
 
@@ -444,6 +518,36 @@ def _take_card_from_stock(
     )
     if card is None:
         raise BusinessRuleError("Hết thẻ trong kho. Bỏ chọn cấp thẻ hoặc nhập thêm thẻ.")
+    return _issue(session, tenant_id, card, allocation, actor)
+
+
+def _issue_card_by_code(
+    session: Session, tenant_id: uuid.UUID, allocation: Allocation, code: str, actor: str
+) -> Card:
+    """Issue the card the building gave: from stock when it is there, else add it."""
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.code == code).with_for_update()
+    )
+    if card is None:
+        card = Card(tenant_id=tenant_id, code=code, status="in_stock", created_by=actor)
+        session.add(card)
+        session.flush()
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="create",
+            entity="card",
+            entity_id=card.id,
+            changes={"code": code},
+        )
+    elif card.status != "in_stock":
+        raise ConflictError(f"Thẻ {code} không còn trong kho (đang ở trạng thái {card.status}).")
+    return _issue(session, tenant_id, card, allocation, actor)
+
+
+def _issue(
+    session: Session, tenant_id: uuid.UUID, card: Card, allocation: Allocation, actor: str
+) -> Card:
     issued_on = tenant_today()
     card.status = "active"
     card.allocation_id = allocation.id
