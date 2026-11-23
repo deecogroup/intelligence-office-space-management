@@ -29,6 +29,8 @@ def test_company_crud(seeded: TestClient) -> None:
     assert [(c["name"], c["member_count"], c["vehicle_count"]) for c in companies] == [
         ("Công ty CP Lotus", 4, 4),
         ("Công ty TNHH Acme", 5, 5),
+        # The deactivated member is not counted.
+        ("Công ty TNHH Orchid", 1, 0),
     ]
     created = call(seeded, "POST", "companies", {"name": "  Công ty Mới ", "unit": ""})
     assert created.status_code == 201
@@ -46,14 +48,14 @@ def test_company_crud(seeded: TestClient) -> None:
     assert call(seeded, "POST", f"{path}/deactivate", {"reason": ""}).status_code == 422
     deactivated = call(seeded, "POST", f"{path}/deactivate", {"reason": "Chuyển đi"})
     assert deactivated.json()["deactivated_reason"] == "Chuyển đi"
-    assert len(call(seeded, "GET", "companies").json()) == 2
+    assert len(call(seeded, "GET", "companies").json()) == 3
     assert (
         len(
             seeded.get(
                 f"{API}/companies", params={"include_inactive": True}, headers=HEADERS
             ).json()
         )
-        == 3
+        == 4
     )
     assert call(seeded, "POST", f"{path}/reactivate").status_code == 200
 

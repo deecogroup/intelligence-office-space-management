@@ -21,11 +21,32 @@ OTHER = parking_seed.OTHER_TENANT_ID
         ("30LD-012.34", "30LD01234", True),
         ("ABC-123", "ABC123", False),
         ("51A-12", "51A12", False),
+        # Examples from #23.
+        ("51F-123.45", "51F12345", True),
+        ("59-X1 123.45", "59X112345", True),
+        ("51f_12345", "51F12345", True),
+        ("51F\N{EN DASH}123.45", "51F12345", True),
+        ("51F\N{NO-BREAK SPACE}123.45\n", "51F12345", True),
+        # Edges of the format.
+        ("51A-1234", "51A1234", True),
+        ("51AB-123.45", "51AB12345", True),
+        ("51AB-123456", "51AB123456", False),
+        ("51A-1234567", "51A1234567", False),
+        ("5A-123.45", "5A12345", False),
+        ("51A１２３４５", "51A１２３４５", False),
+        # Other characters are kept, so they cannot turn one plate into another.
+        ("29-MĐ1 123.45", "29MĐ112345", False),
+        ("29-mđ1 123.45", "29MĐ112345", False),
+        ("51A/123.45", "51A/12345", False),
     ],
 )
 def test_plate_normalising_and_format(raw: str, plate: str, valid: bool) -> None:
-    assert service.normalise_plate(raw) == plate
-    assert service.is_valid_plate(plate) is valid
+    assert service.normalize_plate(raw) == plate
+    assert service.check_plate_format(plate) is valid
+
+
+def test_format_check_needs_the_whole_value() -> None:
+    assert not service.check_plate_format("51A12345\n")
 
 
 @pytest.fixture

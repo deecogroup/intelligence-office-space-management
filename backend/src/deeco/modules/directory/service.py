@@ -1,46 +1,65 @@
-"""Public Directory functions. Other modules call these; they never query Directory tables."""
+"""Public Directory functions. Other modules call these; they never query Directory tables.
+
+CONFIRM(#20, Di): functions take `tenant_id` and filter by it, as Parking already calls
+them. #20 and #23 say the tenant comes only from the request context.
+"""
 
 import re
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
-from pydantic import BaseModel
 from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from deeco.core import audit
-from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
-from deeco.modules.directory.models import Company, Member, Vehicle
+from deeco.core.exceptions import (
+    BusinessRuleError,
+    ConfirmationRequiredError,
+    ConflictError,
+    NotFoundError,
+)
+from deeco.modules.directory import permissions
+from deeco.modules.directory.audit import Action, Actor, audit
+from deeco.modules.directory.models import Company, CompanyEmail, Member, MemberIdentity, Vehicle
 from deeco.modules.directory.schemas import (
     CompanyCreate,
     CompanyListItem,
     CompanyRead,
     CompanyUpdate,
     MemberCreate,
+    MemberDetail,
     MemberListItem,
     MemberRead,
     MemberUpdate,
+    PermissionResult,
+    RequestType,
+    Role,
     VehicleCreate,
+    VehicleDetail,
     VehicleListItem,
     VehicleRead,
     VehicleUpdate,
 )
 
-# Two province digits, one or two series letters, then 4-6 digits (scooters carry a series
-# digit before the number): 51A-123.45 -> 51A12345, 59-B1 234.56 -> 59B123456.
-_PLATE_FORMAT = re.compile(r"^[0-9]{2}[A-Z]{1,2}[0-9]{4,6}$")
+# The format in #23, on the normalised plate: province code, a letter, an optional series
+# letter or digit, then 4 or 5 digits. ASCII, so full-width and other Unicode digits fail.
+# CONFIRM(#23, BeBee): try on the real list in the #26 dry run. It verifies some diplomatic
+# plates (80NG00101) and rejects electric scooter ones (29MĐ112345).
+_PLATE_FORMAT = re.compile(r"^\d{2}[A-Z][A-Z0-9]?\d{4,5}$", re.ASCII)
+# Only separators are removed. Dropping every other character would merge different plates:
+# 29-MĐ1 123.45 and 29-M1 123.45 are two vehicles.
+_PLATE_SEPARATORS = re.compile(r"[\s._\-\N{HYPHEN}-\N{HORIZONTAL BAR}\N{MINUS SIGN}]")
 
 
-def normalise_plate(raw: str) -> str:
-    """Upper-case and drop spaces, dots and dashes: the form plates are stored and matched in."""
-    return re.sub(r"[^0-9A-Z]", "", raw.upper())
+def normalize_plate(plate: str) -> str:
+    """Upper-case and drop spaces, dots, dashes and underscores: how plates are stored."""
+    return _PLATE_SEPARATORS.sub("", plate.upper())
 
 
-def is_valid_plate(plate: str) -> bool:
+def check_plate_format(plate: str) -> bool:
     """Whether a normalised plate matches the Vietnamese format."""
-    return bool(_PLATE_FORMAT.match(plate))
+    return _PLATE_FORMAT.fullmatch(plate) is not None
 
 
 def get_company(
@@ -49,28 +68,125 @@ def get_company(
     return get_companies(session, tenant_id, [company_id]).get(company_id)
 
 
-def find_member_by_email(session: Session, tenant_id: uuid.UUID, email: str) -> MemberRead | None:
-    """The active member with this email, ignoring case and surrounding spaces."""
-    member = session.scalar(
-        select(Member).where(
-            Member.tenant_id == tenant_id,
-            Member.email == email.strip().lower(),
-            Member.deactivated_at.is_(None),
+def get_notice_recipients(
+    session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID
+) -> list[str]:
+    """The company's active notice addresses, oldest first; empty when there are none."""
+    rows = session.scalars(
+        select(CompanyEmail.email)
+        .where(
+            CompanyEmail.tenant_id == tenant_id,
+            CompanyEmail.company_id == company_id,
+            CompanyEmail.status == "active",
         )
+        .order_by(CompanyEmail.created_at, CompanyEmail.email)
     )
-    return MemberRead.model_validate(member) if member else None
+    return list(rows)
 
 
-def find_vehicle_by_plate(session: Session, tenant_id: uuid.UUID, plate: str) -> VehicleRead | None:
-    """The active vehicle with this plate, however it is spaced or punctuated."""
-    vehicle = session.scalar(
-        select(Vehicle).where(
-            Vehicle.tenant_id == tenant_id,
-            Vehicle.plate == normalise_plate(plate),
-            Vehicle.deactivated_at.is_(None),
+def get_member(session: Session, tenant_id: uuid.UUID, member_id: uuid.UUID) -> MemberDetail | None:
+    """The member with their company, deactivated ones included."""
+    row = session.execute(_members_with_company(tenant_id).where(Member.id == member_id)).first()
+    return _member_detail(*row) if row else None
+
+
+def find_member_by_email(session: Session, tenant_id: uuid.UUID, email: str) -> MemberDetail | None:
+    """Same as `find_member_by_identity("email", email)`."""
+    return find_member_by_identity(session, tenant_id, "email", email)
+
+
+def find_member_by_identity(
+    session: Session, tenant_id: uuid.UUID, channel: str, external_id: str
+) -> MemberDetail | None:
+    """The sender's member and company; none when either is deactivated.
+
+    Email is trimmed and lower-cased, and the primary address wins over an alias, even when
+    its member is deactivated. Other channels' ids are case-sensitive. Company notice
+    addresses never match.
+
+    CONFIRM(#43, Bao): none does not say whether there was no match or a deactivated one.
+    """
+    channel, external_id = channel.strip().lower(), external_id.strip()
+    members = _members_with_company(tenant_id)
+    row = None
+    if channel == "email":
+        external_id = external_id.lower()
+        row = session.execute(members.where(Member.email == external_id)).first()
+    if row is None:
+        by_identity = members.join(
+            MemberIdentity,
+            and_(
+                MemberIdentity.tenant_id == Member.tenant_id,
+                MemberIdentity.member_id == Member.id,
+            ),
+        ).where(
+            MemberIdentity.channel == channel,
+            MemberIdentity.external_id == external_id,
+            MemberIdentity.status == "active",
         )
-    )
-    return VehicleRead.model_validate(vehicle) if vehicle else None
+        row = session.execute(by_identity).first()
+    if row is None:
+        return None
+    member, company = row
+    if member.deactivated_at or company.deactivated_at:
+        return None
+    return _member_detail(member, company)
+
+
+def get_vehicle(
+    session: Session, tenant_id: uuid.UUID, vehicle_id: uuid.UUID
+) -> VehicleDetail | None:
+    """The vehicle with its member and company, deactivated ones included."""
+    row = session.execute(_vehicles_with_owner(tenant_id).where(Vehicle.id == vehicle_id)).first()
+    return _vehicle_detail(*row) if row else None
+
+
+def find_vehicle_by_plate(
+    session: Session, tenant_id: uuid.UUID, plate: str
+) -> VehicleDetail | None:
+    """The active vehicle with this plate, with its member and company, however it is typed."""
+    row = session.execute(
+        _vehicles_with_owner(tenant_id).where(
+            Vehicle.plate == normalize_plate(plate), Vehicle.deactivated_at.is_(None)
+        )
+    ).first()
+    return _vehicle_detail(*row) if row else None
+
+
+def check_permission(
+    session: Session,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    request_type: RequestType,
+    vehicle_id: uuid.UUID | None = None,
+) -> PermissionResult:
+    """Whether the member may ask for this, from the Permissions table in #23. Reads only.
+
+    A vehicle, when given, must be an active one of the member's own company, for every role.
+    """
+    request_type = RequestType(request_type)
+    member = get_member(session, tenant_id, member_id)
+    if member is None or member.deactivated_at or member.company.deactivated_at:
+        return _denied("member_not_active", "Người gửi không phải thành viên đang hoạt động.")
+    scope = permissions.scope_for(permissions.matrix_for(tenant_id), member.role, request_type)
+    if scope == permissions.NONE:
+        return _denied("role_not_allowed", "Chỉ quản trị công ty được gửi yêu cầu này.")
+    if vehicle_id is None:
+        if scope == permissions.OWN or request_type in permissions.NEEDS_VEHICLE:
+            return _denied("vehicle_required", "Cần biết yêu cầu dành cho xe nào.")
+    else:
+        vehicle = get_vehicle(session, tenant_id, vehicle_id)
+        if vehicle is None or vehicle.deactivated_at or vehicle.company.id != member.company_id:
+            return _denied(
+                "vehicle_not_in_company", "Không tìm thấy xe này trong công ty của thành viên."
+            )
+        if scope == permissions.OWN and vehicle.member_id != member_id:
+            return _denied(
+                "not_vehicle_owner",
+                "Thành viên chỉ được yêu cầu cho xe của mình; "
+                "quản trị công ty được yêu cầu cho mọi xe của công ty.",
+            )
+    return PermissionResult(allowed=True, code="allowed")
 
 
 def get_companies(
@@ -219,8 +335,9 @@ def list_vehicles(
     if search:
         query = query.where(
             or_(
-                Vehicle.plate.contains(normalise_plate(search))
-                if normalise_plate(search)
+                # autoescape: normalisation keeps % and other characters that are not separators.
+                Vehicle.plate.contains(normalize_plate(search), autoescape=True)
+                if normalize_plate(search)
                 else false(),
                 Member.full_name.ilike(f"%{search.strip()}%"),
             )
@@ -261,14 +378,7 @@ def create_company(
     company = Company(tenant_id=tenant_id, created_by=actor, **data.model_dump())
     session.add(company)
     _save(session, "Tên công ty đã tồn tại.")
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="create",
-        entity="company",
-        entity_id=company.id,
-        changes=data.model_dump(),
-    )
+    _audit(session, Action.COMPANY_CREATED, company.id, actor, after=data.model_dump())
     session.commit()
     return CompanyRead.model_validate(company)
 
@@ -277,16 +387,9 @@ def update_company(
     session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, data: CompanyUpdate, actor: str
 ) -> CompanyRead:
     company = _get(session, Company, tenant_id, company_id, "Không tìm thấy công ty.")
-    changes = _apply(company, data)
+    before, after = _apply(company, data.model_dump(exclude_unset=True))
     _save(session, "Tên công ty đã tồn tại.")
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="update",
-        entity="company",
-        entity_id=company.id,
-        changes=changes,
-    )
+    _audit_changes(session, Action.COMPANY_UPDATED, company.id, actor, before, after)
     session.commit()
     return CompanyRead.model_validate(company)
 
@@ -325,14 +428,7 @@ def create_member(
     member = Member(tenant_id=tenant_id, created_by=actor, **values)
     session.add(member)
     _save(session, "Email này đã thuộc về một thành viên khác.")
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="create",
-        entity="member",
-        entity_id=member.id,
-        changes=values,
-    )
+    _audit(session, Action.MEMBER_CREATED, member.id, actor, after=values)
     session.commit()
     return MemberRead.model_validate(member)
 
@@ -341,29 +437,80 @@ def update_member(
     session: Session, tenant_id: uuid.UUID, member_id: uuid.UUID, data: MemberUpdate, actor: str
 ) -> MemberRead:
     """Moving a member to another company moves their vehicles with them; past Parking
-    allocations keep the company they were created with."""
+    allocations keep the company they were created with.
+
+    Demoting or moving a company's last administrator needs `confirm_no_administrator`.
+    """
     member = _get(session, Member, tenant_id, member_id, "Không tìm thấy thành viên.")
-    if data.company_id and data.company_id != member.company_id:
+    moving = data.company_id is not None and data.company_id != member.company_id
+    losing_administrator = (
+        member.deactivated_at is None
+        and member.role == "administrator"
+        and (moving or data.role not in (None, "administrator"))
+    )
+    to_lock = set()
+    if losing_administrator:
+        to_lock.add(member.company_id)
+    if moving:
+        to_lock.add(data.company_id)
+    # Always in id order, so two opposite moves cannot deadlock.
+    for company_id in sorted(to_lock):
+        _get(session, Company, tenant_id, company_id, "Không tìm thấy công ty.")
+    if moving:
         _active_company(session, tenant_id, data.company_id)
+    overridden = losing_administrator and _keep_an_administrator(
+        session, member, confirmed=data.confirm_no_administrator
+    )
     if data.email:
         data.email = data.email.lower()
-    changes = _apply(member, data)
-    _save(session, "Email này đã thuộc về một thành viên khác.")
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="update",
-        entity="member",
-        entity_id=member.id,
-        changes=changes,
+    before, after = _apply(
+        member, data.model_dump(exclude_unset=True, exclude={"confirm_no_administrator"})
     )
+    _save(session, "Email này đã thuộc về một thành viên khác.")
+    # A move and a role change each get their own entry, with the old and the new value.
+    for field, action in (
+        ("company_id", Action.MEMBER_MOVED),
+        ("role", Action.MEMBER_ROLE_CHANGED),
+    ):
+        if field in after:
+            new = {field: after.pop(field)}
+            if overridden:
+                new["confirmed_no_administrator"] = True
+            _audit_changes(session, action, member.id, actor, {field: before.pop(field)}, new)
+    _audit_changes(session, Action.MEMBER_UPDATED, member.id, actor, before, after)
     session.commit()
     return MemberRead.model_validate(member)
 
 
-def deactivate_member(
-    session: Session, tenant_id: uuid.UUID, member_id: uuid.UUID, reason: str, actor: str
+def set_member_role(
+    session: Session,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    role: Role,
+    actor: str,
+    *,
+    confirm_no_administrator: bool = False,
 ) -> MemberRead:
+    """Change a role; the last administrator's only with staff confirmation."""
+    data = MemberUpdate(role=role, confirm_no_administrator=confirm_no_administrator)
+    return update_member(session, tenant_id, member_id, data, actor)
+
+
+def deactivate_member(
+    session: Session,
+    tenant_id: uuid.UUID,
+    member_id: uuid.UUID,
+    reason: str,
+    actor: str,
+    *,
+    confirm_no_administrator: bool = False,
+) -> MemberRead:
+    """Refused while the member has any active vehicle, and for the last administrator
+    unless staff confirm.
+
+    CONFIRM(#23, Vy): #23 only refuses for a vehicle with a current allocation, and
+    also wants a staff choice for a company's last active member.
+    """
     member = _get(session, Member, tenant_id, member_id, "Không tìm thấy thành viên.")
     active_vehicles = session.scalar(
         select(func.count()).where(
@@ -376,7 +523,11 @@ def deactivate_member(
         raise BusinessRuleError(
             f"Thành viên còn {active_vehicles} xe đang hoạt động; ngưng dùng xe trước."
         )
-    return _deactivate(session, member, reason, actor, "member", MemberRead)
+    overridden = False
+    if member.deactivated_at is None and member.role == "administrator":
+        overridden = _keep_an_administrator(session, member, confirmed=confirm_no_administrator)
+    extra = {"confirmed_no_administrator": True} if overridden else None
+    return _deactivate(session, member, reason, actor, "member", MemberRead, extra)
 
 
 def reactivate_member(
@@ -403,15 +554,9 @@ def create_vehicle(
         brand_model=data.brand_model,
     )
     session.add(vehicle)
-    _save(session, "Biển số này đã được đăng ký cho một xe đang hoạt động.")
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="create",
-        entity="vehicle",
-        entity_id=vehicle.id,
-        changes={"member_id": data.member_id, "plate": "…"},
-    )
+    _save_vehicle(session, tenant_id, plate)
+    created = {"member_id": data.member_id, "plate": plate, "vehicle_type": data.vehicle_type}
+    _audit(session, Action.VEHICLE_CREATED, vehicle.id, actor, after=created)
     session.commit()
     return VehicleRead.model_validate(vehicle)
 
@@ -437,21 +582,24 @@ def update_vehicle(
         _active_member(session, tenant_id, data.member_id)
     fields = data.model_dump(exclude_unset=True, exclude={"plate_confirmed"})
     if "plate" in fields:
-        plate_raw = fields.pop("plate")
+        plate_raw = fields["plate"]
         if plate_raw is None:
             raise BusinessRuleError("Biển số không được để trống.")
-        vehicle.plate, vehicle.plate_verified = _checked_plate(plate_raw, data.plate_confirmed)
-        vehicle.plate_raw = plate_raw
-    changes = _apply(vehicle, VehicleUpdate.model_construct(**fields), fields)
-    _save(session, "Biển số này đã được đăng ký cho một xe đang hoạt động.")
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="update",
-        entity="vehicle",
-        entity_id=vehicle.id,
-        changes=changes,
-    )
+        fields["plate"], fields["plate_verified"] = _checked_plate(plate_raw, data.plate_confirmed)
+        fields["plate_raw"] = plate_raw
+    before, after = _apply(vehicle, fields)
+    _save_vehicle(session, tenant_id, vehicle.plate)
+    if "member_id" in after:
+        old_owner, new_owner = before.pop("member_id"), after.pop("member_id")
+        _audit_changes(
+            session,
+            Action.VEHICLE_TRANSFERRED,
+            vehicle.id,
+            actor,
+            {"member_id": old_owner},
+            {"member_id": new_owner},
+        )
+    _audit_changes(session, Action.VEHICLE_UPDATED, vehicle.id, actor, before, after)
     session.commit()
     return VehicleRead.model_validate(vehicle)
 
@@ -476,17 +624,118 @@ def reactivate_vehicle(
 ) -> VehicleRead:
     vehicle = _get(session, Vehicle, tenant_id, vehicle_id, "Không tìm thấy xe.")
     _active_member(session, tenant_id, vehicle.member_id)
-    return _reactivate(
-        session,
-        vehicle,
-        actor,
-        "vehicle",
-        VehicleRead,
-        "Biển số này đã được đăng ký cho một xe đang hoạt động.",
-    )
+    plate = vehicle.plate
+    try:
+        return _reactivate(
+            session,
+            vehicle,
+            actor,
+            "vehicle",
+            VehicleRead,
+            "Biển số này đã được đăng ký cho một xe đang hoạt động.",
+        )
+    except ConflictError as exc:
+        raise _plate_taken(session, tenant_id, plate) from exc
 
 
 # Helpers
+
+
+def _members_with_company(tenant_id: uuid.UUID):
+    return (
+        select(Member, Company)
+        .join(Company, and_(Company.tenant_id == Member.tenant_id, Company.id == Member.company_id))
+        .where(Member.tenant_id == tenant_id)
+    )
+
+
+def _vehicles_with_owner(tenant_id: uuid.UUID):
+    return (
+        select(Vehicle, Member, Company)
+        .join(Member, and_(Member.tenant_id == Vehicle.tenant_id, Member.id == Vehicle.member_id))
+        .join(Company, and_(Company.tenant_id == Member.tenant_id, Company.id == Member.company_id))
+        .where(Vehicle.tenant_id == tenant_id)
+    )
+
+
+def _member_detail(member: Member, company: Company) -> MemberDetail:
+    return MemberDetail(
+        **MemberRead.model_validate(member).model_dump(),
+        company=CompanyRead.model_validate(company),
+    )
+
+
+def _vehicle_detail(vehicle: Vehicle, member: Member, company: Company) -> VehicleDetail:
+    return VehicleDetail(
+        **VehicleRead.model_validate(vehicle).model_dump(),
+        member=MemberRead.model_validate(member),
+        company=CompanyRead.model_validate(company),
+    )
+
+
+def _denied(code: str, reason: str) -> PermissionResult:
+    return PermissionResult(allowed=False, code=code, reason=reason)
+
+
+def _keep_an_administrator(session: Session, member: Member, *, confirmed: bool) -> bool:
+    """Refuse taking away an active company's last administrator unless staff confirm.
+
+    Returns whether the confirmation was needed. The company row is locked first, so two
+    administrators cannot both step down at the same moment, each counting the other.
+    """
+    company = _get(session, Company, member.tenant_id, member.company_id, "Không tìm thấy công ty.")
+    if company.deactivated_at is not None:
+        return False
+    others = session.scalar(
+        select(func.count()).where(
+            Member.tenant_id == member.tenant_id,
+            Member.company_id == member.company_id,
+            Member.id != member.id,
+            Member.role == "administrator",
+            Member.deactivated_at.is_(None),
+        )
+    )
+    if others:
+        return False
+    if not confirmed:
+        raise ConfirmationRequiredError(
+            "Đây là quản trị viên cuối cùng của công ty. Xác nhận nếu vẫn muốn tiếp tục."
+        )
+    return True
+
+
+def _audit(
+    session: Session,
+    action: Action,
+    entity_id: uuid.UUID,
+    actor: str,
+    *,
+    before: dict | None = None,
+    after: dict | None = None,
+    reason: str | None = None,
+) -> None:
+    def as_json(values: dict | None) -> dict | None:
+        if values is None:
+            return None
+        return {k: str(v) if isinstance(v, uuid.UUID) else v for k, v in values.items()}
+
+    audit(
+        session,
+        action,
+        entity_type=action.split(".")[1],
+        entity_id=entity_id,
+        actor=Actor.system() if actor == "system" else Actor.staff(actor),
+        before=as_json(before),
+        after=as_json(after),
+        reason=reason,
+    )
+
+
+def _audit_changes(
+    session: Session, action: Action, entity_id: uuid.UUID, actor: str, before: dict, after: dict
+) -> None:
+    if after:
+        _audit(session, action, entity_id, actor, before=before, after=after)
 
 
 def _get(session: Session, model, tenant_id: uuid.UUID, row_id: uuid.UUID, missing: str):
@@ -513,10 +762,10 @@ def _active_member(session: Session, tenant_id: uuid.UUID, member_id: uuid.UUID)
 
 
 def _checked_plate(raw: str, confirmed: bool) -> tuple[str, bool]:
-    plate = normalise_plate(raw)
+    plate = normalize_plate(raw)
     if not plate:
         raise BusinessRuleError("Biển số không hợp lệ.")
-    valid = is_valid_plate(plate)
+    valid = check_plate_format(plate)
     if not valid and not confirmed:
         raise BusinessRuleError(
             "Biển số không đúng định dạng Việt Nam (ví dụ 51A-123.45). "
@@ -526,16 +775,17 @@ def _checked_plate(raw: str, confirmed: bool) -> tuple[str, bool]:
     return plate, valid
 
 
-def _apply(row, data: BaseModel, fields: dict | None = None) -> dict[str, object]:
-    fields = data.model_dump(exclude_unset=True) if fields is None else fields
-    changes = {}
+def _apply(row, fields: dict[str, object]) -> tuple[dict[str, object], dict[str, object]]:
+    """Set the fields; returns the old and new values of those that changed."""
+    before, after = {}, {}
     for name, value in fields.items():
         if value is None and name in _REQUIRED:
             raise BusinessRuleError(f"Trường {name} không được để trống.")
-        if getattr(row, name) != value:
+        old = getattr(row, name)
+        if old != value:
             setattr(row, name, value)
-            changes[name] = value
-    return changes
+            before[name], after[name] = old, value
+    return before, after
 
 
 def _save(session: Session, duplicate_message: str) -> None:
@@ -548,19 +798,37 @@ def _save(session: Session, duplicate_message: str) -> None:
         raise
 
 
-def _deactivate(session: Session, row, reason: str, actor: str, entity: str, schema):
+def _save_vehicle(session: Session, tenant_id: uuid.UUID, plate: str) -> None:
+    try:
+        _save(session, "Biển số này đã được đăng ký cho một xe đang hoạt động.")
+    except ConflictError as exc:
+        raise _plate_taken(session, tenant_id, plate) from exc
+
+
+def _plate_taken(session: Session, tenant_id: uuid.UUID, plate: str) -> ConflictError:
+    """The duplicate-plate refusal, showing staff who holds the plate (#23)."""
+    message = "Biển số này đã được đăng ký cho một xe đang hoạt động."
+    if holder := find_vehicle_by_plate(session, tenant_id, plate):
+        message += f" Chủ xe: {holder.member.full_name} ({holder.company.name})."
+    return ConflictError(message)
+
+
+def _deactivate(
+    session: Session, row, reason: str, actor: str, entity: str, schema, extra: dict | None = None
+):
     if row.deactivated_at is not None:
         raise BusinessRuleError("Đã ngưng dùng từ trước.")
     row.deactivated_at = datetime.now(UTC)
     row.deactivated_reason = reason
     session.flush()
-    audit.record(
-        tenant_id=row.tenant_id,
-        actor=actor,
-        action="deactivate",
-        entity=entity,
-        entity_id=row.id,
-        changes={"deactivated_reason": reason},
+    _audit(
+        session,
+        Action(f"directory.{entity}.deactivated"),
+        row.id,
+        actor,
+        before={"active": True},
+        after={"active": False, **(extra or {})},
+        reason=reason,
     )
     session.commit()
     return schema.model_validate(row)
@@ -572,8 +840,13 @@ def _reactivate(session: Session, row, actor: str, entity: str, schema, duplicat
     row.deactivated_at = None
     row.deactivated_reason = None
     _save(session, duplicate)
-    audit.record(
-        tenant_id=row.tenant_id, actor=actor, action="reactivate", entity=entity, entity_id=row.id
+    _audit(
+        session,
+        Action(f"directory.{entity}.reactivated"),
+        row.id,
+        actor,
+        before={"active": False},
+        after={"active": True},
     )
     session.commit()
     return schema.model_validate(row)

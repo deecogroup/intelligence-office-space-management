@@ -6,7 +6,12 @@ from fastapi.responses import JSONResponse
 
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
-from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.core.exceptions import (
+    BusinessRuleError,
+    ConfirmationRequiredError,
+    ConflictError,
+    NotFoundError,
+)
 from deeco.modules.channels.router import router as channels_router
 from deeco.modules.directory.router import router as directory_router
 from deeco.modules.parking.router import router as parking_router
@@ -38,6 +43,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(BusinessRuleError)
     async def business_rule_handler(request: Request, exc: BusinessRuleError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(ConfirmationRequiredError)
+    async def confirmation_handler(
+        request: Request, exc: ConfirmationRequiredError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422, content={"detail": str(exc), "code": "confirmation_required"}
+        )
 
     @app.get("/health", tags=["health"])
     def health() -> dict[str, str]:

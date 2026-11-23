@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints, field_validator
@@ -40,6 +41,47 @@ class VehicleRead(_Read):
     plate_verified: bool
     vehicle_type: str
     brand_model: str | None
+
+
+class MemberDetail(MemberRead):
+    company: CompanyRead
+
+
+class VehicleDetail(VehicleRead):
+    member: MemberRead
+    company: CompanyRead
+
+
+class RequestType(StrEnum):
+    """The labels of US-03. CONFIRM(#44, Bao): that Channels stores these values."""
+
+    NEW_SPACE = "new_space"
+    CHANGE_VEHICLE = "change_vehicle"
+    ADJUST_SPACE = "adjust_space"
+    CANCEL_SPACE = "cancel_space"
+    FEE_DISPUTE = "fee_dispute"
+    CARD_REPLACEMENT = "card_replacement"
+    OTHER = "other"
+
+
+PermissionCode = Literal[
+    "allowed",
+    "member_not_active",
+    "role_not_allowed",
+    # Not a refusal of the person: ask which vehicle, then check again.
+    "vehicle_required",
+    # Also used for unknown vehicles, so a reply never reveals another company's plate.
+    "vehicle_not_in_company",
+    "not_vehicle_owner",
+]
+
+
+class PermissionResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    allowed: bool
+    code: PermissionCode
+    reason: str | None = None
 
 
 # Writes. Text is trimmed; empty optional text becomes null.
@@ -102,6 +144,8 @@ class MemberUpdate(_Write):
     job_title: Text | None = None
     is_company_contact: bool | None = None
     language: Language | None = None
+    # Staff accept that the company is left without an administrator.
+    confirm_no_administrator: bool = False
 
 
 class VehicleCreate(_Write):
@@ -123,6 +167,10 @@ class VehicleUpdate(_Write):
 
 class Deactivate(_Write):
     reason: Text
+
+
+class MemberDeactivate(Deactivate):
+    confirm_no_administrator: bool = False
 
 
 # Lists for staff screens.
