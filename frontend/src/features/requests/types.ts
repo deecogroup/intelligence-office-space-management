@@ -41,6 +41,21 @@ export const STATUS_NAMES: Record<string, string> = {
   closed: "Closed",
 };
 
+/** Which statuses each queue group holds; the same mapping as the backend's `statuses.GROUPS`. */
+export const GROUP_STATUSES: Record<StatusGroup, string[]> = {
+  needs_staff: [
+    "new",
+    "no_text",
+    "unknown_sender",
+    "not_labelled",
+    "not_authorised",
+    "needs_review",
+    "ai_draft_ready",
+  ],
+  waiting_on_customer: ["needs_info", "waiting_for_reply"],
+  closed: ["sent", "handled_manually", "closed_no_reply", "forwarded", "closed"],
+};
+
 export const GROUP_COLORS: Record<StatusGroup, string> = {
   needs_staff: "orange",
   waiting_on_customer: "blue",
