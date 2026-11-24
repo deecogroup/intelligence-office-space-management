@@ -162,6 +162,32 @@ class RequestRead(BaseModel):
     # missing (the checklist on the request, and what the question asks for).
     details_required: list[str] = Field(default_factory=list)
     details_missing: list[str] = Field(default_factory=list)
+    # #38: the stall guide when processing stopped (no text, unknown sender, not labelled,
+    # not authorised); `status_reason` says which of its `reasons` applies.
+    stall: "StallGuide | None" = None
+
+
+class StallAction(BaseModel):
+    """A button on the stall guide; it calls an existing endpoint under
+    `/api/v1/requests/{id}`."""
+
+    key: str
+    label: str
+    method: Literal["POST"]
+    path: str
+    # True when the button needs input first (for example the type and a reason).
+    needs_input: bool = False
+
+
+class StallGuide(BaseModel):
+    status: str
+    title: str
+    guide: str
+    # `status_reason` value to the line shown to staff.
+    reasons: dict[str, str]
+    actions: list[StallAction]
+    # Events that resolve the stall without staff (for reference in the staff app).
+    resolved_by: list[str]
 
 
 class AiResultRead(BaseModel):

@@ -24,6 +24,14 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   /requests/{id}/match-sender`) or `service.match_senders` (Directory changes) finds the member
   and raises `SenderMatched`; labelling listens to it like `RequestCreated`, so the flow
   continues from status `new`.
+- Stall guide (#38): `stall_guide.STALLS` is the fixed registry for the four stall statuses
+  (`no_text`, `unknown_sender`, `not_labelled`, `not_authorised`): staff guide, a line per
+  `status_reason`, buttons (existing endpoints) and the events that resolve it. It is
+  `RequestRead.stall` and `GET /requests/stall-guide`. `resume.resume_request`
+  (`POST /requests/{id}/resume`) continues a stalled request from the step that stopped it
+  and labels it straight away; it does nothing when the request is not stalled. A customer
+  reply with text resumes a `no_text` request (`resume.register`, in the worker).
+  `not_authorised` has no resolver yet. New stall: add it to `STALLS` and to `resume_request`.
 - `llm.py` is the only module that imports `anthropic`. `call_structured` makes one call with a
   forced tool, retries timeouts, 429 and 5xx (3 attempts), retries an invalid answer once, and
   adds one `llm_calls` row (flushed; the caller commits). It raises `LlmUnavailable` (reason

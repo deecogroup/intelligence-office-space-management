@@ -7,12 +7,20 @@ from fastapi import APIRouter, Query, Request, Response
 from deeco.core.config import Settings
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
-from deeco.modules.channels import availability, drafting, labelling, service
+from deeco.modules.channels import (
+    availability,
+    drafting,
+    labelling,
+    resume,
+    service,
+    stall_guide,
+)
 from deeco.modules.channels.schemas import (
     DraftLanguageInput,
     RelabelInput,
     RequestListItem,
     RequestRead,
+    StallGuide,
 )
 from deeco.modules.channels.statuses import STATUSES
 from deeco.modules.platform.auth import StaffUserDep
@@ -58,6 +66,13 @@ def export_label_corrections(
         media_type="application/x-ndjson",
         headers={"Content-Disposition": 'attachment; filename="label-corrections.jsonl"'},
     )
+
+
+# Before "/{request_id}", which would otherwise take this path.
+@router.get("/stall-guide")
+def get_stall_guide() -> list[StallGuide]:
+    """Every stall status with its guide, buttons and the events that resolve it (#38)."""
+    return list(stall_guide.STALLS.values())
 
 
 @router.get("/{request_id}")
@@ -164,3 +179,18 @@ def check_availability(
     """Check again for a free space (US-05). The stored result is a snapshot: a space may
     have been taken since the last check."""
     return availability.check_again(session, tenant_id, request_id, actor=user.id)
+
+
+@router.post("/{request_id}/resume")
+def resume_request(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """Continue a stalled request from the step that stopped it (#38). Nothing changes when
+    the request is not stalled or the stall is not resolved yet."""
+    return resume.resume_request(
+        session, tenant_id, request_id, actor=user.id, settings=_settings(request)
+    )
