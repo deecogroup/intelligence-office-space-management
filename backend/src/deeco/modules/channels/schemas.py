@@ -65,6 +65,37 @@ class ChannelAccountRead(BaseModel):
     secret_ref: str | None
 
 
+class OutgoingReply(BaseModel):
+    """A reply in the thread of one received message (#41, US-17). `to` is that message's
+    sender, never anyone else; `in_reply_to` and `references` keep the provider's thread."""
+
+    to: str
+    subject: str
+    body: str
+    thread_id: str | None
+    in_reply_to: str | None = None
+    references: list[str] = Field(default_factory=list)
+    idempotency_key: str
+
+
+class OutgoingNew(BaseModel):
+    """A new message: staff notices (US-16) and monthly notices (US-20)."""
+
+    to: list[str]
+    subject: str
+    body: str
+    idempotency_key: str
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
+class SentMessage(BaseModel):
+    external_message_id: str
+    external_thread_id: str | None
+    sent_at: datetime
+    # The id other messages use to answer this one (email: the RFC Message-ID).
+    external_ref: str | None = None
+
+
 class PollResult(BaseModel):
     """Messages received at or after `since`, oldest first. `next_cursor` is the receive
     time of the last message returned; `has_more` means the limit was reached."""

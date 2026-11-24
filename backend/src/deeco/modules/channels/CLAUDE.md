@@ -11,7 +11,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   Tables: `channel_accounts`, `requests`, `request_messages`, `request_status_history`,
   `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010),
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
-  `request_availability_checks` (0013); 0015 allows the `reply` draft trigger.
+  `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
+  `outbound_messages` (0016).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
   real Gmail client and sign-in are not (#41).
@@ -63,8 +64,18 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   waitlist (US-08) starts. Spaces held for a waitlist offer (US-09) are Parking's to exclude.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
-- `adapters/gmail.build_reply_raw` builds the UTF-8 MIME message for sending (NFC,
-  quoted-printable, thread headers); the send call itself is US-17.
+- Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
+  one email per idempotency key (`outbound_messages`). The key is claimed and committed
+  before the provider call; `sent` is final, `failed` may be sent again, `unknown` (answer
+  lost) and a `sending` row older than `STALE_SENDING` are first looked up with
+  `adapter.find_sent` (by the `X-Parking-Send-Key` header) and only sent when not found. A
+  reply goes to the answered message's sender only, in its thread, and is stored as `out`
+  with `sent_by` and `outbound_message_id`; the poller's dedupe key discards it later.
+  `send_new` adds `X-Parking-Platform: notice`, so it never becomes a request. Status
+  changes after a send are the caller's (US-17). The adapter raises `SendError` (not sent),
+  `SendRateLimited` or `SendOutcomeUnknown`. `adapters/gmail.build_reply_raw` builds the
+  UTF-8 MIME message (NFC, quoted-printable, thread headers). The signed-in Gmail HTTP
+  client (`GmailApi`) is not built yet; `FakeMailbox` implements sending for tests.
 - Prompts are versioned files in `prompts/`; a change to one is a new version
   (`analyze_request.v2.md`) and `ANALYZE_PROMPT_VERSION` (or `DRAFT_PROMPT_VERSION`).
 - `MOCK_LLM=1` uses the rule-based `mock_llm.MockTransport`; tests use `FixedTransport`.

@@ -442,3 +442,49 @@ class RequestAvailabilityCheck(TenantRow, Base):
     # Parking's `SpaceCandidate` list (at most 10): space and zone ids, zone name, number.
     candidates: Mapped[list] = mapped_column(Json, default=list)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+OUTBOUND_KINDS = ("reply", "new")
+OUTBOUND_STATUSES = ("sending", "sent", "failed", "unknown")
+
+
+class OutboundMessage(TenantRow, Base):
+    """One send per idempotency key (#41): a double click, a retry or a worker restart
+    delivers one email. `unknown` means the provider may have sent it (the answer was
+    lost); the retry looks for it in sent mail before sending again."""
+
+    __tablename__ = "outbound_messages"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_outbound_messages_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "idempotency_key", name="uq_outbound_messages_tenant_id_idempotency_key"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "channel_account_id"],
+            ["channel_accounts.tenant_id", "channel_accounts.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("kind", OUTBOUND_KINDS), name="kind"),
+        CheckConstraint(_in("status", OUTBOUND_STATUSES), name="status"),
+        CheckConstraint("attempts >= 0", name="attempts"),
+        Index("ix_outbound_messages_request_id", "request_id"),
+    )
+
+    # Empty for staff and monthly notices (`kind` new).
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    channel_account_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(Text)
+    idempotency_key: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # A short error code, never message text.
+    last_error: Mapped[str | None] = mapped_column(Text)
+    external_message_id: Mapped[str | None] = mapped_column(Text)
+    external_thread_id: Mapped[str | None] = mapped_column(Text)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
