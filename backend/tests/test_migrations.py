@@ -19,6 +19,12 @@ TABLES = {
     "parking_allocations",
     "parking_cards",
     "parking_card_events",
+    "channel_accounts",
+    "requests",
+    "request_messages",
+    "request_status_history",
+    "channel_poll_state",
+    "inbound_ignored",
 }
 
 
