@@ -48,6 +48,7 @@ class RateCard(TenantRow, Base):
 
     __tablename__ = "billing_rate_cards"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_billing_rate_cards_tenant_id_id"),
         # Each tenant has exactly one rate per vehicle-type / billing-unit pair.
         UniqueConstraint(
             "tenant_id", "vehicle_type", "billing_unit",
