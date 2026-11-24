@@ -67,6 +67,10 @@ REASON_NO_MEMBER_MATCH = "no_member_match"
 REASON_MEMBER_DEACTIVATED = "member_deactivated"
 # History reason when an unknown-sender request resumes.
 REASON_SENDER_MATCHED = "sender_matched"
+# The sender's role does not allow the request (Directory `check_permission`).
+REASON_ROLE_NOT_ALLOWED = "role_not_allowed"
+# History reason when a `no_text` request resumes because a message with text arrived.
+REASON_TEXT_RECEIVED = "text_received"
 # The AI call gave up (US-03): no answer in time, or no valid answer.
 REASON_AI_TIMEOUT = "ai_timeout"
 REASON_AI_INVALID = "ai_invalid"
