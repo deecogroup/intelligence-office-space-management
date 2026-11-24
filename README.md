@@ -2,7 +2,7 @@
 
 Monorepo with a Next.js + Ant Design frontend and a FastAPI modular monolith backend.
 PostgreSQL 16 runs via Docker Compose. Each application has its own dependencies,
-lockfile and verification workflow.
+lockfile and verification workflow. 
 
 ## Structure
 
@@ -11,13 +11,13 @@ frontend/       Next.js App Router, TypeScript, Ant Design
 backend/        FastAPI, SQLAlchemy, Alembic, API tests
 docs/           Architecture and Git workflow documentation
 .github/        CI and Git guidelines
-.agents/        Project skills
 compose.yaml    Local PostgreSQL, keeps the postgres_data volume
 ```
 
 - [Frontend README](frontend/README.md): setup, configuration and UI development.
 - [Backend README](backend/README.md): running the API, migrations and checks.
 - [Backend architecture](docs/PYTHON_BACKEND.md).
+- [CLAUDE.md](CLAUDE.md): rules and commands for Claude Code and developers; each module folder has its own.
 
 ## First run
 
@@ -101,7 +101,7 @@ dependencies or build artifacts.
 **Starter template — team approval required before enforcing.**
 
 ## Files
-- `.github/skills/git-branching-workflow/SKILL.md`: reusable AI Agent Skill.
+- `git-branching-workflow` skill: installed from the Dee-Co plugins (`deecogroup/dee-co-claude-skills`), not stored in this repository.
 - `docs/BRANCHING_STRATEGY.md`: branch, PR, promotion, hotfix policy.
 - `docs/HOW_TO_USE_SKILL.md`: install, invoke, validate and example prompts.
 - `.github/PULL_REQUEST_TEMPLATE.md`: PR checklist.

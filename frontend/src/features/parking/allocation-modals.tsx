@@ -28,7 +28,7 @@ function useSubmit(onDone: Done, success: string) {
       message.success(success);
       onDone();
     } catch (error) {
-      message.error(errorMessage(error, "Không lưu được. Vui lòng thử lại."));
+      message.error(errorMessage(error, "Could not save. Please try again."));
     } finally {
       setSaving(false);
     }
@@ -48,11 +48,11 @@ type CreateValues = {
 /** BeBee: starting before the 15th bills a full month, from the 15th half a month;
  * ending before the 15th bills half a month, from the 15th a full month. */
 function firstMonth(date: string) {
-  return Number(date.slice(8, 10)) < 15 ? "tính tròn 1 tháng" : "tính 0,5 tháng";
+  return Number(date.slice(8, 10)) < 15 ? "a full month" : "half a month";
 }
 
 function lastMonth(date: string) {
-  return Number(date.slice(8, 10)) < 15 ? "tính 0,5 tháng" : "tính tròn 1 tháng";
+  return Number(date.slice(8, 10)) < 15 ? "half a month" : "a full month";
 }
 
 /** Staff approve a space for a vehicle (US-07). */
@@ -145,19 +145,19 @@ export function CreateAllocationModal({
       } catch (error) {
         if (!(error instanceof ApiError && error.code === "confirmation_required")) throw error;
         const confirmed = await modal.confirm({
-          title: "Ngày bắt đầu quá sớm",
+          title: "Start date is too soon",
           content: error.detail,
-          okText: "Vẫn duyệt",
-          cancelText: "Đổi ngày",
+          okText: "Approve anyway",
+          cancelText: "Change date",
         });
         if (!confirmed) return;
         await send(true);
       }
-      message.success("Đã duyệt đăng ký đậu xe.");
+      message.success("Parking registration approved.");
       form.resetFields();
       onSaved();
     } catch (error) {
-      message.error(errorMessage(error, "Không lưu được. Vui lòng thử lại."));
+      message.error(errorMessage(error, "Could not save. Please try again."));
       // The space or card may have been taken meanwhile: reload the choices.
       if (error instanceof ApiError && error.status === 409) {
         form.setFieldValue("space_id", undefined);
@@ -169,15 +169,15 @@ export function CreateAllocationModal({
   }
 
   const fee = startDate
-    ? `Tháng đầu ${firstMonth(startDate)}` + (endDate ? `, tháng cuối ${lastMonth(endDate)}.` : ".")
+    ? `First month: ${firstMonth(startDate)}` + (endDate ? `; last month: ${lastMonth(endDate)}.` : ".")
     : null;
 
   return (
     <Modal
-      title="Duyệt đăng ký đậu xe"
+      title="Approve parking registration"
       open={open}
-      okText="Duyệt"
-      cancelText="Hủy"
+      okText="Approve"
+      cancelText="Cancel"
       confirmLoading={saving}
       onOk={() => form.submit()}
       onCancel={onClose}
@@ -196,19 +196,19 @@ export function CreateAllocationModal({
       >
         <Form.Item
           name="vehicle_id"
-          label="Xe"
-          rules={[{ required: true, message: "Chọn xe" }]}
+          label="Vehicle"
+          rules={[{ required: true, message: "Choose a vehicle" }]}
           extra={
             busy && !vehicle
-              ? `Chỉ hiện xe chưa có chỗ đậu từ ngày bắt đầu (${waiting.length} xe).`
+              ? `Only vehicles without a space from the start date (${waiting.length}).`
               : undefined
           }
         >
           <Select
             showSearch={{ optionFilterProp: "label" }}
-            placeholder="Tìm theo biển số, chủ xe hoặc công ty"
+            placeholder="Search by plate, owner or company"
             loading={busy === null}
-            notFoundContent="Không có xe nào chờ duyệt."
+            notFoundContent="No vehicles waiting for a space."
             options={waiting.map((v) => ({
               value: v.id,
               label: `${v.plate_raw} · ${v.member_name} · ${v.company_name}`,
@@ -224,62 +224,62 @@ export function CreateAllocationModal({
         <div style={{ display: "flex", gap: 12 }}>
           <Form.Item
             name="start_date"
-            label="Ngày bắt đầu"
-            rules={[{ required: true, message: "Chọn ngày" }]}
+            label="Start date"
+            rules={[{ required: true, message: "Choose a date" }]}
             style={{ flex: 1 }}
             extra={
               startDate && startDate < earliest ? (
                 <Typography.Text type="warning">
-                  Thẻ cần đăng ký trước 1 ngày; sớm nhất {formatDate(earliest)}.
+                  Cards must be requested 1 day ahead; earliest {formatDate(earliest)}.
                 </Typography.Text>
               ) : undefined
             }
           >
             <Input type="date" />
           </Form.Item>
-          <Form.Item name="end_date" label="Ngày kết thúc (nếu có)" style={{ flex: 1 }}>
+          <Form.Item name="end_date" label="End date (optional)" style={{ flex: 1 }}>
             <Input type="date" min={startDate} />
           </Form.Item>
         </div>
         {fee && (
           <Typography.Paragraph type="secondary" style={{ marginTop: -12 }}>
-            Cách tính phí: {fee}
+            Billing: {fee}
           </Typography.Paragraph>
         )}
         <Form.Item
           name="space_id"
-          label="Chỗ đậu còn trống"
-          rules={[{ required: true, message: "Chọn chỗ đậu" }]}
+          label="Free space"
+          rules={[{ required: true, message: "Choose a space" }]}
           extra={
             vehicle && spaces
               ? spaces.free_count === 0
-                ? "Không còn chỗ trống cho loại xe này từ ngày đã chọn."
-                : `Đề xuất chỗ trống đầu tiên; có thể chọn chỗ khác (${spaces.free_count} chỗ).`
+                ? "No free space for this vehicle type from the selected date."
+                : `First free space suggested; you can pick another (${spaces.free_count} free).`
               : undefined
           }
         >
           <Select
-            placeholder={vehicle ? "Chọn chỗ" : "Chọn xe trước"}
+            placeholder={vehicle ? "Choose a space" : "Choose a vehicle first"}
             disabled={!vehicle}
             options={spaceOptions}
           />
         </Form.Item>
         <Form.Item name="issue_card" valuePropName="checked" style={{ marginBottom: 8 }}>
-          <Checkbox>Cấp thẻ</Checkbox>
+          <Checkbox>Issue a card</Checkbox>
         </Form.Item>
         {issueCard && (
           <Form.Item
             name="card_code"
-            label="Mã thẻ"
+            label="Card code"
             extra={
               stock &&
               (stock.next_code
-                ? `Đề xuất thẻ ${stock.next_code} trong kho (còn ${stock.in_stock} thẻ). Nhập mã khác nếu toà nhà cấp thẻ mới.`
-                : "Kho hết thẻ: nhập mã thẻ toà nhà vừa cấp.")
+                ? `Suggested card ${stock.next_code} from stock (${stock.in_stock} in stock). Type another code if the building issued a new card.`
+                : "No cards in stock: type the code of the card the building just issued.")
             }
-            rules={[{ required: true, whitespace: true, message: "Nhập mã thẻ" }]}
+            rules={[{ required: true, whitespace: true, message: "Enter the card code" }]}
           >
-            <Input placeholder="Mã thẻ toà nhà cấp" maxLength={50} />
+            <Input placeholder="Card code issued by the building" maxLength={50} />
           </Form.Item>
         )}
       </Form>
@@ -299,14 +299,14 @@ export function EditAllocationModal({
   onSaved: Done;
 }) {
   const [form] = Form.useForm<{ start_date: string; end_date?: string }>();
-  const { saving, run } = useSubmit(onSaved, "Đã sửa ngày.");
+  const { saving, run } = useSubmit(onSaved, "Dates updated.");
   const start = Form.useWatch("start_date", form);
   return (
     <Modal
-      title={row ? `Sửa ngày · ${row.plate} · chỗ ${row.space_number}` : ""}
+      title={row ? `Edit dates · ${row.plate} · space ${row.space_number}` : ""}
       open={row !== null}
-      okText="Lưu"
-      cancelText="Hủy"
+      okText="Save"
+      cancelText="Cancel"
       confirmLoading={saving}
       onOk={() => form.submit()}
       onCancel={onClose}
@@ -327,16 +327,16 @@ export function EditAllocationModal({
           }
         >
           <Typography.Paragraph type="secondary">
-            Dùng để sửa ngày nhập sai. Khi khách ngừng thuê, dùng &quot;Kết thúc&quot; để khóa thẻ.
+            Use this to fix dates entered by mistake. When the customer stops renting, use &quot;End&quot; to lock the card.
           </Typography.Paragraph>
           <Form.Item
             name="start_date"
-            label="Ngày bắt đầu"
-            rules={[{ required: true, message: "Chọn ngày" }]}
+            label="Start date"
+            rules={[{ required: true, message: "Choose a date" }]}
           >
             <Input type="date" />
           </Form.Item>
-          <Form.Item name="end_date" label="Ngày kết thúc (để trống nếu không thời hạn)">
+          <Form.Item name="end_date" label="End date (leave empty for no end)">
             <Input type="date" min={start} />
           </Form.Item>
         </Form>
@@ -357,14 +357,14 @@ export function EndAllocationModal({
   onSaved: Done;
 }) {
   const [form] = Form.useForm<{ end_date: string; end_reason: keyof typeof END_REASONS }>();
-  const { saving, run } = useSubmit(onSaved, "Đã kết thúc đăng ký.");
+  const { saving, run } = useSubmit(onSaved, "Registration ended.");
   return (
     <Modal
-      title={row ? `Kết thúc · ${row.plate} · chỗ ${row.space_number}` : ""}
+      title={row ? `End · ${row.plate} · space ${row.space_number}` : ""}
       open={row !== null}
-      okText="Kết thúc"
+      okText="End"
       okButtonProps={{ danger: true }}
-      cancelText="Hủy"
+      cancelText="Cancel"
       confirmLoading={saving}
       onOk={() => form.submit()}
       onCancel={onClose}
@@ -387,19 +387,19 @@ export function EndAllocationModal({
             style={{ marginBottom: 16 }}
             title={
               row.card_code
-                ? `Thẻ ${row.card_code} sẽ bị khóa sau ngày kết thúc.`
-                : "Đăng ký này chưa có thẻ."
+                ? `Card ${row.card_code} will be locked after the end date.`
+                : "This registration has no card."
             }
           />
           <Form.Item
             name="end_date"
-            label="Ngày cuối sử dụng"
-            rules={[{ required: true, message: "Chọn ngày" }]}
-            extra={`Bắt đầu từ ${formatDate(row.start_date)}.`}
+            label="Last day of use"
+            rules={[{ required: true, message: "Choose a date" }]}
+            extra={`Started on ${formatDate(row.start_date)}.`}
           >
             <Input type="date" min={row.start_date} />
           </Form.Item>
-          <Form.Item name="end_reason" label="Lý do">
+          <Form.Item name="end_reason" label="Reason">
             <Select
               options={Object.entries(END_REASONS).map(([value, label]) => ({ value, label }))}
             />
@@ -422,14 +422,14 @@ export function VoidAllocationModal({
   onSaved: Done;
 }) {
   const [form] = Form.useForm<{ reason: string }>();
-  const { saving, run } = useSubmit(onSaved, "Đã hủy đăng ký.");
+  const { saving, run } = useSubmit(onSaved, "Registration voided.");
   return (
     <Modal
-      title={row ? `Hủy đăng ký · ${row.plate} · chỗ ${row.space_number}` : ""}
+      title={row ? `Void registration · ${row.plate} · space ${row.space_number}` : ""}
       open={row !== null}
-      okText="Hủy đăng ký"
+      okText="Void registration"
       okButtonProps={{ danger: true }}
-      cancelText="Đóng"
+      cancelText="Close"
       confirmLoading={saving}
       onOk={() => form.submit()}
       onCancel={onClose}
@@ -449,12 +449,12 @@ export function VoidAllocationModal({
             type="warning"
             showIcon
             style={{ marginBottom: 16 }}
-            title="Chỉ dùng khi duyệt nhầm. Đăng ký sẽ không còn được tính ở đâu, thẻ (nếu có) trả về kho. Không thể hoàn tác."
+            title="Only use this when approved by mistake. The registration will no longer count anywhere and the card (if any) returns to stock. This cannot be undone."
           />
           <Form.Item
             name="reason"
-            label="Lý do hủy"
-            rules={[{ required: true, whitespace: true, message: "Nhập lý do" }]}
+            label="Reason for voiding"
+            rules={[{ required: true, whitespace: true, message: "Enter a reason" }]}
           >
             <Input.TextArea rows={2} maxLength={300} />
           </Form.Item>

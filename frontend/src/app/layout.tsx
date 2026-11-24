@@ -7,12 +7,12 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "DeeCo Initiatives",
-  description: "Không gian làm việc của đội ngũ DeeCo",
+  description: "Workspace for the DeeCo team",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="vi">
+    <html lang="en">
       <body>
         <AntdRegistry>
           <AntdProvider>{children}</AntdProvider>
