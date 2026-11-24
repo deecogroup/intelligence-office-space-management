@@ -7,8 +7,8 @@ matching the isolation policy used by directory (0003) and parking (0004).
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0007"
-down_revision = "0006"
+revision = "0008"
+down_revision = "0007"
 branch_labels = None
 depends_on = None
 
