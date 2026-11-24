@@ -1,0 +1,180 @@
+"""US-05 (#46): check for a free space first.
+
+When a New space request is labelled (`RequestLabelled`), or its details are read again
+(`RequestDetailsUpdated`: a customer reply or a staff relabel), code asks Parking for the
+spaces free for the vehicle type from the start date onwards and stores the answer on the
+request: the free count, up to ten candidate spaces and the time of the check.
+
+Without a vehicle type no check runs: the draft asks for it (`replies.instruction_for`)
+and the check runs when the answer arrives. Without a start date code can read (missing,
+ambiguous like 03/04, or not in the email) the check uses the first date a card can be
+ready (`parking.service.earliest_start_date`), and says so.
+
+The result is a snapshot: approval (US-07) checks again. Availability is decided in
+Parking's code only; the AI never states it. `AvailabilityChecked` is raised after commit;
+a count of 0 is where the waitlist (US-08) starts.
+"""
+
+import logging
+import uuid
+from collections.abc import Callable
+from datetime import date
+
+from sqlalchemy import select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from deeco.core import audit
+from deeco.core.exceptions import BusinessRuleError, NotFoundError
+from deeco.core.tenancy import set_tenant
+from deeco.modules.channels import events, service, statuses
+from deeco.modules.channels.analysis import Extracted
+from deeco.modules.channels.models import Request, RequestAvailabilityCheck
+from deeco.modules.channels.schemas import RequestRead
+from deeco.modules.parking import service as parking
+from deeco.modules.parking.schemas import VehicleType
+
+logger = logging.getLogger("deeco.channels.availability")
+
+SYSTEM_ACTOR = service.SYSTEM_ACTOR
+CHECKED_TYPE = "new_space"
+
+
+def check_request(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    *,
+    trigger: str = "labelled",
+    actor: str = SYSTEM_ACTOR,
+    today: date | None = None,
+) -> RequestAvailabilityCheck | None:
+    """Check for a free space and store the result. Returns the new row, or None when the
+    request is not a New space request, is closed, or has no vehicle type yet (the check
+    waits for it). A staff check raises `BusinessRuleError` instead of skipping. Commits,
+    then publishes `AvailabilityChecked`."""
+    request = session.scalar(
+        select(Request)
+        .where(Request.tenant_id == tenant_id, Request.id == request_id)
+        .with_for_update()
+    )
+    if request is None:
+        raise NotFoundError("Request not found.")
+    extracted = Extracted.model_validate(request.extracted) if request.extracted else None
+    problem = _cannot_check(request, extracted)
+    if problem is not None:
+        session.rollback()
+        if trigger == "staff":
+            raise BusinessRuleError(problem)
+        return None
+    assert extracted is not None and extracted.vehicle_type is not None
+
+    start_date, source = _start_date(extracted, today or parking.tenant_today())
+    result = parking.check_availability(
+        session, tenant_id, VehicleType(extracted.vehicle_type), start_date
+    )
+    row = RequestAvailabilityCheck(
+        tenant_id=tenant_id,
+        request_id=request_id,
+        trigger=trigger,
+        vehicle_type=result.vehicle_type.value,
+        start_date=result.start_date,
+        start_date_source=source,
+        free_count=result.free_count,
+        candidates=[c.model_dump(mode="json") for c in result.candidates],
+        checked_at=result.checked_at,
+        created_by=actor,
+    )
+    session.add(row)
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="check_availability",
+        entity="request",
+        entity_id=request_id,
+        changes={
+            "check_id": row.id,
+            "vehicle_type": row.vehicle_type,
+            "start_date": row.start_date.isoformat(),
+            "free_count": row.free_count,
+        },
+    )
+    session.commit()
+    logger.info(
+        "availability checked request=%s vehicle_type=%s free=%s",
+        request_id,
+        row.vehicle_type,
+        row.free_count,
+    )
+    events.publish(
+        events.AvailabilityChecked(
+            tenant_id=tenant_id,
+            request_id=request_id,
+            check_id=row.id,
+            vehicle_type=row.vehicle_type,
+            free_count=row.free_count,
+        )
+    )
+    return row
+
+
+def check_again(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, *, actor: str
+) -> RequestRead:
+    """Staff check again: the stored result is a snapshot, a space may be taken since."""
+    check_request(session, tenant_id, request_id, trigger="staff", actor=actor)
+    return service.get_request(session, tenant_id, request_id)
+
+
+# Event wiring
+
+
+def register(engine: Engine) -> Callable[[], None]:
+    """Check every labelled New space request, and again when its details change. Returns
+    a function that unsubscribes. In process until the job queue (#21), like labelling."""
+
+    def run(tenant_id: uuid.UUID, request_id: uuid.UUID, trigger: str) -> None:
+        with Session(engine) as session:
+            set_tenant(session, tenant_id)
+            check_request(session, tenant_id, request_id, trigger=trigger)
+
+    def on_labelled(event: events.Event) -> None:
+        assert isinstance(event, events.RequestLabelled)
+        if event.type == CHECKED_TYPE:
+            run(event.tenant_id, event.request_id, "labelled")
+
+    def on_details_updated(event: events.Event) -> None:
+        assert isinstance(event, events.RequestDetailsUpdated)
+        run(event.tenant_id, event.request_id, "details_updated")
+
+    events.subscribe(events.RequestLabelled, on_labelled)
+    events.subscribe(events.RequestDetailsUpdated, on_details_updated)
+
+    def unsubscribe() -> None:
+        events.unsubscribe(events.RequestLabelled, on_labelled)
+        events.unsubscribe(events.RequestDetailsUpdated, on_details_updated)
+
+    return unsubscribe
+
+
+# Helpers
+
+
+def _cannot_check(request: Request, extracted: Extracted | None) -> str | None:
+    if request.type != CHECKED_TYPE:
+        return "Only New space requests are checked for a free space."
+    if statuses.STATUS_GROUP[request.status] == statuses.GROUP_CLOSED:
+        return "The request is closed."
+    if service.availability_pending(request.type, extracted) is not None:
+        return "The vehicle type is missing: ask the customer for it first."
+    return None
+
+
+def _start_date(extracted: Extracted, today: date) -> tuple[date, str]:
+    """The start date the customer asked for, when code could read it; otherwise the
+    earliest date a card can be ready."""
+    value = extracted.start_date
+    if value is not None and value.value is not None and not value.ambiguous:
+        return value.value, "requested"
+    return parking.earliest_start_date(today), "earliest"

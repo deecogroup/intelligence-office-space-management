@@ -51,18 +51,20 @@ def draft_request(
     settings: Settings,
     language: str | None = None,
     trigger: str = "auto",
-    instruction: str = replies.DEFAULT_INSTRUCTION,
+    instruction: str | None = None,
     actor: str = SYSTEM_ACTOR,
     transport: llm.Transport | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> ReplyDraft | None:
     """Write a draft and make it the current one. `language` None means the customer's
-    language. Returns the new row (`current` or `failed`), or None when skipped.
+    language; `instruction` None means the one the request's details call for
+    (`replies.instruction_for`: a New space request without a vehicle type asks for it).
+    Returns the new row (`current` or `failed`), or None when skipped.
 
     Commits. An automatic draft is skipped when the request cannot be drafted or already
     has a draft; a staff draft raises `BusinessRuleError` instead.
     """
-    if instruction not in replies.INSTRUCTIONS:
+    if instruction is not None and instruction not in replies.INSTRUCTIONS:
         raise BusinessRuleError(f"Unknown reply instruction: {instruction}")
     if language is not None and language not in replies.REPLY_LANGUAGES:
         raise BusinessRuleError("Drafts are written in Vietnamese or English.")
@@ -89,6 +91,8 @@ def draft_request(
         # Staff chose the language; the note is about the automatic choice only.
         note = None
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None
+    if instruction is None:
+        instruction = replies.instruction_for(request.type, extracted)
     facts = replies.facts_for(request.request_number, extracted, target)
     view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
     request_type = request.type
@@ -187,7 +191,7 @@ def switch_language(
     if current is not None and current.language == language:
         session.rollback()
         raise BusinessRuleError("The draft is already in this language.")
-    instruction = current.instruction if current is not None else replies.DEFAULT_INSTRUCTION
+    instruction = current.instruction if current is not None else None
     draft_request(
         session,
         tenant_id,
@@ -212,16 +216,16 @@ def redraft(
     transport: llm.Transport | None = None,
 ) -> RequestRead:
     """Staff draft again, in the language of the latest customer email (a thread that
-    switches language follows its latest email). The earlier draft stays in the history."""
-    request = _request(session, tenant_id, request_id)
-    current = _current(session, request)
+    switches language follows its latest email), with the instruction the details call for
+    now. The earlier draft stays in the history."""
+    # The instruction follows the details now: once the vehicle type is known, the draft
+    # no longer asks for it (US-05).
     draft_request(
         session,
         tenant_id,
         request_id,
         settings=settings,
         trigger="staff",
-        instruction=current.instruction if current is not None else replies.DEFAULT_INSTRUCTION,
         actor=actor,
         transport=transport,
     )

@@ -21,6 +21,7 @@ import { useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import {
+  AVAILABILITY_TRIGGER_NAMES,
   DRAFT_LANGUAGE_NAMES,
   DRAFT_TRIGGER_NAMES,
   type DateValue,
@@ -100,6 +101,9 @@ export function RequestDrawer({ tenantId, requestId, onClose, onChanged }: Props
           )}
           <LabelCard detail={detail} />
           <DetailsCard extracted={detail.extracted} />
+          {detail.type === "new_space" && (
+            <AvailabilityCard tenantId={tenantId} detail={detail} onChanged={changed} />
+          )}
           <DraftCard tenantId={tenantId} detail={detail} onChanged={changed} />
           <RelabelCard tenantId={tenantId} detail={detail} onChanged={changed} />
           <MessagesCard detail={detail} />
@@ -274,6 +278,90 @@ function DetailsCard({ extracted }: { extracted: Extracted | null }) {
               {extracted.not_found.map((f) => FIELD_NAMES[f] ?? f).join(", ")}.
             </Typography.Text>
           )}
+        </Space>
+      )}
+    </Card>
+  );
+}
+
+const CLOSED_GROUP = "closed";
+
+function AvailabilityCard({
+  tenantId,
+  detail,
+  onChanged,
+}: {
+  tenantId: string;
+  detail: RequestDetail;
+  onChanged: (next: RequestDetail) => void;
+}) {
+  const { message } = App.useApp();
+  const [busy, setBusy] = useState(false);
+  const check = detail.availability;
+  const canCheck = detail.availability_pending === null && detail.status_group !== CLOSED_GROUP;
+
+  const checkAgain = () => {
+    setBusy(true);
+    tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/availability`, "POST")
+      .then((next) => {
+        onChanged(next);
+        message.success("Checked again.");
+      })
+      .catch((error) => message.error(errorMessage(error, "Could not check for a free space.")))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <Card
+      size="small"
+      title="Free space"
+      extra={
+        canCheck && (
+          <Button size="small" loading={busy} onClick={checkAgain}>
+            Check again
+          </Button>
+        )
+      }
+    >
+      {detail.availability_pending === "vehicle_type" ? (
+        <Alert
+          type="warning"
+          showIcon
+          title="Waiting for the vehicle type"
+          description="Spaces are counted per vehicle type (car or scooter). The draft asks the customer for it; the check runs when they answer."
+        />
+      ) : !check ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Not checked yet." />
+      ) : (
+        <Space orientation="vertical" style={{ width: "100%" }}>
+          <Space wrap>
+            {check.free_count > 0 ? (
+              <Tag color="green">Free: {check.free_count}</Tag>
+            ) : (
+              <Tag color="red">None free</Tag>
+            )}
+            <Typography.Text>
+              {check.vehicle_type === "car" ? "Car" : "Scooter"} spaces from{" "}
+              {formatDate(check.start_date)}
+            </Typography.Text>
+            {check.start_date_source === "earliest" && (
+              <Tag color="orange">No start date read: earliest card date used</Tag>
+            )}
+          </Space>
+          {check.candidates.length > 0 && (
+            <Space wrap size="small">
+              <Typography.Text>Candidates:</Typography.Text>
+              {check.candidates.map((c) => (
+                <Tag key={c.space_id}>
+                  {c.zone_name} · {c.number}
+                </Tag>
+              ))}
+            </Space>
+          )}
+          <Typography.Text type="secondary">
+            Checked {formatDateTime(check.checked_at)} {AVAILABILITY_TRIGGER_NAMES[check.trigger]}.
+            A snapshot: approval checks again.
+          </Typography.Text>
         </Space>
       )}
     </Card>

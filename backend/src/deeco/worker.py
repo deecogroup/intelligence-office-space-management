@@ -6,7 +6,7 @@ import threading
 
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
-from deeco.modules.channels import drafting, labelling
+from deeco.modules.channels import availability, drafting, labelling
 
 logger = logging.getLogger("deeco.worker")
 
@@ -16,8 +16,13 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     engine = build_engine(settings.database_url)
     # Requests stored in this process are labelled after ingest (US-03). The mailbox poller
     # joins this loop once the Gmail client exists (#41); the job queue (#21) replaces both.
-    # Labelled requests get a reply draft in the customer's language (US-04).
-    unsubscribers = [labelling.register(engine, settings), drafting.register(engine, settings)]
+    # Labelled requests get a reply draft in the customer's language (US-04), and New space
+    # requests a free-space check (US-05).
+    unsubscribers = [
+        labelling.register(engine, settings),
+        drafting.register(engine, settings),
+        availability.register(engine),
+    ]
     logger.info("Worker started (app_env=%s); no jobs are processed yet", settings.app_env)
     try:
         stop.wait()

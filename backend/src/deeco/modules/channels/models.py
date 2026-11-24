@@ -9,12 +9,13 @@ no secret (only the Key Vault secret name).
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKeyConstraint,
     Index,
@@ -402,3 +403,41 @@ class ReplyDraft(TenantRow, Base):
     model: Mapped[str | None] = mapped_column(Text)
     prompt_version: Mapped[str] = mapped_column(Text)
     replaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+AVAILABILITY_TRIGGERS = ("labelled", "details_updated", "staff")
+AVAILABILITY_VEHICLE_TYPES = ("car", "scooter")
+# `requested`: the start date in the email; `earliest`: none could be read, so the first
+# date a card can be ready (Parking's `earliest_start_date`).
+AVAILABILITY_START_SOURCES = ("requested", "earliest")
+
+
+class RequestAvailabilityCheck(TenantRow, Base):
+    """A free-space check for a New space request (US-05 #46). Append-only: each check is a
+    snapshot from Parking's `check_availability`, newest wins. Approval (US-07) checks
+    again, since a space may be taken in between."""
+
+    __tablename__ = "request_availability_checks"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_availability_checks_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("trigger", AVAILABILITY_TRIGGERS), name="trigger"),
+        CheckConstraint(_in("vehicle_type", AVAILABILITY_VEHICLE_TYPES), name="vehicle_type"),
+        CheckConstraint(_in("start_date_source", AVAILABILITY_START_SOURCES), name="start_source"),
+        CheckConstraint("free_count >= 0", name="free_count"),
+        Index("ix_request_availability_checks_request_id", "request_id", "checked_at"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    trigger: Mapped[str] = mapped_column(Text)
+    vehicle_type: Mapped[str] = mapped_column(Text)
+    start_date: Mapped[date] = mapped_column(Date)
+    start_date_source: Mapped[str] = mapped_column(Text)
+    free_count: Mapped[int] = mapped_column(Integer)
+    # Parking's `SpaceCandidate` list (at most 10): space and zone ids, zone name, number.
+    candidates: Mapped[list] = mapped_column(Json, default=list)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

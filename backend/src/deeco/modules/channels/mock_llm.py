@@ -137,23 +137,35 @@ _PLACEHOLDER_NAME = re.compile(r"^\{\{([a-z_]+)\}\}:", re.MULTILINE)
 
 
 def _mock_draft(text: str) -> MockResponse:
-    """A fixed acknowledgement in the asked language, with the placeholders it was offered."""
+    """A fixed acknowledgement in the asked language, with the placeholders it was offered;
+    it asks for the vehicle type when the task says so (US-05)."""
     names = set(_PLACEHOLDER_NAME.findall(text))
     vietnamese = "<language>vi</language>" in text
     ref = " ({{request_number}})" if "request_number" in names else ""
     plate = "plate" in names
+    ask_vehicle = "car or a scooter" in text
     if vietnamese:
         about = " cho xe biển số {{plate}}" if plate else ""
+        then = (
+            "Xin Quý khách cho biết chỗ đậu dành cho ô tô hay xe máy."
+            if ask_vehicle
+            else "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
+        )
         body = (
             "Kính gửi Quý khách,\n\n"
-            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}. Bộ phận quản lý bãi xe "
-            "sẽ kiểm tra và phản hồi sớm.\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
+            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}. {then}"
+            "\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
         )
     else:
         about = " for plate {{plate}}" if plate else ""
+        then = (
+            "Could you tell us whether the space is for a car or a scooter?"
+            if ask_vehicle
+            else "BeBee staff will check it and reply soon."
+        )
         body = (
             "Dear customer,\n\n"
-            f"Thank you, we have received your request{ref}{about}. BeBee staff will check "
-            "it and reply soon.\n\nKind regards,\nBeBee Parking"
+            f"Thank you, we have received your request{ref}{about}. {then}"
+            "\n\nKind regards,\nBeBee Parking"
         )
     return tool_response("write_reply", {"body": body}, usage=MockUsage(len(text) // 4, 80))

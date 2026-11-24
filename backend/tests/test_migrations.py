@@ -29,6 +29,7 @@ TABLES = {
     "request_ai_results",
     "label_corrections",
     "reply_drafts",
+    "request_availability_checks",
 }
 
 

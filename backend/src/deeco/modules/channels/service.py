@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
 from deeco.modules.channels import events, replies, statuses, templates
+from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
     ChannelAccount,
     ChannelPollState,
@@ -22,11 +23,13 @@ from deeco.modules.channels.models import (
     ReplyDraft,
     Request,
     RequestAiResult,
+    RequestAvailabilityCheck,
     RequestMessage,
     RequestStatusHistory,
 )
 from deeco.modules.channels.schemas import (
     AiResultRead,
+    AvailabilityCheckRead,
     ChannelAccountRead,
     ChannelMessage,
     IngestResult,
@@ -622,6 +625,16 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         .where(ReplyDraft.tenant_id == tenant_id, ReplyDraft.request_id == request_id)
         .order_by(ReplyDraft.created_at.desc(), ReplyDraft.id)
     )
+    availability = session.scalar(
+        select(RequestAvailabilityCheck)
+        .where(
+            RequestAvailabilityCheck.tenant_id == tenant_id,
+            RequestAvailabilityCheck.request_id == request_id,
+        )
+        .order_by(RequestAvailabilityCheck.checked_at.desc(), RequestAvailabilityCheck.id)
+        .limit(1)
+    )
+    extracted = Extracted.model_validate(request.extracted) if request.extracted else None
     return RequestRead(
         id=request.id,
         request_number=request.request_number,
@@ -642,7 +655,19 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         ai_results=[AiResultRead.model_validate(r) for r in ai_results],
         corrections=[LabelCorrectionRead.model_validate(c) for c in corrections],
         drafts=[ReplyDraftRead.model_validate(d) for d in drafts],
+        availability=AvailabilityCheckRead.model_validate(availability) if availability else None,
+        availability_pending=availability_pending(request.type, extracted),  # type: ignore[arg-type]
     )
+
+
+def availability_pending(request_type: str | None, extracted: Extracted | None) -> str | None:
+    """What a New space request still needs before the free-space check (US-05) can run:
+    `vehicle_type`, or None. Free spaces are counted per vehicle type."""
+    if request_type != "new_space":
+        return None
+    if extracted is None or extracted.vehicle_type is None:
+        return "vehicle_type"
+    return None
 
 
 def _utc(value: datetime) -> datetime:
