@@ -8,10 +8,10 @@ import uuid
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     ForeignKeyConstraint,
     Integer,
-    JSON,
     Numeric,
     Text,
     UniqueConstraint,
