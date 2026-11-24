@@ -107,4 +107,7 @@ Load the Directory and Parking sample data (safe to re-run, no duplicates):
 uv run --locked python -m deeco.modules.parking.seed
 ```
 
+Besides the sample allocations, this adds free zones for trying things out: C2 (10 car
+spaces, C2-01 to C2-10) and S2 (15 scooter spaces, S2-01 to S2-15).
+
 Directory/Parking tests need PostgreSQL (`TEST_DATABASE_URL`); on SQLite they are skipped.

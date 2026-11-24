@@ -4,7 +4,8 @@ Owner: Thuy. Zones, spaces, allocations and cards (#28).
 
 ## Owns
 
-- Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`.
+- Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
+  `parking_card_events`.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`.
 
 ## Calls
