@@ -220,3 +220,47 @@ class InboundIgnored(Base):
     reason: Mapped[str] = mapped_column(Text)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+LLM_CALL_STATUSES = ("ok", "invalid", "error")
+
+
+class LlmCall(TenantRow, Base):
+    """One row per `llm.py` call (#41): tokens, latency and outcome per tenant. Never the
+    prompt, the email or the model's answer; the answer is stored with the request."""
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_llm_calls_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["request_messages.tenant_id", "request_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("status", LLM_CALL_STATUSES), name="status"),
+        Index("ix_llm_calls_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_llm_calls_request_id", "request_id"),
+    )
+
+    # Empty for calls that belong to no request (for example a notice draft).
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    task: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    cache_read_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    attempts: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Text)
+    # A short code (timeout, rate_limited, schema, ...), never message text.
+    error_type: Mapped[str | None] = mapped_column(Text)
+    # Grounding checks that removed a value the email does not contain (#41).
+    not_found_count: Mapped[int] = mapped_column(Integer, server_default="0")
