@@ -92,6 +92,9 @@ class RequestListItem(BaseModel):
     status_reason: str | None
     sender_external_id: str
     sender_name: str | None
+    # The matched Directory member and company (US-02); empty for an unknown sender.
+    member_id: uuid.UUID | None
+    company_id: uuid.UUID | None
     subject: str | None
     has_text: bool
     received_at: datetime
@@ -133,6 +136,8 @@ class RequestRead(BaseModel):
     status_group: str
     status_reason: str | None
     sender_external_id: str
+    member_id: uuid.UUID | None
+    company_id: uuid.UUID | None
     created_at: datetime
     closed_at: datetime | None
     messages: list[MessageRead]

@@ -17,6 +17,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   real Gmail client and sign-in are not (#41).
 - `poller.poll_account` reads one account; `service.ingest` stores one message. Dedupe key is
   `(channel_account_id, external_message_id)`; the cursor is saved after each batch.
+- US-02 (#43): a new request's sender is matched with `directory.service.find_member_by_identity`
+  before `RequestCreated` is raised. A match fills `member_id` and `company_id`; no match (or a
+  deactivated member) sets `unknown_sender` and raises `SenderUnknown`, and nothing downstream
+  (labelling, AI draft) runs until `service.match_sender` (staff, `POST
+  /requests/{id}/match-sender`) or `service.match_senders` (Directory changes) finds the member
+  and raises `SenderMatched`; labelling listens to it like `RequestCreated`, so the flow
+  continues from status `new`.
 - `llm.py` is the only module that imports `anthropic`. `call_structured` makes one call with a
   forced tool, retries timeouts, 429 and 5xx (3 attempts), retries an invalid answer once, and
   adds one `llm_calls` row (flushed; the caller commits). It raises `LlmUnavailable` (reason

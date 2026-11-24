@@ -65,6 +65,14 @@ def get_request(request_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionD
     return service.get_request(session, tenant_id, request_id)
 
 
+@router.post("/{request_id}/match-sender")
+def match_sender(
+    request_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> RequestRead:
+    """Check an unknown sender again, after staff linked the address to a member."""
+    return service.match_sender(session, tenant_id, request_id, actor=user.id)
+
+
 @router.post("/{request_id}/relabel")
 def relabel_request(
     request_id: uuid.UUID,

@@ -1,6 +1,7 @@
 """US-03 (#44): label each request and pull out its details, and let staff relabel it.
 
-After ingest (`RequestCreated` with status `new`) the latest customer message goes to
+After ingest (`RequestCreated` with status `new`), or once an unknown sender is matched
+(`SenderMatched` with status `new`, US-02), the latest customer message goes to
 `llm.analyze_request`. The answer and its checked details are stored per message in
 `request_ai_results` and copied to the request (`type`, `language`, `summary`, `extracted`).
 When the call gives up the request moves to `not_labelled` with reason `ai_timeout` or
@@ -432,7 +433,8 @@ def register(
     """
 
     def on_created(event: events.Event) -> None:
-        assert isinstance(event, events.RequestCreated)
+        # `SenderMatched` (US-02): a request that waited for its sender continues here.
+        assert isinstance(event, events.RequestCreated | events.SenderMatched)
         if event.status != statuses.NEW:
             return
         with Session(engine) as session:
@@ -457,10 +459,12 @@ def register(
             )
 
     events.subscribe(events.RequestCreated, on_created)
+    events.subscribe(events.SenderMatched, on_created)
     events.subscribe(events.RequestMessageAdded, on_message_added)
 
     def unsubscribe() -> None:
         events.unsubscribe(events.RequestCreated, on_created)
+        events.unsubscribe(events.SenderMatched, on_created)
         events.unsubscribe(events.RequestMessageAdded, on_message_added)
 
     return unsubscribe

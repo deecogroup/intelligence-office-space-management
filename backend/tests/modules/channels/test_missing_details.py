@@ -32,7 +32,7 @@ from deeco.modules.channels.replies import DraftOutput
 from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.parking.schemas import Availability, VehicleType
 
-from .conftest import T0
+from .conftest import CUSTOMER, T0
 
 SETTINGS = Settings(_env_file=None, anthropic_api_key="test-key")
 # T0 is 23 Nov 2026 in Vietnam.
@@ -493,7 +493,7 @@ def test_a_start_date_of_tomorrow_shows_staff_a_warning(
 # API
 
 
-def test_details_requested_through_the_api(client: TestClient) -> None:
+def test_details_requested_through_the_api(client: TestClient, add_member) -> None:
     tenant_id = uuid.uuid4()
     with Session(client.app.state.engine) as session:
         set_tenant(session, tenant_id)
@@ -506,6 +506,7 @@ def test_details_requested_through_the_api(client: TestClient) -> None:
             secret_ref=None,
             actor="system",
         )
+        add_member(session, tenant_id, "Tenant Co", CUSTOMER)
         request_id = ingest(session, account, first_message("api", NO_PLATE_EMAIL))
         labelling.label_request(
             session,

@@ -28,7 +28,7 @@ def _message(n: int, **fields) -> ChannelMessage:
     )
 
 
-def _seed(client: TestClient) -> uuid.UUID:
+def _seed(client: TestClient, add_member) -> uuid.UUID:
     tenant_id = uuid.uuid4()
     with Session(client.app.state.engine) as session:
         set_tenant(session, tenant_id)
@@ -41,14 +41,16 @@ def _seed(client: TestClient) -> uuid.UUID:
             secret_ref=None,
             actor="system",
         )
+        for n in (1, 2):
+            add_member(session, tenant_id, f"Company {n}", f"customer{n}@tenant-co.example")
         service.ingest(session, account, _message(1))
         service.ingest(session, account, _message(2, body_text=""))
         service.ingest(session, account, _message(3, external_thread_id="t1", is_reply=True))
     return tenant_id
 
 
-def test_request_list_shows_status_received_time_and_sender(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_request_list_shows_status_received_time_and_sender(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     response = client.get("/api/v1/requests", headers={"X-Tenant-Id": str(tenant_id)})
     assert response.status_code == 200
     items = response.json()
@@ -64,8 +66,8 @@ def test_request_list_shows_status_received_time_and_sender(client: TestClient) 
     assert items[1]["has_text"] is False
 
 
-def test_request_list_filters_by_group_and_tenant(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_request_list_filters_by_group_and_tenant(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     assert client.get("/api/v1/requests?group=closed", headers=headers).json() == []
     assert len(client.get("/api/v1/requests?status=no_text", headers=headers).json()) == 1
@@ -74,8 +76,8 @@ def test_request_list_filters_by_group_and_tenant(client: TestClient) -> None:
     assert client.get("/api/v1/requests", headers=other).json() == []
 
 
-def test_request_detail_has_messages_and_history(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_request_detail_has_messages_and_history(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     request_id = client.get("/api/v1/requests", headers=headers).json()[0]["id"]
     detail = client.get(f"/api/v1/requests/{request_id}", headers=headers).json()
@@ -93,8 +95,8 @@ def _first_request(client: TestClient, tenant_id: uuid.UUID) -> dict:
     return min(rows, key=lambda r: r["request_number"])
 
 
-def test_staff_relabel_through_the_api(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_staff_relabel_through_the_api(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     first = _first_request(client, tenant_id)
     assert first["type"] is None
@@ -113,8 +115,8 @@ def test_staff_relabel_through_the_api(client: TestClient) -> None:
     assert _first_request(client, tenant_id)["type"] == "fee_dispute"
 
 
-def test_relabel_needs_a_known_type_and_a_reason(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_relabel_needs_a_known_type_and_a_reason(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     first = _first_request(client, tenant_id)
     url = f"/api/v1/requests/{first['id']}/relabel"
@@ -127,8 +129,8 @@ def test_relabel_needs_a_known_type_and_a_reason(client: TestClient) -> None:
     )
 
 
-def test_retry_label_only_for_not_labelled(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_retry_label_only_for_not_labelled(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     first = _first_request(client, tenant_id)
     response = client.post(
         f"/api/v1/requests/{first['id']}/retry-label", headers={"X-Tenant-Id": str(tenant_id)}
@@ -137,10 +139,10 @@ def test_retry_label_only_for_not_labelled(client: TestClient) -> None:
     assert "not labelled" in response.json()["detail"]
 
 
-def test_label_corrections_export_is_json_lines(client: TestClient) -> None:
+def test_label_corrections_export_is_json_lines(client: TestClient, add_member) -> None:
     import json
 
-    tenant_id = _seed(client)
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     first = _first_request(client, tenant_id)
     client.post(
@@ -182,8 +184,8 @@ def test_staff_actions_need_a_signed_in_user(tmp_path) -> None:
         )
 
 
-def test_staff_draft_and_switch_language_through_the_api(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_staff_draft_and_switch_language_through_the_api(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     first = _first_request(client, tenant_id)
     client.post(
@@ -220,8 +222,8 @@ def test_staff_draft_and_switch_language_through_the_api(client: TestClient) -> 
         client.app.state.settings = settings
 
 
-def test_no_draft_before_the_request_has_a_type(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_no_draft_before_the_request_has_a_type(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     first = _first_request(client, tenant_id)
     response = client.post(
         f"/api/v1/requests/{first['id']}/draft", headers={"X-Tenant-Id": str(tenant_id)}
@@ -230,8 +232,10 @@ def test_no_draft_before_the_request_has_a_type(client: TestClient) -> None:
     assert "no type" in response.json()["detail"]
 
 
-def test_availability_check_through_the_api_needs_a_new_space_request(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_availability_check_through_the_api_needs_a_new_space_request(
+    client: TestClient, add_member
+) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     first = client.get("/api/v1/requests", headers=headers).json()[0]
     # Not labelled yet: only New space requests are checked (US-05).
