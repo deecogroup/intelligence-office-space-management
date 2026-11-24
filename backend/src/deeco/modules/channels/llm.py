@@ -321,7 +321,7 @@ def _tool_input(response: Any, tool_name: str) -> tuple[dict, str | None]:
 # analyze_request (US-03, US-04, US-06)
 
 ANALYZE_TASK = "analyze_request"
-ANALYZE_PROMPT_VERSION = "analyze_request.v1"
+ANALYZE_PROMPT_VERSION = "analyze_request.v2"
 
 
 @cache
@@ -353,6 +353,8 @@ ANALYZE_TOOL = Tool(
             "summary_en",
             "language",
             "vehicle_type",
+            "vehicle_owner_text",
+            "vehicle_model_text",
             "plate_text",
             "start_date_text",
             "end_date_text",
@@ -371,6 +373,8 @@ ANALYZE_TOOL = Tool(
             "summary_en": {"type": "string", "description": "English, at most 200 characters."},
             "language": {"type": "string", "enum": ["vi", "en", "other"]},
             "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
+            "vehicle_owner_text": _nullable(_TEXT),
+            "vehicle_model_text": _nullable(_TEXT),
             "plate_text": _nullable(_TEXT),
             "start_date_text": _nullable(_TEXT),
             "end_date_text": _nullable(_TEXT),
@@ -502,6 +506,7 @@ def draft_reply(
     language: ReplyLanguage,
     instruction: str,
     settings: Settings,
+    required: Sequence[str] = (),
     transport: Transport | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> DraftResult:
@@ -510,13 +515,16 @@ def draft_reply(
     The model sees the request type, the English summary, the missing fields and the names
     of the placeholders it may use; never their values, the customer's name or address.
     Code fills the placeholders (`replies.fill`). An answer with a digit outside a
-    placeholder or an unknown placeholder fails validation. Raises `LlmUnavailable` or
+    placeholder, an unknown placeholder, or a `required` one left out (US-06: the list of
+    missing details) fails validation. Raises `LlmUnavailable` or
     `LlmInvalidOutput` when the call gives up.
     """
     if language not in replies.REPLY_LANGUAGES:
         raise ValueError(f"Drafts are written in vi or en, not {language}")
     if set(view.placeholders) - set(facts):
         raise ValueError("Every placeholder offered to the model needs a value.")
+    if set(required) - set(view.placeholders):
+        raise ValueError("A required placeholder must be offered to the model.")
     result = call_structured(
         session,
         task=DRAFT_TASK,
@@ -530,7 +538,7 @@ def draft_reply(
         model=settings.llm_model_draft_reply,
         transport=transport,
         sleep=sleep,
-        validation_context={"placeholders": view.placeholders},
+        validation_context={"placeholders": view.placeholders, "required": list(required)},
     )
     template = result.output.body
     return DraftResult(

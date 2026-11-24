@@ -68,3 +68,5 @@ REASON_AI_INVALID = "ai_invalid"
 # History reasons when a `not_labelled` request continues (US-03).
 REASON_LABEL_RETRIED = "label_retried"
 REASON_STAFF_LABELLED = "staff_labelled"
+# Staff sent the question for missing details (US-06): the request waits in `needs_info`.
+REASON_DETAILS_REQUESTED = "details_requested"

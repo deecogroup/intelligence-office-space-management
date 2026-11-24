@@ -26,16 +26,23 @@ from .conftest import T0
 
 SETTINGS = Settings(_env_file=None, anthropic_api_key="test-key")
 
-CAR_EMAIL = "Hello, I would like a car space for plate 51A-123.45 from 15/12/2026."
-NO_TYPE_EMAIL = "Hello, I would like a parking space for plate 51A-123.45 from 15/12/2026."
+CAR_EMAIL = (
+    "Hello, I would like a car space for my Toyota Vios, plate 51A-123.45, from 15/12/2026. "
+    "Owner: Jane Doe."
+)
+NO_TYPE_EMAIL = (
+    "Hello, I would like a parking space for my Toyota Vios, plate 51A-123.45, from "
+    "15/12/2026. Owner: Jane Doe."
+)
 
 ACK = (
     "Dear customer,\n\nThank you for request {{request_number}}. BeBee staff will check it "
     "and reply soon.\n\nKind regards,\nBeBee Parking"
 )
+# US-06: the question carries the list code writes of what is missing.
 ASK = (
-    "Dear customer,\n\nThank you for request {{request_number}}. Could you tell us whether "
-    "the space is for a car or a scooter?\n\nKind regards,\nBeBee Parking"
+    "Dear customer,\n\nThank you for request {{request_number}}. Please reply with these "
+    "details:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 
 
@@ -46,6 +53,8 @@ def analysed(**fields) -> dict:
         "summary_en": "Car space from 15 December.",
         "language": "en",
         "vehicle_type": "car",
+        "vehicle_owner_text": "Jane Doe",
+        "vehicle_model_text": "Toyota Vios",
         "plate_text": "51A-123.45",
         "start_date_text": "15/12/2026",
         "end_date_text": None,
@@ -200,10 +209,13 @@ def test_missing_vehicle_type_asks_for_it_and_runs_no_check(
     assert checked == []
     read = service.get_request(session, account.tenant_id, request_id)
     assert (read.availability, read.availability_pending) == (None, "vehicle_type")
+    assert read.details_missing == ["vehicle_type"]
     [draft] = read.drafts
-    assert draft.instruction == "ask_vehicle_type"
-    assert "car or a scooter" in draft_call(wired)
-    assert "car or a scooter" in (draft.body or "")
+    assert draft.instruction == "ask_missing_details"
+    assert "missing details: vehicle_type" in draft_call(wired)
+    # Code writes the list: only the vehicle type is asked for.
+    assert "- Car or scooter" in (draft.body or "")
+    assert "Licence plate" not in (draft.body or "")
 
 
 def test_the_check_runs_when_the_customer_gives_the_vehicle_type(
@@ -215,7 +227,8 @@ def test_the_check_runs_when_the_customer_gives_the_vehicle_type(
     request_id = ingest(session, account, first)
     assert fake.calls == []
 
-    wired.items += [analysed(start_date_text="15/12/2026")]
+    # The reply is read again, then drafted again with nothing left to ask (US-06).
+    wired.items += [analysed(start_date_text="15/12/2026"), {"body": ACK}]
     service.ingest(
         session,
         account,
@@ -235,6 +248,8 @@ def test_the_check_runs_when_the_customer_gives_the_vehicle_type(
     assert read.availability_pending is None
     assert read.availability is not None
     assert (read.availability.trigger, read.availability.free_count) == ("details_updated", 1)
+    current = next(d for d in read.drafts if d.status == "current")
+    assert (current.trigger, current.instruction) == ("reply", "acknowledge")
     # Drafting again no longer asks for the vehicle type.
     wired.items += [{"body": ACK}]
     redrafted = drafting.redraft(

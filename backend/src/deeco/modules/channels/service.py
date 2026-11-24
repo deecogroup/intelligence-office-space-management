@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
-from deeco.modules.channels import events, replies, statuses, templates
+from deeco.modules.channels import analysis, events, replies, statuses, templates
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
     ChannelAccount,
@@ -657,6 +657,8 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         drafts=[ReplyDraftRead.model_validate(d) for d in drafts],
         availability=AvailabilityCheckRead.model_validate(availability) if availability else None,
         availability_pending=availability_pending(request.type, extracted),  # type: ignore[arg-type]
+        details_required=list(analysis.REQUIRED_FIELDS.get(request.type or "", ())),
+        details_missing=analysis.missing_required(extracted, request.type),
     )
 
 

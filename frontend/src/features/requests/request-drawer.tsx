@@ -21,6 +21,7 @@ import { useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import {
+  ASK_INSTRUCTIONS,
   AVAILABILITY_TRIGGER_NAMES,
   DRAFT_LANGUAGE_NAMES,
   DRAFT_TRIGGER_NAMES,
@@ -100,7 +101,7 @@ export function RequestDrawer({ tenantId, requestId, onClose, onChanged }: Props
             <NotLabelled tenantId={tenantId} detail={detail} onChanged={changed} />
           )}
           <LabelCard detail={detail} />
-          <DetailsCard extracted={detail.extracted} />
+          <DetailsCard detail={detail} />
           {detail.type === "new_space" && (
             <AvailabilityCard tenantId={tenantId} detail={detail} onChanged={changed} />
           )}
@@ -218,21 +219,59 @@ function DateText({ date }: { date: DateValue | null }) {
   );
 }
 
-function DetailsCard({ extracted }: { extracted: Extracted | null }) {
+/** US-06: each template detail the type needs, found or still to ask for. */
+function DetailsChecklist({ detail }: { detail: RequestDetail }) {
+  if (detail.details_required.length === 0) return null;
+  const missing = new Set(detail.details_missing);
+  return (
+    <Space orientation="vertical" size={4} style={{ width: "100%" }}>
+      <Typography.Text>
+        {missing.size === 0
+          ? "Every detail this type needs is here."
+          : `Still needed from the customer (${missing.size} of ${detail.details_required.length}):`}
+      </Typography.Text>
+      <Space wrap size="small">
+        {detail.details_required.map((f) =>
+          missing.has(f) ? (
+            <Tag key={f} color="red">
+              ✗ {FIELD_NAMES[f] ?? f}
+            </Tag>
+          ) : (
+            <Tag key={f} color="green">
+              ✓ {FIELD_NAMES[f] ?? f}
+            </Tag>
+          ),
+        )}
+      </Space>
+    </Space>
+  );
+}
+
+function DetailsCard({ detail }: { detail: RequestDetail }) {
+  const extracted: Extracted | null = detail.extracted;
   const notFound = <Typography.Text type="secondary">Not found</Typography.Text>;
+  const quoted = (value: string | null) => (value ? <span>{value}</span> : notFound);
   return (
     <Card size="small" title="Details found in the email">
       {!extracted ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No details yet." />
+        <Space orientation="vertical" style={{ width: "100%" }}>
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="No details yet." />
+          <DetailsChecklist detail={detail} />
+        </Space>
       ) : (
         <Space orientation="vertical" style={{ width: "100%" }}>
+          <DetailsChecklist detail={detail} />
+          {extracted.start_date_too_soon && (
+            <Alert
+              type="warning"
+              showIcon
+              title="Start date too soon"
+              description="BeBee needs at least a day before the start date to register the card. The date is the customer's; agree a new one with them if needed."
+            />
+          )}
           <Descriptions size="small" column={1} bordered>
-            <Descriptions.Item label="Vehicle type">
-              {extracted.vehicle_type === "car"
-                ? "Car"
-                : extracted.vehicle_type === "scooter"
-                  ? "Scooter"
-                  : notFound}
+            <Descriptions.Item label={FIELD_NAMES.vehicle_owner}>
+              {quoted(extracted.vehicle_owner)}
             </Descriptions.Item>
             <Descriptions.Item label="Plate">
               {extracted.plate ? (
@@ -249,6 +288,16 @@ function DetailsCard({ extracted }: { extracted: Extracted | null }) {
                 notFound
               )}
             </Descriptions.Item>
+            <Descriptions.Item label={FIELD_NAMES.vehicle_model}>
+              {quoted(extracted.vehicle_model)}
+            </Descriptions.Item>
+            <Descriptions.Item label={FIELD_NAMES.vehicle_type}>
+              {extracted.vehicle_type === "car"
+                ? "Car"
+                : extracted.vehicle_type === "scooter"
+                  ? "Scooter"
+                  : notFound}
+            </Descriptions.Item>
             <Descriptions.Item label="Start date">
               <DateText date={extracted.start_date} />
             </Descriptions.Item>
@@ -259,16 +308,6 @@ function DetailsCard({ extracted }: { extracted: Extracted | null }) {
               {extracted.notice_number ?? notFound}
             </Descriptions.Item>
           </Descriptions>
-          {extracted.missing_fields.length > 0 && (
-            <Space wrap size="small">
-              <Typography.Text>Missing for this type:</Typography.Text>
-              {extracted.missing_fields.map((f) => (
-                <Tag key={f} color="red">
-                  {FIELD_NAMES[f] ?? f}
-                </Tag>
-              ))}
-            </Space>
-          )}
           {extracted.unclear && (
             <Alert type="info" showIcon title="The AI could not tell what the customer wants." />
           )}
@@ -535,6 +574,9 @@ function DraftCard({
   const failedLast = newest !== null && newest.status === "failed";
   const earlier = detail.drafts.filter((d) => d.status !== "current");
   const canDraft = detail.type !== null && DRAFTABLE.includes(detail.status);
+  const asks = current !== null && ASK_INSTRUCTIONS.includes(current.instruction);
+  const canMarkSent = asks && detail.status === "ai_draft_ready";
+  const missingNames = detail.details_missing.map((f) => FIELD_NAMES[f] ?? f).join(", ");
 
   const run = (path: string, body: unknown, done: string) => {
     setBusy(true);
@@ -555,6 +597,27 @@ function DraftCard({
         "The AI writes the draft again in this language. The current text is kept in the draft history.",
       okText: "Switch language",
       onOk: () => run("draft/language", { language }, "Draft written in the new language."),
+    });
+  };
+
+  // Until the reply editor (US-17) sends it, staff send the question themselves and mark it.
+  const markSent = () => {
+    modal.confirm({
+      title: "Mark the question as sent?",
+      content:
+        "Send the draft to the customer first. The request then shows Needs info until the customer replies.",
+      okText: "Question sent",
+      onOk: () =>
+        tenantRequest<RequestDetail>(
+          tenantId,
+          `/v1/requests/${detail.id}/details-requested`,
+          "POST",
+        )
+          .then((next) => {
+            onChanged(next);
+            message.success("Waiting for the customer's details.");
+          })
+          .catch((error) => message.error(errorMessage(error, "Could not mark it as sent."))),
     });
   };
 
@@ -605,6 +668,31 @@ function DraftCard({
                 {DRAFT_FAILURES[newest.reason ?? ""] ?? "The AI could not write the draft."}{" "}
                 {current ? "The draft below is still the current one." : "Try again."}
               </>
+            }
+          />
+        )}
+        {detail.status === "needs_info" && (
+          <Alert
+            type="info"
+            showIcon
+            title="Needs info: waiting for the customer"
+            description={
+              missingNames
+                ? `Asked for: ${missingNames}. Their reply is read automatically and the next draft is written.`
+                : "Their reply is read automatically and the next draft is written."
+            }
+          />
+        )}
+        {canMarkSent && (
+          <Alert
+            type="warning"
+            showIcon
+            title={`This draft asks the customer for: ${missingNames || "details"}`}
+            description="Check it, send it, then mark it as sent so the request waits in Needs info."
+            action={
+              <Button size="small" type="primary" onClick={markSent}>
+                Question sent
+              </Button>
             }
           />
         )}

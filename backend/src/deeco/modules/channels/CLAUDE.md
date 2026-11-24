@@ -2,8 +2,8 @@
 
 Owner: Bao. Requests, mailbox and the AI agent (#38, #41). US-01 (#42) is in: every email to
 the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are in; labelling
-(US-03 #44), reply drafts in the customer's language (US-04 #45) and the free-space check
-(US-05 #46) run after ingest.
+(US-03 #44), reply drafts in the customer's language (US-04 #45), the free-space check
+(US-05 #46) and the question for missing details (US-06 #47) run after ingest.
 
 ## Owns
 
@@ -11,7 +11,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   Tables: `channel_accounts`, `requests`, `request_messages`, `request_status_history`,
   `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010),
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
-  `request_availability_checks` (0013).
+  `request_availability_checks` (0013); 0014 allows the `reply` draft trigger.
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
   real Gmail client and sign-in are not (#41).
@@ -26,9 +26,16 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 - `analysis.py`: the tool output schema and the checks after the call: values not in the email
   are removed (grounding), dates are read day first and `03/04` is flagged ambiguous, plates go
   through Directory's normalise and format check, missing fields are the model's list plus
-  `REQUIRED_FIELDS` (first cut; US-06 owns it).
+  `REQUIRED_FIELDS`. The vehicle owner and the brand and model (US-06) are grounded like
+  the notice number. `FIELDS` is in the order of BeBee's monthly parking list template.
+- Required details (US-06): `REQUIRED_FIELDS` per type (New space: owner, plate, brand and
+  model, car or scooter, start date; CONFIRM with BeBee). `missing_required` is what a
+  question asks for: only the type's fields, never the model's extras. `start_date_too_soon`
+  flags a registration starting tomorrow or earlier for staff; the date is never moved.
 - Labelling (`labelling.py`) also reads a customer reply on a labelled request again
-  (trigger `reply`), so the language, summary and details follow the latest email.
+  (trigger `reply`), so the language, summary and details follow the latest email. The
+  details are merged (`analysis.merge`): the reply's values win, earlier values stay for
+  anything the reply leaves out, missing fields are worked out again.
 - Drafts (US-04): `drafting.py` drafts after `RequestLabelled` and moves the request to
   `ai_draft_ready`; staff can draft again or switch the language, and the old draft stays as
   `replaced`. `replies.reply_language`: `vi` stays `vi`, anything but `vi`/`en` gets `en` and
@@ -36,12 +43,21 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   names or addresses); the model writes `{{plate}}` and so on, and code fills the values from
   data (`replies.facts_for`, `format_date`, `format_vnd`). A digit outside a placeholder or an
   unknown placeholder fails validation. Instructions are keys in `replies.INSTRUCTIONS`.
+- Missing details (US-06): `replies.instruction_for` picks `ask_missing_details` (all
+  missing template details in one email), or `ask_remaining_details` (shorter) once the
+  request has been in `needs_info`. Code writes the list in the reply language
+  (`replies.missing_details`) as `{{missing_details}}`, which the draft must contain.
+  `drafting.mark_details_requested` (`POST /requests/{id}/details-requested`) moves an ask
+  draft's request to `needs_info`; sending (US-17) will call it. A reply reopens the
+  request (ingest), is read again, and `RequestDetailsUpdated(source="reply")` drafts again
+  (trigger `reply`) and re-runs the free-space check. `RequestRead.details_required` and
+  `details_missing` are the checklist on the request.
 - Free-space check (US-05): `availability.py` runs after `RequestLabelled` (New space only)
   and `RequestDetailsUpdated` (a reply or relabel read the details again), calls
   `parking.service.check_availability` for the vehicle type from the start date, and stores
   the snapshot (free count, up to 10 candidates, time) in `request_availability_checks`;
   staff can check again (`POST /requests/{id}/availability`). Without a vehicle type no
-  check runs: `replies.instruction_for` makes the draft ask for it (`ask_vehicle_type`) and
+  check runs: the draft asks for it with the other missing details (US-06) and
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. `AvailabilityChecked` (free count 0) is where the
   waitlist (US-08) starts. Spaces held for a waitlist offer (US-09) are Parking's to exclude.
