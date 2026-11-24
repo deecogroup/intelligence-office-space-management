@@ -213,3 +213,104 @@ class CardStatusChange(BaseModel):
 
     status: CardStatus
     reason: Reason | None = None
+
+
+# Card replacement (US-23)
+
+ReplacementReason = Literal["lost", "damaged", "chip_fault"]
+Language = Literal["vi", "en"]
+
+
+class FeeLine(BaseModel):
+    """The replacement fee, calculated in code. Whole VND; all 0 under warranty."""
+
+    under_warranty: bool
+    fee_amount: int
+    vat_rate_percent: int
+    vat_amount: int
+    total_amount: int
+    # First day of the month whose payment notice carries the fee.
+    billing_month: date
+
+
+class StockCard(BaseModel):
+    id: uuid.UUID
+    code: str
+
+
+class PastReplacement(BaseModel):
+    id: uuid.UUID
+    old_card_code: str
+    new_card_code: str
+    reason: ReplacementReason
+    replaced_on: date
+
+
+class ReplacementPreview(BaseModel):
+    """What replacing a card would do, before staff confirm. Nothing is saved."""
+
+    card: CardRead
+    reason: ReplacementReason
+    fee: FeeLine
+    in_stock: int
+    # The lowest code in stock, and the first in-stock cards for staff to choose from.
+    suggested_card: StockCard | None
+    stock_cards: list[StockCard]
+    # Earlier replacements for the same vehicle in the repeat window, newest first.
+    recent_replacements: list[PastReplacement]
+    repeat_window_days: int
+    # Set when the card cannot be replaced now, e.g. no card in stock.
+    blocked_reason: str | None
+
+
+class CardReplace(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: ReplacementReason
+    # A card in stock picked by staff; otherwise the lowest-numbered one.
+    new_card_id: uuid.UUID | None = None
+    note: Reason | None = None
+    source_request_id: uuid.UUID | None = None
+
+
+class ConfirmationDraft(BaseModel):
+    """A reply for staff to check and send; built from the saved replacement, not by the AI."""
+
+    language: Language
+    subject: str
+    body: str
+
+
+class CardReplacementRead(BaseModel):
+    id: uuid.UUID
+    reason: ReplacementReason
+    note: str | None
+    old_card: CardRead
+    new_card: CardRead
+    fee: FeeLine
+    replaced_on: date
+    replaced_by: str
+    source_request_id: uuid.UUID | None
+    # True when this replacement was already saved (the form was submitted twice).
+    already_saved: bool
+    # Other replacements for the same vehicle in the repeat window, newest first.
+    recent_replacements: list[PastReplacement]
+    # The customer's language first, then the other one.
+    drafts: list[ConfirmationDraft]
+
+
+class CardFeeLine(BaseModel):
+    """A pending card fee for the month-end payment notice (US-20)."""
+
+    replacement_id: uuid.UUID
+    company_id: uuid.UUID
+    vehicle_id: uuid.UUID
+    old_card_code: str
+    new_card_code: str
+    reason: ReplacementReason
+    replaced_on: date
+    billing_month: date
+    fee_amount: int
+    vat_rate_percent: int
+    vat_amount: int
+    total_amount: int

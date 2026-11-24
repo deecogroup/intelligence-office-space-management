@@ -13,11 +13,13 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     Text,
     UniqueConstraint,
     Uuid,
@@ -33,6 +35,7 @@ VEHICLE_TYPES = ("car", "scooter")
 ZONE_STATUSES = ("active", "inactive")
 SPACE_STATUSES = ("active", "disabled")
 CARD_STATUSES = ("in_stock", "active", "locked", "lost", "damaged", "retired")
+REPLACEMENT_REASONS = ("lost", "damaged", "chip_fault")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -245,3 +248,87 @@ class CardEvent(TenantRow, Base):
     vehicle_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # Set in code, not by the database: several events of one transaction keep their order.
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CardReplacement(TenantRow, Base):
+    """One card replaced by another on the same vehicle (US-23), with its fee line.
+
+    The row is also the pending charge the month-end notice (US-20) picks up: a fee of 0
+    means the chip warranty covered it and nothing is billed. One row per old card, so
+    submitting the replacement twice never makes a second new card or fee line.
+    """
+
+    __tablename__ = "parking_card_replacements"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_parking_card_replacements_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "old_card_id", name="uq_parking_card_replacements_tenant_id_old_card_id"
+        ),
+        UniqueConstraint(
+            "tenant_id", "new_card_id", name="uq_parking_card_replacements_tenant_id_new_card_id"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "old_card_id"],
+            ["parking_cards.tenant_id", "parking_cards.id"],
+            name="fk_parking_card_replacements_old_card_parking_cards",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "new_card_id"],
+            ["parking_cards.tenant_id", "parking_cards.id"],
+            name="fk_parking_card_replacements_new_card_parking_cards",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "allocation_id"],
+            ["parking_allocations.tenant_id", "parking_allocations.id"],
+            name="fk_parking_card_replacements_allocation_parking_allocations",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "vehicle_id"],
+            ["directory_vehicles.tenant_id", "directory_vehicles.id"],
+            name="fk_parking_card_replacements_vehicle_directory_vehicles",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "company_id"],
+            ["directory_companies.tenant_id", "directory_companies.id"],
+            name="fk_parking_card_replacements_company_directory_companies",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("reason", REPLACEMENT_REASONS), name="reason"),
+        CheckConstraint("old_card_id <> new_card_id", name="different_cards"),
+        CheckConstraint(
+            "fee_amount >= 0 AND vat_amount >= 0 AND vat_rate_percent >= 0"
+            " AND total_amount = fee_amount + vat_amount",
+            name="amounts",
+        ),
+        CheckConstraint(
+            "NOT under_warranty OR (reason = 'chip_fault' AND total_amount = 0)",
+            name="warranty_is_free",
+        ),
+        CheckConstraint("note IS NULL OR trim(note) <> ''", name="note_not_blank"),
+        Index("ix_parking_card_replacements_vehicle_id", "vehicle_id", "replaced_on"),
+        Index("ix_parking_card_replacements_billing_month", "billing_month"),
+    )
+
+    old_card_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    new_card_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    allocation_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    vehicle_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The allocation's company: who the fee is billed to.
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    reason: Mapped[str] = mapped_column(Text)
+    # Chip fault within the old card's warranty (from its issue date, not from the email).
+    under_warranty: Mapped[bool] = mapped_column(Boolean)
+    # Whole VND: fee before VAT, VAT and total. All 0 when the warranty covers it.
+    fee_amount: Mapped[int] = mapped_column(Integer)
+    vat_rate_percent: Mapped[int] = mapped_column(Integer)
+    vat_amount: Mapped[int] = mapped_column(Integer)
+    total_amount: Mapped[int] = mapped_column(Integer)
+    # First day of the month whose payment notice carries the fee.
+    billing_month: Mapped[date] = mapped_column(Date)
+    replaced_on: Mapped[date] = mapped_column(Date)
+    note: Mapped[str | None] = mapped_column(Text)
+    source_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)

@@ -88,4 +88,25 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .card-history { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; padding-left: 18px; font-size: 13px; }
 .card-history li { display: flex; flex-direction: column; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.section-header-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.replace-main { display: flex; flex-direction: column; gap: 14px; }
+.replace-main h2 { margin: 0; font-size: 16px; }
+.replace-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.replace-lead { margin: -8px 0 0; color: #3e4e5c; }
+.replace-reasons { margin: 0; padding: 0; border: 0; }
+.replace-reasons legend { margin-bottom: 6px; padding: 0; border: 0; font-size: 14px; font-weight: 600; color: inherit; }
+.replace-reasons .ant-radio-group { display: flex; flex-direction: column; gap: 8px; }
+.replace-fee { padding: 12px; }
+.replace-fee div { margin-top: 4px; font-size: 13px; }
+.replace-fee-free { background: #ddf0e3; color: #1f5a33; }
+.replace-fee-charge { background: #fff0d1; color: #5e3a00; }
+.replace-field { width: 240px; }
+.replace-field-wide { max-width: 480px; }
+.replace-buttons { justify-content: flex-end; }
+.replace-rules { padding-top: 10px; border-top: 1px solid var(--ops-border); color: var(--ops-muted); font-size: 13px; }
+.replace-rules summary { cursor: pointer; font-weight: 600; }
+.replace-rules ul { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0; padding-left: 18px; }
+.replace-facts { font-size: 14px; }
+.replace-subhead { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.replace-draft { display: flex; flex-direction: column; gap: 10px; }
 .card-actions .card-action-primary { border-color: var(--ops-accent); color: #2a6478; font-weight: 600; }

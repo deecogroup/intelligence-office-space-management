@@ -6,10 +6,12 @@ import { useCallback, useEffect, useState } from "react";
 import { ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
+import { ReplaceCardModal } from "./card-replacement";
 import {
   CARD_ACTIONS,
   CARD_STATUSES,
   CARD_STATUS_STYLES,
+  REPLACEABLE_STATUSES,
   type CardBulkResult,
   type CardDetail,
   type CardStatus,
@@ -85,6 +87,8 @@ const COLUMNS: TableColumnsType<ParkingCard> = [
 ];
 
 function historyLine(event: CardDetail["history"][number]) {
+  // The reason already says it, e.g. "Replaced by card 0010 (chip fault)".
+  if (event.action === "replace" && event.reason) return event.reason;
   const parts = [CARD_ACTIONS[event.action] ?? event.action];
   if (event.action === "issue" && (event.company_name || event.plate)) {
     parts[0] += ` to ${[event.company_name, event.plate].filter(Boolean).join(" · ")}`;
@@ -105,6 +109,10 @@ export function ParkingCardsPage() {
   const [detail, setDetail] = useState<CardDetail | null>(null);
   const [adding, setAdding] = useState(false);
   const [action, setAction] = useState<StatusAction | null>(null);
+  // Open replacement modal: the card it starts on (null: staff search for it).
+  const [replacing, setReplacing] = useState<{ cardId: string | null } | null>(null);
+  // Bumped to reload the open card's detail after a change made elsewhere.
+  const [detailVersion, setDetailVersion] = useState(0);
 
   const fetchData = useCallback(() => {
     const query = new URLSearchParams({ limit: "1000" });
@@ -135,7 +143,7 @@ export function ParkingCardsPage() {
     return () => {
       current = false;
     };
-  }, [tenantId, selectedId]);
+  }, [tenantId, selectedId, detailVersion]);
 
   function startLoading() {
     setLoading(true);
@@ -154,6 +162,12 @@ export function ParkingCardsPage() {
 
   const shown = detail && detail.id === selectedId ? detail : null;
 
+  function afterReplace() {
+    // The old and new cards changed: refresh the tiles, the list and the open detail.
+    setDetailVersion((v) => v + 1);
+    reload();
+  }
+
   return (
     <>
       <SectionHeader
@@ -161,6 +175,7 @@ export function ParkingCardsPage() {
         lead="Every card the building issues: which vehicle holds it and whether it works."
         addLabel="Add cards to stock"
         onAdd={() => setAdding(true)}
+        extra={<Button onClick={() => setReplacing({ cardId: null })}>Replace a card</Button>}
       />
 
       <div className="stat-tiles card-tiles">
@@ -235,13 +250,21 @@ export function ParkingCardsPage() {
 
         <aside className="panel card-detail" aria-label="Card detail">
           {shown ? (
-            <CardPanel card={shown} onAction={setAction} />
+            <CardPanel card={shown} onAction={setAction} onReplace={() => setReplacing({ cardId: shown.id })} />
           ) : (
             <Empty description={selectedId ? "Loading…" : "Choose a card to see its history."} />
           )}
         </aside>
       </div>
 
+      <ReplaceCardModal
+        key={replacing ? `replace:${replacing.cardId ?? "pick"}` : "replace:closed"}
+        tenantId={tenantId}
+        open={replacing !== null}
+        cardId={replacing?.cardId ?? null}
+        onClose={() => setReplacing(null)}
+        onReplaced={afterReplace}
+      />
       <AddCardsModal
         tenantId={tenantId}
         open={adding}
@@ -260,7 +283,16 @@ export function ParkingCardsPage() {
   );
 }
 
-function CardPanel({ card, onAction }: { card: CardDetail; onAction: (a: StatusAction) => void }) {
+function CardPanel({
+  card,
+  onAction,
+  onReplace,
+}: {
+  card: CardDetail;
+  onAction: (a: StatusAction) => void;
+  onReplace: () => void;
+}) {
+  const replaceable = REPLACEABLE_STATUSES.includes(card.status) && card.allocation_id !== null;
   const summary = [
     card.vehicle_type ? VEHICLE_TYPE_NAMES[card.vehicle_type] : null,
     CARD_STATUS_STYLES[card.status].label,
@@ -309,13 +341,14 @@ function CardPanel({ card, onAction }: { card: CardDetail; onAction: (a: StatusA
           ))}
         </ul>
       )}
-      {ACTIONS[card.status].length > 0 && (
+      {(ACTIONS[card.status].length > 0 || replaceable) && (
         <div className="card-actions">
           {ACTIONS[card.status].map((a) => (
             <Button key={a.to} type={a.primary ? "default" : "text"} className={a.primary ? "card-action-primary" : undefined} onClick={() => onAction(a)}>
               {a.label}
             </Button>
           ))}
+          {replaceable && <Button onClick={onReplace}>Replace this card</Button>}
         </div>
       )}
     </>
