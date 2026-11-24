@@ -8,7 +8,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 
 - Incoming requests (for example email to the parking mailbox) and the AI agent that reads them.
   Tables: `channel_accounts`, `requests`, `request_messages`, `request_status_history`,
-  `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0009).
+  `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
   real Gmail client and sign-in are not (#41).
