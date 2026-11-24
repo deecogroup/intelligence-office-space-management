@@ -14,6 +14,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 logger = logging.getLogger("deeco.channels.events")
 
@@ -74,11 +75,13 @@ class RequestRelabelled:
 @dataclass(frozen=True)
 class RequestDetailsUpdated:
     """The details of a labelled request were read again: a customer reply (US-04, US-06)
-    or a staff relabel. The free-space check (US-05) runs again."""
+    or a staff relabel. The free-space check (US-05) runs again; after a reply the draft is
+    written again (US-06: the next question, or the next step once nothing is missing)."""
 
     tenant_id: uuid.UUID
     request_id: uuid.UUID
     ai_result_id: uuid.UUID
+    source: Literal["reply", "relabel"] = "reply"
 
 
 @dataclass(frozen=True)

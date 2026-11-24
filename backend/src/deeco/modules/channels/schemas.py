@@ -153,6 +153,10 @@ class RequestRead(BaseModel):
     # waits for when it cannot run yet (`vehicle_type`).
     availability: "AvailabilityCheckRead | None" = None
     availability_pending: Literal["vehicle_type"] | None = None
+    # US-06: the template details the type needs, in template order, and those still
+    # missing (the checklist on the request, and what the question asks for).
+    details_required: list[str] = Field(default_factory=list)
+    details_missing: list[str] = Field(default_factory=list)
 
 
 class AiResultRead(BaseModel):

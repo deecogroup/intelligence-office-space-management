@@ -91,9 +91,12 @@ export function typeName(type: string | null): string {
   return type && type in TYPE_NAMES ? TYPE_NAMES[type as RequestType].en : "Not labelled";
 }
 
+/** In the order of BeBee's monthly parking list template (US-06). */
 export const FIELD_NAMES: Record<string, string> = {
-  vehicle_type: "Vehicle type",
+  vehicle_owner: "Vehicle owner",
   plate: "Plate",
+  vehicle_model: "Brand and model",
+  vehicle_type: "Car or scooter",
   start_date: "Start date",
   end_date: "End date",
   notice_number: "Notice number",
@@ -103,6 +106,7 @@ export const REASON_NAMES: Record<string, string> = {
   ai_timeout: "The AI did not answer in time.",
   ai_invalid: "The AI gave an answer that could not be used.",
   empty_body: "The email has no text.",
+  details_requested: "Staff asked the customer for the missing details.",
 };
 
 export type PlateValue = { text: string; normalized: string; verified: boolean };
@@ -117,6 +121,9 @@ export type DateValue = {
 
 export type Extracted = {
   vehicle_type: "car" | "scooter" | null;
+  /** US-06: as the customer wrote them. */
+  vehicle_owner: string | null;
+  vehicle_model: string | null;
   plate: PlateValue | null;
   start_date: DateValue | null;
   end_date: DateValue | null;
@@ -124,6 +131,8 @@ export type Extracted = {
   missing_fields: string[];
   unclear: boolean;
   not_found: string[];
+  /** The start date leaves no full day to register the card: staff decide. */
+  start_date_too_soon: boolean;
 };
 
 export type MessageRead = {
@@ -192,6 +201,9 @@ export type RequestDetail = {
   availability: AvailabilityCheck | null;
   /** What the check waits for before it can run. */
   availability_pending: "vehicle_type" | null;
+  /** US-06: the template details the type needs, and those still missing. */
+  details_required: string[];
+  details_missing: string[];
 };
 
 export type SpaceCandidate = {
@@ -237,7 +249,7 @@ export type ReplyDraft = {
   detected_language: string | null;
   /** `language_not_supported`: the customer wrote another language. */
   language_note: string | null;
-  trigger: "auto" | "staff" | "language_switch";
+  trigger: "auto" | "staff" | "language_switch" | "reply";
   instruction: string;
   /** At most one draft is `current`; earlier ones are `replaced`. */
   status: "current" | "replaced" | "failed";
@@ -256,7 +268,11 @@ export const DRAFT_TRIGGER_NAMES: Record<ReplyDraft["trigger"], string> = {
   auto: "Drafted on arrival",
   staff: "Drafted again by staff",
   language_switch: "Language switched by staff",
+  reply: "Drafted again after the customer replied",
 };
+
+/** US-06: drafts that ask the customer for details. Sending one puts the request in Needs info. */
+export const ASK_INSTRUCTIONS = ["ask_missing_details", "ask_remaining_details", "ask_vehicle_type"];
 
 /** An ISO date (YYYY-MM-DD) as dd/mm/yyyy, the way BeBee writes dates. */
 export function formatDate(value: string): string {

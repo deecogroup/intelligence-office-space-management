@@ -80,6 +80,20 @@ _PLATE = re.compile(
 )
 _DATE = re.compile(r"(?<!\d)\d{1,2}[/.\-]\d{1,2}(?:[/.\-]\d{2,4})?(?!\d)")
 _NOTICE = re.compile(r"\b(?:TB|INV|HD)[-\s]?\d{3,}[-\d]*\b", re.IGNORECASE)
+# US-06: "Chủ xe: Nguyễn Văn A", "owner: Jane Doe", up to the end of the line or a comma.
+_OWNER = re.compile(
+    r"(?:t[eê]n\s+)?(?:ch[uủ]\s+xe|owner|đứng\s+tên|dung\s+ten)\s*(?:is|l[aà])?\s*[:\-]?\s*"
+    r"(?P<name>[^\n,.;:()]{2,60})",
+    re.IGNORECASE,
+)
+_BRANDS = (
+    "Toyota|Honda|Yamaha|Kia|Hyundai|Mazda|Ford|VinFast|Mercedes|BMW|Suzuki|Piaggio|Vespa"
+    "|Mitsubishi|Nissan|Lexus|Chevrolet|Peugeot|SYM"
+)
+# A brand and up to two model words ("Toyota Vios", "Honda SH 150i"), never a plate.
+_MODEL = re.compile(
+    rf"\b(?:{_BRANDS})\b(?:\s+(?!\d{{2}}\s*-?\s*[A-Z])(?:[A-Z][A-Za-z0-9]*|\d{{2,3}}[a-z]{{0,2}})\b){{0,2}}"
+)
 
 
 def _ascii(text: str) -> str:
@@ -103,6 +117,8 @@ class MockTransport:
         dates = _DATE.findall(email)
         plate = _PLATE.search(email)
         notice = _NOTICE.search(email)
+        owner = _OWNER.search(email)
+        model = _MODEL.search(email)
         vehicle = (
             "scooter"
             if any(w in plain for w in ("xe may", "scooter", "motorbike", "xe tay ga"))
@@ -116,6 +132,8 @@ class MockTransport:
             "summary_en": f"Mock label: {kind}.",
             "language": "vi" if vietnamese else "en",
             "vehicle_type": vehicle,
+            "vehicle_owner_text": owner.group("name").strip() if owner else None,
+            "vehicle_model_text": model.group(0) if model else None,
             "plate_text": plate.group(0) if plate else None,
             # A cancellation's date is when the space stops (prompt rule).
             "start_date_text": None if kind == "cancel_space" else (dates[0] if dates else None),
@@ -138,19 +156,28 @@ _PLACEHOLDER_NAME = re.compile(r"^\{\{([a-z_]+)\}\}:", re.MULTILINE)
 
 def _mock_draft(text: str) -> MockResponse:
     """A fixed acknowledgement in the asked language, with the placeholders it was offered;
-    it asks for the vehicle type when the task says so (US-05)."""
+    it asks for the missing details when the task says so (US-06), or for the vehicle type
+    (US-05)."""
     names = set(_PLACEHOLDER_NAME.findall(text))
     vietnamese = "<language>vi</language>" in text
     ref = " ({{request_number}})" if "request_number" in names else ""
     plate = "plate" in names
     ask_vehicle = "car or a scooter" in text
+    ask_details = "missing_details" in names
+    follow_up = "still needs" in text
     if vietnamese:
         about = " cho xe biển số {{plate}}" if plate else ""
-        then = (
-            "Xin Quý khách cho biết chỗ đậu dành cho ô tô hay xe máy."
-            if ask_vehicle
-            else "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
-        )
+        if ask_details:
+            then = (
+                "Để tiếp tục, xin Quý khách vui lòng phản hồi email này với thông tin còn thiếu:"
+                "\n{{missing_details}}"
+            )
+            if follow_up:
+                about, ref = "", ""
+        elif ask_vehicle:
+            then = "Xin Quý khách cho biết chỗ đậu dành cho ô tô hay xe máy."
+        else:
+            then = "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
         body = (
             "Kính gửi Quý khách,\n\n"
             f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}. {then}"
@@ -158,11 +185,17 @@ def _mock_draft(text: str) -> MockResponse:
         )
     else:
         about = " for plate {{plate}}" if plate else ""
-        then = (
-            "Could you tell us whether the space is for a car or a scooter?"
-            if ask_vehicle
-            else "BeBee staff will check it and reply soon."
-        )
+        if ask_details:
+            then = (
+                "To go on, please reply to this email with the details still missing:"
+                "\n{{missing_details}}"
+            )
+            if follow_up:
+                about, ref = "", ""
+        elif ask_vehicle:
+            then = "Could you tell us whether the space is for a car or a scooter?"
+        else:
+            then = "BeBee staff will check it and reply soon."
         body = (
             "Dear customer,\n\n"
             f"Thank you, we have received your request{ref}{about}. {then}"

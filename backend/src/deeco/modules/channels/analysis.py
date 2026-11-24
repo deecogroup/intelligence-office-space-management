@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from deeco.modules.directory import service as directory_service
+from deeco.modules.parking import service as parking_service
 
 RequestType = Literal[
     "new_space",
@@ -39,21 +40,35 @@ TYPE_LABELS: dict[str, dict[str, str]] = {
 
 Language = Literal["vi", "en", "other"]
 VehicleType = Literal["car", "scooter"]
-Field_ = Literal["vehicle_type", "plate", "start_date", "end_date", "notice_number"]
+# In the order of BeBee's monthly parking list template (Danh sách đăng ký đậu xe tháng):
+# vehicle owner (Chủ xe), plate (Số xe), brand and model (Loại nhãn hiệu xe), car or scooter,
+# start date; then the fields other types need. A question asks in this order.
+Field_ = Literal[
+    "vehicle_owner",
+    "plate",
+    "vehicle_model",
+    "vehicle_type",
+    "start_date",
+    "end_date",
+    "notice_number",
+]
 FIELDS: tuple[str, ...] = Field_.__args__  # type: ignore[attr-defined]
 
-# What each type needs before staff can act on it.
-# CONFIRM(US-06 #47): the required-fields table belongs to US-06; this is the first cut so
-# the "missing fields" union in #41 works. Replace it when US-06 lands.
+# What each type needs before staff can act on it (US-06 #47). A missing one is asked for.
+# CONFIRM(US-06 #47): with BeBee in the requirements workshops. New space follows the
+# template; Change vehicle registers the new vehicle on the same space (its type stays).
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
-    "new_space": ("vehicle_type", "plate", "start_date"),
-    "change_vehicle": ("plate", "start_date"),
+    "new_space": ("vehicle_owner", "plate", "vehicle_model", "vehicle_type", "start_date"),
+    "change_vehicle": ("plate", "vehicle_model", "start_date"),
     "adjust_space": ("start_date",),
     "cancel_space": ("end_date",),
     "fee_dispute": ("notice_number",),
     "card_replacement": ("plate",),
     "other": (),
 }
+
+# Types that register a vehicle: their start date needs the card notice (US-06).
+REGISTRATION_TYPES = ("new_space", "change_vehicle")
 
 SUMMARY_MAX = 300
 SUMMARY_EN_MAX = 200
@@ -70,6 +85,9 @@ class AnalyzeOutput(BaseModel):
     summary_en: str
     language: Language
     vehicle_type: VehicleType | None
+    # Defaults keep answers to analyze_request.v1 valid; v2 always sends both.
+    vehicle_owner_text: str | None = None
+    vehicle_model_text: str | None = None
     plate_text: str | None
     start_date_text: str | None
     end_date_text: str | None
@@ -111,6 +129,13 @@ class Extracted(BaseModel):
     unclear: bool
     # Fields the model filled but the email does not contain; set to null by grounding.
     not_found: list[str]
+    # US-06: the owner's name and the brand and model, as the customer wrote them. Defaults
+    # keep details stored before US-06 readable.
+    vehicle_owner: str | None = None
+    vehicle_model: str | None = None
+    # The start date leaves no full day to register the card (tomorrow or earlier, from the
+    # latest email): staff are warned and decide; the date is never moved by code.
+    start_date_too_soon: bool = False
 
 
 class RequestAnalysis(BaseModel):
@@ -152,6 +177,13 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
         else:
             not_found.append("notice_number")
 
+    vehicle_owner = _grounded_text(
+        "vehicle_owner", output.vehicle_owner_text, source_text, not_found
+    )
+    vehicle_model = _grounded_text(
+        "vehicle_model", output.vehicle_model_text, source_text, not_found
+    )
+
     start_date = _date_field(
         "start_date",
         output.start_date_text,
@@ -164,42 +196,84 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
         "end_date", output.end_date_text, output.relative_end_date, source_text, today, not_found
     )
 
-    found = {
-        "vehicle_type": output.vehicle_type,
-        "plate": plate,
-        "start_date": start_date,
-        "end_date": end_date,
-        "notice_number": notice_number,
-    }
-    # The union of the model's list and the code's table, so a forgetful model cannot hide
-    # a gap. A field the model listed but the email has is not missing.
-    missing = {f for f in output.missing_fields if f in FIELDS}
-    missing |= set(REQUIRED_FIELDS[output.type])
-    missing = {f for f in missing if not _has_value(found[f])}
-    return Extracted(
+    extracted = Extracted(
         vehicle_type=output.vehicle_type,
+        vehicle_owner=vehicle_owner,
+        vehicle_model=vehicle_model,
         plate=plate,
         start_date=start_date,
         end_date=end_date,
         notice_number=notice_number,
-        missing_fields=[f for f in FIELDS if f in missing],
+        missing_fields=[],
         unclear=output.unclear,
         not_found=not_found,
     )
+    # The union of the model's list and the code's table, so a forgetful model cannot hide
+    # a gap. A field the model listed but the email has is not missing.
+    listed = {f for f in output.missing_fields if f in FIELDS}
+    return _finish(extracted, output.type, today, listed)
 
 
 def for_type(extracted: Extracted, request_type: str) -> Extracted:
     """The same details, with missing fields from the code's table for another type: what
     staff see straight after a relabel, before extraction for the new type has run."""
-    found = {
-        "vehicle_type": extracted.vehicle_type,
-        "plate": extracted.plate,
-        "start_date": extracted.start_date,
-        "end_date": extracted.end_date,
-        "notice_number": extracted.notice_number,
-    }
+    found = _values(extracted)
     missing = {f for f in REQUIRED_FIELDS[request_type] if not _has_value(found[f])}
     return extracted.model_copy(update={"missing_fields": [f for f in FIELDS if f in missing]})
+
+
+def merge(previous: Extracted, latest: Extracted, request_type: str, today: date) -> Extracted:
+    """The details after a customer reply (US-06): what the reply gives, and what earlier
+    emails gave for anything the reply leaves out. A reply that gives a value again replaces
+    it (the customer corrects it). Missing fields and the notice warning are worked out
+    again, against the day of the reply."""
+    before, now = _values(previous), _values(latest)
+    kept = {f: now[f] if _has_value(now[f]) else before[f] for f in FIELDS}
+    merged = latest.model_copy(update=kept)
+    listed = {f for f in latest.missing_fields if f in FIELDS}
+    return _finish(merged, request_type, today, listed)
+
+
+def missing_required(extracted: Extracted | None, request_type: str | None) -> list[str]:
+    """The template fields a request still needs, in template order: what the question to
+    the customer asks for (US-06). Only fields the type needs, never the model's extras."""
+    if request_type is None:
+        return []
+    required = REQUIRED_FIELDS.get(request_type, ())
+    if extracted is None:
+        return list(required)
+    return [f for f in extracted.missing_fields if f in required]
+
+
+def _finish(extracted: Extracted, request_type: str, today: date, listed: set[str]) -> Extracted:
+    found = _values(extracted)
+    missing = (listed | set(REQUIRED_FIELDS[request_type])) & set(FIELDS)
+    missing = {f for f in missing if not _has_value(found[f])}
+    return extracted.model_copy(
+        update={
+            "missing_fields": [f for f in FIELDS if f in missing],
+            "start_date_too_soon": _too_soon(extracted.start_date, request_type, today),
+        }
+    )
+
+
+def _too_soon(start_date: DateValue | None, request_type: str, today: date) -> bool:
+    """BeBee registers a vehicle at least a day before it starts parking. A start date of
+    tomorrow or earlier leaves no full day for that, so staff are warned (US-06 test
+    scenario: "a start date of tomorrow ... staff see a warning"). The date is not moved.
+
+    CONFIRM(US-06 #47): Parking's `earliest_start_date` accepts tomorrow; the issue warns
+    for it. Agree one rule with BeBee in the workshop.
+    """
+    if request_type not in REGISTRATION_TYPES or start_date is None:
+        return False
+    if start_date.value is None or start_date.ambiguous:
+        return False
+    return start_date.value <= parking_service.earliest_start_date(today)
+
+
+def _values(extracted: Extracted) -> dict[str, object]:
+    return {f: getattr(extracted, f) for f in FIELDS}
 
 
 def clip(text: str, limit: int) -> str:
@@ -212,6 +286,18 @@ def _has_value(value: object) -> bool:
         # An ambiguous date still needs staff, but it is not missing from the email.
         return value.value is not None or value.ambiguous
     return value is not None
+
+
+def _grounded_text(
+    name: str, value: str | None, source_text: str, not_found: list[str]
+) -> str | None:
+    value = " ".join(value.split()) if value else None
+    if not value:
+        return None
+    if not _text_in(value, source_text):
+        not_found.append(name)
+        return None
+    return value
 
 
 def _date_field(

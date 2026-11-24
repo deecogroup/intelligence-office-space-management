@@ -289,7 +289,14 @@ def reread_reply(
         session.commit()
         return "failed" if result is None else "skipped"
     from_language = request.language
+    previous = Extracted.model_validate(request.extracted) if request.extracted else None
     _apply(request, result, type_source="keep")
+    if previous is not None:
+        # US-06: the reply fills details; what earlier emails gave stays unless the reply
+        # gives it again.
+        request.extracted = analysis.merge(
+            previous, result.extracted, request_type, _today(message)
+        ).model_dump(mode="json")
     audit.record(
         tenant_id=tenant_id,
         actor=SYSTEM_ACTOR,
@@ -300,12 +307,13 @@ def reread_reply(
             "message_id": message_id,
             "from_language": from_language,
             "language": request.language,
+            "missing_fields": (request.extracted or {}).get("missing_fields", []),
         },
     )
     session.commit()
     events.publish(
         events.RequestDetailsUpdated(
-            tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id
+            tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id, source="reply"
         )
     )
     return "updated"
@@ -340,7 +348,7 @@ def _reextract(
     if updated:
         events.publish(
             events.RequestDetailsUpdated(
-                tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id
+                tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id, source="relabel"
             )
         )
 
@@ -398,6 +406,8 @@ def _expected(to_type: str, language: str, extracted: Extracted | None) -> dict:
     return {
         "type": to_type,
         "vehicle_type": x.vehicle_type if x else None,
+        "vehicle_owner": x.vehicle_owner if x else None,
+        "vehicle_model": x.vehicle_model if x else None,
         "plate": x.plate.normalized if x and x.plate else None,
         "start_date": start.value.isoformat() if start and start.value else None,
         "end_date": end.value.isoformat() if end and end.value else None,

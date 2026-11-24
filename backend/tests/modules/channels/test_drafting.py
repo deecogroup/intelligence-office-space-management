@@ -24,9 +24,18 @@ from .conftest import T0
 
 SETTINGS = Settings(_env_file=None, anthropic_api_key="test-key")
 
-VI_EMAIL = "Chào BQL, mình muốn đăng ký chỗ gửi xe máy biển số 59X1-123.45 từ ngày 15/12/2026."
-EN_EMAIL = "Hello, I would like a scooter space for plate 59X1-123.45 from 15/12/2026."
-FR_EMAIL = "Bonjour, je voudrais une place pour mon scooter 59X1-123.45 à partir du 15/12/2026."
+VI_EMAIL = (
+    "Chào BQL, mình muốn đăng ký chỗ gửi xe máy Honda Vision biển số 59X1-123.45 từ ngày "
+    "15/12/2026, chủ xe Nguyễn Văn An."
+)
+EN_EMAIL = (
+    "Hello, I would like a scooter space for my Honda Vision, plate 59X1-123.45, from "
+    "15/12/2026. Owner: Nguyễn Văn An."
+)
+FR_EMAIL = (
+    "Bonjour, je voudrais une place pour mon scooter Honda Vision 59X1-123.45 à partir du "
+    "15/12/2026. Propriétaire : Nguyễn Văn An."
+)
 
 VI_DRAFT = (
     "Kính gửi Quý khách,\n\nChúng tôi đã nhận được yêu cầu số {{request_number}} đăng ký chỗ "
@@ -47,6 +56,8 @@ def analysed(language: str, **fields) -> dict:
         "summary_en": "Scooter space from 15 December.",
         "language": language,
         "vehicle_type": "scooter",
+        "vehicle_owner_text": "Nguyễn Văn An",
+        "vehicle_model_text": "Honda Vision",
         "plate_text": "59X1-123.45",
         "start_date_text": "15/12/2026",
         "end_date_text": None,
@@ -145,7 +156,10 @@ def test_french_email_gets_an_english_draft_and_a_note_to_staff(
 def test_mixed_language_email_is_drafted_in_the_language_labelling_found(
     session: Session, account, make_message, wired
 ) -> None:
-    mixed = "Hi BQL, mình cần đăng ký parking cho xe máy 59X1-123.45 từ 15/12/2026 nhé, thanks!"
+    mixed = (
+        "Hi BQL, mình cần đăng ký parking cho xe máy Honda Vision 59X1-123.45 từ 15/12/2026 "
+        "nhé, chủ xe Nguyễn Văn An, thanks!"
+    )
     wired.items += [analysed("vi"), drafted(VI_DRAFT)]
     request_id = ingest(session, account, make_message, subject="Parking", body_text=mixed)
     [draft] = service.get_request(session, account.tenant_id, request_id).drafts

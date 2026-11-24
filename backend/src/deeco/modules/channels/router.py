@@ -134,6 +134,18 @@ def switch_draft_language(
     )
 
 
+@router.post("/{request_id}/details-requested")
+def mark_details_requested(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Staff sent the question for missing details (US-06): the request shows Needs info
+    until the customer replies. Sending (US-17) will call the same service."""
+    return drafting.mark_details_requested(session, tenant_id, request_id, actor=user.id)
+
+
 @router.post("/{request_id}/availability")
 def check_availability(
     request_id: uuid.UUID,

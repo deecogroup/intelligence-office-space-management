@@ -43,8 +43,25 @@ ICT = timezone(timedelta(hours=7))
 
 SOURCES = ("synthetic", "bebee", "staff_correction")
 LANGUAGES = ("vi", "en", "other")
-SCORED_FIELDS = ("vehicle_type", "plate", "start_date", "end_date", "notice_number", "language")
-NULLABLE = ("vehicle_type", "plate", "start_date", "end_date", "notice_number")
+SCORED_FIELDS = (
+    "vehicle_type",
+    "vehicle_owner",
+    "vehicle_model",
+    "plate",
+    "start_date",
+    "end_date",
+    "notice_number",
+    "language",
+)
+NULLABLE = (
+    "vehicle_type",
+    "vehicle_owner",
+    "vehicle_model",
+    "plate",
+    "start_date",
+    "end_date",
+    "notice_number",
+)
 
 # Proposed in #41, to agree with the product owner before Gate 3.
 THRESHOLDS = {
@@ -142,6 +159,9 @@ def mock_answer(case: dict) -> dict:
         "summary_en": "Mock summary.",
         "language": expected["language"],
         "vehicle_type": expected["vehicle_type"],
+        # Expected owner and model are written exactly as in the email.
+        "vehicle_owner_text": expected["vehicle_owner"],
+        "vehicle_model_text": expected["vehicle_model"],
         "plate_text": _verbatim_plate(expected["plate"], source),
         "start_date_text": _verbatim_date(expected["start_date"], source, today),
         "end_date_text": _verbatim_date(expected["end_date"], source, today),
@@ -199,6 +219,8 @@ def predicted(analysis: RequestAnalysis) -> dict:
         "type": analysis.type,
         "language": analysis.language,
         "vehicle_type": x.vehicle_type,
+        "vehicle_owner": x.vehicle_owner,
+        "vehicle_model": x.vehicle_model,
         "plate": x.plate.normalized if x.plate else None,
         "start_date": x.start_date.value.isoformat()
         if x.start_date and x.start_date.value

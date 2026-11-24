@@ -345,7 +345,8 @@ class LabelCorrection(TenantRow, Base):
 
 
 DRAFT_LANGUAGES = ("vi", "en")
-DRAFT_TRIGGERS = ("auto", "staff", "language_switch")
+# `reply`: written again after a customer reply changed the details (US-06, 0015).
+DRAFT_TRIGGERS = ("auto", "staff", "language_switch", "reply")
 DRAFT_STATUSES = ("current", "replaced", "failed")
 
 
