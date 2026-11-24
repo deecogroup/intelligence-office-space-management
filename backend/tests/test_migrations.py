@@ -18,6 +18,7 @@ TABLES = {
     "parking_spaces",
     "parking_allocations",
     "parking_cards",
+    "parking_card_events",
 }
 
 

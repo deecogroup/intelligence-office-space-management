@@ -9,6 +9,7 @@ import {
   type Availability,
   END_REASONS,
   type ParkedVehicle,
+  type ParkingCard,
   VEHICLE_TYPE_NAMES,
   formatDate,
   localToday,
@@ -40,6 +41,7 @@ type CreateValues = {
   end_date?: string;
   space_id: string;
   issue_card: boolean;
+  card_id?: string;
 };
 
 export function CreateAllocationModal({
@@ -56,8 +58,9 @@ export function CreateAllocationModal({
   const [form] = Form.useForm<CreateValues>();
   const [vehicles, setVehicles] = useState<VehicleListItem[]>([]);
   const [spaces, setSpaces] = useState<Availability | null>(null);
-  const [stock, setStock] = useState<number | null>(null);
+  const [stock, setStock] = useState<ParkingCard[] | null>(null);
   const vehicleId = Form.useWatch("vehicle_id", form);
+  const issueCard = Form.useWatch("issue_card", form);
   const startDate = Form.useWatch("start_date", form);
   const vehicle = vehicles.find((v) => v.id === vehicleId);
   const { saving, run } = useSubmit(() => {
@@ -68,9 +71,10 @@ export function CreateAllocationModal({
   useEffect(() => {
     if (!open) return;
     void tenantRequest<VehicleListItem[]>(tenantId, "/v1/directory/vehicles").then(setVehicles);
-    void tenantRequest<{ in_stock: number }>(tenantId, "/v1/parking/cards/stock").then((r) =>
-      setStock(r.in_stock),
-    );
+    void tenantRequest<ParkingCard[]>(
+      tenantId,
+      "/v1/parking/cards?status=in_stock&limit=1000",
+    ).then(setStock);
   }, [open, tenantId]);
 
   useEffect(() => {
@@ -115,6 +119,7 @@ export function CreateAllocationModal({
             tenantRequest<ParkedVehicle>(tenantId, "/v1/parking/allocations", "POST", {
               ...values,
               end_date: values.end_date || null,
+              card_id: values.issue_card ? (values.card_id ?? null) : null,
             }),
           )
         }
@@ -166,9 +171,24 @@ export function CreateAllocationModal({
         </Form.Item>
         <Form.Item name="issue_card" valuePropName="checked">
           <Checkbox>
-            Issue a card from stock {stock !== null && <Typography.Text type="secondary">({stock} in stock)</Typography.Text>}
+            Issue a card from stock{" "}
+            {stock !== null && <Typography.Text type="secondary">({stock.length} in stock)</Typography.Text>}
           </Checkbox>
         </Form.Item>
+        {issueCard && (
+          <Form.Item
+            name="card_id"
+            label="Card"
+            extra={stock?.length === 0 ? "No card in stock. Add cards on the Parking cards page." : undefined}
+          >
+            <Select
+              allowClear
+              showSearch={{ optionFilterProp: "label" }}
+              placeholder="Next card in stock (lowest number)"
+              options={(stock ?? []).map((c) => ({ value: c.id, label: c.code }))}
+            />
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   );

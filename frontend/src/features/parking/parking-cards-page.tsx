@@ -1,0 +1,539 @@
+"use client";
+
+import { Alert, App, Button, Empty, Form, Input, Modal, Select, Table, Tabs, Typography } from "antd";
+import type { TableColumnsType } from "antd";
+import { useCallback, useEffect, useState } from "react";
+import { ListCard, SectionHeader, StatTile } from "@/components/ops";
+import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { errorMessage } from "@/lib/api";
+import {
+  CARD_ACTIONS,
+  CARD_STATUSES,
+  CARD_STATUS_STYLES,
+  type CardBulkResult,
+  type CardDetail,
+  type CardStatus,
+  type ParkingCard,
+  VEHICLE_TYPE_NAMES,
+  formatDate,
+  formatDateTime,
+} from "./types";
+
+/** A staff status change offered for a card in its current status (backend CARD_TRANSITIONS). */
+type StatusAction = { to: CardStatus; label: string; reasonRequired: boolean; primary?: boolean };
+
+const LOCK: StatusAction = { to: "locked", label: "Lock card", reasonRequired: true, primary: true };
+const UNLOCK: StatusAction = { to: "active", label: "Unlock card", reasonRequired: true, primary: true };
+const LOST: StatusAction = { to: "lost", label: "Report lost", reasonRequired: false };
+const DAMAGED: StatusAction = { to: "damaged", label: "Report damaged", reasonRequired: false };
+const RETIRE: StatusAction = { to: "retired", label: "Retire", reasonRequired: false };
+const TO_STOCK: StatusAction = { to: "in_stock", label: "Return to stock", reasonRequired: false };
+
+const ACTIONS: Record<CardStatus, StatusAction[]> = {
+  in_stock: [RETIRE],
+  active: [LOCK, LOST, DAMAGED],
+  locked: [UNLOCK, TO_STOCK, RETIRE, LOST, DAMAGED],
+  lost: [RETIRE],
+  damaged: [RETIRE],
+  retired: [],
+};
+
+export function CardStatusChip({ status }: { status: CardStatus }) {
+  const { label, background, color } = CARD_STATUS_STYLES[status];
+  return (
+    <span className="card-chip" style={{ background, color }}>
+      {label}
+    </span>
+  );
+}
+
+function holder(card: ParkingCard) {
+  if (card.company_name) return card.company_name;
+  return card.status === "in_stock" ? "In stock" : "Not held";
+}
+
+const COLUMNS: TableColumnsType<ParkingCard> = [
+  {
+    title: "Card no.",
+    dataIndex: "code",
+    width: 110,
+    render: (code: string) => <strong className="card-code">{code}</strong>,
+  },
+  {
+    title: "Type",
+    dataIndex: "vehicle_type",
+    width: 100,
+    render: (type: ParkingCard["vehicle_type"]) => (type ? VEHICLE_TYPE_NAMES[type] : "—"),
+  },
+  {
+    title: "Held by",
+    key: "holder",
+    render: (_, card) => (
+      <>
+        {holder(card)}
+        {card.member_name && <div className="ops-note">{card.member_name}</div>}
+      </>
+    ),
+  },
+  { title: "Vehicle", dataIndex: "plate", width: 140, render: (plate: string | null) => plate ?? "None" },
+  {
+    title: "Status",
+    dataIndex: "status",
+    width: 110,
+    render: (status: CardStatus) => <CardStatusChip status={status} />,
+  },
+];
+
+function historyLine(event: CardDetail["history"][number]) {
+  const parts = [CARD_ACTIONS[event.action] ?? event.action];
+  if (event.action === "issue" && (event.company_name || event.plate)) {
+    parts[0] += ` to ${[event.company_name, event.plate].filter(Boolean).join(" · ")}`;
+  }
+  if (event.reason) parts.push(`(${event.reason})`);
+  return parts.join(" ");
+}
+
+export function ParkingCardsPage() {
+  const { message } = App.useApp();
+  const [tenantId, setTenantId] = useDevTenant();
+  const [status, setStatus] = useState<CardStatus | undefined>();
+  const [search, setSearch] = useState("");
+  const [cards, setCards] = useState<ParkingCard[]>([]);
+  const [counts, setCounts] = useState<Record<CardStatus, number> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<CardDetail | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [action, setAction] = useState<StatusAction | null>(null);
+
+  const fetchData = useCallback(() => {
+    const query = new URLSearchParams({ limit: "1000" });
+    if (status) query.set("status", status);
+    if (search.trim()) query.set("search", search.trim());
+    return Promise.all([
+      tenantRequest<ParkingCard[]>(tenantId, `/v1/parking/cards?${query}`),
+      tenantRequest<{ counts: Record<CardStatus, number> }>(tenantId, "/v1/parking/cards/summary"),
+    ])
+      .then(([rows, summary]) => {
+        setCards(rows);
+        setCounts(summary.counts);
+      })
+      .catch(() => message.error("Could not load the card list."))
+      .finally(() => setLoading(false));
+  }, [tenantId, status, search, message]);
+
+  useEffect(() => {
+    void fetchData();
+  }, [fetchData]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    let current = true;
+    tenantRequest<CardDetail>(tenantId, `/v1/parking/cards/${selectedId}`)
+      .then((card) => current && setDetail(card))
+      .catch(() => current && setDetail(null));
+    return () => {
+      current = false;
+    };
+  }, [tenantId, selectedId]);
+
+  function startLoading() {
+    setLoading(true);
+  }
+
+  function reload() {
+    startLoading();
+    void fetchData();
+  }
+
+  function afterChange(card: CardDetail) {
+    setAction(null);
+    setDetail(card);
+    reload();
+  }
+
+  const shown = detail && detail.id === selectedId ? detail : null;
+
+  return (
+    <>
+      <SectionHeader
+        title="Parking cards"
+        lead="Every card the building issues: which vehicle holds it and whether it works."
+        addLabel="Add cards to stock"
+        onAdd={() => setAdding(true)}
+      />
+
+      <div className="stat-tiles card-tiles">
+        {CARD_STATUSES.map((s) => (
+          <StatTile key={s} label={CARD_STATUS_STYLES[s].label} value={counts?.[s] ?? 0} loading={!counts} />
+        ))}
+      </div>
+
+      <div className="filter-bar">
+        <TenantSelect
+          value={tenantId}
+          onChange={(value) => {
+            startLoading();
+            setSelectedId(null);
+            setTenantId(value);
+          }}
+        />
+        <label className="filter-field">
+          <Typography.Text type="secondary">Status</Typography.Text>
+          <Select
+            aria-label="Status"
+            style={{ width: 180 }}
+            allowClear
+            placeholder="All statuses"
+            value={status}
+            onChange={(value) => {
+              startLoading();
+              setStatus(value);
+            }}
+            options={CARD_STATUSES.map((s) => ({ value: s, label: CARD_STATUS_STYLES[s].label }))}
+          />
+        </label>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Search</Typography.Text>
+          <Input.Search
+            aria-label="Search cards"
+            style={{ width: 300 }}
+            allowClear
+            placeholder="Card code, plate or company"
+            onSearch={(value) => {
+              if (value === search) return;
+              startLoading();
+              setSearch(value);
+            }}
+          />
+        </label>
+        <Button onClick={reload}>Reload</Button>
+      </div>
+
+      <div className="cards-layout">
+        <ListCard title="Cards" toolbar={<span className="ops-note">{cards.length} shown</span>}>
+          <Table<ParkingCard>
+            className="cards-table"
+            rowKey="id"
+            loading={loading}
+            dataSource={cards}
+            columns={COLUMNS}
+            pagination={{ pageSize: 50, hideOnSinglePage: true }}
+            scroll={{ x: 620 }}
+            locale={{ emptyText: "No cards." }}
+            rowClassName={(card) => (card.id === selectedId ? "card-row-selected" : "card-row")}
+            onRow={(card) => ({
+              onClick: () => setSelectedId(card.id),
+              onKeyDown: (e) => {
+                if (e.key === "Enter" || e.key === " ") setSelectedId(card.id);
+              },
+              tabIndex: 0,
+              "aria-selected": card.id === selectedId,
+            })}
+          />
+        </ListCard>
+
+        <aside className="panel card-detail" aria-label="Card detail">
+          {shown ? (
+            <CardPanel card={shown} onAction={setAction} />
+          ) : (
+            <Empty description={selectedId ? "Loading…" : "Choose a card to see its history."} />
+          )}
+        </aside>
+      </div>
+
+      <AddCardsModal
+        tenantId={tenantId}
+        open={adding}
+        onClose={() => setAdding(false)}
+        onAdded={reload}
+      />
+      <StatusModal
+        key={action ? `${shown?.id}:${action.to}` : "closed"}
+        tenantId={tenantId}
+        card={shown}
+        action={action}
+        onClose={() => setAction(null)}
+        onSaved={afterChange}
+      />
+    </>
+  );
+}
+
+function CardPanel({ card, onAction }: { card: CardDetail; onAction: (a: StatusAction) => void }) {
+  const summary = [
+    card.vehicle_type ? VEHICLE_TYPE_NAMES[card.vehicle_type] : null,
+    CARD_STATUS_STYLES[card.status].label,
+    holder(card),
+  ].filter(Boolean);
+  return (
+    <>
+      <h2>Card {card.code}</h2>
+      <p className="card-detail-summary">{summary.join(" · ")}</p>
+      {(card.plate || card.issued_on) && (
+        <dl className="card-facts">
+          {card.plate && (
+            <>
+              <dt>Vehicle</dt>
+              <dd>
+                {card.plate}
+                {card.member_name ? ` · ${card.member_name}` : ""}
+              </dd>
+            </>
+          )}
+          {card.issued_on && (
+            <>
+              <dt>Issued</dt>
+              <dd>{formatDate(card.issued_on)}</dd>
+            </>
+          )}
+          {card.warranty_ends_on && (
+            <>
+              <dt>Chip warranty</dt>
+              <dd>until {formatDate(card.warranty_ends_on)}</dd>
+            </>
+          )}
+        </dl>
+      )}
+      <h3>History</h3>
+      {card.history.length === 0 ? (
+        <p className="ops-note">No recorded changes.</p>
+      ) : (
+        <ul className="card-history">
+          {[...card.history].reverse().map((event) => (
+            <li key={event.id}>
+              <span className="ops-note">{formatDateTime(event.occurred_at)}</span>
+              <span>{historyLine(event)}</span>
+              <span className="ops-note">by {event.actor}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {ACTIONS[card.status].length > 0 && (
+        <div className="card-actions">
+          {ACTIONS[card.status].map((a) => (
+            <Button key={a.to} type={a.primary ? "default" : "text"} className={a.primary ? "card-action-primary" : undefined} onClick={() => onAction(a)}>
+              {a.label}
+            </Button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+function StatusModal({
+  tenantId,
+  card,
+  action,
+  onClose,
+  onSaved,
+}: {
+  tenantId: string;
+  card: CardDetail | null;
+  action: StatusAction | null;
+  onClose: () => void;
+  onSaved: (card: CardDetail) => void;
+}) {
+  const { message } = App.useApp();
+  const [form] = Form.useForm<{ reason?: string }>();
+  const [saving, setSaving] = useState(false);
+  if (!card || !action) return null;
+
+  async function save({ reason }: { reason?: string }) {
+    if (!card || !action) return;
+    setSaving(true);
+    try {
+      const updated = await tenantRequest<CardDetail>(
+        tenantId,
+        `/v1/parking/cards/${card.id}/status`,
+        "POST",
+        { status: action.to, reason: reason?.trim() || null },
+      );
+      message.success(`Card ${card.code}: ${CARD_STATUS_STYLES[action.to].label.toLowerCase()}.`);
+      form.resetFields();
+      onSaved(updated);
+    } catch (error) {
+      message.error(errorMessage(error, "Could not save. Please try again."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`${action.label} · card ${card.code}`}
+      open
+      okText={action.label}
+      cancelText="Cancel"
+      confirmLoading={saving}
+      onOk={() => form.submit()}
+      onCancel={onClose}
+      destroyOnHidden
+    >
+      {action.to === "in_stock" && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          title="The card is unlinked from its vehicle and can be issued again."
+        />
+      )}
+      {action.to === "retired" && (
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }} title="A retired card cannot be used again." />
+      )}
+      <Form form={form} layout="vertical" onFinish={save}>
+        <Form.Item
+          name="reason"
+          label={action.reasonRequired ? "Reason" : "Reason (optional)"}
+          rules={
+            action.reasonRequired
+              ? [{ required: true, whitespace: true, message: "Enter a reason, for example an unpaid notice" }]
+              : []
+          }
+        >
+          <Input.TextArea rows={3} maxLength={300} placeholder="For example: unpaid notice" />
+        </Form.Item>
+      </Form>
+    </Modal>
+  );
+}
+
+function parseCodes(text: string) {
+  return text.split(/[\s,;]+/).filter(Boolean);
+}
+
+function AddCardsModal({
+  tenantId,
+  open,
+  onClose,
+  onAdded,
+}: {
+  tenantId: string;
+  open: boolean;
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const { message } = App.useApp();
+  const [mode, setMode] = useState<"one" | "list">("one");
+  const [code, setCode] = useState("");
+  const [list, setList] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [result, setResult] = useState<CardBulkResult | null>(null);
+
+  function close() {
+    setCode("");
+    setList("");
+    setResult(null);
+    onClose();
+  }
+
+  async function save() {
+    setSaving(true);
+    try {
+      if (mode === "one") {
+        const card = await tenantRequest<ParkingCard>(tenantId, "/v1/parking/cards", "POST", { code });
+        message.success(`Card ${card.code} added to stock.`);
+        setCode("");
+        onAdded();
+        close();
+      } else {
+        const outcome = await tenantRequest<CardBulkResult>(tenantId, "/v1/parking/cards/bulk", "POST", {
+          codes: parseCodes(list),
+        });
+        setResult(outcome);
+        if (outcome.added.length) onAdded();
+        if (!outcome.duplicates.length && !outcome.invalid.length) {
+          message.success(`${outcome.added.length} cards added to stock.`);
+          close();
+        }
+      }
+    } catch (error) {
+      message.error(errorMessage(error, "Could not add the cards. Please try again."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const count = parseCodes(list).length;
+  const disabled = mode === "one" ? !code.trim() : count === 0;
+
+  return (
+    <Modal
+      title="Add cards to stock"
+      open={open}
+      okText={mode === "one" ? "Add card" : count ? `Add ${count} cards` : "Add cards"}
+      cancelText={result ? "Close" : "Cancel"}
+      okButtonProps={{ disabled }}
+      confirmLoading={saving}
+      onOk={save}
+      onCancel={close}
+      destroyOnHidden
+    >
+      <Tabs
+        activeKey={mode}
+        onChange={(key) => {
+          setMode(key as "one" | "list");
+          setResult(null);
+        }}
+        items={[
+          {
+            key: "one",
+            label: "One card",
+            children: (
+              <label className="filter-field">
+                <Typography.Text type="secondary">Card code</Typography.Text>
+                <Input
+                  autoFocus
+                  value={code}
+                  maxLength={40}
+                  placeholder="For example 0413"
+                  onChange={(e) => setCode(e.target.value)}
+                  onPressEnter={() => !disabled && void save()}
+                />
+              </label>
+            ),
+          },
+          {
+            key: "list",
+            label: "A list",
+            children: (
+              <label className="filter-field">
+                <Typography.Text type="secondary">
+                  Card codes, one per line (commas and spaces also work)
+                </Typography.Text>
+                <Input.TextArea
+                  rows={8}
+                  value={list}
+                  placeholder={"0413\n0414\n0415"}
+                  onChange={(e) => {
+                    setList(e.target.value);
+                    setResult(null);
+                  }}
+                />
+              </label>
+            ),
+          },
+        ]}
+      />
+      {result && (
+        <Alert
+          style={{ marginTop: 16 }}
+          type={result.duplicates.length || result.invalid.length ? "warning" : "success"}
+          showIcon
+          title={`${result.added.length} added to stock.`}
+          description={
+            <>
+              {result.duplicates.length > 0 && (
+                <div>Skipped, already used or listed twice: {result.duplicates.join(", ")}</div>
+              )}
+              {result.invalid.length > 0 && (
+                <div>Skipped, longer than 40 characters: {result.invalid.join(", ")}</div>
+              )}
+            </>
+          }
+        />
+      )}
+    </Modal>
+  );
+}

@@ -196,3 +196,52 @@ class Card(TenantRow, Base):
     issued_on: Mapped[date | None] = mapped_column(Date)
     # issued_on + 6 months, stored at issue; covers chip faults only.
     warranty_ends_on: Mapped[date | None] = mapped_column(Date)
+
+
+class CardEvent(TenantRow, Base):
+    """One change of a card: added to stock, issued, locked, unlocked, lost, retired...
+
+    `allocation_id` and `vehicle_id` are who held the card when the change happened, so the
+    history still shows the holder after the card moved on. Rows are only ever added.
+    """
+
+    __tablename__ = "parking_card_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_parking_card_events_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "card_id"],
+            ["parking_cards.tenant_id", "parking_cards.id"],
+            name="fk_parking_card_events_card_parking_cards",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "allocation_id"],
+            ["parking_allocations.tenant_id", "parking_allocations.id"],
+            name="fk_parking_card_events_allocation_parking_allocations",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "vehicle_id"],
+            ["directory_vehicles.tenant_id", "directory_vehicles.id"],
+            name="fk_parking_card_events_vehicle_directory_vehicles",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("to_status", CARD_STATUSES), name="to_status"),
+        CheckConstraint(
+            f"from_status IS NULL OR {_in('from_status', CARD_STATUSES)}", name="from_status"
+        ),
+        CheckConstraint("reason IS NULL OR trim(reason) <> ''", name="reason_not_blank"),
+        Index("ix_parking_card_events_card_id", "card_id", "occurred_at"),
+    )
+
+    card_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # added, issued, locked, unlocked, lost, damaged, retired, returned_to_stock; checked in code.
+    action: Mapped[str] = mapped_column(Text)
+    # NULL when the card was added to stock.
+    from_status: Mapped[str | None] = mapped_column(Text)
+    to_status: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    allocation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    vehicle_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # Set in code, not by the database: several events of one transaction keep their order.
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
