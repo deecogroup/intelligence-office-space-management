@@ -7,6 +7,9 @@ Seed facts used below (see the Directory and Parking seeds):
   scooter limit 2, holds 2.
 - Orchid: no limits.
 - Free spaces: C1-05, C2-01 to C2-10 (cars), S2-01 to S2-15 (scooters).
+
+What counts is the most spaces held on any one day of the new period, not every allocation
+that touches it.
 """
 
 import threading
@@ -125,6 +128,36 @@ def test_spaces_starting_later_count(db: Session) -> None:
 def test_a_period_ending_before_a_later_space_starts_fits(db: Session) -> None:
     set_limits(db, "lotus", car_space_limit=1)
     allocate(db, sid("vehicle:car-chi"), "C2-01", end=date(2026, 12, 31))
+
+
+def test_spaces_that_never_overlap_count_once(db: Session) -> None:
+    # Thuy's example on PR #20. Lotus (limit 2): Chi's car until 31 Dec, then Dung's from 1 Jan.
+    # A second car from tomorrow, open-ended, makes 2 on every day, never 3.
+    allocate(db, sid("vehicle:car-chi"), "C2-01", end=date(2026, 12, 31))
+    allocate(db, new_vehicle(db, "chi"), "C2-02")
+    with pytest.raises(BusinessRuleError, match=f"2/2 chỗ ô tô .* vào ngày {START:%d/%m/%Y}"):
+        allocate(db, new_vehicle(db, "dung"), "C2-03")
+
+
+def test_back_to_back_spaces_fit_a_limit_of_one(db: Session) -> None:
+    set_limits(db, "orchid", car_space_limit=1)
+    allocate(db, new_vehicle(db, "mai"), "C2-01", end=START + timedelta(days=9))
+    allocate(db, new_vehicle(db, "mai"), "C2-02", start=START + timedelta(days=10))
+
+
+def test_the_busiest_day_inside_the_period_is_counted(db: Session) -> None:
+    # Orchid (limit 2): A days 0-10, B from day 20, C days 5-25. Days 5-10 hold A and C.
+    set_limits(db, "orchid", car_space_limit=2)
+    day = lambda n: START + timedelta(days=n)  # noqa: E731
+    allocate(db, new_vehicle(db, "mai"), "C2-01", end=day(10))
+    allocate(db, new_vehicle(db, "mai"), "C2-02", start=day(20))
+    allocate(db, new_vehicle(db, "mai"), "C2-03", start=day(5), end=day(25))
+    with pytest.raises(BusinessRuleError, match=f"2/2 chỗ ô tô .* vào ngày {day(5):%d/%m/%Y}"):
+        allocate(db, new_vehicle(db, "mai"), "C2-04")
+    # Starting after A ends, the busiest day has only B and C.
+    with pytest.raises(BusinessRuleError, match=f"vào ngày {day(20):%d/%m/%Y}"):
+        allocate(db, new_vehicle(db, "mai"), "C2-04", start=day(11))
+    allocate(db, new_vehicle(db, "mai"), "C2-04", start=day(11), end=day(19))
 
 
 def test_a_space_counts_for_the_company_it_was_created_for(db: Session) -> None:

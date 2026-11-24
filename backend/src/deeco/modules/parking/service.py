@@ -526,17 +526,19 @@ def _check_space_limit(
     """Refuse a space that would take the company past its lease limit for this vehicle type.
 
     BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count.
-    Counted: the company's allocations of this type that are not voided and overlap the new
-    period, so an open-ended request counts every current and future one. Each allocation
-    counts against the company stored on it, the one it is billed to, even if its member
-    has moved since. Directory locks the company row, so two approvals for one company are
-    counted one after the other.
+    What counts is the most spaces of this type the company holds on any one day of the new
+    period, from its allocations that are not voided. A space that ends before another starts
+    therefore never counts together with it. That number only rises on a day an allocation
+    starts, so it is enough to count on the new start date and on each later start date.
+    Each allocation counts against the company stored on it, the one it is billed to, even if
+    its member has moved since. Directory locks the company row, so two approvals for one
+    company are counted one after the other.
     """
     limit = directory.get_space_limit(session, tenant_id, company.id, vehicle_type, lock=True)
     if limit is None:
         return
     held = (
-        select(func.count())
+        select(Allocation.start_date, Allocation.end_date)
         .select_from(Allocation)
         .join(Space, and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id))
         .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
@@ -550,11 +552,18 @@ def _check_space_limit(
             *([Allocation.id != ignore] if ignore is not None else []),
         )
     )
-    used = session.scalar(held)
+    periods = session.execute(held).all()
+    if len(periods) < limit:
+        return
+    used, busiest = 0, start
+    for day in sorted({start, *(s for s, _ in periods if s > start)}):
+        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
+        if count > used:
+            used, busiest = count, day
     if used >= limit:
         raise BusinessRuleError(
             f"{company.name} đã dùng {used}/{limit} chỗ {_TYPE_NAMES[vehicle_type]} "
-            "theo hợp đồng trong khoảng ngày này, nên không thể duyệt thêm."
+            f"theo hợp đồng vào ngày {busiest:%d/%m/%Y}, nên không thể duyệt thêm."
         )
 
 
