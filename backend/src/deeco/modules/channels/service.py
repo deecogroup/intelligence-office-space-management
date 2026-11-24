@@ -1,0 +1,597 @@
+"""Public Channels functions (#38, #41) and the US-01 ingest rules (#42).
+
+The poller and other modules call these; they never query Channels tables.
+"""
+
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime
+
+from sqlalchemy import exists, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from deeco.core import audit
+from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.modules.channels import events, statuses
+from deeco.modules.channels.models import (
+    ChannelAccount,
+    ChannelPollState,
+    InboundIgnored,
+    Request,
+    RequestMessage,
+    RequestStatusHistory,
+)
+from deeco.modules.channels.schemas import (
+    ChannelAccountRead,
+    ChannelMessage,
+    IngestResult,
+    MessageRead,
+    RequestListItem,
+    RequestRead,
+    StatusChange,
+)
+
+SYSTEM_ACTOR = "system"
+CHANNELS = ("email",)
+
+# Where a stored message keeps the ref replies use to point at it (`external_ref`).
+EXTERNAL_REF_KEY = "external_ref"
+
+# Ignored without a request: mail sent by the mailbox itself outside any request thread.
+OWN_MAIL_WITHOUT_REQUEST = "own_mail_without_request"
+
+
+# Channel accounts
+
+
+def create_channel_account(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    channel: str,
+    external_id: str,
+    display_name: str,
+    secret_ref: str | None,
+    actor: str,
+) -> ChannelAccountRead:
+    if channel not in CHANNELS:
+        raise BusinessRuleError(f"Unknown channel: {channel}")
+    account = ChannelAccount(
+        tenant_id=tenant_id,
+        channel=channel,
+        external_id=external_id.strip().lower(),
+        display_name=display_name,
+        secret_ref=secret_ref,
+        created_by=actor,
+    )
+    session.add(account)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("This channel account already exists.") from exc
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="create",
+        entity="channel_account",
+        entity_id=account.id,
+        changes={"channel": channel},
+    )
+    session.commit()
+    return ChannelAccountRead.model_validate(account)
+
+
+def find_channel_account(
+    session: Session, channel: str, external_id: str
+) -> ChannelAccountRead | None:
+    account = session.scalar(
+        select(ChannelAccount).where(
+            ChannelAccount.channel == channel,
+            ChannelAccount.external_id == external_id.strip().lower(),
+        )
+    )
+    return ChannelAccountRead.model_validate(account) if account else None
+
+
+def list_active_channel_accounts(session: Session) -> list[ChannelAccountRead]:
+    """Across tenants, for the poller (system role). The caller sets the tenant per account."""
+    rows = session.scalars(
+        select(ChannelAccount).where(ChannelAccount.status == "active").order_by(ChannelAccount.id)
+    )
+    return [ChannelAccountRead.model_validate(row) for row in rows]
+
+
+# Poll state (cursor and health)
+
+
+def get_poll_cursor(session: Session, account: ChannelAccountRead) -> datetime | None:
+    state = session.get(ChannelPollState, account.id)
+    return _utc(state.cursor) if state and state.cursor else None
+
+
+def save_poll_progress(session: Session, account: ChannelAccountRead, cursor: datetime) -> None:
+    """Store the cursor after a batch is saved. It never moves backwards."""
+    state = _poll_state(session, account)
+    now = datetime.now(UTC)
+    if state.cursor is None or _utc(state.cursor) < cursor:
+        state.cursor = cursor
+    state.last_polled_at = now
+    state.last_success_at = now
+    state.last_error = None
+    state.error_count = 0
+    session.commit()
+
+
+def record_poll_success(session: Session, account: ChannelAccountRead) -> None:
+    state = _poll_state(session, account)
+    state.last_polled_at = state.last_success_at = datetime.now(UTC)
+    state.last_error = None
+    state.error_count = 0
+    session.commit()
+
+
+def record_poll_error(session: Session, account: ChannelAccountRead, error_code: str) -> int:
+    """Record a failed poll (a short code, never message text); returns the error count."""
+    session.rollback()
+    state = _poll_state(session, account)
+    state.last_polled_at = datetime.now(UTC)
+    state.last_error = error_code
+    state.error_count = (state.error_count or 0) + 1
+    session.commit()
+    return state.error_count
+
+
+def _poll_state(session: Session, account: ChannelAccountRead) -> ChannelPollState:
+    state = session.get(ChannelPollState, account.id)
+    if state is None:
+        state = ChannelPollState(
+            channel_account_id=account.id, tenant_id=account.tenant_id, error_count=0
+        )
+        session.add(state)
+    return state
+
+
+# Ingest (US-01)
+
+
+def ingest(session: Session, account: ChannelAccountRead, message: ChannelMessage) -> IngestResult:
+    """Store one message in its own transaction and create or extend a request.
+
+    Safe to run twice for the same message: the dedupe key
+    `(channel_account_id, external_message_id)` makes the second run a no-op, so a poll
+    that restarts mid-batch, or before its cursor was saved, creates no duplicate.
+    Events for the next steps are published after the commit.
+    """
+    if _already_seen(session, account.id, message.external_message_id):
+        session.rollback()
+        return IngestResult(outcome="duplicate")
+
+    if message.ignored_reason:
+        return _ignore(session, account, message, message.ignored_reason)
+
+    owner = _thread_owner(session, account, message)
+    if owner is None and message.direction == "out":
+        # Mail BeBee's own mailbox sent is stored only in a request's thread.
+        return _ignore(session, account, message, OWN_MAIL_WITHOUT_REQUEST)
+
+    try:
+        if owner is None:
+            result, event = _create_request(session, account, message)
+        else:
+            result, event = _add_to_request(session, account, owner, message)
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        # Another worker stored the same message between our check and insert.
+        if _already_seen(session, account.id, message.external_message_id):
+            session.rollback()
+            return IngestResult(outcome="duplicate")
+        raise
+    events.publish(event)
+    return result
+
+
+def _already_seen(session: Session, account_id: uuid.UUID, external_message_id: str) -> bool:
+    stored = exists().where(
+        RequestMessage.channel_account_id == account_id,
+        RequestMessage.external_message_id == external_message_id,
+    )
+    ignored = exists().where(
+        InboundIgnored.channel_account_id == account_id,
+        InboundIgnored.external_message_id == external_message_id,
+    )
+    return bool(session.scalar(select(stored | ignored)))
+
+
+def _ignore(
+    session: Session, account: ChannelAccountRead, message: ChannelMessage, reason: str
+) -> IngestResult:
+    session.add(
+        InboundIgnored(
+            tenant_id=account.tenant_id,
+            channel_account_id=account.id,
+            external_message_id=message.external_message_id,
+            reason=reason,
+            received_at=message.received_at,
+        )
+    )
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        return IngestResult(outcome="duplicate")
+    return IngestResult(outcome="ignored")
+
+
+def find_request_for_thread(
+    session: Session,
+    account: ChannelAccountRead,
+    external_thread_id: str,
+    reply_to_refs: Sequence[str] = (),
+) -> uuid.UUID | None:
+    """The request a message in this thread belongs to.
+
+    A thread can hold several requests (a new email the provider grouped with an older
+    one of the same subject). The request holding the exact message being answered wins,
+    checked closest reference first; without a match, the request holding the thread's
+    latest stored message.
+    """
+    rows = session.execute(
+        select(RequestMessage.request_id, RequestMessage.channel_data)
+        .where(
+            RequestMessage.tenant_id == account.tenant_id,
+            RequestMessage.channel_account_id == account.id,
+            RequestMessage.external_thread_id == external_thread_id,
+        )
+        .order_by(RequestMessage.received_at.desc(), RequestMessage.created_at.desc())
+    ).all()
+    if not rows:
+        return None
+    by_ref: dict[str, uuid.UUID] = {}
+    for request_id, channel_data in rows:
+        ref = (channel_data or {}).get(EXTERNAL_REF_KEY)
+        if ref:
+            by_ref.setdefault(ref, request_id)
+    for ref in reply_to_refs:
+        if ref in by_ref:
+            return by_ref[ref]
+    return rows[0].request_id
+
+
+def _thread_owner(
+    session: Session, account: ChannelAccountRead, message: ChannelMessage
+) -> Request | None:
+    """A customer message joins a thread only when it is a reply; otherwise it is a new
+    request even if the provider groups it with an older conversation of the same subject.
+    Mail from the mailbox itself always joins its thread."""
+    if not message.external_thread_id:
+        return None
+    if message.direction == "in" and not message.is_reply:
+        return None
+    request_id = find_request_for_thread(
+        session, account, message.external_thread_id, message.reply_to_refs
+    )
+    if request_id is None:
+        return None
+    return session.scalar(
+        select(Request)
+        .where(Request.tenant_id == account.tenant_id, Request.id == request_id)
+        .with_for_update()
+    )
+
+
+def _create_request(
+    session: Session, account: ChannelAccountRead, message: ChannelMessage
+) -> tuple[IngestResult, events.RequestCreated]:
+    tenant_id = account.tenant_id
+    number = (
+        session.scalar(
+            select(func.max(Request.request_number)).where(Request.tenant_id == tenant_id)
+        )
+        or 0
+    ) + 1
+    # One request per email, even with several topics: staff split it by hand (v1).
+    request = Request(
+        tenant_id=tenant_id,
+        request_number=number,
+        status=statuses.NEW,
+        sender_external_id=message.sender_external_id,
+        last_customer_message_at=message.received_at,
+        created_by=SYSTEM_ACTOR,
+    )
+    session.add(request)
+    session.flush()
+    _history(session, request, None, statuses.NEW, None, SYSTEM_ACTOR)
+    stored = _store_message(session, account, request, message)
+    if not message.has_text:
+        # Attachments-only or empty mail is kept and shown as "No text"; it is not sent
+        # to the AI.
+        set_request_status(
+            session,
+            tenant_id,
+            request.id,
+            statuses.NO_TEXT,
+            SYSTEM_ACTOR,
+            status_reason=statuses.REASON_EMPTY_BODY,
+        )
+    audit.record(
+        tenant_id=tenant_id,
+        actor=SYSTEM_ACTOR,
+        action="create",
+        entity="request",
+        entity_id=request.id,
+        changes={"message_id": stored.id, "status": request.status},
+    )
+    return (
+        IngestResult(outcome="created", request_id=request.id, message_id=stored.id),
+        events.RequestCreated(
+            tenant_id=tenant_id, request_id=request.id, message_id=stored.id, status=request.status
+        ),
+    )
+
+
+def _add_to_request(
+    session: Session, account: ChannelAccountRead, request: Request, message: ChannelMessage
+) -> tuple[IngestResult, events.RequestMessageAdded]:
+    tenant_id = account.tenant_id
+    from_status = request.status
+    stored = _store_message(session, account, request, message)
+    reopened = False
+    if message.direction == "in":
+        request.last_customer_message_at = _latest(request.last_customer_message_at, message)
+        if request.status in statuses.REOPEN_ON_CUSTOMER_MESSAGE:
+            set_request_status(
+                session,
+                tenant_id,
+                request.id,
+                statuses.NEEDS_REVIEW,
+                SYSTEM_ACTOR,
+                reason=statuses.REASON_CUSTOMER_REPLIED,
+            )
+            reopened = True
+    else:
+        # A staff reply typed directly in Gmail: stored in the thread, status unchanged
+        # (the reply editor, US-17, sets waiting_for_reply or sent).
+        request.last_staff_action_at = _latest(request.last_staff_action_at, message)
+    audit.record(
+        tenant_id=tenant_id,
+        actor=SYSTEM_ACTOR,
+        action="add_message",
+        entity="request",
+        entity_id=request.id,
+        changes={"message_id": stored.id, "direction": message.direction},
+    )
+    return (
+        IngestResult(
+            outcome="added", request_id=request.id, message_id=stored.id, reopened=reopened
+        ),
+        events.RequestMessageAdded(
+            tenant_id=tenant_id,
+            request_id=request.id,
+            message_id=stored.id,
+            direction=message.direction,
+            reopened=reopened,
+            from_status=from_status,
+            status=request.status,
+        ),
+    )
+
+
+def _store_message(
+    session: Session, account: ChannelAccountRead, request: Request, message: ChannelMessage
+) -> RequestMessage:
+    stored = RequestMessage(
+        tenant_id=account.tenant_id,
+        request_id=request.id,
+        channel=account.channel,
+        channel_account_id=account.id,
+        direction=message.direction,
+        external_message_id=message.external_message_id,
+        external_thread_id=message.external_thread_id,
+        sender_external_id=message.sender_external_id,
+        sender_name=message.sender_name,
+        received_at=message.received_at,
+        subject=message.subject,
+        body_text=message.body_text,
+        body_raw=message.body_raw,
+        has_text=message.has_text,
+        attachments=[a.model_dump() for a in message.attachments],
+        channel_data=(
+            {**message.channel_data, EXTERNAL_REF_KEY: message.external_ref}
+            if message.external_ref
+            else message.channel_data
+        ),
+        created_by=SYSTEM_ACTOR,
+    )
+    session.add(stored)
+    session.flush()
+    return stored
+
+
+def _latest(current: datetime | None, message: ChannelMessage) -> datetime:
+    if current is None or _utc(current) < message.received_at:
+        return message.received_at
+    return current
+
+
+# Status
+
+
+def set_request_status(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    to_status: str,
+    actor: str,
+    *,
+    reason: str | None = None,
+    status_reason: str | None = None,
+) -> None:
+    """The only way a request's status changes: writes the history row and the audit
+    entry. Flush-only; the caller commits, so all three land in one transaction."""
+    if to_status not in statuses.STATUSES:
+        raise BusinessRuleError(f"Unknown request status: {to_status}")
+    request = session.scalar(
+        select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
+    )
+    if request is None:
+        raise NotFoundError("Request not found.")
+    from_status = request.status
+    if from_status == to_status and request.status_reason == status_reason:
+        return
+    request.status = to_status
+    request.status_reason = status_reason
+    if statuses.STATUS_GROUP[to_status] == statuses.GROUP_CLOSED:
+        request.closed_at = request.closed_at or datetime.now(UTC)
+    else:
+        request.closed_at = None
+    _history(session, request, from_status, to_status, reason or status_reason, actor)
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="status_change",
+        entity="request",
+        entity_id=request.id,
+        changes={"from_status": from_status, "to_status": to_status},
+    )
+    session.flush()
+
+
+def _history(
+    session: Session,
+    request: Request,
+    from_status: str | None,
+    to_status: str,
+    reason: str | None,
+    actor: str,
+) -> None:
+    session.add(
+        RequestStatusHistory(
+            tenant_id=request.tenant_id,
+            request_id=request.id,
+            from_status=from_status,
+            to_status=to_status,
+            reason=reason,
+            created_by=actor,
+            # Set here, not by the database: now() is the same for a whole transaction,
+            # and a request's first two changes often share one.
+            created_at=datetime.now(UTC),
+        )
+    )
+
+
+# Staff reads
+
+
+def list_requests(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    group: str | None = None,
+    status: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+) -> list[RequestListItem]:
+    """Newest first, with status, received time and sender (from the first message)."""
+    first = (
+        select(
+            RequestMessage.request_id,
+            func.min(RequestMessage.received_at).label("received_at"),
+            func.max(RequestMessage.received_at).label("last_message_at"),
+            func.count().label("message_count"),
+        )
+        .where(RequestMessage.tenant_id == tenant_id)
+        .group_by(RequestMessage.request_id)
+        .subquery()
+    )
+    query = (
+        select(Request, first.c.received_at, first.c.last_message_at, first.c.message_count)
+        .join(first, first.c.request_id == Request.id)
+        .where(Request.tenant_id == tenant_id)
+    )
+    if group is not None:
+        if group not in statuses.GROUPS:
+            raise BusinessRuleError(f"Unknown status group: {group}")
+        query = query.where(Request.status.in_(statuses.GROUPS[group]))
+    if status is not None:
+        query = query.where(Request.status == status)
+    rows = session.execute(
+        query.order_by(first.c.last_message_at.desc(), Request.request_number.desc())
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    firsts = _first_messages(session, tenant_id, [row[0].id for row in rows])
+    items = []
+    for request, received_at, last_message_at, count in rows:
+        message = firsts[request.id]
+        items.append(
+            RequestListItem(
+                id=request.id,
+                request_number=request.request_number,
+                status=request.status,
+                status_group=statuses.STATUS_GROUP[request.status],
+                status_reason=request.status_reason,
+                sender_external_id=request.sender_external_id,
+                sender_name=message.sender_name,
+                subject=message.subject,
+                has_text=message.has_text,
+                received_at=_utc(received_at),
+                last_message_at=_utc(last_message_at),
+                message_count=count,
+            )
+        )
+    return items
+
+
+def _first_messages(
+    session: Session, tenant_id: uuid.UUID, request_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, RequestMessage]:
+    if not request_ids:
+        return {}
+    rows = session.scalars(
+        select(RequestMessage)
+        .where(RequestMessage.tenant_id == tenant_id, RequestMessage.request_id.in_(request_ids))
+        .order_by(RequestMessage.received_at.desc())
+    )
+    # Iterating newest first leaves the oldest message per request.
+    return {row.request_id: row for row in rows}
+
+
+def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> RequestRead:
+    request = session.scalar(
+        select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
+    )
+    if request is None:
+        raise NotFoundError("Request not found.")
+    messages = session.scalars(
+        select(RequestMessage)
+        .where(RequestMessage.tenant_id == tenant_id, RequestMessage.request_id == request_id)
+        .order_by(RequestMessage.received_at, RequestMessage.created_at)
+    )
+    history = session.scalars(
+        select(RequestStatusHistory)
+        .where(
+            RequestStatusHistory.tenant_id == tenant_id,
+            RequestStatusHistory.request_id == request_id,
+        )
+        .order_by(RequestStatusHistory.created_at, RequestStatusHistory.id)
+    )
+    return RequestRead(
+        id=request.id,
+        request_number=request.request_number,
+        status=request.status,
+        status_group=statuses.STATUS_GROUP[request.status],
+        status_reason=request.status_reason,
+        sender_external_id=request.sender_external_id,
+        created_at=request.created_at,
+        closed_at=request.closed_at,
+        messages=[MessageRead.model_validate(m) for m in messages],
+        history=[StatusChange.model_validate(h) for h in history],
+    )
+
+
+def _utc(value: datetime) -> datetime:
+    """SQLite returns naive datetimes; they are stored as UTC."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
