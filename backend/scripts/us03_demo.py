@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import labelling, service
+from deeco.modules.channels import events, labelling, service
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.poller import PollSettings, poll_account
 from deeco.modules.channels.schemas import ChannelMessage
@@ -85,6 +85,8 @@ for n, (subject, body) in enumerate(EMAILS):
         ),
     )
 
+created: list[uuid.UUID] = []
+events.subscribe(events.RequestCreated, lambda e: created.append(e.request_id))
 unsubscribe = labelling.register(engine, settings)
 try:
     print(
@@ -95,8 +97,8 @@ finally:
 
 with Session(engine) as session:
     set_tenant(session, BEBEE_TENANT_ID)
-    for row in service.list_requests(session, BEBEE_TENANT_ID, limit=len(EMAILS)):
-        detail = service.get_request(session, BEBEE_TENANT_ID, row.id)
+    for request_id in created:
+        detail = service.get_request(session, BEBEE_TENANT_ID, request_id)
         x = detail.extracted
         print(
             f"#{detail.request_number:<4} {detail.status:<13} {str(detail.type):<17} "
