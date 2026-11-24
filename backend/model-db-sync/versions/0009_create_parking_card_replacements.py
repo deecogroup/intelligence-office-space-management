@@ -1,15 +1,15 @@
 """Create parking card replacements (issue #65, US-23 replace a lost or damaged card).
 
 One row per replaced card: the old and new card, the vehicle and company, the reason, and
-the fee line the month-end notice (US-20) picks up. Follows 0004 and 0007: composite foreign
+the fee line the month-end notice (US-20) picks up. Follows 0004, 0007 and 0008: composite foreign
 keys that include `tenant_id`, and forced row-level security by `tenant_id` on PostgreSQL.
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0008"
-down_revision = "0007"
+revision = "0009"
+down_revision = "0008"
 branch_labels = None
 depends_on = None
 

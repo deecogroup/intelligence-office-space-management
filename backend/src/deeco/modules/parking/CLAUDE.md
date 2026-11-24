@@ -5,7 +5,7 @@ Owner: Thuy. Zones, spaces, allocations and cards (#28), card replacement (#65, 
 ## Owns
 
 - Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
-  `parking_card_events`, `parking_card_replacements` (migration 0008).
+  `parking_card_events`, `parking_card_replacements` (migration 0009).
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
