@@ -10,11 +10,11 @@ import base64
 import html
 import re
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from email import policy as email_policy
 from email.message import EmailMessage
-from email.utils import getaddresses, parseaddr
+from email.utils import formataddr, getaddresses, parseaddr
 from html.parser import HTMLParser
 from typing import Protocol
 
@@ -23,10 +23,18 @@ from deeco.modules.channels.schemas import (
     Attachment,
     ChannelAccountRead,
     ChannelMessage,
+    OutgoingNew,
+    OutgoingReply,
     PollResult,
+    SentMessage,
 )
 
 CHANNEL = "email"
+# Every send carries its idempotency key (ids only), so a send whose answer was lost can be
+# found in sent mail (#41 "a lost answer is resolved without a second send").
+SEND_KEY_HEADER = "X-Parking-Send-Key"
+# Our own notices: the poller ignores mail carrying it (`ignored_reason` "own notice").
+NOTICE_HEADER = "X-Parking-Platform"
 # Headers kept in `channel_data`: threading and the ones the filter looks at.
 _KEPT_HEADERS = (
     "message-id",
@@ -39,6 +47,7 @@ _KEPT_HEADERS = (
     "precedence",
     "list-id",
     "x-parking-platform",
+    "x-parking-send-key",
     "reply-to",
 )
 _REPLY_SUBJECT = re.compile(r"^\s*(re|tl|aw)\s*:", re.IGNORECASE)
@@ -51,6 +60,11 @@ class GmailApi(Protocol):
 
     def get_message(self, mailbox: str, message_id: str) -> dict:
         """One message in Gmail's `format=full` shape."""
+        ...
+
+    def send_message(self, mailbox: str, raw: str, thread_id: str | None) -> dict:
+        """`messages.send`; returns Gmail's `{id, threadId, ...}`. Raises `SendError` when
+        Gmail refused it and `SendOutcomeUnknown` when the answer was lost."""
         ...
 
 
@@ -75,6 +89,66 @@ class GmailAdapter:
             next_cursor=batch[-1].received_at if batch else None,
             has_more=len(messages) > limit,
         )
+
+    def send_reply(self, account: ChannelAccountRead, reply: OutgoingReply) -> SentMessage:
+        raw = build_reply_raw(
+            sender=_from(account),
+            to=reply.to,
+            subject=reply_subject(reply.subject),
+            body=reply.body,
+            in_reply_to=reply.in_reply_to,
+            references=reply.references,
+            headers={SEND_KEY_HEADER: reply.idempotency_key},
+        )
+        return self._sent(self._api.send_message(account.external_id, raw, reply.thread_id))
+
+    def send_new(self, account: ChannelAccountRead, message: OutgoingNew) -> SentMessage:
+        raw = build_reply_raw(
+            sender=_from(account),
+            to=", ".join(message.to),
+            subject=message.subject,
+            body=message.body,
+            headers={
+                **message.headers,
+                NOTICE_HEADER: "notice",
+                SEND_KEY_HEADER: message.idempotency_key,
+            },
+        )
+        return self._sent(self._api.send_message(account.external_id, raw, None))
+
+    def find_sent(
+        self, account: ChannelAccountRead, idempotency_key: str, since: datetime
+    ) -> SentMessage | None:
+        query = f"in:sent after:{int(since.timestamp()) - 1}"
+        for message_id in self._api.list_message_ids(account.external_id, query):
+            message = parse_message(self._api.get_message(account.external_id, message_id), account)
+            headers = message.channel_data.get("headers", {})
+            if headers.get(SEND_KEY_HEADER.lower()) == idempotency_key:
+                return SentMessage(
+                    external_message_id=message.external_message_id,
+                    external_thread_id=message.external_thread_id,
+                    sent_at=message.received_at,
+                    external_ref=message.external_ref,
+                )
+        return None
+
+    @staticmethod
+    def _sent(answer: dict) -> SentMessage:
+        return SentMessage(
+            external_message_id=answer["id"],
+            external_thread_id=answer.get("threadId"),
+            sent_at=datetime.now(UTC),
+        )
+
+
+def _from(account: ChannelAccountRead) -> str:
+    return formataddr((account.display_name, account.external_id))
+
+
+def reply_subject(subject: str | None) -> str:
+    """`Re: <original>`, not stacked (`Re: Re: ...`)."""
+    subject = (subject or "").strip()
+    return subject if _REPLY_SUBJECT.match(subject) else f"Re: {subject}".rstrip()
 
 
 def parse_message(raw: dict, account: ChannelAccountRead) -> ChannelMessage:
@@ -206,7 +280,7 @@ def html_to_text(value: str) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
 
-# Sending (the client call joins with US-17 #58)
+# Sending: the MIME message for `messages.send`.
 
 
 def build_reply_raw(
@@ -217,6 +291,7 @@ def build_reply_raw(
     body: str,
     in_reply_to: str | None = None,
     references: Sequence[str] = (),
+    headers: Mapping[str, str] | None = None,
 ) -> str:
     """The `raw` field for Gmail's `messages.send`: a UTF-8 MIME message, base64url.
 
@@ -236,6 +311,8 @@ def build_reply_raw(
         refs.append(in_reply_to)
     if refs:
         message["References"] = " ".join(f"<{r}>" for r in refs)
+    for name, value in (headers or {}).items():
+        message[name] = value
     # Quoted-printable keeps the message seven-bit, so no relay can mangle the accents.
     message.set_content(unicodedata.normalize("NFC", body), charset="utf-8", cte="quoted-printable")
     return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
