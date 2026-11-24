@@ -3,7 +3,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 class VehicleType(StrEnum):
@@ -78,8 +78,10 @@ class AllocationCreate(BaseModel):
     space_id: uuid.UUID
     start_date: date
     end_date: date | None = None
-    # Take the next card from stock and issue it to the vehicle.
+    # Take a card from stock and issue it to the vehicle: `card_id` when staff picked one,
+    # otherwise the lowest-numbered card in stock.
     issue_card: bool = True
+    card_id: uuid.UUID | None = None
     source_request_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
@@ -109,3 +111,86 @@ class AllocationVoid(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reason: Reason
+
+
+# Cards (US-22)
+
+CardStatus = Literal["in_stock", "active", "locked", "lost", "damaged", "retired"]
+CardCode = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_upper=True, min_length=1, max_length=40)
+]
+MAX_BULK_CARDS = 1000
+
+
+class CardRead(BaseModel):
+    """A card with its current holder; holder fields come from Directory and are empty
+    for a card that was never issued."""
+
+    id: uuid.UUID
+    code: str
+    status: CardStatus
+    allocation_id: uuid.UUID | None
+    vehicle_id: uuid.UUID | None
+    vehicle_type: VehicleType | None
+    plate: str | None
+    member_name: str | None
+    company_id: uuid.UUID | None
+    company_name: str | None
+    issued_on: date | None
+    warranty_ends_on: date | None
+    updated_at: datetime
+
+
+class CardEventRead(BaseModel):
+    id: uuid.UUID
+    action: str
+    from_status: CardStatus | None
+    to_status: CardStatus
+    reason: str | None
+    actor: str
+    occurred_at: datetime
+    allocation_id: uuid.UUID | None
+    plate: str | None
+    company_name: str | None
+
+
+class CardDetail(CardRead):
+    # Oldest first.
+    history: list[CardEventRead]
+
+
+class CardSummary(BaseModel):
+    """Number of cards per status; every status is present."""
+
+    counts: dict[CardStatus, int]
+
+
+class CardCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: CardCode
+
+
+class CardBulkCreate(BaseModel):
+    """Codes as staff pasted them; blank entries are ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    codes: Annotated[list[str], Field(min_length=1, max_length=MAX_BULK_CARDS)]
+
+
+class CardBulkResult(BaseModel):
+    added: list[str]
+    # Already in stock or listed twice: skipped, nothing overwritten.
+    duplicates: list[str]
+    # Too long to be a card code.
+    invalid: list[str]
+
+
+class CardStatusChange(BaseModel):
+    """A staff status change. Lock and unlock need a reason; the others take one optionally."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: CardStatus
+    reason: Reason | None = None
