@@ -18,14 +18,18 @@ from deeco.modules.channels.models import (
     ChannelAccount,
     ChannelPollState,
     InboundIgnored,
+    LabelCorrection,
     Request,
+    RequestAiResult,
     RequestMessage,
     RequestStatusHistory,
 )
 from deeco.modules.channels.schemas import (
+    AiResultRead,
     ChannelAccountRead,
     ChannelMessage,
     IngestResult,
+    LabelCorrectionRead,
     MessageRead,
     RequestListItem,
     RequestRead,
@@ -540,6 +544,8 @@ def list_requests(
                 received_at=_utc(received_at),
                 last_message_at=_utc(last_message_at),
                 message_count=count,
+                type=request.type,
+                type_source=request.type_source,
             )
         )
     return items
@@ -578,6 +584,16 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         )
         .order_by(RequestStatusHistory.created_at, RequestStatusHistory.id)
     )
+    ai_results = session.scalars(
+        select(RequestAiResult)
+        .where(RequestAiResult.tenant_id == tenant_id, RequestAiResult.request_id == request_id)
+        .order_by(RequestAiResult.created_at.desc(), RequestAiResult.id)
+    )
+    corrections = session.scalars(
+        select(LabelCorrection)
+        .where(LabelCorrection.tenant_id == tenant_id, LabelCorrection.request_id == request_id)
+        .order_by(LabelCorrection.created_at, LabelCorrection.id)
+    )
     return RequestRead(
         id=request.id,
         request_number=request.request_number,
@@ -589,6 +605,14 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         closed_at=request.closed_at,
         messages=[MessageRead.model_validate(m) for m in messages],
         history=[StatusChange.model_validate(h) for h in history],
+        type=request.type,
+        type_source=request.type_source,
+        language=request.language,
+        summary=request.summary,
+        summary_en=request.summary_en,
+        extracted=request.extracted,
+        ai_results=[AiResultRead.model_validate(r) for r in ai_results],
+        corrections=[LabelCorrectionRead.model_validate(c) for c in corrections],
     )
 
 

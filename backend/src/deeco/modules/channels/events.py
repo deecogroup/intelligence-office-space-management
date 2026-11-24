@@ -1,5 +1,6 @@
 """Events Channels raises after a request is stored, for the steps other stories add:
-staff notification (US-16 #57), sender match (US-02), labelling (US-03).
+staff notification (US-16 #57), sender match (US-02), labelling (US-03, `labelling.py`
+listens to `RequestCreated`), drafting (US-04 listens to `RequestLabelled`).
 
 Handlers run after the ingest transaction commits, so they always see the stored rows,
 and a failing handler never undoes or blocks mail reading. Until the Platform job queue
@@ -38,7 +39,40 @@ class RequestMessageAdded:
     status: str
 
 
-Event = RequestCreated | RequestMessageAdded
+@dataclass(frozen=True)
+class RequestLabelled:
+    """The AI labelled a request (US-03); the next step (drafting, US-04) can start."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    ai_result_id: uuid.UUID
+    type: str
+
+
+@dataclass(frozen=True)
+class RequestNotLabelled:
+    """The AI call gave up (`ai_timeout` or `ai_invalid`): the request waits in
+    `not_labelled` and staff are notified (US-16 #57). No downstream step starts."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    reason: str
+
+
+@dataclass(frozen=True)
+class RequestRelabelled:
+    """Staff set a different type (US-03). `from_type` is empty when there was none."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    correction_id: uuid.UUID
+    from_type: str | None
+    to_type: str
+
+
+Event = (
+    RequestCreated | RequestMessageAdded | RequestLabelled | RequestNotLabelled | RequestRelabelled
+)
 Handler = Callable[[Event], None]
 
 _handlers: dict[type, list[Handler]] = defaultdict(list)

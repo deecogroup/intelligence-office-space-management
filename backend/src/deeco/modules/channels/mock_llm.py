@@ -52,6 +52,8 @@ class FixedTransport:
 
     def create(self, **params: Any) -> Any:
         self.calls.append(params)
+        if not self.items:
+            raise AssertionError("FixedTransport has no answer left for this call")
         item = self.items.pop(0)
         if isinstance(item, BaseException):
             raise item

@@ -62,3 +62,9 @@ REOPEN_ON_CUSTOMER_MESSAGE = (*GROUPS[GROUP_WAITING_ON_CUSTOMER], *GROUPS[GROUP_
 # Why processing stopped; stored in `requests.status_reason`.
 REASON_EMPTY_BODY = "empty_body"
 REASON_CUSTOMER_REPLIED = "customer_replied"
+# The AI call gave up (US-03): no answer in time, or no valid answer.
+REASON_AI_TIMEOUT = "ai_timeout"
+REASON_AI_INVALID = "ai_invalid"
+# History reasons when a `not_labelled` request continues (US-03).
+REASON_LABEL_RETRIED = "label_retried"
+REASON_STAFF_LABELLED = "staff_labelled"

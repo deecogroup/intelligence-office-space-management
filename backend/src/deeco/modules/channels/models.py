@@ -264,3 +264,77 @@ class LlmCall(TenantRow, Base):
     error_type: Mapped[str | None] = mapped_column(Text)
     # Grounding checks that removed a value the email does not contain (#41).
     not_found_count: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+AI_RESULT_STATUSES = ("ok", "invalid", "error")
+AI_TRIGGERS = ("ingest", "retry", "relabel")
+
+
+class RequestAiResult(TenantRow, Base):
+    """One row per AI run on a request (#38 `request_ai_results`, US-03): the model's own
+    answer and what the code checks kept, with model and prompt version. Failed runs are
+    kept too, so staff see why a request is not labelled."""
+
+    __tablename__ = "request_ai_results"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_ai_results_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["request_messages.tenant_id", "request_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("status", AI_RESULT_STATUSES), name="status"),
+        CheckConstraint(_in("trigger", AI_TRIGGERS), name="trigger"),
+        Index("ix_request_ai_results_request_id", "request_id", "created_at"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The customer message the run read (the latest one with text).
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    task: Mapped[str] = mapped_column(Text)
+    trigger: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    # ai_timeout or ai_invalid when the run failed (#38 status reasons).
+    reason: Mapped[str | None] = mapped_column(Text)
+    error_type: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    type: Mapped[str | None] = mapped_column(Text)
+    # The model's answer as returned, and the details after the code checks.
+    output: Mapped[dict | None] = mapped_column(Json)
+    extracted: Mapped[dict | None] = mapped_column(Json)
+
+
+class LabelCorrection(TenantRow, Base):
+    """A staff relabel (US-03). Append-only: the old label stays here as history, and each
+    row is a candidate case for the AI test set once masked and reviewed."""
+
+    __tablename__ = "label_corrections"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_label_corrections_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "ai_result_id"],
+            ["request_ai_results.tenant_id", "request_ai_results.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("trim(reason) <> ''", name="reason_not_blank"),
+        Index("ix_label_corrections_request_id", "request_id"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The AI result whose label staff corrected; empty when there was none (not labelled).
+    ai_result_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    from_type: Mapped[str | None] = mapped_column(Text)
+    from_source: Mapped[str | None] = mapped_column(Text)
+    to_type: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
