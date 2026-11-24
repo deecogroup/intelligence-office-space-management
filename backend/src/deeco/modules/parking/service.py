@@ -17,6 +17,7 @@ from deeco.core.exceptions import (
     NotFoundError,
 )
 from deeco.modules.directory import service as directory
+from deeco.modules.directory.schemas import CompanyRead
 from deeco.modules.parking.models import (
     CARD_STATUSES,
     Allocation,
@@ -303,6 +304,9 @@ def create_allocation(
         session, tenant_id, Allocation.vehicle_id == vehicle.id, data.start_date, data.end_date
     ):
         raise ConflictError("Xe này đã có chỗ đậu trong khoảng ngày này.")
+    _check_space_limit(
+        session, tenant_id, company, zone.vehicle_type, data.start_date, data.end_date
+    )
     earliest = earliest_start_date(tenant_today())
     if data.start_date < earliest and not data.confirm_short_notice:
         raise ConfirmationRequiredError(
@@ -379,6 +383,18 @@ def update_allocation(
         session, tenant_id, and_(others, Allocation.vehicle_id == allocation.vehicle_id), start, end
     ):
         raise ConflictError("Xe này đã có chỗ khác trong khoảng ngày mới.")
+    if _widens(allocation, start, end):
+        company = directory.get_companies(session, tenant_id, [allocation.company_id])[
+            allocation.company_id
+        ]
+        vehicle_type = session.scalar(
+            select(Zone.vehicle_type)
+            .join(Space, and_(Space.tenant_id == Zone.tenant_id, Space.zone_id == Zone.id))
+            .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
+        )
+        _check_space_limit(
+            session, tenant_id, company, vehicle_type, start, end, ignore=allocation.id
+        )
     for name, value in changes.items():
         setattr(allocation, name, value)
     _flush_or_conflict(session)
@@ -495,6 +511,69 @@ def _next_free_hint(
 
 
 _TYPE_NAMES = {"car": "ô tô", "scooter": "xe máy"}
+
+
+def _check_space_limit(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company: CompanyRead,
+    vehicle_type: str,
+    start: date,
+    end: date | None,
+    *,
+    ignore: uuid.UUID | None = None,
+) -> None:
+    """Refuse a space that would take the company past its lease limit for this vehicle type.
+
+    BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count.
+    What counts is the most spaces of this type the company holds on any one day of the new
+    period, from its allocations that are not voided. A space that ends before another starts
+    therefore never counts together with it. That number only rises on a day an allocation
+    starts, so it is enough to count on the new start date and on each later start date.
+    Each allocation counts against the company stored on it, the one it is billed to, even if
+    its member has moved since. Directory locks the company row, so two approvals for one
+    company are counted one after the other.
+    """
+    limit = directory.get_space_limit(session, tenant_id, company.id, vehicle_type, lock=True)
+    if limit is None:
+        return
+    held = (
+        select(Allocation.start_date, Allocation.end_date)
+        .select_from(Allocation)
+        .join(Space, and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id))
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.company_id == company.id,
+            Allocation.voided_at.is_(None),
+            Zone.vehicle_type == vehicle_type,
+            or_(Allocation.end_date.is_(None), Allocation.end_date >= start),
+            *([Allocation.start_date <= end] if end is not None else []),
+            *([Allocation.id != ignore] if ignore is not None else []),
+        )
+    )
+    periods = session.execute(held).all()
+    if len(periods) < limit:
+        return
+    used, busiest = 0, start
+    for day in sorted({start, *(s for s, _ in periods if s > start)}):
+        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
+        if count > used:
+            used, busiest = count, day
+    if used >= limit:
+        raise BusinessRuleError(
+            f"{company.name} đã dùng {used}/{limit} chỗ {_TYPE_NAMES[vehicle_type]} "
+            f"theo hợp đồng vào ngày {busiest:%d/%m/%Y}, nên không thể duyệt thêm."
+        )
+
+
+def _widens(allocation: Allocation, start: date, end: date | None) -> bool:
+    """Whether new dates cover a day the allocation did not cover before."""
+    if start < allocation.start_date:
+        return True
+    if allocation.end_date is None:
+        return False
+    return end is None or end > allocation.end_date
 
 
 def _overlaps(session, tenant_id, condition, start: date, end: date | None) -> bool:
