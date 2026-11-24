@@ -3,7 +3,6 @@
 import {
   App,
   Button,
-  Card,
   Checkbox,
   Dropdown,
   Form,
@@ -13,29 +12,29 @@ import {
   Space,
   Switch,
   Table,
-  Tabs,
-  Tag,
-  Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Chip, ListCard, SectionHeader } from "@/components/ops";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import type { CompanyListItem, MemberListItem, VehicleListItem } from "./types";
 
 type Kind = "companies" | "members" | "vehicles";
 type Row = CompanyListItem | MemberListItem | VehicleListItem;
 
-const NAMES: Record<Kind, string> = { companies: "công ty", members: "thành viên", vehicles: "xe" };
+const NAMES: Record<Kind, string> = { companies: "company", members: "member", vehicles: "vehicle" };
 
-const ROLE_NAMES = { administrator: "Quản trị công ty", member: "Thành viên" } as const;
+const ROLE_NAMES = { administrator: "Company administrator", member: "Member" } as const;
 
 function StatusTag({ row }: { row: Row }) {
   return row.is_active ? (
-    <Tag color="green">Hoạt động</Tag>
+    <Chip tone="active">Active</Chip>
   ) : (
-    <Tag title={row.deactivated_reason ?? undefined}>Ngưng dùng</Tag>
+    <Chip tone="inactive" title={row.deactivated_reason ?? undefined}>
+      Deactivated
+    </Chip>
   );
 }
 
@@ -53,7 +52,7 @@ function useDirectoryList<T extends Row>(tenantId: string, kind: Kind, extraQuer
     if (includeInactive) query.set("include_inactive", "true");
     return tenantRequest<T[]>(tenantId, `/v1/directory/${kind}?${query}`)
       .then(setRows)
-      .catch(() => message.error(`Không tải được danh sách ${NAMES[kind]}.`))
+      .catch(() => message.error(`Could not load the ${NAMES[kind]} list.`))
       .finally(() => setLoading(false));
   }, [tenantId, kind, extraQuery, search, includeInactive, message]);
 
@@ -70,8 +69,8 @@ function useDirectoryList<T extends Row>(tenantId: string, kind: Kind, extraQuer
     <Space wrap>
       <Input.Search
         allowClear
-        placeholder="Tìm kiếm"
-        style={{ width: 240 }}
+        placeholder="Search"
+        style={{ width: 280 }}
         onSearch={(value) => {
           setLoading(true);
           setSearch(value.trim());
@@ -86,7 +85,7 @@ function useDirectoryList<T extends Row>(tenantId: string, kind: Kind, extraQuer
             setIncludeInactive(checked);
           }}
         />
-        <Typography.Text type="secondary">Hiện cả đã ngưng dùng</Typography.Text>
+        <span style={{ color: "#5A6B7A", fontSize: 13 }}>Show deactivated</span>
       </Space>
     </Space>
   );
@@ -110,10 +109,10 @@ function ActionsCell({
       menu={{
         items: row.is_active
           ? [
-              { key: "edit", label: "Sửa" },
-              { key: "deactivate", label: "Ngưng dùng", danger: true },
+              { key: "edit", label: "Edit" },
+              { key: "deactivate", label: "Deactivate", danger: true },
             ]
-          : [{ key: "reactivate", label: "Dùng lại" }],
+          : [{ key: "reactivate", label: "Reactivate" }],
         onClick: ({ key }) => {
           const handlers: Record<string, () => void> = {
             edit: onEdit,
@@ -124,12 +123,38 @@ function ActionsCell({
         },
       }}
     >
-      <Button size="small">Thao tác ▾</Button>
+      <Button size="small">Actions ▾</Button>
     </Dropdown>
   );
 }
 
-/** Shared add/edit modal: `initial` null means add. */
+/**
+ * Sends a change and, when the server asks for confirmation (a company's last
+ * administrator), asks staff and sends it again. False when staff decline.
+ */
+function useConfirmedSend() {
+  const { modal } = App.useApp();
+  return async (send: (confirmed: boolean) => Promise<unknown>): Promise<boolean> => {
+    try {
+      await send(false);
+      return true;
+    } catch (error) {
+      if (!(error instanceof ApiError && error.code === "confirmation_required")) throw error;
+      const confirmed = await modal.confirm({
+        title: "This company will have no administrator",
+        content: error.detail,
+        okText: "Continue anyway",
+        okButtonProps: { danger: true },
+        cancelText: "Cancel",
+      });
+      if (!confirmed) return false;
+      await send(true);
+      return true;
+    }
+  };
+}
+
+/** Shared add/edit modal: `initial` null means add; `onSubmit` returns false when cancelled. */
 function EditModal<T extends object>({
   title,
   open,
@@ -152,8 +177,8 @@ function EditModal<T extends object>({
     <Modal
       title={title}
       open={open}
-      okText="Lưu"
-      cancelText="Hủy"
+      okText="Save"
+      cancelText="Cancel"
       confirmLoading={saving}
       onOk={() => form.submit()}
       onCancel={onClose}
@@ -167,11 +192,11 @@ function EditModal<T extends object>({
         onFinish={async (values) => {
           setSaving(true);
           try {
-            await onSubmit(values);
-            message.success("Đã lưu.");
+            if ((await onSubmit(values)) === false) return;
+            message.success("Saved.");
             onClose();
           } catch (error) {
-            message.error(errorMessage(error, "Không lưu được. Vui lòng thử lại."));
+            message.error(errorMessage(error, "Could not save. Please try again."));
           } finally {
             setSaving(false);
           }
@@ -185,36 +210,41 @@ function EditModal<T extends object>({
 
 function useRowActions(tenantId: string, kind: Kind, reload: () => void) {
   const { message, modal } = App.useApp();
+  const confirmedSend = useConfirmedSend();
 
   function deactivate(row: Row, label: string) {
     let reason = "";
     modal.confirm({
-      title: `Ngưng dùng ${NAMES[kind]} "${label}"?`,
+      title: `Deactivate ${NAMES[kind]} "${label}"?`,
       content: (
         <Input.TextArea
           autoFocus
           rows={2}
           maxLength={200}
-          placeholder="Lý do (bắt buộc)"
+          placeholder="Reason (required)"
           onChange={(e) => (reason = e.target.value)}
         />
       ),
-      okText: "Ngưng dùng",
+      okText: "Deactivate",
       okButtonProps: { danger: true },
-      cancelText: "Hủy",
+      cancelText: "Cancel",
       onOk: async () => {
         if (!reason.trim()) {
-          message.warning("Nhập lý do ngưng dùng.");
+          message.warning("Enter a reason for deactivating.");
           throw new Error("reason required");
         }
         try {
-          await tenantRequest(tenantId, `/v1/directory/${kind}/${row.id}/deactivate`, "POST", {
-            reason,
-          });
-          message.success("Đã ngưng dùng.");
+          const done = await confirmedSend((confirmed) =>
+            tenantRequest(tenantId, `/v1/directory/${kind}/${row.id}/deactivate`, "POST", {
+              reason,
+              ...(confirmed && { confirm_no_administrator: true }),
+            }),
+          );
+          if (!done) return;
+          message.success("Deactivated.");
           reload();
         } catch (error) {
-          message.error(errorMessage(error, "Không ngưng dùng được."));
+          message.error(errorMessage(error, "Could not deactivate."));
         }
       },
     });
@@ -223,10 +253,10 @@ function useRowActions(tenantId: string, kind: Kind, reload: () => void) {
   async function reactivate(row: Row) {
     try {
       await tenantRequest(tenantId, `/v1/directory/${kind}/${row.id}/reactivate`, "POST");
-      message.success("Đã dùng lại.");
+      message.success("Reactivated.");
       reload();
     } catch (error) {
-      message.error(errorMessage(error, "Không dùng lại được."));
+      message.error(errorMessage(error, "Could not reactivate."));
     }
   }
 
@@ -256,13 +286,13 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
   const [editing, setEditing] = useState<CompanyListItem | "new" | null>(null);
 
   const columns: TableColumnsType<CompanyListItem> = [
-    { title: "Tên công ty", dataIndex: "name" },
-    { title: "Mã số thuế", dataIndex: "tax_code" },
-    { title: "Tầng / văn phòng", dataIndex: "unit" },
-    { title: "Điện thoại", dataIndex: "phone" },
-    { title: "Thành viên", dataIndex: "member_count", align: "center" },
-    { title: "Xe", dataIndex: "vehicle_count", align: "center" },
-    { title: "Trạng thái", key: "status", render: (_, row) => <StatusTag row={row} /> },
+    { title: "Company", dataIndex: "name", render: (name: string) => <strong style={{ fontWeight: 600 }}>{name}</strong> },
+    { title: "Tax code", dataIndex: "tax_code" },
+    { title: "Floor / office", dataIndex: "unit" },
+    { title: "Phone", dataIndex: "phone" },
+    { title: "Members", dataIndex: "member_count", align: "center" },
+    { title: "Vehicles", dataIndex: "vehicle_count", align: "center" },
+    { title: "Status", key: "status", render: (_, row) => <StatusTag row={row} /> },
     {
       title: "",
       key: "actions",
@@ -281,23 +311,24 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
   const current = editing === "new" ? null : editing;
   return (
     <>
-      <Space style={{ width: "100%", justifyContent: "space-between", marginBottom: 16 }} wrap>
-        {toolbar}
-        <Button type="primary" onClick={() => setEditing("new")}>
-          Thêm công ty
-        </Button>
-      </Space>
-      <Table<CompanyListItem>
-        rowKey="id"
-        size="small"
-        loading={loading}
-        dataSource={rows}
-        columns={columns}
-        scroll={{ x: 800 }}
-        pagination={{ pageSize: 50, hideOnSinglePage: true }}
+      <SectionHeader
+        title="Customer companies"
+        lead="The tenants in the building. Deactivating keeps their history for parking and billing."
+        addLabel="Add company"
+        onAdd={() => setEditing("new")}
       />
+      <ListCard title={`${rows.length} companies`} toolbar={toolbar}>
+        <Table<CompanyListItem>
+          rowKey="id"
+          loading={loading}
+          dataSource={rows}
+          columns={columns}
+          scroll={{ x: 800 }}
+          pagination={{ pageSize: 50, hideOnSinglePage: true }}
+        />
+      </ListCard>
       <EditModal<CompanyForm>
-        title={current ? `Sửa công ty · ${current.name}` : "Thêm công ty"}
+        title={current ? `Edit company · ${current.name}` : "Add company"}
         open={editing !== null}
         initial={current}
         onClose={() => setEditing(null)}
@@ -311,31 +342,31 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
       >
         <Form.Item
           name="name"
-          label="Tên công ty (Tên CTY)"
-          rules={[{ required: true, whitespace: true, message: "Nhập tên công ty" }]}
+          label="Company name"
+          rules={[{ required: true, whitespace: true, message: "Enter the company name" }]}
         >
           <Input maxLength={200} />
         </Form.Item>
-        <Form.Item name="tax_code" label="Mã số thuế">
+        <Form.Item name="tax_code" label="Tax code">
           <Input maxLength={20} />
         </Form.Item>
-        <Form.Item name="billing_address" label="Địa chỉ xuất hóa đơn">
+        <Form.Item name="billing_address" label="Billing address">
           <Input maxLength={200} />
         </Form.Item>
         <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
-          <Form.Item name="unit" label="Tầng / văn phòng">
+          <Form.Item name="unit" label="Floor / office">
             <Input maxLength={50} />
           </Form.Item>
-          <Form.Item name="phone" label="Điện thoại">
+          <Form.Item name="phone" label="Phone">
             <Input maxLength={20} />
           </Form.Item>
         </Space>
-        <Form.Item name="language" label="Ngôn ngữ thông báo">
+        <Form.Item name="language" label="Notice language">
           <Select
             allowClear
-            placeholder="Tiếng Việt (mặc định)"
+            placeholder="Vietnamese (default)"
             options={[
-              { value: "vi", label: "Tiếng Việt" },
+              { value: "vi", label: "Vietnamese" },
               { value: "en", label: "English" },
             ]}
           />
@@ -370,26 +401,27 @@ function MembersTab({ tenantId }: { tenantId: string }) {
     companyId ? `company_id=${companyId}` : "",
   );
   const { deactivate, reactivate } = useRowActions(tenantId, "members", reload);
+  const confirmedSend = useConfirmedSend();
   const [editing, setEditing] = useState<MemberListItem | "new" | null>(null);
   const companies = useCompanyOptions(tenantId);
 
   const columns: TableColumnsType<MemberListItem> = [
-    { title: "Họ tên (Chủ xe)", dataIndex: "full_name" },
-    { title: "Công ty", dataIndex: "company_name" },
+    { title: "Name", dataIndex: "full_name", render: (name: string) => <strong style={{ fontWeight: 600 }}>{name}</strong> },
+    { title: "Company", dataIndex: "company_name" },
     { title: "Email", dataIndex: "email" },
-    { title: "Điện thoại", dataIndex: "phone" },
+    { title: "Phone", dataIndex: "phone" },
     {
-      title: "Vai trò",
+      title: "Role",
       dataIndex: "role",
       render: (role: MemberListItem["role"], row) => (
         <Space size={4} wrap>
           <span>{ROLE_NAMES[role] ?? role}</span>
-          {row.is_company_contact && <Tag color="blue">Liên hệ</Tag>}
+          {row.is_company_contact && <Chip tone="info">Contact</Chip>}
         </Space>
       ),
     },
-    { title: "Xe", dataIndex: "vehicle_count", align: "center" },
-    { title: "Trạng thái", key: "status", render: (_, row) => <StatusTag row={row} /> },
+    { title: "Vehicles", dataIndex: "vehicle_count", align: "center" },
+    { title: "Status", key: "status", render: (_, row) => <StatusTag row={row} /> },
     {
       title: "",
       key: "actions",
@@ -408,57 +440,69 @@ function MembersTab({ tenantId }: { tenantId: string }) {
   const current = editing === "new" ? null : editing;
   return (
     <>
-      <Space style={{ width: "100%", justifyContent: "space-between", marginBottom: 16 }} wrap>
-        <Space wrap>
-          <Select
-            aria-label="Lọc theo công ty"
-            allowClear
-            placeholder="Tất cả công ty"
-            style={{ width: 220 }}
-            value={companyId}
-            onChange={setCompanyId}
-            options={companies}
-          />
-          {toolbar}
-        </Space>
-        <Button type="primary" onClick={() => setEditing("new")}>
-          Thêm thành viên
-        </Button>
-      </Space>
-      <Table<MemberListItem>
-        rowKey="id"
-        size="small"
-        loading={loading}
-        dataSource={rows}
-        columns={columns}
-        scroll={{ x: 900 }}
-        pagination={{ pageSize: 50, hideOnSinglePage: true }}
+      <SectionHeader
+        title="Members"
+        lead="People working at customer companies. Their email address is how the AI recognises who wrote in."
+        addLabel="Add member"
+        onAdd={() => setEditing("new")}
       />
+      <ListCard
+        title={`${rows.length} members`}
+        toolbar={
+          <Space wrap>
+            <Select
+              aria-label="Filter by company"
+              allowClear
+              placeholder="All companies"
+              style={{ width: 220 }}
+              value={companyId}
+              onChange={setCompanyId}
+              options={companies}
+            />
+            {toolbar}
+          </Space>
+        }
+      >
+        <Table<MemberListItem>
+          rowKey="id"
+          loading={loading}
+          dataSource={rows}
+          columns={columns}
+          scroll={{ x: 900 }}
+          pagination={{ pageSize: 50, hideOnSinglePage: true }}
+        />
+      </ListCard>
       <EditModal<MemberForm>
-        title={current ? `Sửa thành viên · ${current.full_name}` : "Thêm thành viên"}
+        title={current ? `Edit member · ${current.full_name}` : "Add member"}
         open={editing !== null}
         initial={current ?? { role: "member", is_company_contact: false, company_id: companyId }}
         onClose={() => setEditing(null)}
         onSubmit={async (values) => {
           const body = blanksToNull(values);
-          await (current
-            ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", body)
-            : tenantRequest(tenantId, "/v1/directory/members", "POST", body));
+          const saved = await confirmedSend((confirmed) =>
+            current
+              ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", {
+                  ...body,
+                  ...(confirmed && { confirm_no_administrator: true }),
+                })
+              : tenantRequest(tenantId, "/v1/directory/members", "POST", body),
+          );
+          if (!saved) return false;
           reload();
         }}
       >
         <Form.Item
           name="company_id"
-          label="Công ty"
-          rules={[{ required: true, message: "Chọn công ty" }]}
-          extra={current ? "Đổi công ty sẽ chuyển cả xe của thành viên sang công ty mới." : undefined}
+          label="Company"
+          rules={[{ required: true, message: "Choose a company" }]}
+          extra={current ? "Changing the company also moves the vehicles of this member to the new company." : undefined}
         >
           <Select showSearch={{ optionFilterProp: "label" }} options={companies} />
         </Form.Item>
         <Form.Item
           name="full_name"
-          label="Họ tên"
-          rules={[{ required: true, whitespace: true, message: "Nhập họ tên" }]}
+          label="Full name"
+          rules={[{ required: true, whitespace: true, message: "Enter the full name" }]}
         >
           <Input maxLength={120} />
         </Form.Item>
@@ -466,27 +510,27 @@ function MembersTab({ tenantId }: { tenantId: string }) {
           name="email"
           label="Email"
           rules={[
-            { required: true, message: "Nhập email" },
-            { type: "email", message: "Email không hợp lệ" },
+            { required: true, message: "Enter an email" },
+            { type: "email", message: "Invalid email" },
           ]}
         >
           <Input maxLength={254} />
         </Form.Item>
         <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
-          <Form.Item name="phone" label="Điện thoại">
+          <Form.Item name="phone" label="Phone">
             <Input maxLength={20} />
           </Form.Item>
-          <Form.Item name="job_title" label="Chức danh">
+          <Form.Item name="job_title" label="Job title">
             <Input maxLength={100} />
           </Form.Item>
         </Space>
-        <Form.Item name="role" label="Vai trò">
+        <Form.Item name="role" label="Role">
           <Select
             options={Object.entries(ROLE_NAMES).map(([value, label]) => ({ value, label }))}
           />
         </Form.Item>
         <Form.Item name="is_company_contact" valuePropName="checked">
-          <Checkbox>Người liên hệ của công ty</Checkbox>
+          <Checkbox>Company contact person</Checkbox>
         </Form.Item>
       </EditModal>
     </>
@@ -520,24 +564,24 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
 
   const columns: TableColumnsType<VehicleListItem> = [
     {
-      title: "Số xe",
+      title: "Plate",
       dataIndex: "plate_raw",
       render: (plate: string, row) => (
         <Space size={4}>
-          <span>{plate}</span>
-          {!row.plate_verified && <Tag color="orange">Biển số khác định dạng</Tag>}
+          <strong style={{ fontWeight: 600 }}>{plate}</strong>
+          {!row.plate_verified && <Chip tone="warn">Unusual plate format</Chip>}
         </Space>
       ),
     },
     {
-      title: "Loại xe",
+      title: "Type",
       dataIndex: "vehicle_type",
       render: (type: VehicleListItem["vehicle_type"]) => VEHICLE_TYPE_NAMES[type],
     },
-    { title: "Loại nhãn hiệu xe", dataIndex: "brand_model" },
-    { title: "Chủ xe", dataIndex: "member_name" },
-    { title: "Công ty", dataIndex: "company_name" },
-    { title: "Trạng thái", key: "status", render: (_, row) => <StatusTag row={row} /> },
+    { title: "Make and model", dataIndex: "brand_model" },
+    { title: "Owner", dataIndex: "member_name" },
+    { title: "Company", dataIndex: "company_name" },
+    { title: "Status", key: "status", render: (_, row) => <StatusTag row={row} /> },
     {
       title: "",
       key: "actions",
@@ -556,23 +600,24 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
   const current = editing === "new" ? null : editing;
   return (
     <>
-      <Space style={{ width: "100%", justifyContent: "space-between", marginBottom: 16 }} wrap>
-        {toolbar}
-        <Button type="primary" onClick={() => setEditing("new")}>
-          Thêm xe
-        </Button>
-      </Space>
-      <Table<VehicleListItem>
-        rowKey="id"
-        size="small"
-        loading={loading}
-        dataSource={rows}
-        columns={columns}
-        scroll={{ x: 900 }}
-        pagination={{ pageSize: 50, hideOnSinglePage: true }}
+      <SectionHeader
+        title="Vehicles"
+        lead="Cars and scooters registered to members. Plates are checked against bookings at the gate."
+        addLabel="Add vehicle"
+        onAdd={() => setEditing("new")}
       />
+      <ListCard title={`${rows.length} vehicles`} toolbar={toolbar}>
+        <Table<VehicleListItem>
+          rowKey="id"
+          loading={loading}
+          dataSource={rows}
+          columns={columns}
+          scroll={{ x: 900 }}
+          pagination={{ pageSize: 50, hideOnSinglePage: true }}
+        />
+      </ListCard>
       <EditModal<VehicleForm>
-        title={current ? `Sửa xe · ${current.plate_raw}` : "Thêm xe"}
+        title={current ? `Edit vehicle · ${current.plate_raw}` : "Add vehicle"}
         open={editing !== null}
         initial={
           current
@@ -605,20 +650,20 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
       >
         <Form.Item
           name="member_id"
-          label="Chủ xe"
-          rules={[{ required: true, message: "Chọn chủ xe" }]}
+          label="Owner"
+          rules={[{ required: true, message: "Choose the owner" }]}
         >
           <Select showSearch={{ optionFilterProp: "label" }} options={members} />
         </Form.Item>
         <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
           <Form.Item
             name="plate"
-            label="Số xe"
-            rules={[{ required: true, whitespace: true, message: "Nhập biển số" }]}
+            label="Plate"
+            rules={[{ required: true, whitespace: true, message: "Enter the plate" }]}
           >
             <Input placeholder="51A-123.45" maxLength={20} />
           </Form.Item>
-          <Form.Item name="vehicle_type" label="Loại xe">
+          <Form.Item name="vehicle_type" label="Type">
             <Select
               options={Object.entries(VEHICLE_TYPE_NAMES).map(([value, label]) => ({
                 value,
@@ -627,40 +672,44 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
             />
           </Form.Item>
         </Space>
-        <Form.Item name="brand_model" label="Loại nhãn hiệu xe">
+        <Form.Item name="brand_model" label="Make and model">
           <Input placeholder="Honda Vision" maxLength={100} />
         </Form.Item>
         <Form.Item name="plate_confirmed" valuePropName="checked">
-          <Checkbox>Biển số đúng nhưng khác định dạng thông thường (xe ngoại giao, quân đội…)</Checkbox>
+          <Checkbox>The plate is correct but not in the usual format (diplomatic, military…)</Checkbox>
         </Form.Item>
       </EditModal>
     </>
   );
 }
 
+const SECTIONS = [
+  { key: "companies", label: "Companies" },
+  { key: "members", label: "Members" },
+  { key: "vehicles", label: "Vehicles" },
+] as const;
+
 export function DirectoryPage() {
   const [tenantId, setTenantId] = useDevTenant();
+  const [section, setSection] = useState<Kind>("companies");
   return (
-    <Space orientation="vertical" size="large" style={{ width: "100%" }}>
-      <div>
-        <Typography.Title level={2}>Công ty, thành viên và xe</Typography.Title>
-        <Typography.Text type="secondary">
-          Ngưng dùng thay cho xóa: dữ liệu cũ vẫn giữ cho lịch sử đậu xe và tính phí.
-        </Typography.Text>
+    <div className="admin-layout">
+      <aside aria-label="Directory sections" className="admin-side">
+        <span className="admin-side-label">Customers</span>
+        {SECTIONS.map(({ key, label }) => (
+          <button key={key} type="button" aria-pressed={section === key} onClick={() => setSection(key)}>
+            {label}
+          </button>
+        ))}
+        <div className="admin-side-tenant">
+          <TenantSelect value={tenantId} onChange={setTenantId} />
+        </div>
+      </aside>
+      <div className="admin-main" key={`${tenantId}-${section}`}>
+        {section === "companies" && <CompaniesTab tenantId={tenantId} />}
+        {section === "members" && <MembersTab tenantId={tenantId} />}
+        {section === "vehicles" && <VehiclesTab tenantId={tenantId} />}
       </div>
-      <Card>
-        <TenantSelect value={tenantId} onChange={setTenantId} />
-      </Card>
-      <Card>
-        <Tabs
-          key={tenantId}
-          items={[
-            { key: "companies", label: "Công ty", children: <CompaniesTab tenantId={tenantId} /> },
-            { key: "members", label: "Thành viên", children: <MembersTab tenantId={tenantId} /> },
-            { key: "vehicles", label: "Xe", children: <VehiclesTab tenantId={tenantId} /> },
-          ]}
-        />
-      </Card>
-    </Space>
+    </div>
   );
 }

@@ -3,12 +3,14 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly detail: string,
+    /** Set when the page can act on the error, for example "confirmation_required". */
+    readonly code?: string,
   ) {
     super(`API request failed (${status})${detail ? `: ${detail}` : ""}`);
   }
 }
 
-type ErrorBody = { detail?: string | { msg: string }[] };
+type ErrorBody = { detail?: string | { msg: string }[]; code?: string };
 
 function readDetail(body: ErrorBody): string {
   if (typeof body.detail === "string") return body.detail;
@@ -23,7 +25,7 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   const response = await fetch(`/api${path}`, init);
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as ErrorBody;
-    throw new ApiError(response.status, readDetail(body));
+    throw new ApiError(response.status, readDetail(body), body.code);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

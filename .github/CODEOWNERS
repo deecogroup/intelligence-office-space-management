@@ -1,0 +1,9 @@
+# Module owners. Review rule: one non-author reviewer per PR (process-enforced).
+# Handles are inferred from the org member list; confirm before relying on them.
+/backend/src/deeco/modules/platform/   @ditruong
+/backend/src/deeco/modules/directory/  @phanvy5403
+/backend/src/deeco/modules/parking/    @ttpthuyy
+/backend/src/deeco/modules/billing/    @quocti2003
+/backend/src/deeco/modules/channels/   @qboo147
+/.github/                              @ditruong
+/infra/                                @ditruong

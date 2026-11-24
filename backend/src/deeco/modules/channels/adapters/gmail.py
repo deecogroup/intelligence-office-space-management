@@ -1,0 +1,203 @@
+"""Gmail adapter: reads the parking mailbox by Gmail's own receive time (`internalDate`).
+
+It never relies on read state and never marks, labels or moves mail (#41 decision 3).
+The HTTP client sits behind `GmailApi` so the adapter can be tested with recorded
+responses; the signed-in client is added once BeBee's Google account type and sign-in
+option (#41 open points) are decided.
+"""
+
+import base64
+import html
+import re
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from email.utils import getaddresses, parseaddr
+from html.parser import HTMLParser
+from typing import Protocol
+
+from deeco.modules.channels.adapters.email_filter import ignored_reason
+from deeco.modules.channels.schemas import (
+    Attachment,
+    ChannelAccountRead,
+    ChannelMessage,
+    PollResult,
+)
+
+CHANNEL = "email"
+# Headers kept in `channel_data`: threading and the ones the filter looks at.
+_KEPT_HEADERS = (
+    "message-id",
+    "in-reply-to",
+    "references",
+    "auto-submitted",
+    "x-auto-response-suppress",
+    "x-autoreply",
+    "x-autorespond",
+    "precedence",
+    "list-id",
+    "x-parking-platform",
+    "reply-to",
+)
+_REPLY_SUBJECT = re.compile(r"^\s*(re|tl|aw)\s*:", re.IGNORECASE)
+
+
+class GmailApi(Protocol):
+    def list_message_ids(self, mailbox: str, query: str) -> Iterable[str]:
+        """Every message id matching `query` (all pages)."""
+        ...
+
+    def get_message(self, mailbox: str, message_id: str) -> dict:
+        """One message in Gmail's `format=full` shape."""
+        ...
+
+
+class GmailAdapter:
+    channel = CHANNEL
+
+    def __init__(self, api: GmailApi) -> None:
+        self._api = api
+
+    def poll(self, account: ChannelAccountRead, since: datetime, limit: int) -> PollResult:
+        # `after:` takes whole seconds; drafts, spam and trash are left out.
+        query = f"after:{int(since.timestamp()) - 1} -in:draft -in:spam -in:trash"
+        messages = []
+        for message_id in self._api.list_message_ids(account.external_id, query):
+            message = parse_message(self._api.get_message(account.external_id, message_id), account)
+            if message.received_at >= since:
+                messages.append(message)
+        messages.sort(key=lambda m: (m.received_at, m.external_message_id))
+        batch = messages[:limit]
+        return PollResult(
+            messages=batch,
+            next_cursor=batch[-1].received_at if batch else None,
+            has_more=len(messages) > limit,
+        )
+
+
+def parse_message(raw: dict, account: ChannelAccountRead) -> ChannelMessage:
+    """Turn a Gmail `format=full` message into the common shape."""
+    payload = raw.get("payload", {})
+    headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
+    sender_name, sender = parseaddr(headers.get("from", ""))
+    sender = sender.strip().lower()
+    subject = headers.get("subject")
+
+    plain, html_body, attachments = _walk(payload)
+    if plain is not None:
+        body_text, body_raw = plain, plain
+    elif html_body is not None:
+        body_text, body_raw = html_to_text(html_body), html_body
+    else:
+        body_text, body_raw = "", None
+
+    direction = "out" if sender == account.external_id.lower() else "in"
+    return ChannelMessage(
+        channel=CHANNEL,
+        external_message_id=raw["id"],
+        external_thread_id=raw.get("threadId"),
+        direction=direction,
+        sender_external_id=sender,
+        sender_name=sender_name or None,
+        received_at=datetime.fromtimestamp(int(raw["internalDate"]) / 1000, tz=UTC),
+        subject=subject,
+        body_text=body_text.strip(),
+        body_raw=body_raw,
+        attachments=attachments,
+        is_reply=bool(
+            headers.get("in-reply-to")
+            or headers.get("references")
+            or (subject and _REPLY_SUBJECT.match(subject))
+        ),
+        external_ref=next(iter(message_ids(headers.get("message-id", ""))), None),
+        reply_to_refs=_reply_refs(headers),
+        ignored_reason=ignored_reason(headers, sender, subject, payload.get("mimeType")),
+        channel_data={
+            "headers": {name: headers[name] for name in _KEPT_HEADERS if name in headers},
+            "label_ids": raw.get("labelIds", []),
+            "to": [addr.lower() for _, addr in getaddresses([headers.get("to", "")]) if addr],
+        },
+    )
+
+
+_MESSAGE_ID = re.compile(r"<([^<>\s]+)>")
+
+
+def message_ids(value: str) -> list[str]:
+    """RFC Message-IDs in a header, without angle brackets, in header order. A bare id
+    without brackets (some clients send one) is taken as it is."""
+    found = _MESSAGE_ID.findall(value)
+    if not found and value.strip() and " " not in value.strip():
+        found = [value.strip()]
+    return found
+
+
+def _reply_refs(headers: dict[str, str]) -> list[str]:
+    """The messages this one answers, closest first: In-Reply-To, then References from
+    the newest (last) to the oldest. Duplicates are dropped."""
+    refs = message_ids(headers.get("in-reply-to", ""))
+    refs += reversed(message_ids(headers.get("references", "")))
+    return list(dict.fromkeys(refs))
+
+
+def _walk(part: dict) -> tuple[str | None, str | None, list[Attachment]]:
+    """First text/plain and text/html bodies, and attachment metadata, in a MIME tree."""
+    plain = html_body = None
+    attachments: list[Attachment] = []
+    stack = [part]
+    while stack:
+        current = stack.pop(0)
+        mime = (current.get("mimeType") or "").lower()
+        body = current.get("body", {})
+        if current.get("filename"):
+            attachments.append(
+                Attachment(
+                    name=current["filename"],
+                    content_type=mime or "application/octet-stream",
+                    size=int(body.get("size", 0)),
+                    provider_attachment_id=body.get("attachmentId"),
+                )
+            )
+        elif mime == "text/plain" and plain is None and "data" in body:
+            plain = _decode(body["data"])
+        elif mime == "text/html" and html_body is None and "data" in body:
+            html_body = _decode(body["data"])
+        stack.extend(current.get("parts", []))
+    return plain, html_body, attachments
+
+
+def _decode(data: str) -> str:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+
+
+class _TextExtractor(HTMLParser):
+    _BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "blockquote"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "head"):
+            self._skip += 1
+        elif tag in self._BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "head") and self._skip:
+            self._skip -= 1
+        elif tag in self._BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.parts.append(data)
+
+
+def html_to_text(value: str) -> str:
+    extractor = _TextExtractor()
+    extractor.feed(value)
+    extractor.close()
+    text = html.unescape("".join(extractor.parts))
+    text = re.sub(r"[ \t\xa0]+", " ", text)
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()

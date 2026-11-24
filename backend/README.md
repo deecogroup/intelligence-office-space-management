@@ -44,7 +44,7 @@ src/deeco/
   modules/
     users/                router.py, schemas.py, service.py, models.py
     workspaces/           router.py, schemas.py, service.py, models.py
-migrations/               Alembic revisions and model registration
+model-db-sync/            Alembic revisions and model registration
 tests/                    API tests and migration round-trip
 scripts/smoke-users.sh     Checks users on a running API
 ```
@@ -86,7 +86,7 @@ uv run --locked alembic upgrade head
 uv run --locked alembic check
 ```
 
-Register new models in `migrations/env.py`; do not create tables at startup.
+Register new models in `model-db-sync/env.py`; do not create tables at startup.
 Only try downgrades on a temporary database. Do not delete revisions that have
 been applied in a shared environment. Manage Docker Compose from the repo root;
 do not use `down -v` if you need to keep the data.
@@ -94,8 +94,8 @@ do not use `down -v` if you need to keep the data.
 ## Directory (#23) and Parking (#28)
 
 Migration `0003` creates `directory_companies`, `directory_members` and
-`directory_vehicles` (minimal version; `company_emails`, `member_identities` and
-CRUD are continued by the #23 owner).
+`directory_vehicles`.
+Migration `0005` creates `directory_company_emails` and `directory_member_identities`.
 Migration `0004` creates `parking_zones`, `parking_spaces`, `parking_allocations`
 and `parking_cards`, with foreign keys to Directory. On PostgreSQL the migration
 enables `btree_gist` (Azure: add it to `azure.extensions` first), adds exclusion

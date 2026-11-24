@@ -12,8 +12,8 @@ import { apiRequest } from "@/lib/api";
  * the tenant comes from the signed-in user.
  */
 export const DEV_TENANTS = [
-  { id: "b7ac05db-664e-5fad-af7b-6e3812e93557", name: "BeBee (dữ liệu mẫu)" },
-  { id: "cee0cde3-a748-5c8b-972c-748e6f0823a0", name: "Tenant B (dữ liệu mẫu)" },
+  { id: "b7ac05db-664e-5fad-af7b-6e3812e93557", name: "BeBee (sample data)" },
+  { id: "cee0cde3-a748-5c8b-972c-748e6f0823a0", name: "Tenant B (sample data)" },
 ];
 
 const STORAGE_KEY = "deeco.devTenant";

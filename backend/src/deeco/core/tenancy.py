@@ -43,6 +43,11 @@ def set_tenant(session: Session, tenant_id: uuid.UUID) -> None:
         _apply(session.connection(), tenant_id)
 
 
+def current_tenant(session: Session) -> uuid.UUID | None:
+    """The tenant bound to the session by `set_tenant`."""
+    return session.info.get(_SESSION_KEY)
+
+
 def _apply(connection, tenant_id: uuid.UUID) -> None:
     if connection.dialect.name == "postgresql":
         connection.execute(
