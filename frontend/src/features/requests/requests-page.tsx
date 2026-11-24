@@ -16,9 +16,9 @@ import {
 type GroupFilter = StatusGroup | "all";
 
 const columns: TableColumnsType<RequestListItem> = [
-  { title: "Số", dataIndex: "request_number", width: 70, render: (n: number) => `#${n}` },
+  { title: "No.", dataIndex: "request_number", width: 70, render: (n: number) => `#${n}` },
   {
-    title: "Trạng thái",
+    title: "Status",
     key: "status",
     width: 180,
     render: (_, row) => (
@@ -26,13 +26,13 @@ const columns: TableColumnsType<RequestListItem> = [
     ),
   },
   {
-    title: "Nhận lúc",
+    title: "Received",
     dataIndex: "received_at",
     width: 160,
     render: (value: string) => formatDateTime(value),
   },
   {
-    title: "Người gửi",
+    title: "Sender",
     key: "sender",
     width: 260,
     render: (_, row) => (
@@ -43,23 +43,23 @@ const columns: TableColumnsType<RequestListItem> = [
     ),
   },
   {
-    title: "Tiêu đề",
+    title: "Subject",
     key: "subject",
     render: (_, row) => (
       <Space size="small" wrap>
-        <span>{row.subject || "(Không có tiêu đề)"}</span>
-        {!row.has_text && <Tag>Không có nội dung</Tag>}
+        <span>{row.subject || "(No subject)"}</span>
+        {!row.has_text && <Tag>No text</Tag>}
       </Space>
     ),
   },
   {
-    title: "Thư",
+    title: "Messages",
     dataIndex: "message_count",
     width: 70,
     align: "center",
   },
   {
-    title: "Thư mới nhất",
+    title: "Latest message",
     dataIndex: "last_message_at",
     width: 160,
     render: (value: string) => formatDateTime(value),
@@ -77,7 +77,7 @@ export function RequestsPage() {
     const query = group === "all" ? "" : `?group=${group}`;
     return tenantRequest<RequestListItem[]>(tenantId, `/v1/requests${query}`)
       .then(setRows)
-      .catch(() => message.error("Không tải được danh sách yêu cầu."))
+      .catch(() => message.error("Could not load the request list."))
       .finally(() => setLoading(false));
   }, [tenantId, group, message]);
 
@@ -88,10 +88,10 @@ export function RequestsPage() {
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
       <div>
-        <Typography.Title level={2}>Yêu cầu từ email</Typography.Title>
+        <Typography.Title level={2}>Requests from email</Typography.Title>
         <Typography.Text type="secondary">
-          Mỗi email gửi tới hộp thư bãi xe là một yêu cầu; thư trả lời trong cùng chuỗi được gộp
-          vào yêu cầu đó.
+          Every email to the parking mailbox becomes one request; replies in the same thread join
+          that request.
         </Typography.Text>
       </div>
 
@@ -115,7 +115,7 @@ export function RequestsPage() {
                 value: g,
                 label: GROUP_NAMES[g],
               })),
-              { value: "all", label: "Tất cả" },
+              { value: "all", label: "All" },
             ]}
           />
           <Button
@@ -124,7 +124,7 @@ export function RequestsPage() {
               void fetchData();
             }}
           >
-            Tải lại
+            Reload
           </Button>
         </Space>
       </Card>
@@ -137,7 +137,7 @@ export function RequestsPage() {
           loading={loading}
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           scroll={{ x: 1000 }}
-          locale={{ emptyText: "Chưa có yêu cầu nào." }}
+          locale={{ emptyText: "No requests yet." }}
         />
       </Card>
     </Space>

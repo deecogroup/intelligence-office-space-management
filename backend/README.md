@@ -44,7 +44,7 @@ src/deeco/
   modules/
     users/                router.py, schemas.py, service.py, models.py
     workspaces/           router.py, schemas.py, service.py, models.py
-migrations/               Alembic revisions and model registration
+model-db-sync/            Alembic revisions and model registration
 tests/                    API tests and migration round-trip
 scripts/smoke-users.sh     Checks users on a running API
 ```
@@ -86,7 +86,7 @@ uv run --locked alembic upgrade head
 uv run --locked alembic check
 ```
 
-Register new models in `migrations/env.py`; do not create tables at startup.
+Register new models in `model-db-sync/env.py`; do not create tables at startup.
 Only try downgrades on a temporary database. Do not delete revisions that have
 been applied in a shared environment. Manage Docker Compose from the repo root;
 do not use `down -v` if you need to keep the data.

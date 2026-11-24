@@ -1,7 +1,8 @@
 "use client";
 
-import { App, Button, Card, Form, Input, Space, Table, Tag, Typography } from "antd";
+import { App, Button, Form, Input, Table } from "antd";
 import { useCallback, useEffect, useState } from "react";
+import { Chip, ListCard, Panel, SectionHeader } from "@/components/ops";
 import { apiRequest } from "@/lib/api";
 
 type User = {
@@ -25,7 +26,7 @@ export function UsersPage() {
     () =>
       apiRequest<User[]>("/v1/users?limit=100")
         .then(setUsers)
-        .catch(() => message.error("Không tải được danh sách người dùng."))
+        .catch(() => message.error("Could not load the user list."))
         .finally(() => setLoading(false)),
     [message],
   );
@@ -47,14 +48,14 @@ export function UsersPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(values),
       });
-      message.success("Đã tạo người dùng.");
+      message.success("User created.");
       form.resetFields();
       await loadUsers();
     } catch (error) {
       message.error(
         error instanceof Error && error.message.includes("409")
-          ? "Email này đã tồn tại."
-          : "Không tạo được người dùng.",
+          ? "This email already exists."
+          : "Could not create the user.",
       );
     } finally {
       setSubmitting(false);
@@ -62,35 +63,35 @@ export function UsersPage() {
   }
 
   return (
-    <Space orientation="vertical" size="large" style={{ width: "100%" }}>
-      <Typography.Title level={2}>Người dùng</Typography.Title>
+    <>
+      <SectionHeader title="Users" lead="Staff accounts that can sign in to the operations app." />
 
-      <Card title="Thêm người dùng">
+      <Panel title="Add user">
         <Form form={form} layout="inline" onFinish={createUser}>
           <Form.Item
             name="full_name"
-            rules={[{ required: true, whitespace: true, message: "Nhập họ tên" }]}
+            rules={[{ required: true, whitespace: true, message: "Enter the full name" }]}
           >
-            <Input placeholder="Họ tên" maxLength={120} />
+            <Input placeholder="Full name" maxLength={120} />
           </Form.Item>
           <Form.Item
             name="email"
             rules={[
-              { required: true, message: "Nhập email" },
-              { type: "email", message: "Email không hợp lệ" },
+              { required: true, message: "Enter an email" },
+              { type: "email", message: "Invalid email" },
             ]}
           >
             <Input placeholder="Email" maxLength={254} />
           </Form.Item>
           <Form.Item>
             <Button type="primary" htmlType="submit" loading={submitting}>
-              Thêm
+              Add
             </Button>
           </Form.Item>
         </Form>
-      </Card>
+      </Panel>
 
-      <Card title="Danh sách" extra={<Button onClick={loadUsers}>Tải lại</Button>}>
+      <ListCard title={`${users.length} users`} toolbar={<Button onClick={loadUsers}>Reload</Button>}>
         <Table<User>
           rowKey="id"
           loading={loading}
@@ -98,22 +99,26 @@ export function UsersPage() {
           pagination={false}
           columns={[
             { title: "ID", dataIndex: "id", width: 80 },
-            { title: "Họ tên", dataIndex: "full_name" },
+            {
+              title: "Name",
+              dataIndex: "full_name",
+              render: (name: string) => <strong style={{ fontWeight: 600 }}>{name}</strong>,
+            },
             { title: "Email", dataIndex: "email" },
             {
-              title: "Trạng thái",
+              title: "Status",
               dataIndex: "is_active",
               render: (active: boolean) =>
-                active ? <Tag color="green">Hoạt động</Tag> : <Tag>Ngưng</Tag>,
+                active ? <Chip tone="active">Active</Chip> : <Chip tone="inactive">Inactive</Chip>,
             },
             {
-              title: "Ngày tạo",
+              title: "Created",
               dataIndex: "created_at",
-              render: (value: string) => new Date(value).toLocaleString("vi-VN"),
+              render: (value: string) => new Date(value).toLocaleString("en-GB"),
             },
           ]}
         />
-      </Card>
-    </Space>
+      </ListCard>
+    </>
   );
 }

@@ -4,41 +4,48 @@ Status: pending team review. No approvals or GitHub enforcement are claimed.
 
 ## Proposed baseline
 
-- Integration: `dev`; production history: `main`.
+- Integration: `develop`; production history: `main`.
 - Normal PRs: merge commit with a shared feature prefix, one non-author human approval.
 - Selective releases: branch from actual PROD, cherry-pick selected DEV PR merge commits with -m 1 -x, and retest.
 - Release PRs: merge commit, two human approvals including relevant owners.
 - Every commit and PR title begins with the shared feature ID, e.g. [DC-7].
 - Invalidate stale approvals and require resolved conversations and checks on
   the final candidate before merging.
-- No direct commits/pushes to dev or main. DEV branch protection is unavailable; agents must enforce the PR workflow.
+- No direct commits/pushes to develop or main. DEV branch protection is unavailable; agents must enforce the PR workflow.
 - Production: approved immutable `vX.Y.Z` tag and environment approval.
 
 ## Checks to agree
 
-This repository currently contains documentation and no CI workflows or
-application test commands. Do not configure nonexistent required checks.
-For DC-7, record local Skill validation and `git diff --check` in the PR.
-Build, unit and integration tests are not applicable to the current contents.
-
-Before adding application code, agree and implement the exact job names for
-lint, unit tests, build and security scanning; decide when integration tests
-must block a merge. Run each workflow successfully before marking it required.
-Documentation PRs need an agreed documentation check rather than application
-jobs that never run for their paths.
+Since #17 the repository has CI in `.github/workflows/ci.yml` with these fixed job
+names: `backend-checks`, `frontend-checks`, `migrations-check`, `secret-scan`,
+`image-build` and `docs-check`. Application jobs are skipped for docs-only changes
+(a skipped job counts as passed); `secret-scan` and `docs-check` always run.
+Do not mark a check required until it has run successfully on `develop`.
 
 ## Sign-off record
 
 Complete these entries in a reviewed PR; keep status pending until real team
 members confirm the decisions. Link the approval discussion and settings evidence.
 
-- Decision owner: pending
-- Feature reviewer(s) and minimum approval count: pending
-- Release reviewer(s), code owners and sensitive paths: pending
-- Required check names and successful run links: pending
-- DEV deployment mode and QA owner: pending
-- PROD approvers and rollback owner: pending
-- Branch/tag ruleset and production environment evidence: pending
+Decided in the #17 spec on 21 Nov 2026 (team confirmation still to be recorded below):
+
+- Decision owner: Di Truong (#17 owner); team confirmation: pending
+- Feature reviewer(s) and minimum approval count: one reviewer per PR, not the author.
+  Any developer may review; the module owner in `.github/CODEOWNERS` is preferred. Enforced
+  by process only, because GitHub branch protection is not available on this plan.
+- Release reviewer(s), code owners and sensitive paths: two approvals including the owner of
+  the changed modules. Code owners: Vy `directory`, Thuy `parking`, Ti `billing`,
+  Bao `channels`, Di `platform`, `.github` and `infra`. Sensitive paths: `.github/`, `infra/`.
+- Required check names: `backend-checks`, `frontend-checks`, `migrations-check`,
+  `secret-scan`, `image-build`, `docs-check`. Successful run links: pending (first run on
+  `develop`).
+- Process enforcement in place of branch protection: the PR template checklist, CODEOWNERS,
+  the rule that agents never push to `develop` or `main`, and a weekly check by Di of direct
+  pushes with `git log --first-parent`.
+- DEV deployment mode and QA owner: pending (#19)
+- PROD approvers and rollback owner: pending (#19)
+- Branch/tag ruleset and production environment evidence: not available on this plan; revisit
+  if the organisation upgrades
 - Agreement date and approval discussion link: pending
 
 ## Walkthrough evidence

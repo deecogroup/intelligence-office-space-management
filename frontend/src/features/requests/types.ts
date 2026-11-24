@@ -16,27 +16,27 @@ export type RequestListItem = {
 };
 
 export const GROUP_NAMES: Record<StatusGroup, string> = {
-  needs_staff: "Cần xử lý",
-  waiting_on_customer: "Chờ khách hàng",
-  closed: "Đã đóng",
+  needs_staff: "Needs staff",
+  waiting_on_customer: "Waiting on customer",
+  closed: "Closed",
 };
 
 /** The 14 statuses agreed on 21 Nov (#38). */
 export const STATUS_NAMES: Record<string, string> = {
-  new: "Mới",
-  no_text: "Không có nội dung",
-  unknown_sender: "Người gửi lạ",
-  not_labelled: "Chưa phân loại",
-  not_authorised: "Không có quyền",
-  needs_review: "Cần xem lại",
-  ai_draft_ready: "Có bản nháp AI",
-  needs_info: "Cần thêm thông tin",
-  waiting_for_reply: "Chờ phản hồi",
-  sent: "Đã gửi",
-  handled_manually: "Xử lý thủ công",
-  closed_no_reply: "Đóng, không phản hồi",
-  forwarded: "Đã chuyển tiếp",
-  closed: "Đã đóng",
+  new: "New",
+  no_text: "No text",
+  unknown_sender: "Unknown sender",
+  not_labelled: "Not labelled",
+  not_authorised: "Not authorised",
+  needs_review: "Needs review",
+  ai_draft_ready: "AI draft ready",
+  needs_info: "Needs info",
+  waiting_for_reply: "Waiting for reply",
+  sent: "Sent",
+  handled_manually: "Handled manually",
+  closed_no_reply: "Closed, no reply",
+  forwarded: "Forwarded",
+  closed: "Closed",
 };
 
 export const GROUP_COLORS: Record<StatusGroup, string> = {
@@ -46,7 +46,7 @@ export const GROUP_COLORS: Record<StatusGroup, string> = {
 };
 
 export function formatDateTime(value: string): string {
-  return new Date(value).toLocaleString("vi-VN", {
+  return new Date(value).toLocaleString("en-GB", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",

@@ -35,7 +35,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     config.attributes["database_url"] = database_url
     try:
         command.upgrade(config, "head")
-        app = create_app(Settings(_env_file=None, database_url=database_url))
+        app = create_app(Settings(_env_file=None, app_env="local", database_url=database_url))
         with TestClient(app) as test_client:
             yield test_client
     finally:
