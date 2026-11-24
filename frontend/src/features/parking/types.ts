@@ -112,6 +112,7 @@ export const CARD_ACTIONS: Record<string, string> = {
   mark_damaged: "Reported damaged",
   retire: "Retired",
   return_to_stock: "Returned to stock",
+  replace: "Replaced",
 };
 
 export function formatDateTime(value: string) {
@@ -123,4 +124,84 @@ export function formatDateTime(value: string) {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** Card replacement (US-23). */
+export type ReplacementReason = "lost" | "damaged" | "chip_fault";
+
+export const REPLACEMENT_REASONS: { value: ReplacementReason; label: string; hint: string }[] = [
+  { value: "lost", label: "Lost", hint: "The customer no longer has the card." },
+  { value: "damaged", label: "Damaged", hint: "Cracked, bent, deformed, or damaged by water, humidity or chemicals." },
+  { value: "chip_fault", label: "Chip does not work", hint: "No physical damage; the chip fails at the gate." },
+];
+
+/** Statuses a card can be replaced from (backend `_REPLACEABLE`). */
+export const REPLACEABLE_STATUSES: CardStatus[] = ["active", "locked", "lost", "damaged"];
+
+export type FeeLine = {
+  under_warranty: boolean;
+  fee_amount: number;
+  vat_rate_percent: number;
+  vat_amount: number;
+  total_amount: number;
+  billing_month: string;
+};
+
+export type StockCard = { id: string; code: string };
+
+export type PastReplacement = {
+  id: string;
+  old_card_code: string;
+  new_card_code: string;
+  reason: ReplacementReason;
+  replaced_on: string;
+};
+
+export type ReplacementPreview = {
+  card: ParkingCard;
+  reason: ReplacementReason;
+  fee: FeeLine;
+  in_stock: number;
+  suggested_card: StockCard | null;
+  stock_cards: StockCard[];
+  recent_replacements: PastReplacement[];
+  repeat_window_days: number;
+  blocked_reason: string | null;
+};
+
+export type ConfirmationDraft = { language: "vi" | "en"; subject: string; body: string };
+
+export type CardReplacement = {
+  id: string;
+  reason: ReplacementReason;
+  note: string | null;
+  old_card: ParkingCard;
+  new_card: ParkingCard;
+  fee: FeeLine;
+  replaced_on: string;
+  replaced_by: string;
+  source_request_id: string | null;
+  already_saved: boolean;
+  recent_replacements: PastReplacement[];
+  drafts: ConfirmationDraft[];
+};
+
+export function formatVnd(amount: number) {
+  return `${amount.toLocaleString("en-US")} VND`;
+}
+
+export function formatMonth(value: string) {
+  const [year, month] = value.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString("en-GB", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+/** Whole months from `from` to `to` (ISO dates), for "issued 3 months ago". */
+export function monthsBetween(from: string, to: string) {
+  const [fy, fm, fd] = from.split("-").map(Number);
+  const [ty, tm, td] = to.split("-").map(Number);
+  return (ty - fy) * 12 + (tm - fm) - (td < fd ? 1 : 0);
 }

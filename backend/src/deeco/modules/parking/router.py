@@ -18,12 +18,16 @@ from deeco.modules.parking.schemas import (
     CardCreate,
     CardDetail,
     CardRead,
+    CardReplace,
+    CardReplacementRead,
     CardStatus,
     CardStatusChange,
     CardStock,
     CardSummary,
     CompanyVehicles,
     ParkedVehicle,
+    ReplacementPreview,
+    ReplacementReason,
     VehicleType,
 )
 
@@ -138,6 +142,24 @@ def change_card_status(
 ) -> CardDetail:
     """Lock, unlock, mark lost or damaged, retire or return to stock."""
     return service.change_card_status(session, tenant_id, card_id, data, STAFF_ACTOR)
+
+
+@router.get("/cards/{card_id}/replacement")
+def preview_replacement(
+    card_id: uuid.UUID, reason: ReplacementReason, tenant_id: TenantIdDep, session: SessionDep
+) -> ReplacementPreview:
+    """Fee, cards in stock and earlier replacements before staff replace a card (US-23)."""
+    return service.preview_replacement(session, tenant_id, card_id, reason)
+
+
+@router.post("/cards/{card_id}/replace")
+def replace_card(
+    card_id: uuid.UUID, data: CardReplace, tenant_id: TenantIdDep, session: SessionDep
+) -> CardReplacementRead:
+    """Replace a lost or damaged card with one from stock, in one transaction: the old card
+    is marked lost or damaged, the new one is issued to the same vehicle and the fee line is
+    added to this month's notice. Submitting twice returns the first replacement."""
+    return service.replace_card(session, tenant_id, card_id, data, STAFF_ACTOR)
 
 
 @router.post("/allocations", status_code=status.HTTP_201_CREATED)
