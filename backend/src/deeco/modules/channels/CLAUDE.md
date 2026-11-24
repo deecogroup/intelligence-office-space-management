@@ -1,18 +1,32 @@
 # Module: channels
 
 Owner: Bao. Requests, mailbox and the AI agent (#38, #41). US-01 (#42) is in: every email to
-the parking mailbox becomes one request. The AI agent is not built yet.
+the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are in; labelling
+(US-03 #44) is not wired to requests yet.
 
 ## Owns
 
 - Incoming requests (for example email to the parking mailbox) and the AI agent that reads them.
   Tables: `channel_accounts`, `requests`, `request_messages`, `request_status_history`,
-  `channel_poll_state`, `inbound_ignored` (migration 0006).
+  `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0008).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
   real Gmail client and sign-in are not (#41).
 - `poller.poll_account` reads one account; `service.ingest` stores one message. Dedupe key is
   `(channel_account_id, external_message_id)`; the cursor is saved after each batch.
+- `llm.py` is the only module that imports `anthropic`. `call_structured` makes one call with a
+  forced tool, retries timeouts, 429 and 5xx (3 attempts), retries an invalid answer once, and
+  adds one `llm_calls` row (flushed; the caller commits). It raises `LlmUnavailable` (reason
+  `ai_timeout`) or `LlmInvalidOutput` (`ai_invalid`). `analyze_request` builds the input (latest
+  message up to 8,000 characters, quoted history cut, up to 3 earlier thread messages, no
+  sender name or address) and runs the checks in `analysis.py`.
+- `analysis.py`: the tool output schema and the checks after the call: values not in the email
+  are removed (grounding), dates are read day first and `03/04` is flagged ambiguous, plates go
+  through Directory's normalise and format check, missing fields are the model's list plus
+  `REQUIRED_FIELDS` (first cut; US-06 owns it).
+- Prompts are versioned files in `prompts/`; a change to one is a new version
+  (`analyze_request.v2.md`) and `ANALYZE_PROMPT_VERSION`.
+- `MOCK_LLM=1` uses the rule-based `mock_llm.MockTransport`; tests use `FixedTransport`.
 
 ## Calls
 
@@ -35,3 +49,9 @@ the parking mailbox becomes one request. The AI agent is not built yet.
 ## Test
 
 `uv run --locked pytest tests/modules/channels` from `backend/`.
+
+AI test set: `tests/ai/cases.jsonl` (one JSON case per line, fictional or masked data only).
+`uv run --locked python tests/ai/run.py --mock` checks the runner and the code checks (also
+run by pytest); `--live` makes real calls (needs `ANTHROPIC_API_KEY`, costs a few cents) and
+fails below the thresholds or `baseline.json`. Raise the baseline with `--update-baseline` in
+the pull request that changes the prompt, model or checks, with the report attached.

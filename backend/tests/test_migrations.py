@@ -25,6 +25,7 @@ TABLES = {
     "request_status_history",
     "channel_poll_state",
     "inbound_ignored",
+    "llm_calls",
 }
 
 
