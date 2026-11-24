@@ -1,7 +1,8 @@
 """Public Parking functions. Other modules call these; they never query Parking tables."""
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, exists, func, or_, select
@@ -9,17 +10,49 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from deeco.core import audit
-from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.core.exceptions import (
+    BusinessRuleError,
+    ConfirmationRequiredError,
+    ConflictError,
+    NotFoundError,
+)
 from deeco.modules.directory import service as directory
-from deeco.modules.parking.models import Allocation, Card, Space, Zone
+from deeco.modules.directory.schemas import CompanyRead
+from deeco.modules.parking.models import (
+    CARD_STATUSES,
+    Allocation,
+    Card,
+    CardEvent,
+    CardReplacement,
+    Space,
+    Zone,
+)
 from deeco.modules.parking.schemas import (
     AllocationCreate,
     AllocationEnd,
     AllocationUpdate,
     Availability,
+    CardBulkResult,
+    CardDetail,
+    CardEventRead,
+    CardFeeLine,
+    CardRead,
+    CardReplace,
+    CardReplacementRead,
+    CardStatusChange,
+    CardStock,
+    CardSummary,
     CompanyVehicles,
+    ConfirmationDraft,
+    FeeLine,
+    Language,
+    MonthBasis,
     ParkedVehicle,
+    PastReplacement,
+    ReplacementPreview,
+    ReplacementReason,
     SpaceCandidate,
+    StockCard,
     VehicleType,
 )
 
@@ -29,8 +62,29 @@ CARD_WARRANTY_MONTHS = 6
 TENANT_TIME_ZONE = ZoneInfo("Asia/Ho_Chi_Minh")
 
 
+# BeBee: a card is registered 1 day before the start date.
+CARD_NOTICE_DAYS = 1
+# BeBee fee rule: the 15th and later count as the second half of the month.
+HALF_MONTH_FROM_DAY = 15
+
+
 def tenant_today() -> date:
     return datetime.now(TENANT_TIME_ZONE).date()
+
+
+def earliest_start_date(requested_on: date) -> date:
+    """The first start date that leaves the building a day to register the card."""
+    return requested_on + timedelta(days=CARD_NOTICE_DAYS)
+
+
+def first_month_basis(start_date: date) -> MonthBasis:
+    """Starting before the 15th bills a full month; from the 15th, half a month."""
+    return "full" if start_date.day < HALF_MONTH_FROM_DAY else "half"
+
+
+def last_month_basis(end_date: date) -> MonthBasis:
+    """Ending (cancelling) before the 15th bills half a month; from the 15th, a full month."""
+    return "half" if end_date.day < HALF_MONTH_FROM_DAY else "full"
 
 
 def check_availability(
@@ -152,6 +206,8 @@ def list_vehicles(
             card_code=card_code,
             card_status=card_status,
             end_reason=allocation.end_reason,
+            first_month=first_month_basis(allocation.start_date),
+            last_month=last_month_basis(allocation.end_date) if allocation.end_date else None,
         )
         for allocation, vehicle_type, zone_name, space_number, card_code, card_status in rows
     ]
@@ -240,12 +296,26 @@ def create_allocation(
     if _overlaps(
         session, tenant_id, Allocation.space_id == space.id, data.start_date, data.end_date
     ):
-        raise ConflictError(f"Chỗ {space.number} đã có người đăng ký trong khoảng ngày này.")
+        raise ConflictError(
+            f"Chỗ {space.number} không còn trống trong khoảng ngày này."
+            + _next_free_hint(session, tenant_id, zone.vehicle_type, data.start_date, space.id)
+        )
     if _overlaps(
         session, tenant_id, Allocation.vehicle_id == vehicle.id, data.start_date, data.end_date
     ):
         raise ConflictError("Xe này đã có chỗ đậu trong khoảng ngày này.")
+    _check_space_limit(
+        session, tenant_id, company, zone.vehicle_type, data.start_date, data.end_date
+    )
+    earliest = earliest_start_date(tenant_today())
+    if data.start_date < earliest and not data.confirm_short_notice:
+        raise ConfirmationRequiredError(
+            "Thẻ xe cần đăng ký trước 1 ngày, nên ngày bắt đầu sớm nhất là "
+            f"{earliest:%d/%m/%Y}. Xác nhận nếu vẫn muốn duyệt với ngày "
+            f"{data.start_date:%d/%m/%Y}."
+        )
 
+    zone_type = zone.vehicle_type
     now = datetime.now(UTC)
     allocation = Allocation(
         tenant_id=tenant_id,
@@ -261,9 +331,14 @@ def create_allocation(
         created_by=actor,
     )
     session.add(allocation)
-    _flush_or_conflict(session)
+    try:
+        _flush_or_conflict(session)
+    except ConflictError as exc:
+        # Another approval took the space between the check above and this insert.
+        hint = _next_free_hint(session, tenant_id, zone_type, data.start_date)
+        raise ConflictError(f"{exc}{hint}") from exc
     if data.issue_card:
-        _take_card_from_stock(session, tenant_id, allocation, actor)
+        take_card_from_stock(session, tenant_id, allocation, actor, card_id=data.card_id)
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
@@ -308,6 +383,18 @@ def update_allocation(
         session, tenant_id, and_(others, Allocation.vehicle_id == allocation.vehicle_id), start, end
     ):
         raise ConflictError("Xe này đã có chỗ khác trong khoảng ngày mới.")
+    if _widens(allocation, start, end):
+        company = directory.get_companies(session, tenant_id, [allocation.company_id])[
+            allocation.company_id
+        ]
+        vehicle_type = session.scalar(
+            select(Zone.vehicle_type)
+            .join(Space, and_(Space.tenant_id == Zone.tenant_id, Space.zone_id == Zone.id))
+            .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
+        )
+        _check_space_limit(
+            session, tenant_id, company, vehicle_type, start, end, ignore=allocation.id
+        )
     for name, value in changes.items():
         setattr(allocation, name, value)
     _flush_or_conflict(session)
@@ -367,20 +454,17 @@ def void_allocation(
     allocation.voided_at = datetime.now(UTC)
     allocation.voided_reason = reason
     for card in session.scalars(
-        select(Card).where(
+        select(Card)
+        .where(
             Card.tenant_id == tenant_id,
             Card.allocation_id == allocation.id,
             Card.status.in_(("active", "locked")),
         )
+        .with_for_update()
     ):
-        card.status, card.allocation_id, card.vehicle_id = "in_stock", None, None
-        card.issued_on = card.warranty_ends_on = None
-        audit.record(
-            tenant_id=tenant_id,
-            actor=actor,
-            action="return_to_stock",
-            entity="card",
-            entity_id=card.id,
+        # A correction, so the fixed transition table (active cannot go to stock) is skipped.
+        _change_card(
+            session, card, "in_stock", actor, "Registration voided", "return_to_stock", check=False
         )
     session.flush()
     audit.record(
@@ -400,7 +484,96 @@ def count_cards_in_stock(session: Session, tenant_id: uuid.UUID) -> int:
     )
 
 
+def card_stock(session: Session, tenant_id: uuid.UUID) -> CardStock:
+    """Cards in stock and the one an approval takes when staff pick none (lowest number)."""
+    next_code = session.scalar(
+        select(Card.code)
+        .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
+        .order_by(func.length(Card.code), Card.code)
+        .limit(1)
+    )
+    return CardStock(in_stock=count_cards_in_stock(session, tenant_id), next_code=next_code)
+
+
+def _next_free_hint(
+    session: Session,
+    tenant_id: uuid.UUID,
+    vehicle_type: str,
+    start_date: date,
+    skip_space_id: uuid.UUID | None = None,
+) -> str:
+    """ " Chỗ trống tiếp theo: ..." for a refused approval, so staff can pick another."""
+    found = check_availability(session, tenant_id, VehicleType(vehicle_type), start_date, limit=2)
+    other = next((c for c in found.candidates if c.space_id != skip_space_id), None)
+    if other is None:
+        return f" Không còn chỗ trống cho {_TYPE_NAMES[vehicle_type]} từ ngày này."
+    return f" Chỗ trống tiếp theo: {other.number} ({other.zone_name})."
+
+
 _TYPE_NAMES = {"car": "ô tô", "scooter": "xe máy"}
+
+
+def _check_space_limit(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company: CompanyRead,
+    vehicle_type: str,
+    start: date,
+    end: date | None,
+    *,
+    ignore: uuid.UUID | None = None,
+) -> None:
+    """Refuse a space that would take the company past its lease limit for this vehicle type.
+
+    BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count.
+    What counts is the most spaces of this type the company holds on any one day of the new
+    period, from its allocations that are not voided. A space that ends before another starts
+    therefore never counts together with it. That number only rises on a day an allocation
+    starts, so it is enough to count on the new start date and on each later start date.
+    Each allocation counts against the company stored on it, the one it is billed to, even if
+    its member has moved since. Directory locks the company row, so two approvals for one
+    company are counted one after the other.
+    """
+    limit = directory.get_space_limit(session, tenant_id, company.id, vehicle_type, lock=True)
+    if limit is None:
+        return
+    held = (
+        select(Allocation.start_date, Allocation.end_date)
+        .select_from(Allocation)
+        .join(Space, and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id))
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.company_id == company.id,
+            Allocation.voided_at.is_(None),
+            Zone.vehicle_type == vehicle_type,
+            or_(Allocation.end_date.is_(None), Allocation.end_date >= start),
+            *([Allocation.start_date <= end] if end is not None else []),
+            *([Allocation.id != ignore] if ignore is not None else []),
+        )
+    )
+    periods = session.execute(held).all()
+    if len(periods) < limit:
+        return
+    used, busiest = 0, start
+    for day in sorted({start, *(s for s, _ in periods if s > start)}):
+        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
+        if count > used:
+            used, busiest = count, day
+    if used >= limit:
+        raise BusinessRuleError(
+            f"{company.name} đã dùng {used}/{limit} chỗ {_TYPE_NAMES[vehicle_type]} "
+            f"theo hợp đồng vào ngày {busiest:%d/%m/%Y}, nên không thể duyệt thêm."
+        )
+
+
+def _widens(allocation: Allocation, start: date, end: date | None) -> bool:
+    """Whether new dates cover a day the allocation did not cover before."""
+    if start < allocation.start_date:
+        return True
+    if allocation.end_date is None:
+        return False
+    return end is None or end > allocation.end_date
 
 
 def _overlaps(session, tenant_id, condition, start: date, end: date | None) -> bool:
@@ -430,36 +603,58 @@ def _open_allocation(session: Session, tenant_id: uuid.UUID, allocation_id: uuid
     return allocation
 
 
-def _take_card_from_stock(
-    session: Session, tenant_id: uuid.UUID, allocation: Allocation, actor: str
+def take_card_from_stock(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    actor: str,
+    *,
+    card_id: uuid.UUID | None = None,
+    reason: str | None = None,
 ) -> Card:
-    """Issue the lowest-numbered card in stock. `skip locked` lets two approvals at the same
-    moment take different cards instead of waiting for each other."""
-    card = session.scalar(
-        select(Card)
-        .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
-        .order_by(Card.code)
-        .limit(1)
-        .with_for_update(skip_locked=True)
-    )
+    """Issue a card in stock to the allocation's vehicle (US-07). Flushes, never commits."""
+    card = _pick_stock_card(session, tenant_id, card_id)
     if card is None:
         raise BusinessRuleError("Hết thẻ trong kho. Bỏ chọn cấp thẻ hoặc nhập thêm thẻ.")
+    _issue_card(session, card, allocation, actor, reason)
+    return card
+
+
+def _pick_stock_card(
+    session: Session, tenant_id: uuid.UUID, card_id: uuid.UUID | None
+) -> Card | None:
+    """Lock a card in stock for issuing; None when the stock is empty.
+
+    With `card_id`, that card, which must still be in stock. Otherwise the lowest-numbered
+    card in stock; `skip locked` lets two approvals at the same moment take different cards
+    instead of waiting for each other. A picked card is locked first, so a second approval
+    picking the same card waits and then finds it gone.
+    """
+    query = select(Card).where(Card.tenant_id == tenant_id, Card.status == "in_stock")
+    if card_id is not None:
+        card = session.scalar(query.where(Card.id == card_id).with_for_update())
+        if card is None:
+            raise ConflictError("Thẻ đã chọn không còn trong kho. Chọn thẻ khác.")
+        return card
+    return session.scalar(
+        query.order_by(func.length(Card.code), Card.code).limit(1).with_for_update(skip_locked=True)
+    )
+
+
+def _issue_card(
+    session: Session, card: Card, allocation: Allocation, actor: str, reason: str | None
+) -> None:
     issued_on = tenant_today()
-    card.status = "active"
     card.allocation_id = allocation.id
     card.vehicle_id = allocation.vehicle_id
     card.issued_on = issued_on
     card.warranty_ends_on = _add_months(issued_on, CARD_WARRANTY_MONTHS)
-    session.flush()
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="issue",
-        entity="card",
-        entity_id=card.id,
-        changes={"allocation_id": allocation.id},
-    )
-    return card
+    _change_card(session, card, "active", actor, reason, "issue")
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Xe này đã có một thẻ đang hoạt động.") from exc
 
 
 def _process_ended(
@@ -467,16 +662,16 @@ def _process_ended(
 ) -> None:
     """The "allocation ended" handling (US-12 card part); runs once per allocation."""
     for card in session.scalars(
-        select(Card).where(
+        select(Card)
+        .where(
             Card.tenant_id == tenant_id,
             Card.allocation_id == allocation.id,
             Card.status == "active",
         )
+        .with_for_update()
     ):
-        card.status = "locked"
-        audit.record(
-            tenant_id=tenant_id, actor=actor, action="lock", entity="card", entity_id=card.id
-        )
+        # The card keeps its last vehicle; staff decide later to retire it or return it.
+        _change_card(session, card, "locked", actor, "Registration ended", "lock")
     allocation.ended_processed_at = datetime.now(UTC)
 
 
@@ -501,3 +696,744 @@ def _add_months(day: date, months: int) -> date:
     leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     days = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
     return date(year, month, min(day.day, days))
+
+
+# Cards (US-22)
+
+# The only status changes allowed; anything else is refused. Issuing (in stock to active)
+# happens only by approving a registration, never as a plain status change.
+CARD_TRANSITIONS: dict[str, frozenset[str]] = {
+    "in_stock": frozenset({"active", "retired"}),
+    "active": frozenset({"locked", "lost", "damaged"}),
+    "locked": frozenset({"active", "in_stock", "lost", "damaged", "retired"}),
+    "lost": frozenset({"retired"}),
+    "damaged": frozenset({"retired"}),
+    "retired": frozenset(),
+}
+# Staff action for a status change by `change_card_status`.
+_STAFF_ACTIONS = {
+    ("active", "locked"): "lock",
+    ("locked", "active"): "unlock",
+    ("locked", "in_stock"): "return_to_stock",
+}
+_TARGET_ACTIONS = {"lost": "mark_lost", "damaged": "mark_damaged", "retired": "retire"}
+_REASON_REQUIRED = {"lock", "unlock"}
+_STATUS_NAMES = {
+    "in_stock": "trong kho",
+    "active": "đang dùng",
+    "locked": "đã khóa",
+    "lost": "bị mất",
+    "damaged": "bị hỏng",
+    "retired": "đã loại bỏ",
+}
+MAX_CARD_CODE = 40
+
+
+def list_cards(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    status: str | None = None,
+    search: str | None = None,
+    offset: int = 0,
+    limit: int = 100,
+) -> list[CardRead]:
+    """Cards by code, optionally of one status and matching `search` in the card code, the
+    plate, the owner or the company. Holder names come from Directory, so matching and
+    paging happen here; a tenant has hundreds of cards, not millions."""
+    query = select(Card).where(Card.tenant_id == tenant_id)
+    if status is not None:
+        query = query.where(Card.status == status)
+    rows = _card_reads(session, tenant_id, session.scalars(query).all())
+    if search and search.strip():
+        rows = [r for r in rows if _card_matches(r, search)]
+    rows.sort(key=lambda r: (len(r.code), r.code))
+    return rows[offset : offset + limit]
+
+
+def card_summary(session: Session, tenant_id: uuid.UUID) -> CardSummary:
+    counts = dict.fromkeys(CARD_STATUSES, 0)
+    for status, count in session.execute(
+        select(Card.status, func.count()).where(Card.tenant_id == tenant_id).group_by(Card.status)
+    ):
+        counts[status] = count
+    return CardSummary(counts=counts)
+
+
+def get_card(session: Session, tenant_id: uuid.UUID, card_id: uuid.UUID) -> CardDetail:
+    """A card with its history, oldest first: who held it, when, and every status change."""
+    card = session.scalar(select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id))
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    events = session.scalars(
+        select(CardEvent)
+        .where(CardEvent.tenant_id == tenant_id, CardEvent.card_id == card.id)
+        .order_by(CardEvent.occurred_at, CardEvent.created_at)
+    ).all()
+    allocations = _allocations(session, tenant_id, (e.allocation_id for e in events))
+    vehicles = directory.get_vehicles(
+        session, tenant_id, (e.vehicle_id for e in events if e.vehicle_id)
+    )
+    companies = directory.get_companies(
+        session, tenant_id, (a.company_id for a in allocations.values())
+    )
+    history = [
+        CardEventRead(
+            id=e.id,
+            action=e.action,
+            from_status=e.from_status,
+            to_status=e.to_status,
+            reason=e.reason,
+            actor=e.created_by,
+            occurred_at=e.occurred_at,
+            allocation_id=e.allocation_id,
+            plate=vehicles[e.vehicle_id].plate_raw if e.vehicle_id in vehicles else None,
+            company_name=companies[allocations[e.allocation_id].company_id].name
+            if e.allocation_id in allocations
+            else None,
+        )
+        for e in events
+    ]
+    (read,) = _card_reads(session, tenant_id, [card])
+    return CardDetail(**read.model_dump(), history=history)
+
+
+def add_card(session: Session, tenant_id: uuid.UUID, code: str, actor: str) -> CardRead:
+    """Add one card to stock; refused when the code is already used by this tenant."""
+    result = add_cards(session, tenant_id, [code], actor)
+    if result.invalid:
+        raise BusinessRuleError(f"Mã thẻ dài quá {MAX_CARD_CODE} ký tự.")
+    if not result.added:
+        raise ConflictError(f"Mã thẻ {result.duplicates[0] if result.duplicates else code} đã có.")
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.code == result.added[0])
+    )
+    return _card_reads(session, tenant_id, [card])[0]
+
+
+def add_cards(
+    session: Session, tenant_id: uuid.UUID, codes: list[str], actor: str
+) -> CardBulkResult:
+    """Add a list of codes to stock in one transaction.
+
+    Codes are trimmed and upper-cased; blank entries are ignored. A code the tenant already
+    has, or one listed twice, is skipped and reported; nothing is overwritten.
+    """
+    wanted: list[str] = []
+    duplicates: list[str] = []
+    invalid: list[str] = []
+    for raw in codes:
+        code = raw.strip().upper()
+        if not code:
+            continue
+        if len(code) > MAX_CARD_CODE:
+            invalid.append(code)
+        elif code in wanted:
+            duplicates.append(code)
+        else:
+            wanted.append(code)
+    existing = set(
+        session.scalars(select(Card.code).where(Card.tenant_id == tenant_id, Card.code.in_(wanted)))
+    )
+    added = [c for c in wanted if c not in existing]
+    duplicates = [c for c in wanted if c in existing] + duplicates
+    for code in added:
+        card = Card(tenant_id=tenant_id, code=code, status="in_stock", created_by=actor)
+        session.add(card)
+        session.flush()
+        _record_card_event(session, card, None, "add", None, actor)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Một mã thẻ vừa được người khác thêm. Thử lại.") from exc
+    session.commit()
+    return CardBulkResult(added=added, duplicates=duplicates, invalid=invalid)
+
+
+def change_card_status(
+    session: Session,
+    tenant_id: uuid.UUID,
+    card_id: uuid.UUID,
+    data: CardStatusChange,
+    actor: str,
+) -> CardDetail:
+    """Staff status change: lock, unlock, mark lost or damaged, retire, return to stock.
+
+    Only the changes in `CARD_TRANSITIONS` are allowed, and issuing a card goes through
+    approving a registration. Lock and unlock need a reason. Unlocking needs the card's
+    registration to still run; returning to stock unlinks the card from its vehicle.
+    """
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id).with_for_update()
+    )
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    action = _STAFF_ACTIONS.get((card.status, data.status)) or _TARGET_ACTIONS.get(data.status)
+    if action is None or data.status not in CARD_TRANSITIONS[card.status]:
+        raise BusinessRuleError(
+            f"Không thể chuyển thẻ {card.code} từ {_STATUS_NAMES[card.status]} "
+            f"sang {_STATUS_NAMES[data.status]}."
+        )
+    if action in _REASON_REQUIRED and not data.reason:
+        raise BusinessRuleError("Cần nhập lý do khi khóa hoặc mở khóa thẻ.")
+    if action == "unlock":
+        allocation = session.scalar(
+            select(Allocation).where(
+                Allocation.tenant_id == tenant_id, Allocation.id == card.allocation_id
+            )
+        )
+        if allocation.voided_at is not None or allocation.ended_processed_at is not None:
+            raise BusinessRuleError(
+                "Đăng ký của thẻ này đã kết thúc. Trả thẻ về kho hoặc loại bỏ thẻ."
+            )
+    _change_card(session, card, data.status, actor, data.reason, action)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Xe này đã có một thẻ đang hoạt động khác.") from exc
+    session.commit()
+    return get_card(session, tenant_id, card.id)
+
+
+def _change_card(
+    session: Session,
+    card: Card,
+    to_status: str,
+    actor: str,
+    reason: str | None,
+    action: str,
+    *,
+    check: bool = True,
+) -> None:
+    """Change the status, write the card event and the audit entry, in the caller's
+    transaction. `check=False` only for corrections such as voiding a registration."""
+    if check and to_status not in CARD_TRANSITIONS[card.status]:
+        raise BusinessRuleError(
+            f"Không thể chuyển thẻ {card.code} từ {_STATUS_NAMES[card.status]} "
+            f"sang {_STATUS_NAMES[to_status]}."
+        )
+    from_status = card.status
+    card.status = to_status
+    # The event keeps the holder the change was about, also when the card leaves it.
+    _record_card_event(session, card, from_status, action, reason, actor)
+    if to_status == "in_stock":
+        card.allocation_id = card.vehicle_id = None
+        card.issued_on = card.warranty_ends_on = None
+
+
+def _record_card_event(
+    session: Session,
+    card: Card,
+    from_status: str | None,
+    action: str,
+    reason: str | None,
+    actor: str,
+) -> None:
+    session.add(
+        CardEvent(
+            tenant_id=card.tenant_id,
+            card_id=card.id,
+            action=action,
+            from_status=from_status,
+            to_status=card.status,
+            reason=reason,
+            allocation_id=card.allocation_id,
+            vehicle_id=card.vehicle_id,
+            occurred_at=datetime.now(UTC),
+            created_by=actor,
+        )
+    )
+    audit.record(
+        tenant_id=card.tenant_id,
+        actor=actor,
+        action=action,
+        entity="card",
+        entity_id=card.id,
+        changes={
+            "status": card.status,
+            **({"allocation_id": card.allocation_id} if card.allocation_id else {}),
+            **({"reason": reason} if reason else {}),
+        },
+    )
+
+
+def _allocations(session: Session, tenant_id: uuid.UUID, ids) -> dict[uuid.UUID, Allocation]:
+    ids = {i for i in ids if i is not None}
+    if not ids:
+        return {}
+    return {
+        a.id: a
+        for a in session.scalars(
+            select(Allocation).where(Allocation.tenant_id == tenant_id, Allocation.id.in_(ids))
+        )
+    }
+
+
+def _card_reads(session: Session, tenant_id: uuid.UUID, cards) -> list[CardRead]:
+    cards = list(cards)
+    allocations = _allocations(session, tenant_id, (c.allocation_id for c in cards))
+    vehicles = directory.get_vehicles(
+        session, tenant_id, (c.vehicle_id for c in cards if c.vehicle_id)
+    )
+    members = directory.get_members(session, tenant_id, (a.member_id for a in allocations.values()))
+    companies = directory.get_companies(
+        session, tenant_id, (a.company_id for a in allocations.values())
+    )
+    result = []
+    for card in cards:
+        allocation = allocations.get(card.allocation_id)
+        vehicle = vehicles.get(card.vehicle_id)
+        result.append(
+            CardRead(
+                id=card.id,
+                code=card.code,
+                status=card.status,
+                allocation_id=card.allocation_id,
+                vehicle_id=card.vehicle_id,
+                vehicle_type=vehicle.vehicle_type if vehicle else None,
+                plate=vehicle.plate_raw if vehicle else None,
+                member_name=members[allocation.member_id].full_name if allocation else None,
+                company_id=allocation.company_id if allocation else None,
+                company_name=companies[allocation.company_id].name if allocation else None,
+                issued_on=card.issued_on,
+                warranty_ends_on=card.warranty_ends_on,
+                updated_at=card.updated_at,
+            )
+        )
+    return result
+
+
+def _card_matches(card: CardRead, search: str) -> bool:
+    text_ = search.strip().lower()
+    if text_ in card.code.lower():
+        return True
+    for value in (card.company_name, card.member_name):
+        if value and text_ in value.lower():
+            return True
+    plate = directory.normalize_plate(search)
+    return bool(plate and card.plate and plate in directory.normalize_plate(card.plate))
+
+
+# Card replacement (US-23)
+
+# BeBee monthly parking template: a lost card, or one cracked, bent, deformed or damaged by
+# water, humidity or chemicals, costs 120,000 VND per card.
+CARD_REPLACEMENT_FEE = 120_000
+# CONFIRM(#65, BeBee): whether VAT is added on top of the card fee. Built as a rate line like
+# the monthly fees (10%); set to 0 if the 120,000 VND already includes it.
+CARD_FEE_VAT_PERCENT = 10
+# A replacement for a vehicle that had another one within this many days is flagged to staff.
+REPEAT_REPLACEMENT_DAYS = 90
+MAX_STOCK_CHOICES = 50
+# Status the old card ends in; a chip fault is a damaged card.
+_REPLACED_STATUS = {"lost": "lost", "damaged": "damaged", "chip_fault": "damaged"}
+_REPLACEABLE = ("active", "locked", "lost", "damaged")
+_REASON_TEXT = {"lost": "lost", "damaged": "physically damaged", "chip_fault": "chip fault"}
+
+
+def vat_on(amount: int, percent: int) -> int:
+    """VAT in whole VND, rounded half up."""
+    return (amount * percent + 50) // 100
+
+
+def replacement_fee(
+    reason: ReplacementReason, warranty_ends_on: date | None, on_date: date
+) -> FeeLine:
+    """The fee for replacing a card on `on_date`.
+
+    A chip fault on or before the end of the card's warranty (issue date + 6 months, from
+    the card history) is free. Everything else costs `CARD_REPLACEMENT_FEE` plus VAT, billed
+    on the notice of `on_date`'s month.
+    """
+    under_warranty = (
+        reason == "chip_fault" and warranty_ends_on is not None and on_date <= warranty_ends_on
+    )
+    fee = 0 if under_warranty else CARD_REPLACEMENT_FEE
+    vat = vat_on(fee, CARD_FEE_VAT_PERCENT)
+    return FeeLine(
+        under_warranty=under_warranty,
+        fee_amount=fee,
+        vat_rate_percent=CARD_FEE_VAT_PERCENT,
+        vat_amount=vat,
+        total_amount=fee + vat,
+        billing_month=on_date.replace(day=1),
+    )
+
+
+def preview_replacement(
+    session: Session, tenant_id: uuid.UUID, card_id: uuid.UUID, reason: ReplacementReason
+) -> ReplacementPreview:
+    """What replacing the card would do: fee, cards in stock, earlier replacements of the
+    vehicle and, when it cannot be done now, why. Saves nothing."""
+    card = session.scalar(select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id))
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    allocation = _allocations(session, tenant_id, [card.allocation_id]).get(card.allocation_id)
+    today = tenant_today()
+    stock = session.scalars(
+        select(Card)
+        .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
+        .order_by(func.length(Card.code), Card.code)
+        .limit(MAX_STOCK_CHOICES)
+    ).all()
+    blocked = _replace_blocker(session, card, allocation, reason)
+    if blocked is None and not stock:
+        blocked = _NO_STOCK.format(code=card.code)
+    stock_cards = [StockCard(id=c.id, code=c.code) for c in stock]
+    return ReplacementPreview(
+        card=_card_reads(session, tenant_id, [card])[0],
+        reason=reason,
+        fee=replacement_fee(reason, card.warranty_ends_on, today),
+        in_stock=count_cards_in_stock(session, tenant_id),
+        suggested_card=stock_cards[0] if stock_cards else None,
+        stock_cards=stock_cards,
+        recent_replacements=_recent_replacements(session, tenant_id, card.vehicle_id, today)
+        if card.vehicle_id
+        else [],
+        repeat_window_days=REPEAT_REPLACEMENT_DAYS,
+        blocked_reason=blocked,
+    )
+
+
+def replace_card(
+    session: Session, tenant_id: uuid.UUID, card_id: uuid.UUID, data: CardReplace, actor: str
+) -> CardReplacementRead:
+    """Replace a lost or damaged card with one from stock, in one transaction.
+
+    The old card is marked lost or damaged, which stops it opening the gate; a card from
+    stock is issued to the same registration and vehicle; the fee line is written for this
+    month's notice. Saving the same old card again returns the first replacement, so a
+    double submit makes one new card and one fee line. With no card in stock nothing
+    changes.
+    """
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id).with_for_update()
+    )
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    existing = _find_replacement(session, tenant_id, card.id)
+    if existing is not None:
+        return _replacement_read(session, tenant_id, existing, already_saved=True)
+    allocation = session.scalar(
+        select(Allocation)
+        .where(Allocation.tenant_id == tenant_id, Allocation.id == card.allocation_id)
+        .with_for_update()
+    )
+    blocked = _replace_blocker(session, card, allocation, data.reason)
+    if blocked:
+        raise BusinessRuleError(blocked)
+    new_card = _pick_stock_card(session, tenant_id, data.new_card_id)
+    if new_card is None:
+        raise BusinessRuleError(_NO_STOCK.format(code=card.code))
+
+    today = tenant_today()
+    fee = replacement_fee(data.reason, card.warranty_ends_on, today)
+    why = f"Replaced by card {new_card.code} ({_REASON_TEXT[data.reason]})"
+    target = _REPLACED_STATUS[data.reason]
+    if card.status == target:
+        # Already reported lost or damaged (US-22): keep the status, record the replacement.
+        _record_card_event(session, card, card.status, "replace", why, actor)
+    else:
+        _change_card(session, card, target, actor, why, "replace")
+    try:
+        # The old card leaves active/locked before the new one takes the registration.
+        session.flush()
+        _issue_card(
+            session, new_card, allocation, actor, f"Replaces card {card.code} ({data.reason})"
+        )
+        replacement = CardReplacement(
+            tenant_id=tenant_id,
+            old_card_id=card.id,
+            new_card_id=new_card.id,
+            allocation_id=allocation.id,
+            vehicle_id=allocation.vehicle_id,
+            company_id=allocation.company_id,
+            reason=data.reason,
+            under_warranty=fee.under_warranty,
+            fee_amount=fee.fee_amount,
+            vat_rate_percent=fee.vat_rate_percent,
+            vat_amount=fee.vat_amount,
+            total_amount=fee.total_amount,
+            billing_month=fee.billing_month,
+            replaced_on=today,
+            note=data.note,
+            source_request_id=data.source_request_id,
+            created_by=actor,
+        )
+        session.add(replacement)
+        session.flush()
+    except (IntegrityError, ConflictError) as exc:
+        # Another submit of the same replacement won the race (no row lock on SQLite):
+        # return what it saved instead of an error, so a double click is harmless.
+        session.rollback()
+        existing = _find_replacement(session, tenant_id, card_id)
+        if existing is not None:
+            return _replacement_read(session, tenant_id, existing, already_saved=True)
+        if isinstance(exc, ConflictError):
+            raise
+        raise ConflictError("Thẻ này vừa được thay. Tải lại để xem kết quả.") from exc
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="replace",
+        entity="card",
+        entity_id=card.id,
+        changes={
+            "new_card_id": new_card.id,
+            "reason": data.reason,
+            "total_amount": fee.total_amount,
+        },
+    )
+    session.commit()
+    return _replacement_read(session, tenant_id, replacement, already_saved=False)
+
+
+def list_card_fee_lines(
+    session: Session, tenant_id: uuid.UUID, billing_month: date
+) -> list[CardFeeLine]:
+    """Card replacement fees to put on the payment notices of `billing_month` (US-20).
+
+    Warranty replacements (fee 0) are not listed. Each replacement appears once.
+    """
+    rows = session.scalars(
+        select(CardReplacement)
+        .where(
+            CardReplacement.tenant_id == tenant_id,
+            CardReplacement.billing_month == billing_month.replace(day=1),
+            CardReplacement.total_amount > 0,
+        )
+        .order_by(CardReplacement.replaced_on, CardReplacement.created_at)
+    ).all()
+    codes = _card_codes(session, tenant_id, rows)
+    return [
+        CardFeeLine(
+            replacement_id=r.id,
+            company_id=r.company_id,
+            vehicle_id=r.vehicle_id,
+            old_card_code=codes[r.old_card_id],
+            new_card_code=codes[r.new_card_id],
+            reason=r.reason,
+            replaced_on=r.replaced_on,
+            billing_month=r.billing_month,
+            fee_amount=r.fee_amount,
+            vat_rate_percent=r.vat_rate_percent,
+            vat_amount=r.vat_amount,
+            total_amount=r.total_amount,
+        )
+        for r in rows
+    ]
+
+
+_NO_STOCK = (
+    "Hết thẻ trong kho: chưa thay được thẻ {code}. Nhập thêm thẻ, rồi báo khách khi có thẻ mới."
+)
+
+
+def _find_replacement(
+    session: Session, tenant_id: uuid.UUID, old_card_id: uuid.UUID
+) -> CardReplacement | None:
+    return session.scalar(
+        select(CardReplacement).where(
+            CardReplacement.tenant_id == tenant_id, CardReplacement.old_card_id == old_card_id
+        )
+    )
+
+
+def _replace_blocker(
+    session: Session, card: Card, allocation: Allocation | None, reason: str
+) -> str | None:
+    """Why the card cannot be replaced, or None."""
+    if card.status not in _REPLACEABLE:
+        return (
+            f"Thẻ {card.code} đang {_STATUS_NAMES[card.status]}: chỉ thay được thẻ đang dùng, "
+            "đã khóa, bị mất hoặc bị hỏng."
+        )
+    target = _REPLACED_STATUS[reason]
+    if card.status in ("lost", "damaged") and card.status != target:
+        return f"Thẻ {card.code} đã được báo {_STATUS_NAMES[card.status]}. Chọn đúng lý do."
+    if allocation is None or allocation.voided_at or allocation.ended_processed_at:
+        return f"Đăng ký của thẻ {card.code} đã kết thúc, nên không cấp thẻ thay."
+    current = session.scalar(
+        select(Card.code).where(
+            Card.tenant_id == card.tenant_id,
+            Card.allocation_id == allocation.id,
+            Card.status.in_(("active", "locked")),
+            Card.id != card.id,
+        )
+    )
+    if current:
+        return f"Xe này đã có thẻ {current} đang dùng."
+    return None
+
+
+def _recent_replacements(
+    session: Session,
+    tenant_id: uuid.UUID,
+    vehicle_id: uuid.UUID,
+    on_date: date,
+    *,
+    exclude_id: uuid.UUID | None = None,
+) -> list[PastReplacement]:
+    query = select(CardReplacement).where(
+        CardReplacement.tenant_id == tenant_id,
+        CardReplacement.vehicle_id == vehicle_id,
+        CardReplacement.replaced_on >= on_date - timedelta(days=REPEAT_REPLACEMENT_DAYS),
+    )
+    if exclude_id is not None:
+        query = query.where(CardReplacement.id != exclude_id)
+    rows = session.scalars(
+        query.order_by(CardReplacement.replaced_on.desc(), CardReplacement.created_at.desc())
+    ).all()
+    codes = _card_codes(session, tenant_id, rows)
+    return [
+        PastReplacement(
+            id=r.id,
+            old_card_code=codes[r.old_card_id],
+            new_card_code=codes[r.new_card_id],
+            reason=r.reason,
+            replaced_on=r.replaced_on,
+        )
+        for r in rows
+    ]
+
+
+def _card_codes(session: Session, tenant_id: uuid.UUID, replacements) -> dict[uuid.UUID, str]:
+    ids = {i for r in replacements for i in (r.old_card_id, r.new_card_id)}
+    if not ids:
+        return {}
+    return dict(
+        session.execute(
+            select(Card.id, Card.code).where(Card.tenant_id == tenant_id, Card.id.in_(ids))
+        ).all()
+    )
+
+
+def _replacement_read(
+    session: Session, tenant_id: uuid.UUID, row: CardReplacement, *, already_saved: bool
+) -> CardReplacementRead:
+    cards = {c.id: c for c in _card_reads(session, tenant_id, _cards(session, tenant_id, row))}
+    old_card, new_card = cards[row.old_card_id], cards[row.new_card_id]
+    allocation = _allocations(session, tenant_id, [row.allocation_id])[row.allocation_id]
+    member = directory.get_members(session, tenant_id, [allocation.member_id])[allocation.member_id]
+    company = directory.get_companies(session, tenant_id, [row.company_id])[row.company_id]
+    vehicle = directory.get_vehicles(session, tenant_id, [row.vehicle_id])[row.vehicle_id]
+    fee = FeeLine(
+        under_warranty=row.under_warranty,
+        fee_amount=row.fee_amount,
+        vat_rate_percent=row.vat_rate_percent,
+        vat_amount=row.vat_amount,
+        total_amount=row.total_amount,
+        billing_month=row.billing_month,
+    )
+    # The customer's language (US-04): the member's, else the company's, else Vietnamese.
+    language: Language = next(
+        (lang for lang in (member.language, company.language) if lang in ("vi", "en")), "vi"
+    )
+    facts = _DraftFacts(
+        member_name=member.full_name,
+        company_name=company.name,
+        plate=vehicle.plate_raw,
+        old_code=old_card.code,
+        new_code=new_card.code,
+        fee=fee,
+        replaced_on=row.replaced_on,
+    )
+    other = "en" if language == "vi" else "vi"
+    return CardReplacementRead(
+        id=row.id,
+        reason=row.reason,
+        note=row.note,
+        old_card=old_card,
+        new_card=new_card,
+        fee=fee,
+        replaced_on=row.replaced_on,
+        replaced_by=row.created_by,
+        source_request_id=row.source_request_id,
+        already_saved=already_saved,
+        recent_replacements=_recent_replacements(
+            session, tenant_id, row.vehicle_id, row.replaced_on, exclude_id=row.id
+        ),
+        drafts=[confirmation_draft(facts, language), confirmation_draft(facts, other)],
+    )
+
+
+def _cards(session: Session, tenant_id: uuid.UUID, row: CardReplacement) -> list[Card]:
+    return list(
+        session.scalars(
+            select(Card).where(
+                Card.tenant_id == tenant_id, Card.id.in_((row.old_card_id, row.new_card_id))
+            )
+        )
+    )
+
+
+class _DraftFacts(NamedTuple):
+    member_name: str
+    company_name: str
+    plate: str
+    old_code: str
+    new_code: str
+    fee: FeeLine
+    replaced_on: date
+
+
+_MONTHS_EN = (
+    "January February March April May June July August September October November December"
+).split()
+
+
+def _vnd(amount: int, language: str) -> str:
+    text_ = f"{amount:,}"
+    return (text_.replace(",", ".") if language == "vi" else text_) + " VND"
+
+
+def confirmation_draft(facts: _DraftFacts, language: Language) -> ConfirmationDraft:
+    """The confirmation reply for staff to check and send (US-23, US-04).
+
+    Card codes, dates and money come from the saved replacement; nothing is generated by
+    the AI, so the amounts in the reply always match the fee line.
+    """
+    fee, month = facts.fee, facts.fee.billing_month
+    if language == "vi":
+        if fee.total_amount:
+            fee_text = (
+                f"Phí thay thẻ: {_vnd(fee.fee_amount, 'vi')} + VAT {fee.vat_rate_percent}% "
+                f"{_vnd(fee.vat_amount, 'vi')} = {_vnd(fee.total_amount, 'vi')}, được cộng vào "
+                f"thông báo phí tháng {month:%m/%Y} của {facts.company_name}."
+            )
+        else:
+            fee_text = "Không thu phí: thẻ bị lỗi chip trong thời gian bảo hành 6 tháng."
+        body = (
+            f"Kính gửi anh/chị {facts.member_name},\n\n"
+            f"Ban quản lý đã thay thẻ xe {facts.old_code} của xe {facts.plate}. "
+            f"Thẻ mới là {facts.new_code}, dùng được từ ngày {facts.replaced_on:%d/%m/%Y}. "
+            f"Thẻ cũ {facts.old_code} đã bị khóa và không còn mở được cổng.\n\n"
+            f"{fee_text}\n\n"
+            "Trân trọng,\nBan quản lý BeBee"
+        )
+        return ConfirmationDraft(
+            language="vi", subject=f"Thẻ xe mới {facts.new_code} cho xe {facts.plate}", body=body
+        )
+    if fee.total_amount:
+        fee_text = (
+            f"Replacement fee: {_vnd(fee.fee_amount, 'en')} + VAT {fee.vat_rate_percent}% "
+            f"{_vnd(fee.vat_amount, 'en')} = {_vnd(fee.total_amount, 'en')}, added to the "
+            f"{_MONTHS_EN[month.month - 1]} {month.year} payment notice for {facts.company_name}."
+        )
+    else:
+        fee_text = "There is no fee: the chip fault is covered by the 6-month card warranty."
+    body = (
+        f"Dear {facts.member_name},\n\n"
+        f"We have replaced parking card {facts.old_code} for vehicle {facts.plate}. "
+        f"Your new card is {facts.new_code}, valid from "
+        f"{facts.replaced_on.day} {_MONTHS_EN[facts.replaced_on.month - 1]} "
+        f"{facts.replaced_on.year}. "
+        f"The old card {facts.old_code} is locked and no longer opens the gate.\n\n"
+        f"{fee_text}\n\n"
+        "Best regards,\nBeBee Building Management"
+    )
+    return ConfirmationDraft(
+        language="en", subject=f"New parking card {facts.new_code} for {facts.plate}", body=body
+    )

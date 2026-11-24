@@ -1,8 +1,11 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from deeco.modules.channels.analysis import Extracted, RequestType
+from deeco.modules.parking.schemas import SpaceCandidate
 
 Direction = Literal["in", "out"]
 
@@ -97,6 +100,9 @@ class RequestListItem(BaseModel):
     received_at: datetime
     last_message_at: datetime
     message_count: int
+    # US-03: the label, and whether the AI or staff set it.
+    type: str | None = None
+    type_source: str | None = None
 
 
 class MessageRead(BaseModel):
@@ -136,3 +142,106 @@ class RequestRead(BaseModel):
     closed_at: datetime | None
     messages: list[MessageRead]
     history: list[StatusChange]
+    # US-03 labelling: the current label and details, every AI run (newest first) and every
+    # staff relabel (oldest first, so the old labels stay visible).
+    type: str | None = None
+    type_source: str | None = None
+    language: str | None = None
+    summary: str | None = None
+    summary_en: str | None = None
+    extracted: Extracted | None = None
+    ai_results: list["AiResultRead"] = Field(default_factory=list)
+    corrections: list["LabelCorrectionRead"] = Field(default_factory=list)
+    # US-04: every reply draft, newest first; at most one has status `current`.
+    drafts: list["ReplyDraftRead"] = Field(default_factory=list)
+    # US-05: the latest free-space check (New space requests only), and what the check
+    # waits for when it cannot run yet (`vehicle_type`).
+    availability: "AvailabilityCheckRead | None" = None
+    availability_pending: Literal["vehicle_type"] | None = None
+    # US-06: the template details the type needs, in template order, and those still
+    # missing (the checklist on the request, and what the question asks for).
+    details_required: list[str] = Field(default_factory=list)
+    details_missing: list[str] = Field(default_factory=list)
+
+
+class AiResultRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    message_id: uuid.UUID
+    trigger: str
+    status: str
+    reason: str | None
+    error_type: str | None
+    model: str | None
+    prompt_version: str
+    type: str | None
+    created_at: datetime
+
+
+class LabelCorrectionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    from_type: str | None
+    from_source: str | None
+    to_type: str
+    reason: str
+    created_by: str
+    created_at: datetime
+
+
+class RelabelInput(BaseModel):
+    type: RequestType
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Give a reason for the new label.")
+        return value
+
+
+class ReplyDraftRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    message_id: uuid.UUID
+    language: str
+    detected_language: str | None
+    language_note: str | None
+    trigger: str
+    instruction: str
+    status: str
+    subject: str | None
+    body: str | None
+    reason: str | None
+    error_type: str | None
+    model: str | None
+    prompt_version: str
+    created_by: str
+    created_at: datetime
+    replaced_at: datetime | None
+
+
+class DraftLanguageInput(BaseModel):
+    language: Literal["vi", "en"]
+
+
+class AvailabilityCheckRead(BaseModel):
+    """A snapshot from Parking's `check_availability`; approval (US-07) checks again."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    trigger: Literal["labelled", "details_updated", "staff"]
+    vehicle_type: Literal["car", "scooter"]
+    start_date: date
+    # `earliest`: no start date could be read, so the first date a card can be ready.
+    start_date_source: Literal["requested", "earliest"]
+    free_count: int
+    candidates: list[SpaceCandidate]
+    checked_at: datetime
+    created_by: str

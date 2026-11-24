@@ -13,6 +13,11 @@ TABLES = (
     "request_status_history",
     "channel_poll_state",
     "inbound_ignored",
+    "llm_calls",
+    "request_ai_results",
+    "label_corrections",
+    "reply_drafts",
+    "request_availability_checks",
 )
 # The poller reads accounts across tenants to find the tenant, so no RLS there (#38).
 RLS_TABLES = tuple(t for t in TABLES if t != "channel_accounts")

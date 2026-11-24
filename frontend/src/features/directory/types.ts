@@ -14,6 +14,9 @@ export type CompanyListItem = Deactivatable & {
   phone: string | null;
   unit: string | null;
   language: "vi" | "en" | null;
+  /** Spaces the lease allows; null means no limit set. */
+  car_space_limit: number | null;
+  scooter_space_limit: number | null;
   member_count: number;
   vehicle_count: number;
 };

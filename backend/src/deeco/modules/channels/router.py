@@ -1,12 +1,19 @@
+import json
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request, Response
 
+from deeco.core.config import Settings
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
-from deeco.modules.channels import service
-from deeco.modules.channels.schemas import RequestListItem, RequestRead
+from deeco.modules.channels import availability, drafting, labelling, service
+from deeco.modules.channels.schemas import (
+    DraftLanguageInput,
+    RelabelInput,
+    RequestListItem,
+    RequestRead,
+)
 from deeco.modules.channels.statuses import STATUSES
 from deeco.modules.platform.auth import StaffUserDep
 
@@ -14,6 +21,10 @@ router = APIRouter(prefix="/requests", tags=["requests"])
 
 StatusGroup = Literal["needs_staff", "waiting_on_customer", "closed"]
 Status = Literal[STATUSES]  # type: ignore[valid-type]
+
+
+def _settings(request: Request) -> Settings:
+    return request.app.state.settings
 
 
 @router.get("")
@@ -30,6 +41,25 @@ def list_requests(
     )
 
 
+# Before "/{request_id}", which would otherwise take this path.
+@router.get(
+    "/label-corrections/export",
+    response_class=Response,
+    responses={200: {"content": {"application/x-ndjson": {}}}},
+)
+def export_label_corrections(
+    tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> Response:
+    """Staff relabels as candidate AI test set cases (JSON Lines). Mask before committing."""
+    cases = labelling.export_label_corrections(session, tenant_id)
+    body = "".join(json.dumps(case, ensure_ascii=False) + "\n" for case in cases)
+    return Response(
+        content=body,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="label-corrections.jsonl"'},
+    )
+
+
 @router.get("/{request_id}")
 def get_request(request_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> RequestRead:
     return service.get_request(session, tenant_id, request_id)
@@ -41,3 +71,96 @@ def match_sender(
 ) -> RequestRead:
     """Check an unknown sender again, after staff linked the address to a member."""
     return service.match_sender(session, tenant_id, request_id, actor=user.id)
+
+
+@router.post("/{request_id}/relabel")
+def relabel_request(
+    request_id: uuid.UUID,
+    data: RelabelInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    return labelling.relabel_request(
+        session,
+        tenant_id,
+        request_id,
+        to_type=data.type,
+        reason=data.reason,
+        actor=user.id,
+        settings=_settings(request),
+    )
+
+
+@router.post("/{request_id}/retry-label")
+def retry_label(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    return labelling.retry_labelling(
+        session, tenant_id, request_id, actor=user.id, settings=_settings(request)
+    )
+
+
+@router.post("/{request_id}/draft")
+def redraft(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """Draft the reply again (US-04), in the language of the latest customer email. The
+    earlier draft stays in the history."""
+    return drafting.redraft(
+        session, tenant_id, request_id, actor=user.id, settings=_settings(request)
+    )
+
+
+@router.post("/{request_id}/draft/language")
+def switch_draft_language(
+    request_id: uuid.UUID,
+    data: DraftLanguageInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """Write the draft again in the other language (US-04). The earlier text stays in the
+    history."""
+    return drafting.switch_language(
+        session,
+        tenant_id,
+        request_id,
+        language=data.language,
+        actor=user.id,
+        settings=_settings(request),
+    )
+
+
+@router.post("/{request_id}/details-requested")
+def mark_details_requested(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Staff sent the question for missing details (US-06): the request shows Needs info
+    until the customer replies. Sending (US-17) will call the same service."""
+    return drafting.mark_details_requested(session, tenant_id, request_id, actor=user.id)
+
+
+@router.post("/{request_id}/availability")
+def check_availability(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Check again for a free space (US-05). The stored result is a snapshot: a space may
+    have been taken since the last check."""
+    return availability.check_again(session, tenant_id, request_id, actor=user.id)

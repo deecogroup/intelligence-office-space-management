@@ -1,7 +1,9 @@
 """Events Channels raises after a request is stored, for the steps other stories add:
-staff notification (US-16 #57) and labelling (US-03). The sender is matched (US-02) before
-`RequestCreated` is raised, so its `status` already says whether the flow may continue:
-labelling picks up `RequestCreated` and `SenderMatched` with status `new`.
+staff notification (US-16 #57), labelling (US-03), drafting (US-04 listens to
+`RequestLabelled`) and the free-space check (US-05 listens to `RequestLabelled` and
+`RequestDetailsUpdated`). The sender is matched (US-02) before `RequestCreated` is raised, so
+its `status` already says whether the flow may continue: labelling picks up `RequestCreated`
+and `SenderMatched` with status `new`.
 
 Handlers run after the ingest transaction commits, so they always see the stored rows,
 and a failing handler never undoes or blocks mail reading. Until the Platform job queue
@@ -14,6 +16,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 logger = logging.getLogger("deeco.channels.events")
 
@@ -62,7 +65,72 @@ class SenderMatched:
     status: str
 
 
-Event = RequestCreated | RequestMessageAdded | SenderUnknown | SenderMatched
+@dataclass(frozen=True)
+class RequestLabelled:
+    """The AI labelled a request (US-03); the next step (drafting, US-04) can start."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    ai_result_id: uuid.UUID
+    type: str
+
+
+@dataclass(frozen=True)
+class RequestNotLabelled:
+    """The AI call gave up (`ai_timeout` or `ai_invalid`): the request waits in
+    `not_labelled` and staff are notified (US-16 #57). No downstream step starts."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    reason: str
+
+
+@dataclass(frozen=True)
+class RequestRelabelled:
+    """Staff set a different type (US-03). `from_type` is empty when there was none."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    correction_id: uuid.UUID
+    from_type: str | None
+    to_type: str
+
+
+@dataclass(frozen=True)
+class RequestDetailsUpdated:
+    """The details of a labelled request were read again: a customer reply (US-04, US-06)
+    or a staff relabel. The free-space check (US-05) runs again; after a reply the draft is
+    written again (US-06: the next question, or the next step once nothing is missing)."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    ai_result_id: uuid.UUID
+    source: Literal["reply", "relabel"] = "reply"
+
+
+@dataclass(frozen=True)
+class AvailabilityChecked:
+    """Code checked for a free space for a New space request (US-05). `free_count` 0 is
+    where the waitlist (US-08 #49) starts."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    check_id: uuid.UUID
+    vehicle_type: str
+    free_count: int
+
+
+Event = (
+    RequestCreated
+    | RequestMessageAdded
+    | SenderUnknown
+    | SenderMatched
+    | RequestLabelled
+    | RequestNotLabelled
+    | RequestRelabelled
+    | RequestDetailsUpdated
+    | AvailabilityChecked
+)
 Handler = Callable[[Event], None]
 
 _handlers: dict[type, list[Handler]] = defaultdict(list)

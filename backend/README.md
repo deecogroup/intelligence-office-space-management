@@ -96,6 +96,9 @@ do not use `down -v` if you need to keep the data.
 Migration `0003` creates `directory_companies`, `directory_members` and
 `directory_vehicles`.
 Migration `0005` creates `directory_company_emails` and `directory_member_identities`.
+Migration `0014` adds each company's `car_space_limit` and `scooter_space_limit` (empty means
+no limit). Parking reads them with `directory.service.get_space_limit(..., lock=True)` before
+creating an allocation and refuses one past the limit.
 Migration `0004` creates `parking_zones`, `parking_spaces`, `parking_allocations`
 and `parking_cards`, with foreign keys to Directory. On PostgreSQL the migration
 enables `btree_gist` (Azure: add it to `azure.extensions` first), adds exclusion
@@ -106,5 +109,8 @@ Load the Directory and Parking sample data (safe to re-run, no duplicates):
 ```bash
 uv run --locked python -m deeco.modules.parking.seed
 ```
+
+Besides the sample allocations, this adds free zones for trying things out: C2 (10 car
+spaces, C2-01 to C2-10) and S2 (15 scooter spaces, S2-01 to S2-15).
 
 Directory/Parking tests need PostgreSQL (`TEST_DATABASE_URL`); on SQLite they are skipped.

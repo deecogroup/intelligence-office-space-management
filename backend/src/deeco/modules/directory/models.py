@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKeyConstraint,
     Index,
+    Integer,
     Text,
     UniqueConstraint,
     Uuid,
@@ -59,6 +60,8 @@ class Company(TenantRow, _Deactivatable, Base):
         UniqueConstraint("tenant_id", "id", name="uq_directory_companies_tenant_id_id"),
         CheckConstraint("name = trim(name) AND name <> ''", name="name_trimmed"),
         CheckConstraint("language IS NULL OR language IN ('vi', 'en')", name="language"),
+        CheckConstraint("car_space_limit >= 0", name="car_space_limit"),
+        CheckConstraint("scooter_space_limit >= 0", name="scooter_space_limit"),
         _deactivation_check(),
         Index(
             "uq_directory_companies_tenant_id_name",
@@ -78,6 +81,10 @@ class Company(TenantRow, _Deactivatable, Base):
     unit: Mapped[str | None] = mapped_column(Text)
     # Notice language; null means Vietnamese.
     language: Mapped[str | None] = mapped_column(Text)
+    # Spaces the lease allows, per vehicle type; null means no limit set. Parking blocks an
+    # allocation past it (`service.get_space_limit`).
+    car_space_limit: Mapped[int | None] = mapped_column(Integer)
+    scooter_space_limit: Mapped[int | None] = mapped_column(Integer)
 
 
 class Member(TenantRow, _Deactivatable, Base):

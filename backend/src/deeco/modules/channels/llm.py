@@ -1,0 +1,637 @@
+"""The only place that talks to Claude (#41).
+
+`call_structured` is the shared core: one request with a single forced tool, a timeout,
+retries for timeouts, rate limits and server errors, one retry for an answer that fails
+validation, and one `llm_calls` row per call. Task functions (`analyze_request`, later
+`draft_reply`) build the prompt, call it and return validated objects.
+
+The AI reads and suggests; it never writes data. The tool has no side effects, so a hostile
+email can at worst produce a wrong label that staff see and fix. Logs and `llm_calls` hold
+ids, counts and short codes only, never prompt, email or answer text.
+"""
+
+import logging
+import random
+import re
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+import anthropic
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.orm import Session
+
+from deeco.core.config import Settings
+from deeco.modules.channels import analysis, replies
+from deeco.modules.channels.analysis import AnalyzeOutput, RequestAnalysis
+from deeco.modules.channels.models import LlmCall
+from deeco.modules.channels.replies import DraftOutput, ReplyLanguage, ReplyView
+
+logger = logging.getLogger("deeco.channels.llm")
+
+PROMPTS = Path(__file__).parent / "prompts"
+
+# Waits before the second and third attempt, in seconds (jitter is added).
+BACKOFF_SECONDS = (2.0, 6.0)
+MAX_TOKENS = 1024
+
+# Input limits (#41): the latest message up to 8,000 characters, up to 3 earlier messages
+# of the thread, shortened.
+BODY_LIMIT = 8000
+THREAD_MESSAGES = 3
+THREAD_MESSAGE_LIMIT = 1000
+
+
+# Errors
+
+
+class LlmError(Exception):
+    """`llm.py` gave up. `reason` is the request's `status_reason` (#38) the caller sets
+    with `not_labelled`; `error_type` is the short code in `llm_calls`."""
+
+    reason: str = "ai_timeout"
+
+    def __init__(self, error_type: str) -> None:
+        super().__init__(error_type)
+        self.error_type = error_type
+
+
+class LlmUnavailable(LlmError):
+    """No usable answer: timeouts, rate limits, server or client errors, or no API key."""
+
+    reason = "ai_timeout"
+
+
+class LlmInvalidOutput(LlmError):
+    """The model answered twice, and neither answer passed validation."""
+
+    reason = "ai_invalid"
+
+
+# Transport: the Anthropic client, or a mock with the same `create` shape.
+
+
+class Transport(Protocol):
+    def create(self, **params: Any) -> Any:
+        """`messages.create`: returns an object with `content`, `stop_reason`, `usage`."""
+
+
+class AnthropicTransport:
+    def __init__(self, api_key: str, timeout: float) -> None:
+        # Retries are ours (counted and logged per call), so the SDK does none.
+        self._client = anthropic.Anthropic(api_key=api_key, max_retries=0, timeout=timeout)
+
+    def create(self, **params: Any) -> Any:
+        return self._client.messages.create(**params)
+
+
+@cache
+def _anthropic_transport(api_key: str, timeout: float) -> AnthropicTransport:
+    return AnthropicTransport(api_key, timeout)
+
+
+def default_transport(settings: Settings) -> Transport:
+    if settings.mock_llm:
+        from deeco.modules.channels.mock_llm import MockTransport
+
+        return MockTransport()
+    if settings.anthropic_api_key is None or not settings.anthropic_api_key.get_secret_value():
+        raise LlmUnavailable("no_api_key")
+    return _anthropic_transport(
+        settings.anthropic_api_key.get_secret_value(), settings.llm_timeout_seconds
+    )
+
+
+# Core
+
+
+@dataclass(frozen=True)
+class LlmContext:
+    """Who the call is for. Used only for the log row."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID | None = None
+    message_id: uuid.UUID | None = None
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+    def add(self, usage: Any) -> None:
+        if usage is None:
+            return
+        self.input_tokens += getattr(usage, "input_tokens", 0) or 0
+        self.output_tokens += getattr(usage, "output_tokens", 0) or 0
+        self.cache_read_tokens += getattr(usage, "cache_read_input_tokens", 0) or 0
+        self.cache_write_tokens += getattr(usage, "cache_creation_input_tokens", 0) or 0
+
+
+@dataclass
+class StructuredResult[T: BaseModel]:
+    output: T
+    raw: dict
+    model: str
+    prompt_version: str
+    attempts: int
+    usage: Usage
+    log: LlmCall | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    input_schema: dict
+
+    def param(self) -> dict:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "input_schema": self.input_schema,
+            "strict": True,
+        }
+
+
+def call_structured[T: BaseModel](
+    session: Session | None,
+    *,
+    task: str,
+    system: str,
+    messages: list[dict],
+    tool: Tool,
+    output_type: type[T],
+    ctx: LlmContext,
+    prompt_version: str,
+    settings: Settings,
+    model: str | None = None,
+    transport: Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    validation_context: dict | None = None,
+) -> StructuredResult[T]:
+    """One structured call with forced tool use; returns the validated tool input.
+
+    Up to `llm_max_attempts` attempts for timeouts, rate limits (429), server errors and
+    connection failures, with waits of about 2 s and 6 s; client errors are not retried.
+    An answer that fails validation (`output_type`, with `validation_context`) gets one
+    more attempt. When the call gives up it raises
+    `LlmUnavailable` or `LlmInvalidOutput`. Either way one `llm_calls` row is added to
+    `session` (flushed, not committed: the caller owns the transaction).
+    """
+    model = model or settings.llm_model
+    usage = Usage()
+    attempts = transient_failures = invalid_answers = 0
+    started = time.monotonic()
+    params = {
+        "model": model,
+        "max_tokens": MAX_TOKENS,
+        # Stable first, so a long system prompt can be cached between calls.
+        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        "messages": messages,
+        "tools": [tool.param()],
+        # Forced tool use. No `temperature`: Claude Haiku 5.5 rejects non-default sampling.
+        "tool_choice": {"type": "tool", "name": tool.name},
+    }
+
+    def finish(status: str, error_type: str | None) -> LlmCall | None:
+        latency_ms = int((time.monotonic() - started) * 1000)
+        logger.info(
+            "llm call task=%s tenant=%s request=%s status=%s error=%s attempts=%s "
+            "tokens_in=%s tokens_out=%s latency_ms=%s",
+            task,
+            ctx.tenant_id,
+            ctx.request_id,
+            status,
+            error_type,
+            attempts,
+            usage.input_tokens,
+            usage.output_tokens,
+            latency_ms,
+        )
+        if session is None:
+            return None
+        row = LlmCall(
+            tenant_id=ctx.tenant_id,
+            request_id=ctx.request_id,
+            message_id=ctx.message_id,
+            task=task,
+            model=model,
+            prompt_version=prompt_version,
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_tokens=usage.cache_read_tokens,
+            cache_write_tokens=usage.cache_write_tokens,
+            latency_ms=latency_ms,
+            attempts=attempts,
+            status=status,
+            error_type=error_type,
+        )
+        session.add(row)
+        session.flush()
+        return row
+
+    while True:
+        attempts += 1
+        try:
+            if transport is None:
+                transport = default_transport(settings)
+            response = transport.create(**params)
+        except LlmUnavailable as exc:
+            finish("error", exc.error_type)
+            raise
+        except anthropic.APIError as exc:
+            error_type, retryable = _classify(exc)
+            transient_failures += 1
+            if retryable and transient_failures < settings.llm_max_attempts:
+                sleep(_backoff(transient_failures))
+                continue
+            finish("error", error_type)
+            raise LlmUnavailable(error_type) from None
+
+        usage.add(getattr(response, "usage", None))
+        # The model that answered, as the API reports it ("mock" for the mock).
+        model = getattr(response, "model", None) or model
+        raw, problem = _tool_input(response, tool.name)
+        if problem is None:
+            try:
+                output = output_type.model_validate(raw, context=validation_context)
+            except ValidationError:
+                problem = "schema"
+            else:
+                row = finish("ok", None)
+                return StructuredResult(
+                    output=output,
+                    raw=raw,
+                    model=model,
+                    prompt_version=prompt_version,
+                    attempts=attempts,
+                    usage=usage,
+                    log=row,
+                )
+        invalid_answers += 1
+        if invalid_answers < 2:
+            continue
+        finish("invalid", problem)
+        raise LlmInvalidOutput(problem)
+
+
+def _classify(exc: anthropic.APIError) -> tuple[str, bool]:
+    """A short code for the log, and whether another attempt may help."""
+    if isinstance(exc, anthropic.APITimeoutError):
+        return "timeout", True
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "connection", True
+    if isinstance(exc, anthropic.RateLimitError):
+        return "rate_limited", True
+    if isinstance(exc, anthropic.APIStatusError):
+        if exc.status_code == 529:
+            return "overloaded", True
+        if exc.status_code >= 500:
+            return "server_error", True
+        return f"client_error_{exc.status_code}", False
+    return "api_error", False
+
+
+def _backoff(failures: int) -> float:
+    base = BACKOFF_SECONDS[min(failures, len(BACKOFF_SECONDS)) - 1]
+    return base * random.uniform(0.75, 1.25)
+
+
+def _tool_input(response: Any, tool_name: str) -> tuple[dict, str | None]:
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason == "refusal":
+        return {}, "refusal"
+    if stop_reason == "max_tokens":
+        return {}, "max_tokens"
+    for block in getattr(response, "content", None) or []:
+        if getattr(block, "type", None) == "tool_use" and getattr(block, "name", None) == tool_name:
+            data = getattr(block, "input", None)
+            return (data, None) if isinstance(data, dict) else ({}, "schema")
+    return {}, "no_tool_call"
+
+
+# analyze_request (US-03, US-04, US-06)
+
+ANALYZE_TASK = "analyze_request"
+ANALYZE_PROMPT_VERSION = "analyze_request.v2"
+
+
+@cache
+def _prompt(version: str) -> str:
+    return (PROMPTS / f"{version}.md").read_text(encoding="utf-8")
+
+
+def _nullable(schema: dict) -> dict:
+    kind = schema["type"]
+    out = {**schema, "type": [kind, "null"]}
+    if "enum" in schema:
+        out["enum"] = [*schema["enum"], None]
+    return out
+
+
+_TEXT = {"type": "string"}
+ANALYZE_TOOL = Tool(
+    name="record_request",
+    description=(
+        "Record the type, a short summary and the details of one customer email to "
+        "BeBee's parking office. Use null for anything the email does not say."
+    ),
+    input_schema={
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "type",
+            "summary",
+            "summary_en",
+            "language",
+            "vehicle_type",
+            "vehicle_owner_text",
+            "vehicle_model_text",
+            "plate_text",
+            "start_date_text",
+            "end_date_text",
+            "relative_start_date",
+            "relative_end_date",
+            "notice_number",
+            "missing_fields",
+            "unclear",
+        ],
+        "properties": {
+            "type": {"type": "string", "enum": list(analysis.REQUEST_TYPES)},
+            "summary": {
+                "type": "string",
+                "description": "In the customer's language, at most 300 characters.",
+            },
+            "summary_en": {"type": "string", "description": "English, at most 200 characters."},
+            "language": {"type": "string", "enum": ["vi", "en", "other"]},
+            "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
+            "vehicle_owner_text": _nullable(_TEXT),
+            "vehicle_model_text": _nullable(_TEXT),
+            "plate_text": _nullable(_TEXT),
+            "start_date_text": _nullable(_TEXT),
+            "end_date_text": _nullable(_TEXT),
+            "relative_start_date": _nullable(
+                {"type": "string", "description": "YYYY-MM-DD, relative dates only."}
+            ),
+            "relative_end_date": _nullable(
+                {"type": "string", "description": "YYYY-MM-DD, relative dates only."}
+            ),
+            "notice_number": _nullable(_TEXT),
+            "missing_fields": {
+                "type": "array",
+                "items": {"type": "string", "enum": list(analysis.FIELDS)},
+            },
+            "unclear": {"type": "boolean"},
+        },
+    },
+)
+
+
+@dataclass(frozen=True)
+class PriorMessage:
+    """An earlier message of the thread, oldest first. Text only: no names or addresses."""
+
+    direction: Literal["in", "out"]
+    text: str
+
+
+def analyze_request(
+    session: Session | None,
+    ctx: LlmContext,
+    *,
+    subject: str | None,
+    body: str,
+    thread_context: Sequence[PriorMessage] = (),
+    today: date,
+    settings: Settings,
+    fixed_type: analysis.RequestType | None = None,
+    transport: Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> RequestAnalysis:
+    """Label one request and pull out its details (#41 schema), then run the code checks.
+
+    Pass the latest customer message's subject and text; never the sender's name, address or
+    member data. A message with no text must not be sent here (US-01: `no_text`).
+    `fixed_type` is a type staff set (US-03 relabel): the model extracts the details for that
+    type and its own label is ignored. Raises `LlmUnavailable` or `LlmInvalidOutput` when the
+    call gives up.
+    """
+    user_text, source_text = build_input(subject, body, thread_context, today, fixed_type)
+    result = call_structured(
+        session,
+        task=ANALYZE_TASK,
+        system=_prompt(ANALYZE_PROMPT_VERSION),
+        messages=[{"role": "user", "content": user_text}],
+        tool=ANALYZE_TOOL,
+        output_type=AnalyzeOutput,
+        ctx=ctx,
+        prompt_version=ANALYZE_PROMPT_VERSION,
+        settings=settings,
+        model=settings.llm_model_analyze_request,
+        transport=transport,
+        sleep=sleep,
+    )
+    output = result.output
+    if fixed_type is not None:
+        output = output.model_copy(update={"type": fixed_type})
+    extracted = analysis.check(output, source_text, today)
+    if result.log is not None:
+        result.log.not_found_count = len(extracted.not_found)
+        session.flush()  # type: ignore[union-attr]
+    if extracted.not_found:
+        logger.info(
+            "llm grounding removed fields request=%s fields=%s", ctx.request_id, extracted.not_found
+        )
+    return RequestAnalysis(
+        type=output.type,
+        language=output.language,
+        summary=analysis.clip(output.summary, analysis.SUMMARY_MAX),
+        summary_en=analysis.clip(output.summary_en, analysis.SUMMARY_EN_MAX),
+        extracted=extracted,
+        raw=result.raw,
+        model=result.model,
+        prompt_version=result.prompt_version,
+    )
+
+
+# draft_reply (US-04; later US-06, US-07, US-13)
+
+DRAFT_TASK = "draft_reply"
+DRAFT_PROMPT_VERSION = "draft_reply.v1"
+
+DRAFT_TOOL = Tool(
+    name="write_reply",
+    description=(
+        "Write the reply BeBee staff will check and send. Use {{name}} placeholders for "
+        "every value; write no digits."
+    ),
+    input_schema={
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["body"],
+        "properties": {
+            "body": {
+                "type": "string",
+                "description": "The whole reply: greeting, text and sign-off.",
+            }
+        },
+    },
+)
+
+
+@dataclass(frozen=True)
+class DraftResult:
+    # The model's text with placeholders, and the text with values filled in by code.
+    template: str
+    body: str
+    raw: dict
+    model: str
+    prompt_version: str
+
+
+def draft_reply(
+    session: Session | None,
+    ctx: LlmContext,
+    view: ReplyView,
+    *,
+    facts: dict[str, str],
+    language: ReplyLanguage,
+    instruction: str,
+    settings: Settings,
+    required: Sequence[str] = (),
+    transport: Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> DraftResult:
+    """Draft reply text in `language` (vi or en) from data code gives it (#41).
+
+    The model sees the request type, the English summary, the missing fields and the names
+    of the placeholders it may use; never their values, the customer's name or address.
+    Code fills the placeholders (`replies.fill`). An answer with a digit outside a
+    placeholder, an unknown placeholder, or a `required` one left out (US-06: the list of
+    missing details) fails validation. Raises `LlmUnavailable` or
+    `LlmInvalidOutput` when the call gives up.
+    """
+    if language not in replies.REPLY_LANGUAGES:
+        raise ValueError(f"Drafts are written in vi or en, not {language}")
+    if set(view.placeholders) - set(facts):
+        raise ValueError("Every placeholder offered to the model needs a value.")
+    if set(required) - set(view.placeholders):
+        raise ValueError("A required placeholder must be offered to the model.")
+    result = call_structured(
+        session,
+        task=DRAFT_TASK,
+        system=_prompt(DRAFT_PROMPT_VERSION),
+        messages=[{"role": "user", "content": build_draft_input(view, language, instruction)}],
+        tool=DRAFT_TOOL,
+        output_type=DraftOutput,
+        ctx=ctx,
+        prompt_version=DRAFT_PROMPT_VERSION,
+        settings=settings,
+        model=settings.llm_model_draft_reply,
+        transport=transport,
+        sleep=sleep,
+        validation_context={"placeholders": view.placeholders, "required": list(required)},
+    )
+    template = result.output.body
+    return DraftResult(
+        template=template,
+        body=replies.fill(template, facts),
+        raw=result.raw,
+        model=result.model,
+        prompt_version=result.prompt_version,
+    )
+
+
+def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str) -> str:
+    """The user message for `draft_reply`. The summary is the AI's own line about customer
+    content, so it is escaped like customer text."""
+    placeholders = "\n".join(
+        f"{{{{{name}}}}}: {replies.PLACEHOLDERS[name]}" for name in view.placeholders
+    )
+    missing = ", ".join(view.missing_fields) or "none"
+    request = (
+        f"<request>\ntype: {view.request_type} ({replies.type_label(view.request_type)})\n"
+        f"summary: {_escape(view.summary_en or '')}\nmissing details: {missing}\n</request>"
+    )
+    return "\n\n".join(
+        [
+            request,
+            f"<placeholders>\n{placeholders}\n</placeholders>",
+            f"<language>{language}</language>",
+            f"Task: {instruction}",
+            f"Write the reply in {replies.LANGUAGE_NAMES[language]} with the write_reply tool.",
+        ]
+    )
+
+
+# Input
+
+
+# Lines that start quoted reply history: "On Mon, ... wrote:", "Vào ... đã viết:", Outlook
+# and Gmail separators. Everything from the first one on is cut.
+_QUOTE_START = re.compile(
+    r"^\s*(?:On .{0,200}wrote:|Vào .{0,200}(?:đã viết|viết):|-{2,}\s*Original Message\s*-{2,}"
+    r"|-{2,}\s*Forwarded message\s*-{2,}|_{10,}|From:\s.+|Từ:\s.+)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def strip_quoted(text: str) -> str:
+    """Cut quoted reply history: from the first reply header on, and `>` lines.
+
+    A forwarded email keeps its forwarded part: there the history is the request.
+    """
+    match = _QUOTE_START.search(text)
+    if match and not re.match(r"\s*-{2,}\s*Forwarded", match.group(0), re.IGNORECASE):
+        text = text[: match.start()]
+    lines = [line for line in text.splitlines() if not line.lstrip().startswith(">")]
+    return "\n".join(lines).strip()
+
+
+def build_input(
+    subject: str | None,
+    body: str,
+    thread_context: Sequence[PriorMessage],
+    today: date,
+    fixed_type: str | None = None,
+) -> tuple[str, str]:
+    """The user message for the model, and the text grounding checks values against
+    (exactly what the model saw, without the markup)."""
+    latest = strip_quoted(body)[:BODY_LIMIT]
+    prior = [
+        (m.direction, strip_quoted(m.text)[:THREAD_MESSAGE_LIMIT])
+        for m in list(thread_context)[-THREAD_MESSAGES:]
+    ]
+    parts = [f"<today>{today.isoformat()}</today>"]
+    if prior:
+        rendered = "\n".join(
+            f'<message from="{"customer" if d == "in" else "bebee"}">\n{_escape(t)}\n</message>'
+            for d, t in prior
+        )
+        parts.append(f"<thread>\n{rendered}\n</thread>")
+    parts.append(
+        f"<email>\n<subject>{_escape(subject or '')}</subject>\n<body>\n{_escape(latest)}\n"
+        "</body>\n</email>"
+    )
+    if fixed_type is not None:
+        # Our own text, outside the customer delimiters.
+        parts.append(
+            f"BeBee staff have checked this email and set its type to {fixed_type}. Use "
+            "that type and record the details that type needs."
+        )
+    parts.append("Record this email with the record_request tool.")
+    source_text = "\n".join([subject or "", latest, *(t for _, t in prior)])
+    return "\n\n".join(parts), source_text
+
+
+def _escape(text: str) -> str:
+    """Keep customer text from closing our delimiters."""
+    return text.replace("<", "‹").replace(">", "›")

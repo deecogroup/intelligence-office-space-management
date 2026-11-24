@@ -88,3 +88,158 @@ def test_request_detail_has_messages_and_history(client: TestClient, add_member)
     assert [h["to_status"] for h in detail["history"]] == ["new"]
     missing = client.get(f"/api/v1/requests/{uuid.uuid4()}", headers=headers)
     assert missing.status_code == 404
+
+
+def _first_request(client: TestClient, tenant_id: uuid.UUID) -> dict:
+    rows = client.get("/api/v1/requests", headers={"X-Tenant-Id": str(tenant_id)}).json()
+    return min(rows, key=lambda r: r["request_number"])
+
+
+def test_staff_relabel_through_the_api(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    assert first["type"] is None
+
+    response = client.post(
+        f"/api/v1/requests/{first['id']}/relabel",
+        json={"type": "fee_dispute", "reason": "The customer asks about a fee."},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["type"], body["type_source"]) == ("fee_dispute", "staff")
+    assert body["corrections"][0]["created_by"] == "dev-staff"
+    # No API key in tests: extraction for the new type failed and is recorded.
+    assert body["ai_results"][0]["status"] == "error"
+    assert _first_request(client, tenant_id)["type"] == "fee_dispute"
+
+
+def test_relabel_needs_a_known_type_and_a_reason(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    url = f"/api/v1/requests/{first['id']}/relabel"
+    assert (
+        client.post(url, json={"type": "parking", "reason": "x"}, headers=headers).status_code
+        == 422
+    )
+    assert (
+        client.post(url, json={"type": "other", "reason": " "}, headers=headers).status_code == 422
+    )
+
+
+def test_retry_label_only_for_not_labelled(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
+    first = _first_request(client, tenant_id)
+    response = client.post(
+        f"/api/v1/requests/{first['id']}/retry-label", headers={"X-Tenant-Id": str(tenant_id)}
+    )
+    assert response.status_code == 422
+    assert "not labelled" in response.json()["detail"]
+
+
+def test_label_corrections_export_is_json_lines(client: TestClient, add_member) -> None:
+    import json
+
+    tenant_id = _seed(client, add_member)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    client.post(
+        f"/api/v1/requests/{first['id']}/relabel",
+        json={"type": "new_space", "reason": "Asks for a space."},
+        headers=headers,
+    )
+    response = client.get("/api/v1/requests/label-corrections/export", headers=headers)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    [line] = response.text.splitlines()
+    case = json.loads(line)
+    assert (case["source"], case["expected"]["type"]) == ("staff_correction", "new_space")
+
+
+def test_staff_actions_need_a_signed_in_user(tmp_path) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from deeco.core.config import Settings
+    from deeco.main import create_app
+
+    url = f"sqlite:///{tmp_path / 'auth.db'}"
+    config = Config("alembic.ini")
+    config.attributes["database_url"] = url
+    command.upgrade(config, "head")
+    app = create_app(Settings(_env_file=None, app_env="production", database_url=url))
+    with TestClient(app) as anonymous:
+        headers = {"X-Tenant-Id": str(uuid.uuid4())}
+        response = anonymous.post(
+            f"/api/v1/requests/{uuid.uuid4()}/relabel",
+            json={"type": "other", "reason": "x"},
+            headers=headers,
+        )
+        assert response.status_code == 401
+        assert (
+            anonymous.get("/api/v1/requests/label-corrections/export", headers=headers).status_code
+            == 401
+        )
+
+
+def test_staff_draft_and_switch_language_through_the_api(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    client.post(
+        f"/api/v1/requests/{first['id']}/relabel",
+        json={"type": "new_space", "reason": "A new space."},
+        headers=headers,
+    )
+    # The rule-based mock instead of Claude.
+    settings = client.app.state.settings
+    client.app.state.settings = settings.model_copy(update={"mock_llm": True})
+    try:
+        response = client.post(f"/api/v1/requests/{first['id']}/draft", headers=headers)
+        assert response.status_code == 200, response.text
+        [draft] = response.json()["drafts"]
+        # No language found yet (extraction failed): English, with the note to staff.
+        assert (draft["language"], draft["language_note"]) == ("en", "language_not_supported")
+        assert response.json()["status"] == "ai_draft_ready"
+
+        url = f"/api/v1/requests/{first['id']}/draft/language"
+        response = client.post(url, json={"language": "vi"}, headers=headers)
+        assert response.status_code == 200, response.text
+        newest, earlier = response.json()["drafts"]
+        assert (newest["language"], newest["status"], newest["created_by"]) == (
+            "vi",
+            "current",
+            "dev-staff",
+        )
+        assert "Kính gửi Quý khách" in newest["body"]
+        assert (earlier["language"], earlier["status"]) == ("en", "replaced")
+
+        assert client.post(url, json={"language": "vi"}, headers=headers).status_code == 422
+        assert client.post(url, json={"language": "fr"}, headers=headers).status_code == 422
+    finally:
+        client.app.state.settings = settings
+
+
+def test_no_draft_before_the_request_has_a_type(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
+    first = _first_request(client, tenant_id)
+    response = client.post(
+        f"/api/v1/requests/{first['id']}/draft", headers={"X-Tenant-Id": str(tenant_id)}
+    )
+    assert response.status_code == 422
+    assert "no type" in response.json()["detail"]
+
+
+def test_availability_check_through_the_api_needs_a_new_space_request(
+    client: TestClient, add_member
+) -> None:
+    tenant_id = _seed(client, add_member)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = client.get("/api/v1/requests", headers=headers).json()[0]
+    # Not labelled yet: only New space requests are checked (US-05).
+    response = client.post(f"/api/v1/requests/{first['id']}/availability", headers=headers)
+    assert response.status_code == 422
+    detail = client.get(f"/api/v1/requests/{first['id']}", headers=headers).json()
+    assert (detail["availability"], detail["availability_pending"]) == (None, None)

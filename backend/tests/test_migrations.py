@@ -18,12 +18,18 @@ TABLES = {
     "parking_spaces",
     "parking_allocations",
     "parking_cards",
+    "parking_card_events",
     "channel_accounts",
     "requests",
     "request_messages",
     "request_status_history",
     "channel_poll_state",
     "inbound_ignored",
+    "llm_calls",
+    "request_ai_results",
+    "label_corrections",
+    "reply_drafts",
+    "request_availability_checks",
 }
 
 

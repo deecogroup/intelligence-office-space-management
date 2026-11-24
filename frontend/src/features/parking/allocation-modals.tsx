@@ -4,14 +4,16 @@ import { Alert, App, Checkbox, Form, Input, Modal, Select, Typography } from "an
 import { useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import type { VehicleListItem } from "@/features/directory/types";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import {
   type Availability,
   END_REASONS,
   type ParkedVehicle,
+  type ParkingCard,
   VEHICLE_TYPE_NAMES,
   formatDate,
   localToday,
+  localTomorrow,
 } from "./types";
 
 type Done = () => void;
@@ -40,8 +42,20 @@ type CreateValues = {
   end_date?: string;
   space_id: string;
   issue_card: boolean;
+  card_id?: string;
 };
 
+/** BeBee: starting before the 15th bills a full month, from the 15th half a month;
+ * ending before the 15th bills half a month, from the 15th a full month. */
+function firstMonth(date: string) {
+  return Number(date.slice(8, 10)) < 15 ? "a full month" : "half a month";
+}
+
+function lastMonth(date: string) {
+  return Number(date.slice(8, 10)) < 15 ? "half a month" : "a full month";
+}
+
+/** Staff approve a space for a vehicle (US-07). */
 export function CreateAllocationModal({
   tenantId,
   open,
@@ -53,25 +67,41 @@ export function CreateAllocationModal({
   onClose: Done;
   onSaved: Done;
 }) {
+  const { message, modal } = App.useApp();
   const [form] = Form.useForm<CreateValues>();
   const [vehicles, setVehicles] = useState<VehicleListItem[]>([]);
   const [spaces, setSpaces] = useState<Availability | null>(null);
-  const [stock, setStock] = useState<number | null>(null);
+  const [stock, setStock] = useState<ParkingCard[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  // Vehicles that already hold a space on or after the start date (approved already).
+  const [busy, setBusy] = useState<Set<string> | null>(null);
   const vehicleId = Form.useWatch("vehicle_id", form);
   const startDate = Form.useWatch("start_date", form);
+  const endDate = Form.useWatch("end_date", form);
+  const issueCard = Form.useWatch("issue_card", form);
   const vehicle = vehicles.find((v) => v.id === vehicleId);
-  const { saving, run } = useSubmit(() => {
-    form.resetFields();
-    onSaved();
-  }, "Parking registration added.");
+  const earliest = localTomorrow();
+  const waiting = busy ? vehicles.filter((v) => !busy.has(v.id)) : [];
 
   useEffect(() => {
     if (!open) return;
     void tenantRequest<VehicleListItem[]>(tenantId, "/v1/directory/vehicles").then(setVehicles);
-    void tenantRequest<{ in_stock: number }>(tenantId, "/v1/parking/cards/stock").then((r) =>
-      setStock(r.in_stock),
-    );
-  }, [open, tenantId]);
+    void tenantRequest<ParkingCard[]>(
+      tenantId,
+      "/v1/parking/cards?status=in_stock&limit=1000",
+    ).then(setStock);
+  }, [open, tenantId, refresh]);
+  useEffect(() => {
+    if (!open || !startDate) return;
+    const query = new URLSearchParams({ on_date: startDate, limit: "500" });
+    void tenantRequest<ParkedVehicle[]>(tenantId, `/v1/parking/vehicles?${query}`).then((rows) => {
+      const held = new Set(rows.map((r) => r.vehicle_id));
+      setBusy(held);
+      // A vehicle picked for another date may already hold a space from this one.
+      if (held.has(form.getFieldValue("vehicle_id"))) form.setFieldValue("vehicle_id", undefined);
+    });
+  }, [open, tenantId, startDate, form, refresh]);
 
   useEffect(() => {
     if (!open || !vehicle || !startDate) return;
@@ -81,20 +111,71 @@ export function CreateAllocationModal({
       limit: "500",
     });
     void tenantRequest<Availability>(tenantId, `/v1/parking/availability?${query}`).then(
-      setSpaces,
+      (found) => {
+        setSpaces(found);
+        // Propose the first free space; staff can pick another.
+        if (!form.getFieldValue("space_id") && found.candidates.length > 0) {
+          form.setFieldValue("space_id", found.candidates[0].space_id);
+        }
+      },
     );
-  }, [open, tenantId, vehicle, startDate]);
+  }, [open, tenantId, vehicle, startDate, form, refresh]);
 
   const spaceOptions =
     vehicle && startDate && spaces
       ? spaces.candidates.map((s) => ({ value: s.space_id, label: `${s.number} (${s.zone_name})` }))
       : [];
 
+  async function approve(values: CreateValues) {
+    const send = (confirmShortNotice: boolean) =>
+      tenantRequest<ParkedVehicle>(tenantId, "/v1/parking/allocations", "POST", {
+        vehicle_id: values.vehicle_id,
+        space_id: values.space_id,
+        start_date: values.start_date,
+        end_date: values.end_date || null,
+        issue_card: values.issue_card,
+        card_id: values.issue_card ? (values.card_id ?? null) : null,
+        confirm_short_notice: confirmShortNotice,
+      });
+    setSaving(true);
+    try {
+      try {
+        await send(false);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.code === "confirmation_required")) throw error;
+        const confirmed = await modal.confirm({
+          title: "Start date is too soon",
+          content: error.detail,
+          okText: "Approve anyway",
+          cancelText: "Change date",
+        });
+        if (!confirmed) return;
+        await send(true);
+      }
+      message.success("Parking registration approved.");
+      form.resetFields();
+      onSaved();
+    } catch (error) {
+      message.error(errorMessage(error, "Could not save. Please try again."));
+      // The space or card may have been taken meanwhile: reload the choices.
+      if (error instanceof ApiError && error.status === 409) {
+        form.setFieldsValue({ space_id: undefined, card_id: undefined });
+        setRefresh((n) => n + 1);
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const fee = startDate
+    ? `First month: ${firstMonth(startDate)}` + (endDate ? `; last month: ${lastMonth(endDate)}.` : ".")
+    : null;
+
   return (
     <Modal
-      title="Add parking registration"
+      title="Approve parking registration"
       open={open}
-      okText="Add"
+      okText="Approve"
       cancelText="Cancel"
       confirmLoading={saving}
       onOk={() => form.submit()}
@@ -104,26 +185,30 @@ export function CreateAllocationModal({
       <Form
         form={form}
         layout="vertical"
-        initialValues={{ start_date: localToday(), issue_card: true }}
+        initialValues={{ start_date: earliest, issue_card: true }}
         onValuesChange={(changed) => {
           if ("vehicle_id" in changed || "start_date" in changed) {
             form.setFieldValue("space_id", undefined);
           }
         }}
-        onFinish={(values) =>
-          run(() =>
-            tenantRequest<ParkedVehicle>(tenantId, "/v1/parking/allocations", "POST", {
-              ...values,
-              end_date: values.end_date || null,
-            }),
-          )
-        }
+        onFinish={(values) => void approve(values)}
       >
-        <Form.Item name="vehicle_id" label="Vehicle" rules={[{ required: true, message: "Choose a vehicle" }]}>
+        <Form.Item
+          name="vehicle_id"
+          label="Vehicle"
+          rules={[{ required: true, message: "Choose a vehicle" }]}
+          extra={
+            busy && !vehicle
+              ? `Only vehicles without a space from the start date (${waiting.length}).`
+              : undefined
+          }
+        >
           <Select
             showSearch={{ optionFilterProp: "label" }}
             placeholder="Search by plate, owner or company"
-            options={vehicles.map((v) => ({
+            loading={busy === null}
+            notFoundContent="No vehicles waiting for a space."
+            options={waiting.map((v) => ({
               value: v.id,
               label: `${v.plate_raw} · ${v.member_name} · ${v.company_name}`,
             }))}
@@ -141,6 +226,13 @@ export function CreateAllocationModal({
             label="Start date"
             rules={[{ required: true, message: "Choose a date" }]}
             style={{ flex: 1 }}
+            extra={
+              startDate && startDate < earliest ? (
+                <Typography.Text type="warning">
+                  Cards must be requested 1 day ahead; earliest {formatDate(earliest)}.
+                </Typography.Text>
+              ) : undefined
+            }
           >
             <Input type="date" />
           </Form.Item>
@@ -148,13 +240,20 @@ export function CreateAllocationModal({
             <Input type="date" min={startDate} />
           </Form.Item>
         </div>
+        {fee && (
+          <Typography.Paragraph type="secondary" style={{ marginTop: -12 }}>
+            Billing: {fee}
+          </Typography.Paragraph>
+        )}
         <Form.Item
           name="space_id"
           label="Free space"
           rules={[{ required: true, message: "Choose a space" }]}
           extra={
-            vehicle && spaces && spaces.free_count === 0
-              ? "No free space for this vehicle type from the selected date."
+            vehicle && spaces
+              ? spaces.free_count === 0
+                ? "No free space for this vehicle type from the selected date."
+                : `First free space suggested; you can pick another (${spaces.free_count} free).`
               : undefined
           }
         >
@@ -166,9 +265,24 @@ export function CreateAllocationModal({
         </Form.Item>
         <Form.Item name="issue_card" valuePropName="checked">
           <Checkbox>
-            Issue a card from stock {stock !== null && <Typography.Text type="secondary">({stock} in stock)</Typography.Text>}
+            Issue a card from stock{" "}
+            {stock !== null && <Typography.Text type="secondary">({stock.length} in stock)</Typography.Text>}
           </Checkbox>
         </Form.Item>
+        {issueCard && (
+          <Form.Item
+            name="card_id"
+            label="Card"
+            extra={stock?.length === 0 ? "No card in stock. Add cards on the Parking cards page." : undefined}
+          >
+            <Select
+              allowClear
+              showSearch={{ optionFilterProp: "label" }}
+              placeholder="Next card in stock (lowest number)"
+              options={(stock ?? []).map((c) => ({ value: c.id, label: c.code }))}
+            />
+          </Form.Item>
+        )}
       </Form>
     </Modal>
   );

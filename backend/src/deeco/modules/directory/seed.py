@@ -21,6 +21,15 @@ COMPANIES = {
     "orchid": ("Công ty TNHH Orchid", "0301122334", "Tầng 9", "en"),
 }
 
+# key: (car, scooter) space limits; null means no limit. Against the Parking seed: Acme holds
+# 2 cars (one more fits: Em's car) and 2 scooters; Lotus 1 car (from Jan 2027) and 2 scooters
+# (at its limit); Orchid has no limit.
+SPACE_LIMITS = {
+    "acme": (3, 3),
+    "lotus": (2, 2),
+    "orchid": (None, None),
+}
+
 # Two notice addresses, one, and none (Orchid).
 COMPANY_EMAILS = {
     "acme-accounting": ("acme", "ketoan@acme.example", "Kế toán"),
@@ -83,6 +92,8 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
                 billing_address=f"{unit}, 12 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh",
                 unit=unit,
                 language=language,
+                car_space_limit=SPACE_LIMITS[key][0],
+                scooter_space_limit=SPACE_LIMITS[key][1],
             )
         )
     session.flush()

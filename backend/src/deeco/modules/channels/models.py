@@ -9,12 +9,13 @@ no secret (only the Key Vault secret name).
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKeyConstraint,
     Index,
@@ -23,6 +24,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -220,3 +222,223 @@ class InboundIgnored(Base):
     reason: Mapped[str] = mapped_column(Text)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+LLM_CALL_STATUSES = ("ok", "invalid", "error")
+
+
+class LlmCall(TenantRow, Base):
+    """One row per `llm.py` call (#41): tokens, latency and outcome per tenant. Never the
+    prompt, the email or the model's answer; the answer is stored with the request."""
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_llm_calls_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["request_messages.tenant_id", "request_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("status", LLM_CALL_STATUSES), name="status"),
+        Index("ix_llm_calls_tenant_id_created_at", "tenant_id", "created_at"),
+        Index("ix_llm_calls_request_id", "request_id"),
+    )
+
+    # Empty for calls that belong to no request (for example a notice draft).
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    task: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    cache_read_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    cache_write_tokens: Mapped[int] = mapped_column(Integer, server_default="0")
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    attempts: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Text)
+    # A short code (timeout, rate_limited, schema, ...), never message text.
+    error_type: Mapped[str | None] = mapped_column(Text)
+    # Grounding checks that removed a value the email does not contain (#41).
+    not_found_count: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+AI_RESULT_STATUSES = ("ok", "invalid", "error")
+# `reply`: a customer reply on a labelled request is read again (US-04: the latest email
+# sets the language).
+AI_TRIGGERS = ("ingest", "retry", "relabel", "reply")
+
+
+class RequestAiResult(TenantRow, Base):
+    """One row per AI run on a request (#38 `request_ai_results`, US-03): the model's own
+    answer and what the code checks kept, with model and prompt version. Failed runs are
+    kept too, so staff see why a request is not labelled."""
+
+    __tablename__ = "request_ai_results"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_ai_results_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["request_messages.tenant_id", "request_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("status", AI_RESULT_STATUSES), name="status"),
+        CheckConstraint(_in("trigger", AI_TRIGGERS), name="trigger"),
+        Index("ix_request_ai_results_request_id", "request_id", "created_at"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The customer message the run read (the latest one with text).
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    task: Mapped[str] = mapped_column(Text)
+    trigger: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    # ai_timeout or ai_invalid when the run failed (#38 status reasons).
+    reason: Mapped[str | None] = mapped_column(Text)
+    error_type: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    type: Mapped[str | None] = mapped_column(Text)
+    # The model's answer as returned, and the details after the code checks.
+    output: Mapped[dict | None] = mapped_column(Json)
+    extracted: Mapped[dict | None] = mapped_column(Json)
+
+
+class LabelCorrection(TenantRow, Base):
+    """A staff relabel (US-03). Append-only: the old label stays here as history, and each
+    row is a candidate case for the AI test set once masked and reviewed."""
+
+    __tablename__ = "label_corrections"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_label_corrections_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "ai_result_id"],
+            ["request_ai_results.tenant_id", "request_ai_results.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("trim(reason) <> ''", name="reason_not_blank"),
+        Index("ix_label_corrections_request_id", "request_id"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The AI result whose label staff corrected; empty when there was none (not labelled).
+    ai_result_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    from_type: Mapped[str | None] = mapped_column(Text)
+    from_source: Mapped[str | None] = mapped_column(Text)
+    to_type: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(Text)
+
+
+DRAFT_LANGUAGES = ("vi", "en")
+# `reply`: written again after a customer reply changed the details (US-06, 0015).
+DRAFT_TRIGGERS = ("auto", "staff", "language_switch", "reply")
+DRAFT_STATUSES = ("current", "replaced", "failed")
+
+
+class ReplyDraft(TenantRow, Base):
+    """An AI reply draft (US-04 #45). At most one `current` draft per request; a new draft
+    (another language, or drafted again) marks the old one `replaced`, so earlier text stays
+    as history. A failed call is kept as `failed` with no body; the current draft stays."""
+
+    __tablename__ = "reply_drafts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_reply_drafts_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["request_messages.tenant_id", "request_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("language", DRAFT_LANGUAGES), name="language"),
+        CheckConstraint(_in("trigger", DRAFT_TRIGGERS), name="trigger"),
+        CheckConstraint(_in("status", DRAFT_STATUSES), name="status"),
+        CheckConstraint("status = 'failed' OR body IS NOT NULL", name="body_unless_failed"),
+        Index("ix_reply_drafts_request_id", "request_id", "created_at"),
+        Index(
+            "uq_reply_drafts_one_current",
+            "tenant_id",
+            "request_id",
+            unique=True,
+            postgresql_where=text("status = 'current'"),
+            sqlite_where=text("status = 'current'"),
+        ),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The customer message the draft answers (the latest one with text).
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The language of the draft: vi or en only.
+    language: Mapped[str] = mapped_column(Text)
+    # What labelling found (vi, en or other) when the draft was made.
+    detected_language: Mapped[str | None] = mapped_column(Text)
+    # `language_not_supported`: the customer wrote another language, so the draft is English.
+    language_note: Mapped[str | None] = mapped_column(Text)
+    trigger: Mapped[str] = mapped_column(Text)
+    # A key from `replies.INSTRUCTIONS`, never free text.
+    instruction: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    subject: Mapped[str | None] = mapped_column(Text)
+    # The text staff see, with every value already filled in by code.
+    body: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    error_type: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    replaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+AVAILABILITY_TRIGGERS = ("labelled", "details_updated", "staff")
+AVAILABILITY_VEHICLE_TYPES = ("car", "scooter")
+# `requested`: the start date in the email; `earliest`: none could be read, so the first
+# date a card can be ready (Parking's `earliest_start_date`).
+AVAILABILITY_START_SOURCES = ("requested", "earliest")
+
+
+class RequestAvailabilityCheck(TenantRow, Base):
+    """A free-space check for a New space request (US-05 #46). Append-only: each check is a
+    snapshot from Parking's `check_availability`, newest wins. Approval (US-07) checks
+    again, since a space may be taken in between."""
+
+    __tablename__ = "request_availability_checks"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_availability_checks_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("trigger", AVAILABILITY_TRIGGERS), name="trigger"),
+        CheckConstraint(_in("vehicle_type", AVAILABILITY_VEHICLE_TYPES), name="vehicle_type"),
+        CheckConstraint(_in("start_date_source", AVAILABILITY_START_SOURCES), name="start_source"),
+        CheckConstraint("free_count >= 0", name="free_count"),
+        Index("ix_request_availability_checks_request_id", "request_id", "checked_at"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    trigger: Mapped[str] = mapped_column(Text)
+    vehicle_type: Mapped[str] = mapped_column(Text)
+    start_date: Mapped[date] = mapped_column(Date)
+    start_date_source: Mapped[str] = mapped_column(Text)
+    free_count: Mapped[int] = mapped_column(Integer)
+    # Parking's `SpaceCandidate` list (at most 10): space and zone ids, zone name, number.
+    candidates: Mapped[list] = mapped_column(Json, default=list)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

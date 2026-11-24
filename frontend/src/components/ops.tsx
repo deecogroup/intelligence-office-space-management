@@ -46,11 +46,14 @@ export function SectionHeader({
   lead,
   addLabel,
   onAdd,
+  extra,
 }: {
   title: string;
   lead?: ReactNode;
   addLabel?: string;
   onAdd?: () => void;
+  /** Secondary actions shown before the primary one. */
+  extra?: ReactNode;
 }) {
   return (
     <div className="section-header">
@@ -58,10 +61,15 @@ export function SectionHeader({
         <h1>{title}</h1>
         {lead && <p>{lead}</p>}
       </div>
-      {addLabel && onAdd && (
-        <Button type="primary" onClick={onAdd}>
-          {addLabel}
-        </Button>
+      {(extra || (addLabel && onAdd)) && (
+        <div className="section-header-actions">
+          {extra}
+          {addLabel && onAdd && (
+            <Button type="primary" onClick={onAdd}>
+              {addLabel}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

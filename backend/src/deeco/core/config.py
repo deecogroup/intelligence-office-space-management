@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,3 +20,16 @@ class Settings(BaseSettings):
     channel_poll_overlap_minutes: int = 10
     channel_poll_batch_size: int = 50
     channel_poll_start_at: datetime | None = None
+
+    # Claude calls through `modules/channels/llm.py` (#41). The key comes from Key Vault in
+    # Azure and from `.env` locally; it is never logged. `MOCK_LLM=1` answers from a local
+    # rule-based mock, for tests and local work without a key.
+    anthropic_api_key: SecretStr | None = None
+    llm_model: str = "claude-haiku-5-5"
+    # Per-task override, for example LLM_MODEL_ANALYZE_REQUEST=claude-sonnet-5-5.
+    llm_model_analyze_request: str | None = None
+    llm_model_draft_reply: str | None = None
+    llm_timeout_seconds: float = 30.0
+    # Attempts per call for timeouts, rate limits and server errors.
+    llm_max_attempts: int = 3
+    mock_llm: bool = False

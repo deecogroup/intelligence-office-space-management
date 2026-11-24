@@ -4,17 +4,22 @@ sender's request waits in `unknown_sender` and the flow stops until staff link i
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from deeco.core.config import Settings
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import events, service, statuses
+from deeco.modules.channels import drafting, events, labelling, service, statuses
+from deeco.modules.channels.mock_llm import FixedTransport, MockTransport
 from deeco.modules.channels.models import RequestMessage
 from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.directory import service as directory
 
 STRANGER = "stranger@elsewhere.example"
+SETTINGS = Settings(_env_file=None, anthropic_api_key="test-key")
 
 
 def _of(published: list, event_type: type) -> list:
@@ -251,3 +256,50 @@ def test_match_sender_endpoint(client: TestClient, add_member) -> None:
     assert body["company_id"] == str(member.company_id)
     missing = client.post(f"/api/v1/requests/{uuid.uuid4()}/match-sender", headers=headers)
     assert missing.status_code == 404
+
+
+# The flow after the match: labelling (US-03) and drafting (US-04) run only for known senders.
+
+
+@pytest.fixture
+def wired(engine: Engine, request):
+    """Labelling and drafting subscribed to ingest with the given transport."""
+    transport = request.param
+    stops = [
+        labelling.register(engine, SETTINGS, transport=transport),
+        drafting.register(engine, SETTINGS, transport=transport),
+    ]
+    yield transport
+    for stop in stops:
+        stop()
+
+
+@pytest.mark.parametrize("wired", [FixedTransport()], indirect=True)
+def test_unknown_sender_gets_no_ai_label_or_draft(wired, account, session, make_message) -> None:
+    result = service.ingest(session, account, make_message(sender_external_id=STRANGER))
+    request = service.get_request(session, account.tenant_id, result.request_id)
+    assert request.status == statuses.UNKNOWN_SENDER
+    assert request.type is None
+    assert request.drafts == []
+    assert wired.calls == []  # The email never reached the AI.
+
+
+@pytest.mark.parametrize("wired", [MockTransport()], indirect=True)
+def test_matched_sender_continues_to_labelling_and_draft(
+    wired, account, session, make_message, add_member
+) -> None:
+    result = service.ingest(
+        session,
+        account,
+        make_message(
+            sender_external_id=STRANGER,
+            body_text="Xin đăng ký một chỗ đậu xe máy từ 15/12/2026, biển số 59X1-123.45.",
+        ),
+    )
+    add_member(session, account.tenant_id, "Elsewhere", STRANGER)
+    service.match_sender(session, account.tenant_id, result.request_id, "staff-1")
+    session.expire_all()
+    request = service.get_request(session, account.tenant_id, result.request_id)
+    assert request.type == "new_space"
+    assert request.status == statuses.AI_DRAFT_READY
+    assert [d.status for d in request.drafts] == ["current"]
