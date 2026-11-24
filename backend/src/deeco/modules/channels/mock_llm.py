@@ -58,7 +58,9 @@ class FixedTransport:
         if isinstance(item, BaseException):
             raise item
         if isinstance(item, dict):
-            return tool_response(self.tool_name, item, usage=MockUsage(100, 50))
+            # The forced tool of this call, so one transport serves analyse and draft calls.
+            name = params.get("tool_choice", {}).get("name", self.tool_name)
+            return tool_response(name, item, usage=MockUsage(100, 50))
         return item
 
 
@@ -89,6 +91,8 @@ def _ascii(text: str) -> str:
 
 class MockTransport:
     def create(self, **params: Any) -> MockResponse:
+        if params.get("tool_choice", {}).get("name") == "write_reply":
+            return _mock_draft(params["messages"][-1]["content"])
         text = params["messages"][-1]["content"]
         email = text.split("<email>", 1)[-1]
         plain = _ascii(email)
@@ -127,3 +131,29 @@ class MockTransport:
             "unclear": False,
         }
         return tool_response("record_request", data, usage=MockUsage(len(text) // 4, 120))
+
+
+_PLACEHOLDER_NAME = re.compile(r"^\{\{([a-z_]+)\}\}:", re.MULTILINE)
+
+
+def _mock_draft(text: str) -> MockResponse:
+    """A fixed acknowledgement in the asked language, with the placeholders it was offered."""
+    names = set(_PLACEHOLDER_NAME.findall(text))
+    vietnamese = "<language>vi</language>" in text
+    ref = " ({{request_number}})" if "request_number" in names else ""
+    plate = "plate" in names
+    if vietnamese:
+        about = " cho xe biển số {{plate}}" if plate else ""
+        body = (
+            "Kính gửi Quý khách,\n\n"
+            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}. Bộ phận quản lý bãi xe "
+            "sẽ kiểm tra và phản hồi sớm.\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
+        )
+    else:
+        about = " for plate {{plate}}" if plate else ""
+        body = (
+            "Dear customer,\n\n"
+            f"Thank you, we have received your request{ref}{about}. BeBee staff will check "
+            "it and reply soon.\n\nKind regards,\nBeBee Parking"
+        )
+    return tool_response("write_reply", {"body": body}, usage=MockUsage(len(text) // 4, 80))

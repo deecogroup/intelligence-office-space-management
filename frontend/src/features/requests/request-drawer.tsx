@@ -9,6 +9,7 @@ import {
   Drawer,
   Empty,
   Input,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -20,11 +21,15 @@ import { useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import {
+  DRAFT_LANGUAGE_NAMES,
+  DRAFT_TRIGGER_NAMES,
   type DateValue,
+  type DraftLanguage,
   type Extracted,
   FIELD_NAMES,
   GROUP_COLORS,
   REASON_NAMES,
+  type ReplyDraft,
   type RequestDetail,
   type RequestType,
   STATUS_NAMES,
@@ -95,6 +100,7 @@ export function RequestDrawer({ tenantId, requestId, onClose, onChanged }: Props
           )}
           <LabelCard detail={detail} />
           <DetailsCard extracted={detail.extracted} />
+          <DraftCard tenantId={tenantId} detail={detail} onChanged={changed} />
           <RelabelCard tenantId={tenantId} detail={detail} onChanged={changed} />
           <MessagesCard detail={detail} />
           <HistoryCard detail={detail} />
@@ -395,7 +401,14 @@ function HistoryCard({ detail }: { detail: RequestDetail }) {
                 {r.status === "ok" ? "OK" : (r.reason ?? r.status)}
               </Tag>
               <span>
-                {{ ingest: "On arrival", retry: "Retry", relabel: "After relabel" }[r.trigger]}
+                {
+                  {
+                    ingest: "On arrival",
+                    retry: "Retry",
+                    relabel: "After relabel",
+                    reply: "Customer replied",
+                  }[r.trigger]
+                }
               </span>
               {r.type && <TypeTag type={r.type} />}
               <Typography.Text type="secondary">
@@ -406,5 +419,183 @@ function HistoryCard({ detail }: { detail: RequestDetail }) {
         </Space>
       )}
     </Card>
+  );
+}
+
+/** Statuses in which a reply can be drafted; the stall statuses get no AI draft. */
+const DRAFTABLE = ["new", "needs_review", "ai_draft_ready"];
+
+const DRAFT_FAILURES: Record<string, string> = {
+  ai_timeout: "The AI did not answer in time.",
+  ai_invalid: "The AI wrote a draft that could not be used.",
+  request_changed: "The request changed while the AI was writing.",
+};
+
+function DraftCard({
+  tenantId,
+  detail,
+  onChanged,
+}: {
+  tenantId: string;
+  detail: RequestDetail;
+  onChanged: (next: RequestDetail) => void;
+}) {
+  const { message, modal } = App.useApp();
+  const [busy, setBusy] = useState(false);
+  const current = detail.drafts.find((d) => d.status === "current") ?? null;
+  const newest = detail.drafts[0] ?? null;
+  const failedLast = newest !== null && newest.status === "failed";
+  const earlier = detail.drafts.filter((d) => d.status !== "current");
+  const canDraft = detail.type !== null && DRAFTABLE.includes(detail.status);
+
+  const run = (path: string, body: unknown, done: string) => {
+    setBusy(true);
+    tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/${path}`, "POST", body)
+      .then((next) => {
+        onChanged(next);
+        if (next.drafts[0]?.status === "failed") message.warning("The AI could not write the draft.");
+        else message.success(done);
+      })
+      .catch((error) => message.error(errorMessage(error, "Could not write the draft.")))
+      .finally(() => setBusy(false));
+  };
+
+  const switchTo = (language: DraftLanguage) => {
+    modal.confirm({
+      title: `Write the draft in ${DRAFT_LANGUAGE_NAMES[language]}?`,
+      content:
+        "The AI writes the draft again in this language. The current text is kept in the draft history.",
+      okText: "Switch language",
+      onOk: () => run("draft/language", { language }, "Draft written in the new language."),
+    });
+  };
+
+  const draftAgain = () => {
+    modal.confirm({
+      title: "Draft the reply again?",
+      content:
+        "The AI writes a new draft in the language of the customer's latest email. The current text is kept in the draft history.",
+      okText: "Draft again",
+      onOk: () => run("draft", undefined, "New draft written."),
+    });
+  };
+
+  return (
+    <Card
+      size="small"
+      title="Reply draft"
+      extra={
+        canDraft && (
+          <Space wrap>
+            {current && (
+              <Segmented<DraftLanguage>
+                size="small"
+                value={current.language}
+                disabled={busy}
+                onChange={switchTo}
+                options={(["vi", "en"] as DraftLanguage[]).map((l) => ({
+                  value: l,
+                  label: DRAFT_LANGUAGE_NAMES[l],
+                }))}
+              />
+            )}
+            <Button size="small" onClick={draftAgain} loading={busy}>
+              {current ? "Draft again" : "Draft a reply"}
+            </Button>
+          </Space>
+        )
+      }
+    >
+      <Space orientation="vertical" style={{ width: "100%" }}>
+        {failedLast && (
+          <Alert
+            type="warning"
+            showIcon
+            title="The last draft failed"
+            description={
+              <>
+                {DRAFT_FAILURES[newest.reason ?? ""] ?? "The AI could not write the draft."}{" "}
+                {current ? "The draft below is still the current one." : "Try again."}
+              </>
+            }
+          />
+        )}
+        {current?.language_note === "language_not_supported" && (
+          <Alert
+            type="info"
+            showIcon
+            title="The customer wrote in a language other than Vietnamese or English."
+            description="The draft is in English. Check the customer can read it before sending."
+          />
+        )}
+        {current ? (
+          <DraftText draft={current} />
+        ) : (
+          !failedLast && (
+            <Typography.Text type="secondary">
+              {canDraft
+                ? "No draft yet."
+                : "No AI draft: the request needs a type and must be with staff."}
+            </Typography.Text>
+          )
+        )}
+        {current && (
+          <Typography.Text type="secondary">
+            Plates, dates and numbers are filled in from the request data, not written by the
+            AI. Sending comes with the reply editor (US-17).
+          </Typography.Text>
+        )}
+        {earlier.length > 0 && <DraftHistory drafts={earlier} />}
+      </Space>
+    </Card>
+  );
+}
+
+function DraftText({ draft }: { draft: ReplyDraft }) {
+  return (
+    <div>
+      <Space wrap size="small">
+        <Tag color="blue">{DRAFT_LANGUAGE_NAMES[draft.language]}</Tag>
+        <Typography.Text type="secondary">
+          {DRAFT_TRIGGER_NAMES[draft.trigger]}, {formatDateTime(draft.created_at)}
+        </Typography.Text>
+      </Space>
+      {draft.subject && <div style={{ marginTop: 8 }}>{draft.subject}</div>}
+      <Typography.Paragraph style={{ whiteSpace: "pre-wrap", marginBottom: 0, marginTop: 8 }}>
+        {draft.body}
+      </Typography.Paragraph>
+    </div>
+  );
+}
+
+function DraftHistory({ drafts }: { drafts: ReplyDraft[] }) {
+  return (
+    <Timeline
+      style={{ marginTop: 12 }}
+      items={drafts.map((d) => ({
+        color: d.status === "failed" ? "red" : "gray",
+        content: (
+          <Space orientation="vertical" size={0} style={{ width: "100%" }}>
+            <Space wrap size="small">
+              <Tag>{DRAFT_LANGUAGE_NAMES[d.language]}</Tag>
+              <Typography.Text type="secondary">
+                {DRAFT_TRIGGER_NAMES[d.trigger]} by {d.created_by},{" "}
+                {formatDateTime(d.created_at)}
+                {d.status === "failed" ? " · failed" : ""}
+              </Typography.Text>
+            </Space>
+            {d.body && (
+              <Typography.Paragraph
+                type="secondary"
+                style={{ whiteSpace: "pre-wrap", marginBottom: 0 }}
+                ellipsis={{ rows: 3, expandable: true, symbol: "more" }}
+              >
+                {d.body}
+              </Typography.Paragraph>
+            )}
+          </Space>
+        ),
+      }))}
+    />
   );
 }

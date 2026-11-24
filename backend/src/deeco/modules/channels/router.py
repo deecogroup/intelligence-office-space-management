@@ -7,8 +7,13 @@ from fastapi import APIRouter, Query, Request, Response
 from deeco.core.config import Settings
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
-from deeco.modules.channels import labelling, service
-from deeco.modules.channels.schemas import RelabelInput, RequestListItem, RequestRead
+from deeco.modules.channels import drafting, labelling, service
+from deeco.modules.channels.schemas import (
+    DraftLanguageInput,
+    RelabelInput,
+    RequestListItem,
+    RequestRead,
+)
 from deeco.modules.channels.statuses import STATUSES
 from deeco.modules.platform.auth import StaffUserDep
 
@@ -90,4 +95,40 @@ def retry_label(
 ) -> RequestRead:
     return labelling.retry_labelling(
         session, tenant_id, request_id, actor=user.id, settings=_settings(request)
+    )
+
+
+@router.post("/{request_id}/draft")
+def redraft(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """Draft the reply again (US-04), in the language of the latest customer email. The
+    earlier draft stays in the history."""
+    return drafting.redraft(
+        session, tenant_id, request_id, actor=user.id, settings=_settings(request)
+    )
+
+
+@router.post("/{request_id}/draft/language")
+def switch_draft_language(
+    request_id: uuid.UUID,
+    data: DraftLanguageInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """Write the draft again in the other language (US-04). The earlier text stays in the
+    history."""
+    return drafting.switch_language(
+        session,
+        tenant_id,
+        request_id,
+        language=data.language,
+        actor=user.id,
+        settings=_settings(request),
     )

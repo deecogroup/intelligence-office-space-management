@@ -148,7 +148,7 @@ export type StatusChange = {
 export type AiResult = {
   id: string;
   message_id: string;
-  trigger: "ingest" | "retry" | "relabel";
+  trigger: "ingest" | "retry" | "relabel" | "reply";
   status: "ok" | "invalid" | "error";
   reason: string | null;
   error_type: string | null;
@@ -187,6 +187,44 @@ export type RequestDetail = {
   extracted: Extracted | null;
   ai_results: AiResult[];
   corrections: LabelCorrection[];
+  drafts: ReplyDraft[];
+};
+
+/** US-04: reply drafts are written in Vietnamese or English only. */
+export type DraftLanguage = "vi" | "en";
+
+export const DRAFT_LANGUAGE_NAMES: Record<DraftLanguage, string> = {
+  en: "English",
+  vi: "Tiếng Việt",
+};
+
+export type ReplyDraft = {
+  id: string;
+  message_id: string;
+  language: DraftLanguage;
+  /** What labelling found: vi, en or other. */
+  detected_language: string | null;
+  /** `language_not_supported`: the customer wrote another language. */
+  language_note: string | null;
+  trigger: "auto" | "staff" | "language_switch";
+  instruction: string;
+  /** At most one draft is `current`; earlier ones are `replaced`. */
+  status: "current" | "replaced" | "failed";
+  subject: string | null;
+  body: string | null;
+  reason: string | null;
+  error_type: string | null;
+  model: string | null;
+  prompt_version: string;
+  created_by: string;
+  created_at: string;
+  replaced_at: string | null;
+};
+
+export const DRAFT_TRIGGER_NAMES: Record<ReplyDraft["trigger"], string> = {
+  auto: "Drafted on arrival",
+  staff: "Drafted again by staff",
+  language_switch: "Language switched by staff",
 };
 
 /** An ISO date (YYYY-MM-DD) as dd/mm/yyyy, the way BeBee writes dates. */

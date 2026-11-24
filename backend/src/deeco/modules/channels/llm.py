@@ -27,9 +27,10 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from deeco.core.config import Settings
-from deeco.modules.channels import analysis
+from deeco.modules.channels import analysis, replies
 from deeco.modules.channels.analysis import AnalyzeOutput, RequestAnalysis
 from deeco.modules.channels.models import LlmCall
+from deeco.modules.channels.replies import DraftOutput, ReplyLanguage, ReplyView
 
 logger = logging.getLogger("deeco.channels.llm")
 
@@ -174,12 +175,14 @@ def call_structured[T: BaseModel](
     model: str | None = None,
     transport: Transport | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    validation_context: dict | None = None,
 ) -> StructuredResult[T]:
     """One structured call with forced tool use; returns the validated tool input.
 
     Up to `llm_max_attempts` attempts for timeouts, rate limits (429), server errors and
     connection failures, with waits of about 2 s and 6 s; client errors are not retried.
-    An answer that fails validation gets one more attempt. When the call gives up it raises
+    An answer that fails validation (`output_type`, with `validation_context`) gets one
+    more attempt. When the call gives up it raises
     `LlmUnavailable` or `LlmInvalidOutput`. Either way one `llm_calls` row is added to
     `session` (flushed, not committed: the caller owns the transaction).
     """
@@ -259,7 +262,7 @@ def call_structured[T: BaseModel](
         raw, problem = _tool_input(response, tool.name)
         if problem is None:
             try:
-                output = output_type.model_validate(raw)
+                output = output_type.model_validate(raw, context=validation_context)
             except ValidationError:
                 problem = "schema"
             else:
@@ -452,6 +455,112 @@ def analyze_request(
         raw=result.raw,
         model=result.model,
         prompt_version=result.prompt_version,
+    )
+
+
+# draft_reply (US-04; later US-06, US-07, US-13)
+
+DRAFT_TASK = "draft_reply"
+DRAFT_PROMPT_VERSION = "draft_reply.v1"
+
+DRAFT_TOOL = Tool(
+    name="write_reply",
+    description=(
+        "Write the reply BeBee staff will check and send. Use {{name}} placeholders for "
+        "every value; write no digits."
+    ),
+    input_schema={
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["body"],
+        "properties": {
+            "body": {
+                "type": "string",
+                "description": "The whole reply: greeting, text and sign-off.",
+            }
+        },
+    },
+)
+
+
+@dataclass(frozen=True)
+class DraftResult:
+    # The model's text with placeholders, and the text with values filled in by code.
+    template: str
+    body: str
+    raw: dict
+    model: str
+    prompt_version: str
+
+
+def draft_reply(
+    session: Session | None,
+    ctx: LlmContext,
+    view: ReplyView,
+    *,
+    facts: dict[str, str],
+    language: ReplyLanguage,
+    instruction: str,
+    settings: Settings,
+    transport: Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> DraftResult:
+    """Draft reply text in `language` (vi or en) from data code gives it (#41).
+
+    The model sees the request type, the English summary, the missing fields and the names
+    of the placeholders it may use; never their values, the customer's name or address.
+    Code fills the placeholders (`replies.fill`). An answer with a digit outside a
+    placeholder or an unknown placeholder fails validation. Raises `LlmUnavailable` or
+    `LlmInvalidOutput` when the call gives up.
+    """
+    if language not in replies.REPLY_LANGUAGES:
+        raise ValueError(f"Drafts are written in vi or en, not {language}")
+    if set(view.placeholders) - set(facts):
+        raise ValueError("Every placeholder offered to the model needs a value.")
+    result = call_structured(
+        session,
+        task=DRAFT_TASK,
+        system=_prompt(DRAFT_PROMPT_VERSION),
+        messages=[{"role": "user", "content": build_draft_input(view, language, instruction)}],
+        tool=DRAFT_TOOL,
+        output_type=DraftOutput,
+        ctx=ctx,
+        prompt_version=DRAFT_PROMPT_VERSION,
+        settings=settings,
+        model=settings.llm_model_draft_reply,
+        transport=transport,
+        sleep=sleep,
+        validation_context={"placeholders": view.placeholders},
+    )
+    template = result.output.body
+    return DraftResult(
+        template=template,
+        body=replies.fill(template, facts),
+        raw=result.raw,
+        model=result.model,
+        prompt_version=result.prompt_version,
+    )
+
+
+def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str) -> str:
+    """The user message for `draft_reply`. The summary is the AI's own line about customer
+    content, so it is escaped like customer text."""
+    placeholders = "\n".join(
+        f"{{{{{name}}}}}: {replies.PLACEHOLDERS[name]}" for name in view.placeholders
+    )
+    missing = ", ".join(view.missing_fields) or "none"
+    request = (
+        f"<request>\ntype: {view.request_type} ({replies.type_label(view.request_type)})\n"
+        f"summary: {_escape(view.summary_en or '')}\nmissing details: {missing}\n</request>"
+    )
+    return "\n\n".join(
+        [
+            request,
+            f"<placeholders>\n{placeholders}\n</placeholders>",
+            f"<language>{language}</language>",
+            f"Task: {instruction}",
+            f"Write the reply in {replies.LANGUAGE_NAMES[language]} with the write_reply tool.",
+        ]
     )
 
 

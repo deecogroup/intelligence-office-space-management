@@ -180,3 +180,51 @@ def test_staff_actions_need_a_signed_in_user(tmp_path) -> None:
             anonymous.get("/api/v1/requests/label-corrections/export", headers=headers).status_code
             == 401
         )
+
+
+def test_staff_draft_and_switch_language_through_the_api(client: TestClient) -> None:
+    tenant_id = _seed(client)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    client.post(
+        f"/api/v1/requests/{first['id']}/relabel",
+        json={"type": "new_space", "reason": "A new space."},
+        headers=headers,
+    )
+    # The rule-based mock instead of Claude.
+    settings = client.app.state.settings
+    client.app.state.settings = settings.model_copy(update={"mock_llm": True})
+    try:
+        response = client.post(f"/api/v1/requests/{first['id']}/draft", headers=headers)
+        assert response.status_code == 200, response.text
+        [draft] = response.json()["drafts"]
+        # No language found yet (extraction failed): English, with the note to staff.
+        assert (draft["language"], draft["language_note"]) == ("en", "language_not_supported")
+        assert response.json()["status"] == "ai_draft_ready"
+
+        url = f"/api/v1/requests/{first['id']}/draft/language"
+        response = client.post(url, json={"language": "vi"}, headers=headers)
+        assert response.status_code == 200, response.text
+        newest, earlier = response.json()["drafts"]
+        assert (newest["language"], newest["status"], newest["created_by"]) == (
+            "vi",
+            "current",
+            "dev-staff",
+        )
+        assert "Kính gửi Quý khách" in newest["body"]
+        assert (earlier["language"], earlier["status"]) == ("en", "replaced")
+
+        assert client.post(url, json={"language": "vi"}, headers=headers).status_code == 422
+        assert client.post(url, json={"language": "fr"}, headers=headers).status_code == 422
+    finally:
+        client.app.state.settings = settings
+
+
+def test_no_draft_before_the_request_has_a_type(client: TestClient) -> None:
+    tenant_id = _seed(client)
+    first = _first_request(client, tenant_id)
+    response = client.post(
+        f"/api/v1/requests/{first['id']}/draft", headers={"X-Tenant-Id": str(tenant_id)}
+    )
+    assert response.status_code == 422
+    assert "no type" in response.json()["detail"]
