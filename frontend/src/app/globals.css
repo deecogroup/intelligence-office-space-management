@@ -22,6 +22,17 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .app-nav a { padding: 8px 14px; color: var(--ops-nav-text); font-size: 14px; font-weight: 500; text-decoration: none; }
 .app-nav a:hover { color: #fff; }
 .app-nav a[aria-current="page"] { background: #2b4157; color: #fff; font-weight: 600; }
+.app-nav-menu { position: relative; }
+.app-nav-menu > button { display: flex; align-items: center; gap: 6px; height: 100%; padding: 8px 14px; border: 0; background: none; color: var(--ops-nav-text); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+.app-nav-menu > button:hover, .app-nav-menu > button[aria-expanded="true"] { color: #fff; }
+.app-nav-menu > button[data-active] { background: #2b4157; color: #fff; font-weight: 600; }
+.app-nav-caret { font-size: 11px; transition: transform 0.15s; }
+.app-nav-menu > button[aria-expanded="true"] .app-nav-caret { transform: rotate(180deg); }
+.app-nav-dropdown { position: absolute; top: 100%; left: 0; z-index: 1000; min-width: 210px; padding-top: 6px; }
+.app-nav-dropdown::before { content: ""; position: absolute; inset: 6px 0 0; background: #fff; border: 1px solid var(--ops-border); box-shadow: 0 8px 24px rgba(26, 43, 60, 0.16); }
+.app-nav .app-nav-dropdown a { position: relative; display: block; padding: 10px 16px; border-left: 3px solid transparent; color: var(--ops-text); white-space: nowrap; }
+.app-nav .app-nav-dropdown a:hover { background: var(--ops-bg); color: var(--ops-text); }
+.app-nav .app-nav-dropdown a[aria-current="page"] { background: var(--ops-bg); border-left-color: var(--ops-accent); color: var(--ops-text); }
 .app-content { display: flex; flex-direction: column; gap: 20px; padding: 28px 32px 40px; }
 .app-content:has(.admin-layout) { padding: 0; }
 
