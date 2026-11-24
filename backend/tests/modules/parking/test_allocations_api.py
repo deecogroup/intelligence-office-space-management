@@ -227,28 +227,21 @@ def test_stock_suggests_the_lowest_card(seeded: TestClient) -> None:
     assert response.json() == {"in_stock": 4, "next_code": "0009"}
 
 
-def test_staff_pick_a_card_from_stock_by_code(seeded: TestClient) -> None:
-    row = allocate(seeded, card_code="0011").json()
+def test_staff_pick_a_card_from_stock(seeded: TestClient) -> None:
+    row = allocate(seeded, card_id=sid("card:0011")).json()
     assert (row["card_code"], row["card_status"]) == ("0011", "active")
     stock_now = seeded.get("/api/v1/parking/cards/stock", headers=HEADERS).json()
     assert stock_now == {"in_stock": 3, "next_code": "0009"}
 
 
-def test_a_new_building_card_code_is_added_and_issued(seeded: TestClient) -> None:
-    row = allocate(seeded, card_code=" b-777 ").json()
-    assert (row["card_code"], row["card_status"]) == ("B-777", "active")
-    assert stock(seeded) == 4
-
-
 def test_a_card_in_use_is_refused_and_nothing_is_allocated(seeded: TestClient) -> None:
-    response = allocate(seeded, card_code="0001")
+    response = allocate(seeded, card_id=sid("card:0001"))
     assert response.status_code == 409
-    assert "0001" in response.json()["detail"]
     assert free_cars(seeded) == 1
 
 
-def test_card_code_needs_issue_card(seeded: TestClient) -> None:
-    assert allocate(seeded, card_code="0009", issue_card=False).status_code == 422
+def test_card_id_needs_issue_card(seeded: TestClient) -> None:
+    assert allocate(seeded, card_id=sid("card:0009"), issue_card=False).status_code == 422
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,8 @@ Per tenant:
   (it only has a voided allocation).
 - Zone S1 (scooters), 4 spaces, all allocated. S1-02 lost its first card and has a new one;
   S1-03 changed vehicle and kept its card.
-- 12 cards: 6 active, 1 locked, 1 lost, 4 in stock.
+- 12 cards: 6 active, 1 locked, 1 lost, 4 in stock, each with its history (added, issued,
+  locked or reported lost).
 
 The command line also loads free spaces to work with (`seed(..., free_spaces=True)`):
 zone C2 with 10 car spaces and zone S2 with 15 scooter spaces, none allocated. Tests call
@@ -29,7 +30,7 @@ from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.core.tenancy import set_tenant
 from deeco.modules.directory import seed as directory_seed
-from deeco.modules.parking.models import Allocation, Card, Space, Zone
+from deeco.modules.parking.models import Allocation, Card, CardEvent, Space, Zone
 from deeco.modules.parking.service import CARD_WARRANTY_MONTHS, _add_months
 from deeco.shared.seed import BEBEE_TENANT_ID, OTHER_TENANT_ID, TENANTS, seed_id
 
@@ -87,6 +88,12 @@ CARDS = [
     ("0011", "in_stock", None, None),
     ("0012", "in_stock", None, None),
 ]
+
+# Last change of the seed cards that are no longer active: action, reason, when.
+CARD_ENDINGS = {
+    "locked": ("lock", "Registration ended", datetime(2026, 11, 1, 1, tzinfo=UTC)),
+    "lost": ("mark_lost", "Reported lost by the owner", datetime(2026, 9, 15, 8, tzinfo=UTC)),
+}
 
 
 def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
@@ -154,6 +161,33 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
                 else None,
             )
         )
+    session.flush()
+
+    for code, status, allocation_key, issued_on in CARDS:
+        allocation_id = sid(f"allocation:{allocation_key}") if allocation_key else None
+        vehicle_id = vehicle_of[allocation_key] if allocation_key else None
+        events = [("add", None, "in_stock", None, None, None, datetime(2026, 1, 5, tzinfo=UTC))]
+        if issued_on:
+            at = datetime(issued_on.year, issued_on.month, issued_on.day, 9, tzinfo=UTC)
+            events.append(("issue", "in_stock", "active", None, allocation_id, vehicle_id, at))
+        if status in CARD_ENDINGS:
+            action, reason, at = CARD_ENDINGS[status]
+            events.append((action, "active", status, reason, allocation_id, vehicle_id, at))
+        for n, (action, from_status, to_status, reason, alloc, vehicle, at) in enumerate(events):
+            session.merge(
+                CardEvent(
+                    id=sid(f"card-event:{code}:{n}"),
+                    tenant_id=tenant_id,
+                    card_id=sid(f"card:{code}"),
+                    action=action,
+                    from_status=from_status,
+                    to_status=to_status,
+                    reason=reason,
+                    allocation_id=alloc,
+                    vehicle_id=vehicle,
+                    occurred_at=at,
+                )
+            )
     session.flush()
 
 

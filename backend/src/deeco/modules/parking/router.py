@@ -13,7 +13,15 @@ from deeco.modules.parking.schemas import (
     AllocationUpdate,
     AllocationVoid,
     Availability,
+    CardBulkCreate,
+    CardBulkResult,
+    CardCreate,
+    CardDetail,
+    CardRead,
+    CardStatus,
+    CardStatusChange,
     CardStock,
+    CardSummary,
     CompanyVehicles,
     ParkedVehicle,
     VehicleType,
@@ -86,6 +94,50 @@ def check_availability(
 def cards_in_stock(tenant_id: TenantIdDep, session: SessionDep) -> CardStock:
     """Cards in stock and the card an approval suggests."""
     return service.card_stock(session, tenant_id)
+
+
+@router.get("/cards/summary")
+def card_summary(tenant_id: TenantIdDep, session: SessionDep) -> CardSummary:
+    return service.card_summary(session, tenant_id)
+
+
+@router.get("/cards")
+def list_cards(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    status: CardStatus | None = None,
+    search: Annotated[str | None, Query(max_length=100)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> list[CardRead]:
+    """Cards by code; `search` matches the card code, plate, owner or company."""
+    return service.list_cards(
+        session, tenant_id, status=status, search=search, offset=offset, limit=limit
+    )
+
+
+@router.post("/cards", status_code=status.HTTP_201_CREATED)
+def add_card(data: CardCreate, tenant_id: TenantIdDep, session: SessionDep) -> CardRead:
+    return service.add_card(session, tenant_id, data.code, STAFF_ACTOR)
+
+
+@router.post("/cards/bulk")
+def add_cards(data: CardBulkCreate, tenant_id: TenantIdDep, session: SessionDep) -> CardBulkResult:
+    """Add many codes to stock; duplicates are skipped and listed, nothing is overwritten."""
+    return service.add_cards(session, tenant_id, data.codes, STAFF_ACTOR)
+
+
+@router.get("/cards/{card_id}")
+def get_card(card_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> CardDetail:
+    return service.get_card(session, tenant_id, card_id)
+
+
+@router.post("/cards/{card_id}/status")
+def change_card_status(
+    card_id: uuid.UUID, data: CardStatusChange, tenant_id: TenantIdDep, session: SessionDep
+) -> CardDetail:
+    """Lock, unlock, mark lost or damaged, retire or return to stock."""
+    return service.change_card_status(session, tenant_id, card_id, data, STAFF_ACTOR)
 
 
 @router.post("/allocations", status_code=status.HTTP_201_CREATED)

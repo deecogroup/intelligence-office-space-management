@@ -16,13 +16,19 @@ from deeco.core.exceptions import (
     NotFoundError,
 )
 from deeco.modules.directory import service as directory
-from deeco.modules.parking.models import Allocation, Card, Space, Zone
+from deeco.modules.parking.models import CARD_STATUSES, Allocation, Card, CardEvent, Space, Zone
 from deeco.modules.parking.schemas import (
     AllocationCreate,
     AllocationEnd,
     AllocationUpdate,
     Availability,
+    CardBulkResult,
+    CardDetail,
+    CardEventRead,
+    CardRead,
+    CardStatusChange,
     CardStock,
+    CardSummary,
     CompanyVehicles,
     MonthBasis,
     ParkedVehicle,
@@ -308,10 +314,8 @@ def create_allocation(
         # Another approval took the space between the check above and this insert.
         hint = _next_free_hint(session, tenant_id, zone_type, data.start_date)
         raise ConflictError(f"{exc}{hint}") from exc
-    if data.card_code:
-        _issue_card_by_code(session, tenant_id, allocation, data.card_code, actor)
-    elif data.issue_card:
-        _take_card_from_stock(session, tenant_id, allocation, actor)
+    if data.issue_card:
+        take_card_from_stock(session, tenant_id, allocation, actor, card_id=data.card_id)
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
@@ -415,20 +419,17 @@ def void_allocation(
     allocation.voided_at = datetime.now(UTC)
     allocation.voided_reason = reason
     for card in session.scalars(
-        select(Card).where(
+        select(Card)
+        .where(
             Card.tenant_id == tenant_id,
             Card.allocation_id == allocation.id,
             Card.status.in_(("active", "locked")),
         )
+        .with_for_update()
     ):
-        card.status, card.allocation_id, card.vehicle_id = "in_stock", None, None
-        card.issued_on = card.warranty_ends_on = None
-        audit.record(
-            tenant_id=tenant_id,
-            actor=actor,
-            action="return_to_stock",
-            entity="card",
-            entity_id=card.id,
+        # A correction, so the fixed transition table (active cannot go to stock) is skipped.
+        _change_card(
+            session, card, "in_stock", actor, "Registration voided", "return_to_stock", check=False
         )
     session.flush()
     audit.record(
@@ -449,11 +450,11 @@ def count_cards_in_stock(session: Session, tenant_id: uuid.UUID) -> int:
 
 
 def card_stock(session: Session, tenant_id: uuid.UUID) -> CardStock:
-    """Cards in stock and the one an approval suggests (the lowest code)."""
+    """Cards in stock and the one an approval takes when staff pick none (lowest number)."""
     next_code = session.scalar(
         select(Card.code)
         .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
-        .order_by(Card.code)
+        .order_by(func.length(Card.code), Card.code)
         .limit(1)
     )
     return CardStock(in_stock=count_cards_in_stock(session, tenant_id), next_code=next_code)
@@ -504,65 +505,45 @@ def _open_allocation(session: Session, tenant_id: uuid.UUID, allocation_id: uuid
     return allocation
 
 
-def _take_card_from_stock(
-    session: Session, tenant_id: uuid.UUID, allocation: Allocation, actor: str
+def take_card_from_stock(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    actor: str,
+    *,
+    card_id: uuid.UUID | None = None,
 ) -> Card:
-    """Issue the lowest-numbered card in stock. `skip locked` lets two approvals at the same
-    moment take different cards instead of waiting for each other."""
-    card = session.scalar(
-        select(Card)
-        .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
-        .order_by(Card.code)
-        .limit(1)
-        .with_for_update(skip_locked=True)
-    )
-    if card is None:
-        raise BusinessRuleError("Hết thẻ trong kho. Bỏ chọn cấp thẻ hoặc nhập thêm thẻ.")
-    return _issue(session, tenant_id, card, allocation, actor)
+    """Issue a card in stock to the allocation's vehicle (US-07). Flushes, never commits.
 
-
-def _issue_card_by_code(
-    session: Session, tenant_id: uuid.UUID, allocation: Allocation, code: str, actor: str
-) -> Card:
-    """Issue the card the building gave: from stock when it is there, else add it."""
-    card = session.scalar(
-        select(Card).where(Card.tenant_id == tenant_id, Card.code == code).with_for_update()
-    )
-    if card is None:
-        card = Card(tenant_id=tenant_id, code=code, status="in_stock", created_by=actor)
-        session.add(card)
-        session.flush()
-        audit.record(
-            tenant_id=tenant_id,
-            actor=actor,
-            action="create",
-            entity="card",
-            entity_id=card.id,
-            changes={"code": code},
+    With `card_id`, that card, which must still be in stock. Otherwise the lowest-numbered
+    card in stock; `skip locked` lets two approvals at the same moment take different cards
+    instead of waiting for each other. A picked card is locked first, so a second approval
+    picking the same card waits and then finds it gone.
+    """
+    query = select(Card).where(Card.tenant_id == tenant_id, Card.status == "in_stock")
+    if card_id is not None:
+        card = session.scalar(query.where(Card.id == card_id).with_for_update())
+        if card is None:
+            raise ConflictError("Thẻ đã chọn không còn trong kho. Chọn thẻ khác.")
+    else:
+        card = session.scalar(
+            query.order_by(func.length(Card.code), Card.code)
+            .limit(1)
+            .with_for_update(skip_locked=True)
         )
-    elif card.status != "in_stock":
-        raise ConflictError(f"Thẻ {code} không còn trong kho (đang ở trạng thái {card.status}).")
-    return _issue(session, tenant_id, card, allocation, actor)
-
-
-def _issue(
-    session: Session, tenant_id: uuid.UUID, card: Card, allocation: Allocation, actor: str
-) -> Card:
+        if card is None:
+            raise BusinessRuleError("Hết thẻ trong kho. Bỏ chọn cấp thẻ hoặc nhập thêm thẻ.")
     issued_on = tenant_today()
-    card.status = "active"
     card.allocation_id = allocation.id
     card.vehicle_id = allocation.vehicle_id
     card.issued_on = issued_on
     card.warranty_ends_on = _add_months(issued_on, CARD_WARRANTY_MONTHS)
-    session.flush()
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="issue",
-        entity="card",
-        entity_id=card.id,
-        changes={"allocation_id": allocation.id},
-    )
+    _change_card(session, card, "active", actor, None, "issue")
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Xe này đã có một thẻ đang hoạt động.") from exc
     return card
 
 
@@ -571,16 +552,16 @@ def _process_ended(
 ) -> None:
     """The "allocation ended" handling (US-12 card part); runs once per allocation."""
     for card in session.scalars(
-        select(Card).where(
+        select(Card)
+        .where(
             Card.tenant_id == tenant_id,
             Card.allocation_id == allocation.id,
             Card.status == "active",
         )
+        .with_for_update()
     ):
-        card.status = "locked"
-        audit.record(
-            tenant_id=tenant_id, actor=actor, action="lock", entity="card", entity_id=card.id
-        )
+        # The card keeps its last vehicle; staff decide later to retire it or return it.
+        _change_card(session, card, "locked", actor, "Registration ended", "lock")
     allocation.ended_processed_at = datetime.now(UTC)
 
 
@@ -605,3 +586,321 @@ def _add_months(day: date, months: int) -> date:
     leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     days = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
     return date(year, month, min(day.day, days))
+
+
+# Cards (US-22)
+
+# The only status changes allowed; anything else is refused. Issuing (in stock to active)
+# happens only by approving a registration, never as a plain status change.
+CARD_TRANSITIONS: dict[str, frozenset[str]] = {
+    "in_stock": frozenset({"active", "retired"}),
+    "active": frozenset({"locked", "lost", "damaged"}),
+    "locked": frozenset({"active", "in_stock", "lost", "damaged", "retired"}),
+    "lost": frozenset({"retired"}),
+    "damaged": frozenset({"retired"}),
+    "retired": frozenset(),
+}
+# Staff action for a status change by `change_card_status`.
+_STAFF_ACTIONS = {
+    ("active", "locked"): "lock",
+    ("locked", "active"): "unlock",
+    ("locked", "in_stock"): "return_to_stock",
+}
+_TARGET_ACTIONS = {"lost": "mark_lost", "damaged": "mark_damaged", "retired": "retire"}
+_REASON_REQUIRED = {"lock", "unlock"}
+_STATUS_NAMES = {
+    "in_stock": "trong kho",
+    "active": "đang dùng",
+    "locked": "đã khóa",
+    "lost": "bị mất",
+    "damaged": "bị hỏng",
+    "retired": "đã loại bỏ",
+}
+MAX_CARD_CODE = 40
+
+
+def list_cards(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    status: str | None = None,
+    search: str | None = None,
+    offset: int = 0,
+    limit: int = 100,
+) -> list[CardRead]:
+    """Cards by code, optionally of one status and matching `search` in the card code, the
+    plate, the owner or the company. Holder names come from Directory, so matching and
+    paging happen here; a tenant has hundreds of cards, not millions."""
+    query = select(Card).where(Card.tenant_id == tenant_id)
+    if status is not None:
+        query = query.where(Card.status == status)
+    rows = _card_reads(session, tenant_id, session.scalars(query).all())
+    if search and search.strip():
+        rows = [r for r in rows if _card_matches(r, search)]
+    rows.sort(key=lambda r: (len(r.code), r.code))
+    return rows[offset : offset + limit]
+
+
+def card_summary(session: Session, tenant_id: uuid.UUID) -> CardSummary:
+    counts = dict.fromkeys(CARD_STATUSES, 0)
+    for status, count in session.execute(
+        select(Card.status, func.count()).where(Card.tenant_id == tenant_id).group_by(Card.status)
+    ):
+        counts[status] = count
+    return CardSummary(counts=counts)
+
+
+def get_card(session: Session, tenant_id: uuid.UUID, card_id: uuid.UUID) -> CardDetail:
+    """A card with its history, oldest first: who held it, when, and every status change."""
+    card = session.scalar(select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id))
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    events = session.scalars(
+        select(CardEvent)
+        .where(CardEvent.tenant_id == tenant_id, CardEvent.card_id == card.id)
+        .order_by(CardEvent.occurred_at, CardEvent.created_at)
+    ).all()
+    allocations = _allocations(session, tenant_id, (e.allocation_id for e in events))
+    vehicles = directory.get_vehicles(
+        session, tenant_id, (e.vehicle_id for e in events if e.vehicle_id)
+    )
+    companies = directory.get_companies(
+        session, tenant_id, (a.company_id for a in allocations.values())
+    )
+    history = [
+        CardEventRead(
+            id=e.id,
+            action=e.action,
+            from_status=e.from_status,
+            to_status=e.to_status,
+            reason=e.reason,
+            actor=e.created_by,
+            occurred_at=e.occurred_at,
+            allocation_id=e.allocation_id,
+            plate=vehicles[e.vehicle_id].plate_raw if e.vehicle_id in vehicles else None,
+            company_name=companies[allocations[e.allocation_id].company_id].name
+            if e.allocation_id in allocations
+            else None,
+        )
+        for e in events
+    ]
+    (read,) = _card_reads(session, tenant_id, [card])
+    return CardDetail(**read.model_dump(), history=history)
+
+
+def add_card(session: Session, tenant_id: uuid.UUID, code: str, actor: str) -> CardRead:
+    """Add one card to stock; refused when the code is already used by this tenant."""
+    result = add_cards(session, tenant_id, [code], actor)
+    if result.invalid:
+        raise BusinessRuleError(f"Mã thẻ dài quá {MAX_CARD_CODE} ký tự.")
+    if not result.added:
+        raise ConflictError(f"Mã thẻ {result.duplicates[0] if result.duplicates else code} đã có.")
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.code == result.added[0])
+    )
+    return _card_reads(session, tenant_id, [card])[0]
+
+
+def add_cards(
+    session: Session, tenant_id: uuid.UUID, codes: list[str], actor: str
+) -> CardBulkResult:
+    """Add a list of codes to stock in one transaction.
+
+    Codes are trimmed and upper-cased; blank entries are ignored. A code the tenant already
+    has, or one listed twice, is skipped and reported; nothing is overwritten.
+    """
+    wanted: list[str] = []
+    duplicates: list[str] = []
+    invalid: list[str] = []
+    for raw in codes:
+        code = raw.strip().upper()
+        if not code:
+            continue
+        if len(code) > MAX_CARD_CODE:
+            invalid.append(code)
+        elif code in wanted:
+            duplicates.append(code)
+        else:
+            wanted.append(code)
+    existing = set(
+        session.scalars(select(Card.code).where(Card.tenant_id == tenant_id, Card.code.in_(wanted)))
+    )
+    added = [c for c in wanted if c not in existing]
+    duplicates = [c for c in wanted if c in existing] + duplicates
+    for code in added:
+        card = Card(tenant_id=tenant_id, code=code, status="in_stock", created_by=actor)
+        session.add(card)
+        session.flush()
+        _record_card_event(session, card, None, "add", None, actor)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Một mã thẻ vừa được người khác thêm. Thử lại.") from exc
+    session.commit()
+    return CardBulkResult(added=added, duplicates=duplicates, invalid=invalid)
+
+
+def change_card_status(
+    session: Session,
+    tenant_id: uuid.UUID,
+    card_id: uuid.UUID,
+    data: CardStatusChange,
+    actor: str,
+) -> CardDetail:
+    """Staff status change: lock, unlock, mark lost or damaged, retire, return to stock.
+
+    Only the changes in `CARD_TRANSITIONS` are allowed, and issuing a card goes through
+    approving a registration. Lock and unlock need a reason. Unlocking needs the card's
+    registration to still run; returning to stock unlinks the card from its vehicle.
+    """
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id).with_for_update()
+    )
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    action = _STAFF_ACTIONS.get((card.status, data.status)) or _TARGET_ACTIONS.get(data.status)
+    if action is None or data.status not in CARD_TRANSITIONS[card.status]:
+        raise BusinessRuleError(
+            f"Không thể chuyển thẻ {card.code} từ {_STATUS_NAMES[card.status]} "
+            f"sang {_STATUS_NAMES[data.status]}."
+        )
+    if action in _REASON_REQUIRED and not data.reason:
+        raise BusinessRuleError("Cần nhập lý do khi khóa hoặc mở khóa thẻ.")
+    if action == "unlock":
+        allocation = session.scalar(
+            select(Allocation).where(
+                Allocation.tenant_id == tenant_id, Allocation.id == card.allocation_id
+            )
+        )
+        if allocation.voided_at is not None or allocation.ended_processed_at is not None:
+            raise BusinessRuleError(
+                "Đăng ký của thẻ này đã kết thúc. Trả thẻ về kho hoặc loại bỏ thẻ."
+            )
+    _change_card(session, card, data.status, actor, data.reason, action)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Xe này đã có một thẻ đang hoạt động khác.") from exc
+    session.commit()
+    return get_card(session, tenant_id, card.id)
+
+
+def _change_card(
+    session: Session,
+    card: Card,
+    to_status: str,
+    actor: str,
+    reason: str | None,
+    action: str,
+    *,
+    check: bool = True,
+) -> None:
+    """Change the status, write the card event and the audit entry, in the caller's
+    transaction. `check=False` only for corrections such as voiding a registration."""
+    if check and to_status not in CARD_TRANSITIONS[card.status]:
+        raise BusinessRuleError(
+            f"Không thể chuyển thẻ {card.code} từ {_STATUS_NAMES[card.status]} "
+            f"sang {_STATUS_NAMES[to_status]}."
+        )
+    from_status = card.status
+    card.status = to_status
+    # The event keeps the holder the change was about, also when the card leaves it.
+    _record_card_event(session, card, from_status, action, reason, actor)
+    if to_status == "in_stock":
+        card.allocation_id = card.vehicle_id = None
+        card.issued_on = card.warranty_ends_on = None
+
+
+def _record_card_event(
+    session: Session,
+    card: Card,
+    from_status: str | None,
+    action: str,
+    reason: str | None,
+    actor: str,
+) -> None:
+    session.add(
+        CardEvent(
+            tenant_id=card.tenant_id,
+            card_id=card.id,
+            action=action,
+            from_status=from_status,
+            to_status=card.status,
+            reason=reason,
+            allocation_id=card.allocation_id,
+            vehicle_id=card.vehicle_id,
+            occurred_at=datetime.now(UTC),
+            created_by=actor,
+        )
+    )
+    audit.record(
+        tenant_id=card.tenant_id,
+        actor=actor,
+        action=action,
+        entity="card",
+        entity_id=card.id,
+        changes={
+            "status": card.status,
+            **({"allocation_id": card.allocation_id} if card.allocation_id else {}),
+            **({"reason": reason} if reason else {}),
+        },
+    )
+
+
+def _allocations(session: Session, tenant_id: uuid.UUID, ids) -> dict[uuid.UUID, Allocation]:
+    ids = {i for i in ids if i is not None}
+    if not ids:
+        return {}
+    return {
+        a.id: a
+        for a in session.scalars(
+            select(Allocation).where(Allocation.tenant_id == tenant_id, Allocation.id.in_(ids))
+        )
+    }
+
+
+def _card_reads(session: Session, tenant_id: uuid.UUID, cards) -> list[CardRead]:
+    cards = list(cards)
+    allocations = _allocations(session, tenant_id, (c.allocation_id for c in cards))
+    vehicles = directory.get_vehicles(
+        session, tenant_id, (c.vehicle_id for c in cards if c.vehicle_id)
+    )
+    members = directory.get_members(session, tenant_id, (a.member_id for a in allocations.values()))
+    companies = directory.get_companies(
+        session, tenant_id, (a.company_id for a in allocations.values())
+    )
+    result = []
+    for card in cards:
+        allocation = allocations.get(card.allocation_id)
+        vehicle = vehicles.get(card.vehicle_id)
+        result.append(
+            CardRead(
+                id=card.id,
+                code=card.code,
+                status=card.status,
+                allocation_id=card.allocation_id,
+                vehicle_id=card.vehicle_id,
+                vehicle_type=vehicle.vehicle_type if vehicle else None,
+                plate=vehicle.plate_raw if vehicle else None,
+                member_name=members[allocation.member_id].full_name if allocation else None,
+                company_id=allocation.company_id if allocation else None,
+                company_name=companies[allocation.company_id].name if allocation else None,
+                issued_on=card.issued_on,
+                warranty_ends_on=card.warranty_ends_on,
+                updated_at=card.updated_at,
+            )
+        )
+    return result
+
+
+def _card_matches(card: CardRead, search: str) -> bool:
+    text_ = search.strip().lower()
+    if text_ in card.code.lower():
+        return True
+    for value in (card.company_name, card.member_name):
+        if value and text_ in value.lower():
+            return True
+    plate = directory.normalize_plate(search)
+    return bool(plate and card.plate and plate in directory.normalize_plate(card.plate))

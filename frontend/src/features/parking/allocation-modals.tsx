@@ -7,9 +7,9 @@ import type { VehicleListItem } from "@/features/directory/types";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   type Availability,
-  type CardStock,
   END_REASONS,
   type ParkedVehicle,
+  type ParkingCard,
   VEHICLE_TYPE_NAMES,
   formatDate,
   localToday,
@@ -42,7 +42,7 @@ type CreateValues = {
   end_date?: string;
   space_id: string;
   issue_card: boolean;
-  card_code?: string;
+  card_id?: string;
 };
 
 /** BeBee: starting before the 15th bills a full month, from the 15th half a month;
@@ -71,7 +71,7 @@ export function CreateAllocationModal({
   const [form] = Form.useForm<CreateValues>();
   const [vehicles, setVehicles] = useState<VehicleListItem[]>([]);
   const [spaces, setSpaces] = useState<Availability | null>(null);
-  const [stock, setStock] = useState<CardStock | null>(null);
+  const [stock, setStock] = useState<ParkingCard[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
   // Vehicles that already hold a space on or after the start date (approved already).
@@ -87,12 +87,11 @@ export function CreateAllocationModal({
   useEffect(() => {
     if (!open) return;
     void tenantRequest<VehicleListItem[]>(tenantId, "/v1/directory/vehicles").then(setVehicles);
-    void tenantRequest<CardStock>(tenantId, "/v1/parking/cards/stock").then((r) => {
-      setStock(r);
-      if (!form.getFieldValue("card_code")) form.setFieldValue("card_code", r.next_code ?? "");
-    });
-  }, [open, tenantId, form, refresh]);
-
+    void tenantRequest<ParkingCard[]>(
+      tenantId,
+      "/v1/parking/cards?status=in_stock&limit=1000",
+    ).then(setStock);
+  }, [open, tenantId, refresh]);
   useEffect(() => {
     if (!open || !startDate) return;
     const query = new URLSearchParams({ on_date: startDate, limit: "500" });
@@ -135,7 +134,7 @@ export function CreateAllocationModal({
         start_date: values.start_date,
         end_date: values.end_date || null,
         issue_card: values.issue_card,
-        card_code: values.issue_card && values.card_code?.trim() ? values.card_code : null,
+        card_id: values.issue_card ? (values.card_id ?? null) : null,
         confirm_short_notice: confirmShortNotice,
       });
     setSaving(true);
@@ -160,7 +159,7 @@ export function CreateAllocationModal({
       message.error(errorMessage(error, "Could not save. Please try again."));
       // The space or card may have been taken meanwhile: reload the choices.
       if (error instanceof ApiError && error.status === 409) {
-        form.setFieldValue("space_id", undefined);
+        form.setFieldsValue({ space_id: undefined, card_id: undefined });
         setRefresh((n) => n + 1);
       }
     } finally {
@@ -264,22 +263,24 @@ export function CreateAllocationModal({
             options={spaceOptions}
           />
         </Form.Item>
-        <Form.Item name="issue_card" valuePropName="checked" style={{ marginBottom: 8 }}>
-          <Checkbox>Issue a card</Checkbox>
+        <Form.Item name="issue_card" valuePropName="checked">
+          <Checkbox>
+            Issue a card from stock{" "}
+            {stock !== null && <Typography.Text type="secondary">({stock.length} in stock)</Typography.Text>}
+          </Checkbox>
         </Form.Item>
         {issueCard && (
           <Form.Item
-            name="card_code"
-            label="Card code"
-            extra={
-              stock &&
-              (stock.next_code
-                ? `Suggested card ${stock.next_code} from stock (${stock.in_stock} in stock). Type another code if the building issued a new card.`
-                : "No cards in stock: type the code of the card the building just issued.")
-            }
-            rules={[{ required: true, whitespace: true, message: "Enter the card code" }]}
+            name="card_id"
+            label="Card"
+            extra={stock?.length === 0 ? "No card in stock. Add cards on the Parking cards page." : undefined}
           >
-            <Input placeholder="Card code issued by the building" maxLength={50} />
+            <Select
+              allowClear
+              showSearch={{ optionFilterProp: "label" }}
+              placeholder="Next card in stock (lowest number)"
+              options={(stock ?? []).map((c) => ({ value: c.id, label: c.code }))}
+            />
           </Form.Item>
         )}
       </Form>
