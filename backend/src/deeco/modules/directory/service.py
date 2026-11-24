@@ -39,6 +39,7 @@ from deeco.modules.directory.schemas import (
     VehicleDetail,
     VehicleListItem,
     VehicleRead,
+    VehicleType,
     VehicleUpdate,
 )
 
@@ -66,6 +67,38 @@ def get_company(
     session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID
 ) -> CompanyRead | None:
     return get_companies(session, tenant_id, [company_id]).get(company_id)
+
+
+_SPACE_LIMIT_COLUMNS = {"car": Company.car_space_limit, "scooter": Company.scooter_space_limit}
+
+
+def get_space_limit(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    vehicle_type: VehicleType,
+    *,
+    lock: bool = False,
+) -> int | None:
+    """How many spaces of this vehicle type the company's lease allows; none means no limit.
+
+    Parking blocks an allocation that would go past it, and counts the allocations itself.
+    It passes `lock=True` in the transaction that creates the allocation: the company row
+    then stays locked until that transaction ends, so two allocations for one company are
+    counted one after the other and cannot both pass the limit. A limit change waits too.
+    """
+    column = _SPACE_LIMIT_COLUMNS.get(vehicle_type)
+    if column is None:
+        raise ValueError(f"Unknown vehicle type: {vehicle_type!r}")
+    query = select(Company.id, column).where(
+        Company.tenant_id == tenant_id, Company.id == company_id
+    )
+    if lock:
+        query = query.with_for_update(of=Company)
+    row = session.execute(query).first()
+    if row is None:
+        raise NotFoundError("Không tìm thấy công ty.")
+    return row[1]
 
 
 def get_notice_recipients(

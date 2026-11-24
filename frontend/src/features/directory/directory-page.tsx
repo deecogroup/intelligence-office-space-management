@@ -7,11 +7,13 @@ import {
   Dropdown,
   Form,
   Input,
+  InputNumber,
   Modal,
   Select,
   Space,
   Switch,
   Table,
+  Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
@@ -274,8 +276,22 @@ function blanksToNull<T extends object>(values: T): T {
 
 type CompanyForm = Pick<
   CompanyListItem,
-  "name" | "tax_code" | "billing_address" | "phone" | "unit" | "language"
+  | "name"
+  | "tax_code"
+  | "billing_address"
+  | "phone"
+  | "unit"
+  | "language"
+  | "car_space_limit"
+  | "scooter_space_limit"
 >;
+
+/** "2 / 3" for cars / scooters; a dash where no limit is set. */
+function spaceLimits(row: CompanyListItem) {
+  const show = (limit: number | null) => (limit === null ? "–" : limit);
+  if (row.car_space_limit === null && row.scooter_space_limit === null) return "No limit";
+  return `${show(row.car_space_limit)} / ${show(row.scooter_space_limit)}`;
+}
 
 function CompaniesTab({ tenantId }: { tenantId: string }) {
   const { rows, loading, reload, toolbar } = useDirectoryList<CompanyListItem>(
@@ -292,6 +308,12 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
     { title: "Phone", dataIndex: "phone" },
     { title: "Members", dataIndex: "member_count", align: "center" },
     { title: "Vehicles", dataIndex: "vehicle_count", align: "center" },
+    {
+      title: "Space limit (cars / scooters)",
+      key: "space_limits",
+      align: "center",
+      render: (_, row) => spaceLimits(row),
+    },
     { title: "Status", key: "status", render: (_, row) => <StatusTag row={row} /> },
     {
       title: "",
@@ -371,6 +393,17 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
             ]}
           />
         </Form.Item>
+        <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
+          <Form.Item name="car_space_limit" label="Car space limit">
+            <InputNumber min={0} max={10000} precision={0} placeholder="No limit" style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item name="scooter_space_limit" label="Scooter space limit">
+            <InputNumber min={0} max={10000} precision={0} placeholder="No limit" style={{ width: "100%" }} />
+          </Form.Item>
+        </Space>
+        <Typography.Text type="secondary">
+          From the lease. A new parking space past the limit is refused. Leave empty for no limit.
+        </Typography.Text>
       </EditModal>
     </>
   );

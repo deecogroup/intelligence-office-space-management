@@ -96,6 +96,9 @@ do not use `down -v` if you need to keep the data.
 Migration `0003` creates `directory_companies`, `directory_members` and
 `directory_vehicles`.
 Migration `0005` creates `directory_company_emails` and `directory_member_identities`.
+Migration `0011` adds each company's `car_space_limit` and `scooter_space_limit` (empty means
+no limit). Parking reads them with `directory.service.get_space_limit(..., lock=True)` before
+creating an allocation and refuses one past the limit.
 Migration `0004` creates `parking_zones`, `parking_spaces`, `parking_allocations`
 and `parking_cards`, with foreign keys to Directory. On PostgreSQL the migration
 enables `btree_gist` (Azure: add it to `azure.extensions` first), adds exclusion
