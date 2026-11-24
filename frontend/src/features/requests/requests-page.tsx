@@ -1,13 +1,15 @@
 "use client";
 
-import { App, Button, Card, Segmented, Space, Table, Tag, Typography } from "antd";
+import { App, Button, Card, Segmented, Select, Space, Table, Tag, Typography } from "antd";
 import type { TableColumnsType } from "antd";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { RequestDrawer } from "./request-drawer";
 import {
   GROUP_COLORS,
   GROUP_NAMES,
+  GROUP_STATUSES,
   type RequestListItem,
   type RequestType,
   STATUS_NAMES,
@@ -18,6 +20,40 @@ import {
 } from "./types";
 
 type GroupFilter = StatusGroup | "all";
+
+const GROUP_FILTERS: GroupFilter[] = [...(Object.keys(GROUP_NAMES) as StatusGroup[]), "all"];
+const ALL_STATUSES = Object.values(GROUP_STATUSES).flat();
+
+/**
+ * The queue's filters and the open request live in the URL (`?group=&status=&request=`), so
+ * a link from a staff email (US-16) opens the request, and Back closes it.
+ */
+function useQueueParams() {
+  const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+
+  const groupParam = params.get("group") as GroupFilter | null;
+  const group: GroupFilter = groupParam && GROUP_FILTERS.includes(groupParam) ? groupParam : "needs_staff";
+  const allowed = group === "all" ? ALL_STATUSES : GROUP_STATUSES[group];
+  const statusParam = params.get("status");
+  const status = statusParam && allowed.includes(statusParam) ? statusParam : null;
+  const openId = params.get("request");
+
+  const update = (changes: Record<string, string | null>, push = false) => {
+    const next = new URLSearchParams(params.toString());
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === null) next.delete(key);
+      else next.set(key, value);
+    }
+    const query = next.toString();
+    const url = query ? `${pathname}?${query}` : pathname;
+    if (push) router.push(url, { scroll: false });
+    else router.replace(url, { scroll: false });
+  };
+
+  return { group, status, allowed, openId, update };
+}
 
 const columns: TableColumnsType<RequestListItem> = [
   { title: "No.", dataIndex: "request_number", width: 70, render: (n: number) => `#${n}` },
@@ -91,19 +127,21 @@ const columns: TableColumnsType<RequestListItem> = [
 export function RequestsPage() {
   const { message } = App.useApp();
   const [tenantId, setTenantId] = useDevTenant();
-  const [group, setGroup] = useState<GroupFilter>("needs_staff");
+  const { group, status, allowed, openId, update } = useQueueParams();
   const [rows, setRows] = useState<RequestListItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [openId, setOpenId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
   const fetchData = useCallback(() => {
-    const query = group === "all" ? "" : `?group=${group}`;
-    return tenantRequest<RequestListItem[]>(tenantId, `/v1/requests${query}`)
+    const query = new URLSearchParams();
+    if (group !== "all") query.set("group", group);
+    if (status) query.set("status", status);
+    const suffix = query.size ? `?${query}` : "";
+    return tenantRequest<RequestListItem[]>(tenantId, `/v1/requests${suffix}`)
       .then(setRows)
       .catch(() => message.error("Could not load the request list."))
       .finally(() => setLoading(false));
-  }, [tenantId, group, message]);
+  }, [tenantId, group, status, message]);
 
   useEffect(() => {
     void fetchData();
@@ -143,21 +181,32 @@ export function RequestsPage() {
             onChange={(value) => {
               setLoading(true);
               setTenantId(value);
+              update({ request: null });
             }}
           />
           <Segmented<GroupFilter>
             value={group}
             onChange={(value) => {
               setLoading(true);
-              setGroup(value);
+              // A status from the old group would not match the new one.
+              update({ group: value, status: null });
             }}
-            options={[
-              ...(Object.keys(GROUP_NAMES) as StatusGroup[]).map((g) => ({
-                value: g,
-                label: GROUP_NAMES[g],
-              })),
-              { value: "all", label: "All" },
-            ]}
+            options={GROUP_FILTERS.map((g) => ({
+              value: g,
+              label: g === "all" ? "All" : GROUP_NAMES[g],
+            }))}
+          />
+          <Select<string>
+            aria-label="Status"
+            placeholder="Any status"
+            allowClear
+            style={{ minWidth: 180 }}
+            value={status ?? undefined}
+            onChange={(value) => {
+              setLoading(true);
+              update({ status: value ?? null });
+            }}
+            options={allowed.map((s) => ({ value: s, label: STATUS_NAMES[s] ?? s }))}
           />
           <Button
             onClick={() => {
@@ -182,7 +231,11 @@ export function RequestsPage() {
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           scroll={{ x: 1000 }}
           locale={{ emptyText: "No requests yet." }}
-          onRow={(row) => ({ onClick: () => setOpenId(row.id), style: { cursor: "pointer" } })}
+          onRow={(row) => ({
+            // Pushed, so Back closes the request.
+            onClick: () => update({ request: row.id }, true),
+            style: { cursor: "pointer" },
+          })}
         />
       </Card>
 
@@ -190,7 +243,7 @@ export function RequestsPage() {
         key={openId ?? "closed"}
         tenantId={tenantId}
         requestId={openId}
-        onClose={() => setOpenId(null)}
+        onClose={() => update({ request: null })}
         onChanged={() => void fetchData()}
       />
     </Space>

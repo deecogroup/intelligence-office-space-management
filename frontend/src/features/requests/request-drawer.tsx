@@ -171,10 +171,10 @@ function LabelCard({ detail }: { detail: RequestDetail }) {
           <TypeTag type={detail.type} />
           {vi && <Typography.Text type="secondary">{vi}</Typography.Text>}
           {detail.type_source && (
-            <Tag bordered={false}>{detail.type_source === "staff" ? "Set by staff" : "AI"}</Tag>
+            <Tag variant="filled">{detail.type_source === "staff" ? "Set by staff" : "AI"}</Tag>
           )}
           {detail.language && (
-            <Tag bordered={false}>Language: {detail.language.toUpperCase()}</Tag>
+            <Tag variant="filled">Language: {detail.language.toUpperCase()}</Tag>
           )}
         </Space>
         {detail.summary_en && <Typography.Text strong>{detail.summary_en}</Typography.Text>}
