@@ -105,17 +105,25 @@ def test_rate_card_persists(session: Session) -> None:
 def test_rate_card_unique_per_tenant_vehicle_type_billing_unit(session: Session) -> None:
     # Two rows with the same (tenant, vehicle_type, billing_unit) are rejected.
     set_tenant(session, TENANT)
-    session.add(RateCard(
-        tenant_id=TENANT, vehicle_type="car", billing_unit="full_month",
-        amount=Decimal("500000.00"),
-    ))
+    session.add(
+        RateCard(
+            tenant_id=TENANT,
+            vehicle_type="car",
+            billing_unit="full_month",
+            amount=Decimal("500000.00"),
+        )
+    )
     session.flush()
     _refused(
         session,
-        lambda: session.add(RateCard(
-            tenant_id=TENANT, vehicle_type="car", billing_unit="full_month",
-            amount=Decimal("600000.00"),
-        )),
+        lambda: session.add(
+            RateCard(
+                tenant_id=TENANT,
+                vehicle_type="car",
+                billing_unit="full_month",
+                amount=Decimal("600000.00"),
+            )
+        ),
     )
 
 
@@ -124,10 +132,14 @@ def test_rate_card_rejects_invalid_vehicle_type(session: Session) -> None:
     set_tenant(session, TENANT)
     _refused(
         session,
-        lambda: session.add(RateCard(
-            tenant_id=TENANT, vehicle_type="bicycle", billing_unit="full_month",
-            amount=Decimal("100000.00"),
-        )),
+        lambda: session.add(
+            RateCard(
+                tenant_id=TENANT,
+                vehicle_type="bicycle",
+                billing_unit="full_month",
+                amount=Decimal("100000.00"),
+            )
+        ),
     )
 
 
@@ -185,13 +197,15 @@ def test_corrected_notice_must_belong_to_same_tenant(session: Session) -> None:
     # Trying to create a correction that crosses tenant boundaries is rejected.
     _refused(
         session,
-        lambda: session.add(Notice(
-            tenant_id=other_tenant,
-            period_month=11,
-            period_year=2026,
-            corrects_notice_id=original.id,
-            input_snapshot={},
-        )),
+        lambda: session.add(
+            Notice(
+                tenant_id=other_tenant,
+                period_month=11,
+                period_year=2026,
+                corrects_notice_id=original.id,
+                input_snapshot={},
+            )
+        ),
     )
 
 
@@ -218,10 +232,12 @@ def test_one_off_fee_rejects_unknown_type(session: Session) -> None:
     set_tenant(session, TENANT)
     _refused(
         session,
-        lambda: session.add(OneOffFee(
-            tenant_id=TENANT,
-            fee_type="replacement_remote",
-            amount=Decimal("50000.00"),
-            description="Unknown fee",
-        )),
+        lambda: session.add(
+            OneOffFee(
+                tenant_id=TENANT,
+                fee_type="replacement_remote",
+                amount=Decimal("50000.00"),
+                description="Unknown fee",
+            )
+        ),
     )

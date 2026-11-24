@@ -48,7 +48,9 @@ class RateCard(TenantRow, Base):
         UniqueConstraint("tenant_id", "id", name="uq_billing_rate_cards_tenant_id_id"),
         # Each tenant has exactly one rate per vehicle-type / billing-unit pair.
         UniqueConstraint(
-            "tenant_id", "vehicle_type", "billing_unit",
+            "tenant_id",
+            "vehicle_type",
+            "billing_unit",
             name="uq_billing_rate_cards_tenant_id_vehicle_type_billing_unit",
         ),
         CheckConstraint(_in("vehicle_type", VEHICLE_TYPES), name="vehicle_type"),

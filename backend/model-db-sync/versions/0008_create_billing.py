@@ -68,11 +68,11 @@ def upgrade() -> None:
         sa.Column("amount", sa.Numeric(12, 2), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_billing_rate_cards"),
         # One rate per tenant / vehicle-type / billing-unit combination.
+        sa.UniqueConstraint("tenant_id", "id", name="uq_billing_rate_cards_tenant_id_id"),
         sa.UniqueConstraint(
-            "tenant_id", "id", name="uq_billing_rate_cards_tenant_id_id"
-        ),
-        sa.UniqueConstraint(
-            "tenant_id", "vehicle_type", "billing_unit",
+            "tenant_id",
+            "vehicle_type",
+            "billing_unit",
             name="uq_billing_rate_cards_tenant_id_vehicle_type_billing_unit",
         ),
         sa.CheckConstraint(VEHICLE_TYPES, name="ck_billing_rate_cards_vehicle_type"),
@@ -130,9 +130,7 @@ def upgrade() -> None:
         # Total = amount + vat_amount.
         sa.Column("total", sa.Numeric(12, 2), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_billing_notice_lines"),
-        sa.UniqueConstraint(
-            "tenant_id", "id", name="uq_billing_notice_lines_tenant_id_id"
-        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_billing_notice_lines_tenant_id_id"),
         # notice_id must reference a notice in the same tenant.
         sa.ForeignKeyConstraint(
             ["tenant_id", "notice_id"],
@@ -140,21 +138,13 @@ def upgrade() -> None:
             name="fk_billing_notice_lines_notice_billing_notices",
             ondelete="RESTRICT",
         ),
-        sa.CheckConstraint(
-            VEHICLE_TYPES, name="ck_billing_notice_lines_vehicle_type"
-        ),
-        sa.CheckConstraint(
-            BILLING_UNITS, name="ck_billing_notice_lines_billing_unit"
-        ),
-        sa.CheckConstraint(
-            "amount >= 0", name="ck_billing_notice_lines_amount_non_negative"
-        ),
+        sa.CheckConstraint(VEHICLE_TYPES, name="ck_billing_notice_lines_vehicle_type"),
+        sa.CheckConstraint(BILLING_UNITS, name="ck_billing_notice_lines_billing_unit"),
+        sa.CheckConstraint("amount >= 0", name="ck_billing_notice_lines_amount_non_negative"),
         sa.CheckConstraint(
             "vat_amount >= 0", name="ck_billing_notice_lines_vat_amount_non_negative"
         ),
-        sa.CheckConstraint(
-            "total >= 0", name="ck_billing_notice_lines_total_non_negative"
-        ),
+        sa.CheckConstraint("total >= 0", name="ck_billing_notice_lines_total_non_negative"),
         sa.CheckConstraint(
             "vat_rate >= 0 AND vat_rate < 1",
             name="ck_billing_notice_lines_vat_rate_range",
@@ -173,16 +163,12 @@ def upgrade() -> None:
         # Human-readable description for display and audit purposes.
         sa.Column("description", sa.Text(), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_billing_one_off_fees"),
-        sa.UniqueConstraint(
-            "tenant_id", "id", name="uq_billing_one_off_fees_tenant_id_id"
-        ),
+        sa.UniqueConstraint("tenant_id", "id", name="uq_billing_one_off_fees_tenant_id_id"),
         sa.CheckConstraint(
             "fee_type IN ('lost_card')",
             name="ck_billing_one_off_fees_fee_type",
         ),
-        sa.CheckConstraint(
-            "amount > 0", name="ck_billing_one_off_fees_amount_positive"
-        ),
+        sa.CheckConstraint("amount > 0", name="ck_billing_one_off_fees_amount_positive"),
     )
 
     # Enable PostgreSQL row-level security on all four billing tables.
