@@ -17,6 +17,7 @@ import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from demo_senders import ensure_demo_members
 from sqlalchemy.orm import Session
 
 from deeco.core.config import Settings
@@ -58,6 +59,10 @@ EMAILS = [
 
 with Session(engine) as session:
     set_tenant(session, BEBEE_TENANT_ID)
+    # US-02: only Directory members are labelled, so the demo senders are members.
+    ensure_demo_members(
+        session, BEBEE_TENANT_ID, [f"customer{n}@tenant-co.example" for n in range(len(EMAILS))]
+    )
     account = service.create_channel_account(
         session,
         BEBEE_TENANT_ID,
