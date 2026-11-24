@@ -215,7 +215,13 @@ C1_05 = sid("space:C1-05")
 
 
 def allocate(client: TestClient, **overrides):
-    body = {"vehicle_id": EM_CAR, "space_id": C1_05, "start_date": str(TODAY)} | overrides
+    # Starts today, so it confirms the 1-day card notice (DC-48).
+    body = {
+        "vehicle_id": EM_CAR,
+        "space_id": C1_05,
+        "start_date": str(TODAY),
+        "confirm_short_notice": True,
+    } | overrides
     return post(client, "allocations", body)
 
 

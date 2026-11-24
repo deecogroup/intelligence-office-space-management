@@ -17,7 +17,11 @@ export type ParkedVehicle = {
   card_code: string | null;
   card_status: string | null;
   end_reason: string | null;
+  /** Fee basis of the first month, and of the last one when an end date is set. */
+  first_month: "full" | "half" | null;
+  last_month: "full" | "half" | null;
 };
+
 
 export type CompanyVehicles = { company_id: string; company_name: string; vehicle_count: number };
 
@@ -39,6 +43,12 @@ export const END_REASONS = {
 
 export function localToday() {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+}
+
+/** The earliest start date: a card is registered 1 day ahead (BeBee). */
+export function localTomorrow() {
+  const [year, month, day] = localToday().split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
 }
 
 export function formatDate(value: string) {

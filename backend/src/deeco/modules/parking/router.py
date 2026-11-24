@@ -20,6 +20,7 @@ from deeco.modules.parking.schemas import (
     CardRead,
     CardStatus,
     CardStatusChange,
+    CardStock,
     CardSummary,
     CompanyVehicles,
     ParkedVehicle,
@@ -90,8 +91,9 @@ def check_availability(
 
 
 @router.get("/cards/stock")
-def cards_in_stock(tenant_id: TenantIdDep, session: SessionDep) -> dict[str, int]:
-    return {"in_stock": service.count_cards_in_stock(session, tenant_id)}
+def cards_in_stock(tenant_id: TenantIdDep, session: SessionDep) -> CardStock:
+    """Cards in stock and the card an approval suggests."""
+    return service.card_stock(session, tenant_id)
 
 
 @router.get("/cards/summary")
@@ -142,6 +144,9 @@ def change_card_status(
 def create_allocation(
     data: AllocationCreate, tenant_id: TenantIdDep, session: SessionDep
 ) -> ParkedVehicle:
+    """Staff approve a space for a vehicle (US-07). Refused with 409 and the next free space
+    when the space was taken meanwhile; a start date earlier than tomorrow needs
+    `confirm_short_notice` (422 `confirmation_required`)."""
     return service.create_allocation(session, tenant_id, data, STAFF_ACTOR)
 
 
