@@ -16,8 +16,12 @@ from sqlalchemy.orm import Session
 from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import events, service
 from deeco.modules.channels.schemas import ChannelAccountRead, ChannelMessage
+from deeco.modules.directory import service as directory
+from deeco.modules.directory.schemas import CompanyCreate, MemberCreate, MemberRead
 
 MAILBOX = "parking@bebee.example"
+# The default sender in `make_message`, a member of Tenant Co in the Directory.
+CUSTOMER = "customer@tenant-co.example"
 T0 = datetime(2026, 11, 23, 8, 0, tzinfo=UTC)
 
 
@@ -70,17 +74,40 @@ def account(engine: Engine) -> ChannelAccountRead:
 def session(engine: Engine, account: ChannelAccountRead) -> Iterator[Session]:
     with Session(engine) as session:
         set_tenant(session, account.tenant_id)
+        _add_member(session, account.tenant_id, "Tenant Co", CUSTOMER)
         yield session
+
+
+@pytest.fixture
+def add_member() -> Callable[..., MemberRead]:
+    return _add_member
+
+
+def _add_member(session: Session, tenant_id: uuid.UUID, company: str, email: str) -> MemberRead:
+    """A Directory member in a new company, through Directory's public service."""
+    created = directory.create_company(session, tenant_id, CompanyCreate(name=company), "test")
+    return directory.create_member(
+        session,
+        tenant_id,
+        MemberCreate(company_id=created.id, full_name=f"Member of {company}", email=email),
+        "test",
+    )
 
 
 @pytest.fixture
 def published() -> Iterator[list]:
     """Every event published during the test."""
     seen: list = []
-    for event_type in (events.RequestCreated, events.RequestMessageAdded):
+    event_types = (
+        events.RequestCreated,
+        events.RequestMessageAdded,
+        events.SenderUnknown,
+        events.SenderMatched,
+    )
+    for event_type in event_types:
         events.subscribe(event_type, seen.append)
     yield seen
-    for event_type in (events.RequestCreated, events.RequestMessageAdded):
+    for event_type in event_types:
         events.unsubscribe(event_type, seen.append)
 
 
@@ -96,7 +123,7 @@ def make_message() -> Callable[..., ChannelMessage]:
             "external_message_id": f"msg-{n}",
             "external_thread_id": f"thread-{n}",
             "direction": "in",
-            "sender_external_id": "customer@tenant-co.example",
+            "sender_external_id": CUSTOMER,
             "sender_name": "Customer",
             "received_at": T0 + timedelta(minutes=n),
             "subject": "Đăng ký chỗ đậu xe",

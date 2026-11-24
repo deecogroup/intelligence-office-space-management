@@ -62,3 +62,8 @@ REOPEN_ON_CUSTOMER_MESSAGE = (*GROUPS[GROUP_WAITING_ON_CUSTOMER], *GROUPS[GROUP_
 # Why processing stopped; stored in `requests.status_reason`.
 REASON_EMPTY_BODY = "empty_body"
 REASON_CUSTOMER_REPLIED = "customer_replied"
+# US-02: no active member has the sender's address, or the member is deactivated.
+REASON_NO_MEMBER_MATCH = "no_member_match"
+REASON_MEMBER_DEACTIVATED = "member_deactivated"
+# History reason when an unknown-sender request resumes.
+REASON_SENDER_MATCHED = "sender_matched"

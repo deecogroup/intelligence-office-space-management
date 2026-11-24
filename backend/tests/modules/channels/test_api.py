@@ -28,7 +28,7 @@ def _message(n: int, **fields) -> ChannelMessage:
     )
 
 
-def _seed(client: TestClient) -> uuid.UUID:
+def _seed(client: TestClient, add_member) -> uuid.UUID:
     tenant_id = uuid.uuid4()
     with Session(client.app.state.engine) as session:
         set_tenant(session, tenant_id)
@@ -41,14 +41,16 @@ def _seed(client: TestClient) -> uuid.UUID:
             secret_ref=None,
             actor="system",
         )
+        for n in (1, 2):
+            add_member(session, tenant_id, f"Company {n}", f"customer{n}@tenant-co.example")
         service.ingest(session, account, _message(1))
         service.ingest(session, account, _message(2, body_text=""))
         service.ingest(session, account, _message(3, external_thread_id="t1", is_reply=True))
     return tenant_id
 
 
-def test_request_list_shows_status_received_time_and_sender(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_request_list_shows_status_received_time_and_sender(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     response = client.get("/api/v1/requests", headers={"X-Tenant-Id": str(tenant_id)})
     assert response.status_code == 200
     items = response.json()
@@ -64,8 +66,8 @@ def test_request_list_shows_status_received_time_and_sender(client: TestClient) 
     assert items[1]["has_text"] is False
 
 
-def test_request_list_filters_by_group_and_tenant(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_request_list_filters_by_group_and_tenant(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     assert client.get("/api/v1/requests?group=closed", headers=headers).json() == []
     assert len(client.get("/api/v1/requests?status=no_text", headers=headers).json()) == 1
@@ -74,8 +76,8 @@ def test_request_list_filters_by_group_and_tenant(client: TestClient) -> None:
     assert client.get("/api/v1/requests", headers=other).json() == []
 
 
-def test_request_detail_has_messages_and_history(client: TestClient) -> None:
-    tenant_id = _seed(client)
+def test_request_detail_has_messages_and_history(client: TestClient, add_member) -> None:
+    tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     request_id = client.get("/api/v1/requests", headers=headers).json()[0]["id"]
     detail = client.get(f"/api/v1/requests/{request_id}", headers=headers).json()

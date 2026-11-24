@@ -1,4 +1,5 @@
-"""Public Channels functions (#38, #41) and the US-01 ingest rules (#42).
+"""Public Channels functions (#38, #41), the US-01 ingest rules (#42) and the US-02
+sender match (#43).
 
 The poller and other modules call these; they never query Channels tables.
 """
@@ -31,6 +32,8 @@ from deeco.modules.channels.schemas import (
     RequestRead,
     StatusChange,
 )
+from deeco.modules.directory import service as directory_service
+from deeco.modules.directory.schemas import MemberDetail
 
 SYSTEM_ACTOR = "system"
 CHANNELS = ("email",)
@@ -178,9 +181,10 @@ def ingest(session: Session, account: ChannelAccountRead, message: ChannelMessag
 
     try:
         if owner is None:
-            result, event = _create_request(session, account, message)
+            result, raised = _create_request(session, account, message)
         else:
             result, event = _add_to_request(session, account, owner, message)
+            raised = [event]
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -189,7 +193,8 @@ def ingest(session: Session, account: ChannelAccountRead, message: ChannelMessag
             session.rollback()
             return IngestResult(outcome="duplicate")
         raise
-    events.publish(event)
+    for event in raised:
+        events.publish(event)
     return result
 
 
@@ -284,7 +289,7 @@ def _thread_owner(
 
 def _create_request(
     session: Session, account: ChannelAccountRead, message: ChannelMessage
-) -> tuple[IngestResult, events.RequestCreated]:
+) -> tuple[IngestResult, list[events.Event]]:
     tenant_id = account.tenant_id
     number = (
         session.scalar(
@@ -305,17 +310,26 @@ def _create_request(
     session.flush()
     _history(session, request, None, statuses.NEW, None, SYSTEM_ACTOR)
     stored = _store_message(session, account, request, message)
-    if not message.has_text:
-        # Attachments-only or empty mail is kept and shown as "No text"; it is not sent
-        # to the AI.
+    member = _match_sender(session, tenant_id, account.channel, message.sender_external_id)
+    raised: list[events.Event] = []
+    if member is None:
+        # The AI acts only for real customers: no labelling or draft until staff link the
+        # sender. Checked before "No text", which only matters once the sender is known.
+        reason = statuses.REASON_NO_MEMBER_MATCH
         set_request_status(
             session,
             tenant_id,
             request.id,
-            statuses.NO_TEXT,
+            statuses.UNKNOWN_SENDER,
             SYSTEM_ACTOR,
-            status_reason=statuses.REASON_EMPTY_BODY,
+            status_reason=reason,
         )
+        raised.append(
+            events.SenderUnknown(tenant_id=tenant_id, request_id=request.id, reason=reason)
+        )
+    else:
+        _link_member(request, member)
+        _resume(session, request, message.has_text, reason=None)
     audit.record(
         tenant_id=tenant_id,
         actor=SYSTEM_ACTOR,
@@ -324,11 +338,12 @@ def _create_request(
         entity_id=request.id,
         changes={"message_id": stored.id, "status": request.status},
     )
+    created = events.RequestCreated(
+        tenant_id=tenant_id, request_id=request.id, message_id=stored.id, status=request.status
+    )
     return (
         IngestResult(outcome="created", request_id=request.id, message_id=stored.id),
-        events.RequestCreated(
-            tenant_id=tenant_id, request_id=request.id, message_id=stored.id, status=request.status
-        ),
+        [created, *raised],
     )
 
 
@@ -414,6 +429,150 @@ def _latest(current: datetime | None, message: ChannelMessage) -> datetime:
     if current is None or _utc(current) < message.received_at:
         return message.received_at
     return current
+
+
+# Sender match (US-02)
+
+
+def match_sender(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, actor: str
+) -> RequestRead:
+    """Re-run the sender match for one request, for example after staff linked the address
+    to a member. Only a request waiting in `unknown_sender` changes; on a match it resumes
+    and `SenderMatched` is raised. Without a match nothing changes."""
+    request = session.scalar(
+        select(Request)
+        .where(Request.tenant_id == tenant_id, Request.id == request_id)
+        .with_for_update()
+    )
+    if request is None:
+        raise NotFoundError("Request not found.")
+    event = _rematch(session, request, actor)
+    session.commit()
+    if event:
+        events.publish(event)
+    return get_request(session, tenant_id, request_id)
+
+
+def match_senders(
+    session: Session, tenant_id: uuid.UUID, channel: str, external_id: str, actor: str
+) -> list[uuid.UUID]:
+    """Re-run the match for every request waiting on this sender; returns the ones that
+    resumed. For Directory changes that can make a sender known: a member created, an
+    address added, a member reactivated (events from #23)."""
+    channel = channel.strip().lower()
+    external_id = external_id.strip()
+    if channel == "email":
+        external_id = external_id.lower()
+    from_channel = exists().where(
+        RequestMessage.tenant_id == Request.tenant_id,
+        RequestMessage.request_id == Request.id,
+        RequestMessage.channel == channel,
+    )
+    waiting = session.scalars(
+        select(Request)
+        .where(
+            Request.tenant_id == tenant_id,
+            Request.status == statuses.UNKNOWN_SENDER,
+            Request.sender_external_id == external_id,
+            from_channel,
+        )
+        .order_by(Request.request_number)
+        .with_for_update()
+    ).all()
+    raised = [event for request in waiting if (event := _rematch(session, request, actor))]
+    session.commit()
+    for event in raised:
+        events.publish(event)
+    return [event.request_id for event in raised]
+
+
+def _rematch(session: Session, request: Request, actor: str) -> events.SenderMatched | None:
+    if request.status != statuses.UNKNOWN_SENDER:
+        return None
+    first = session.scalar(
+        select(RequestMessage)
+        .where(
+            RequestMessage.tenant_id == request.tenant_id,
+            RequestMessage.request_id == request.id,
+            RequestMessage.direction == "in",
+        )
+        .order_by(RequestMessage.received_at, RequestMessage.created_at)
+        .limit(1)
+    )
+    if first is None:
+        return None
+    member = _match_sender(session, request.tenant_id, first.channel, request.sender_external_id)
+    if member is None:
+        return None
+    _link_member(request, member)
+    _resume(session, request, first.has_text, reason=statuses.REASON_SENDER_MATCHED, actor=actor)
+    audit.record(
+        tenant_id=request.tenant_id,
+        actor=actor,
+        action="match_sender",
+        entity="request",
+        entity_id=request.id,
+        changes={"member_id": member.id, "company_id": member.company_id},
+    )
+    session.flush()
+    return events.SenderMatched(
+        tenant_id=request.tenant_id,
+        request_id=request.id,
+        member_id=member.id,
+        company_id=member.company_id,
+        status=request.status,
+    )
+
+
+def _match_sender(
+    session: Session, tenant_id: uuid.UUID, channel: str, sender_external_id: str
+) -> MemberDetail | None:
+    """An exact match on the sender's own id (email: the `From` address, so a forwarded
+    email belongs to the forwarder), never on a name or an address inside the body.
+    Directory returns no member when the member or their company is deactivated.
+
+    CONFIRM(#23, Vy): Directory returns None for both "no match" and "deactivated", so
+    every unknown sender gets `no_member_match` for now; `member_deactivated` needs
+    Directory to say which. It also does not return the matched identity's id, so
+    `request_messages.member_identity_id` stays empty.
+    """
+    return directory_service.find_member_by_identity(
+        session, tenant_id, channel, sender_external_id
+    )
+
+
+def _link_member(request: Request, member: MemberDetail) -> None:
+    request.member_id = member.id
+    request.company_id = member.company_id
+
+
+def _resume(
+    session: Session,
+    request: Request,
+    has_text: bool,
+    *,
+    reason: str | None,
+    actor: str = SYSTEM_ACTOR,
+) -> None:
+    """Move a request with a known sender to its next step: `new` for labelling, or
+    `no_text` when there is nothing to label."""
+    if has_text:
+        set_request_status(
+            session, request.tenant_id, request.id, statuses.NEW, actor, reason=reason
+        )
+    else:
+        # Attachments-only or empty mail is kept and shown as "No text"; it is not sent
+        # to the AI.
+        set_request_status(
+            session,
+            request.tenant_id,
+            request.id,
+            statuses.NO_TEXT,
+            actor,
+            reason=reason,
+            status_reason=statuses.REASON_EMPTY_BODY,
+        )
 
 
 # Status
@@ -535,6 +694,8 @@ def list_requests(
                 status_reason=request.status_reason,
                 sender_external_id=request.sender_external_id,
                 sender_name=message.sender_name,
+                member_id=request.member_id,
+                company_id=request.company_id,
                 subject=message.subject,
                 has_text=message.has_text,
                 received_at=_utc(received_at),
@@ -585,6 +746,8 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         status_group=statuses.STATUS_GROUP[request.status],
         status_reason=request.status_reason,
         sender_external_id=request.sender_external_id,
+        member_id=request.member_id,
+        company_id=request.company_id,
         created_at=request.created_at,
         closed_at=request.closed_at,
         messages=[MessageRead.model_validate(m) for m in messages],

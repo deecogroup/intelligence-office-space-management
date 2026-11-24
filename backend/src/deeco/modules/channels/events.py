@@ -1,5 +1,7 @@
 """Events Channels raises after a request is stored, for the steps other stories add:
-staff notification (US-16 #57), sender match (US-02), labelling (US-03).
+staff notification (US-16 #57) and labelling (US-03). The sender is matched (US-02) before
+`RequestCreated` is raised, so its `status` already says whether the flow may continue:
+labelling picks up `RequestCreated` and `SenderMatched` with status `new`.
 
 Handlers run after the ingest transaction commits, so they always see the stored rows,
 and a failing handler never undoes or blocks mail reading. Until the Platform job queue
@@ -38,7 +40,29 @@ class RequestMessageAdded:
     status: str
 
 
-Event = RequestCreated | RequestMessageAdded
+@dataclass(frozen=True)
+class SenderUnknown:
+    """No active member matches the sender (US-02): the request waits in
+    `unknown_sender`, no AI draft is made, and staff are notified (US-16 #57)."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    reason: str
+
+
+@dataclass(frozen=True)
+class SenderMatched:
+    """A request that waited in `unknown_sender` now has its member and company, so the
+    flow continues (labelling, US-03). `status` is where it resumed: `new` or `no_text`."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    member_id: uuid.UUID
+    company_id: uuid.UUID
+    status: str
+
+
+Event = RequestCreated | RequestMessageAdded | SenderUnknown | SenderMatched
 Handler = Callable[[Event], None]
 
 _handlers: dict[type, list[Handler]] = defaultdict(list)
