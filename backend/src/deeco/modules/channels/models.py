@@ -23,6 +23,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -267,7 +268,9 @@ class LlmCall(TenantRow, Base):
 
 
 AI_RESULT_STATUSES = ("ok", "invalid", "error")
-AI_TRIGGERS = ("ingest", "retry", "relabel")
+# `reply`: a customer reply on a labelled request is read again (US-04: the latest email
+# sets the language).
+AI_TRIGGERS = ("ingest", "retry", "relabel", "reply")
 
 
 class RequestAiResult(TenantRow, Base):
@@ -338,3 +341,64 @@ class LabelCorrection(TenantRow, Base):
     from_source: Mapped[str | None] = mapped_column(Text)
     to_type: Mapped[str] = mapped_column(Text)
     reason: Mapped[str] = mapped_column(Text)
+
+
+DRAFT_LANGUAGES = ("vi", "en")
+DRAFT_TRIGGERS = ("auto", "staff", "language_switch")
+DRAFT_STATUSES = ("current", "replaced", "failed")
+
+
+class ReplyDraft(TenantRow, Base):
+    """An AI reply draft (US-04 #45). At most one `current` draft per request; a new draft
+    (another language, or drafted again) marks the old one `replaced`, so earlier text stays
+    as history. A failed call is kept as `failed` with no body; the current draft stays."""
+
+    __tablename__ = "reply_drafts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_reply_drafts_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["request_messages.tenant_id", "request_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("language", DRAFT_LANGUAGES), name="language"),
+        CheckConstraint(_in("trigger", DRAFT_TRIGGERS), name="trigger"),
+        CheckConstraint(_in("status", DRAFT_STATUSES), name="status"),
+        CheckConstraint("status = 'failed' OR body IS NOT NULL", name="body_unless_failed"),
+        Index("ix_reply_drafts_request_id", "request_id", "created_at"),
+        Index(
+            "uq_reply_drafts_one_current",
+            "tenant_id",
+            "request_id",
+            unique=True,
+            postgresql_where=text("status = 'current'"),
+            sqlite_where=text("status = 'current'"),
+        ),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The customer message the draft answers (the latest one with text).
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The language of the draft: vi or en only.
+    language: Mapped[str] = mapped_column(Text)
+    # What labelling found (vi, en or other) when the draft was made.
+    detected_language: Mapped[str | None] = mapped_column(Text)
+    # `language_not_supported`: the customer wrote another language, so the draft is English.
+    language_note: Mapped[str | None] = mapped_column(Text)
+    trigger: Mapped[str] = mapped_column(Text)
+    # A key from `replies.INSTRUCTIONS`, never free text.
+    instruction: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    subject: Mapped[str | None] = mapped_column(Text)
+    # The text staff see, with every value already filled in by code.
+    body: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    error_type: Mapped[str | None] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    replaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -7,6 +7,9 @@ When the call gives up the request moves to `not_labelled` with reason `ai_timeo
 `ai_invalid`, `RequestNotLabelled` is raised for the staff notice (US-16), and nothing
 downstream starts. Staff can retry, or set the type themselves.
 
+A customer reply on a labelled request is read again for its type (trigger `reply`), so
+the language follows the latest email (US-04); the type and status stay as they are.
+
 A relabel is logged in `label_corrections` (the old label stays there), re-runs the
 extraction for the new type, and is exported as a candidate AI test set case.
 
@@ -251,6 +254,58 @@ def relabel_request(
     return service.get_request(session, tenant_id, request_id)
 
 
+def reread_reply(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    message_id: uuid.UUID,
+    *,
+    settings: Settings,
+    transport: llm.Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """A customer replied on a labelled request: read the latest email again for its type,
+    so the language, summary and details follow it (US-04: a thread that switches language
+    uses the language of the latest customer email). The type and status stay as they are.
+    Returns `updated`, `failed` or `skipped`. Commits.
+    """
+    request = _request(session, tenant_id, request_id)
+    message, prior = _input_messages(session, tenant_id, request_id)
+    if request.type is None or message is None or message.id != message_id:
+        # Not labelled yet (labelling reads it then), or not the latest customer text.
+        session.rollback()
+        return "skipped"
+    request_type = request.type
+    try:
+        result = _analyze(
+            session, request, message, prior, settings, request_type, transport, sleep
+        )
+        failure = None
+    except llm.LlmError as exc:
+        result, failure = None, exc
+    request = _request(session, tenant_id, request_id, lock=True)
+    _store_result(session, request, message, "reply", result, failure)
+    if result is None or request.type != request_type:
+        session.commit()
+        return "failed" if result is None else "skipped"
+    from_language = request.language
+    _apply(request, result, type_source="keep")
+    audit.record(
+        tenant_id=tenant_id,
+        actor=SYSTEM_ACTOR,
+        action="reread",
+        entity="request",
+        entity_id=request_id,
+        changes={
+            "message_id": message_id,
+            "from_language": from_language,
+            "language": request.language,
+        },
+    )
+    session.commit()
+    return "updated"
+
+
 def _reextract(
     session: Session,
     tenant_id: uuid.UUID,
@@ -347,7 +402,8 @@ def _expected(to_type: str, language: str, extracted: Extracted | None) -> dict:
 def register(
     engine: Engine, settings: Settings, *, transport: llm.Transport | None = None
 ) -> Callable[[], None]:
-    """Label every new request after ingest. Returns a function that unsubscribes.
+    """Label every new request after ingest, and read customer replies again. Returns a
+    function that unsubscribes.
 
     In process until the job queue (#21); then the same call runs as a job, and the queue's
     retry covers a failed call. Until then `llm.py` retries the call itself (3 attempts).
@@ -363,8 +419,29 @@ def register(
                 session, event.tenant_id, event.request_id, settings=settings, transport=transport
             )
 
+    def on_message_added(event: events.Event) -> None:
+        assert isinstance(event, events.RequestMessageAdded)
+        if event.direction != "in":
+            return
+        with Session(engine) as session:
+            set_tenant(session, event.tenant_id)
+            reread_reply(
+                session,
+                event.tenant_id,
+                event.request_id,
+                event.message_id,
+                settings=settings,
+                transport=transport,
+            )
+
     events.subscribe(events.RequestCreated, on_created)
-    return lambda: events.unsubscribe(events.RequestCreated, on_created)
+    events.subscribe(events.RequestMessageAdded, on_message_added)
+
+    def unsubscribe() -> None:
+        events.unsubscribe(events.RequestCreated, on_created)
+        events.unsubscribe(events.RequestMessageAdded, on_message_added)
+
+    return unsubscribe
 
 
 # Helpers

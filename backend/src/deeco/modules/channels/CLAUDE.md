@@ -2,13 +2,14 @@
 
 Owner: Bao. Requests, mailbox and the AI agent (#38, #41). US-01 (#42) is in: every email to
 the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are in; labelling
-(US-03 #44) is not wired to requests yet.
+(US-03 #44) and reply drafts in the customer's language (US-04 #45) run after ingest.
 
 ## Owns
 
 - Incoming requests (for example email to the parking mailbox) and the AI agent that reads them.
   Tables: `channel_accounts`, `requests`, `request_messages`, `request_status_history`,
-  `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010).
+  `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010),
+  `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
   real Gmail client and sign-in are not (#41).
@@ -24,8 +25,21 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   are removed (grounding), dates are read day first and `03/04` is flagged ambiguous, plates go
   through Directory's normalise and format check, missing fields are the model's list plus
   `REQUIRED_FIELDS` (first cut; US-06 owns it).
+- Labelling (`labelling.py`) also reads a customer reply on a labelled request again
+  (trigger `reply`), so the language, summary and details follow the latest email.
+- Drafts (US-04): `drafting.py` drafts after `RequestLabelled` and moves the request to
+  `ai_draft_ready`; staff can draft again or switch the language, and the old draft stays as
+  `replaced`. `replies.reply_language`: `vi` stays `vi`, anything but `vi`/`en` gets `en` and
+  the note `language_not_supported`. `llm.draft_reply` gets placeholder names only (no values,
+  names or addresses); the model writes `{{plate}}` and so on, and code fills the values from
+  data (`replies.facts_for`, `format_date`, `format_vnd`). A digit outside a placeholder or an
+  unknown placeholder fails validation. Instructions are keys in `replies.INSTRUCTIONS`.
+- Emails sent without staff review use the fixed templates in `templates.py`, reached through
+  `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
+- `adapters/gmail.build_reply_raw` builds the UTF-8 MIME message for sending (NFC,
+  quoted-printable, thread headers); the send call itself is US-17.
 - Prompts are versioned files in `prompts/`; a change to one is a new version
-  (`analyze_request.v2.md`) and `ANALYZE_PROMPT_VERSION`.
+  (`analyze_request.v2.md`) and `ANALYZE_PROMPT_VERSION` (or `DRAFT_PROMPT_VERSION`).
 - `MOCK_LLM=1` uses the rule-based `mock_llm.MockTransport`; tests use `FixedTransport`.
 
 ## Calls

@@ -146,6 +146,8 @@ class RequestRead(BaseModel):
     extracted: Extracted | None = None
     ai_results: list["AiResultRead"] = Field(default_factory=list)
     corrections: list["LabelCorrectionRead"] = Field(default_factory=list)
+    # US-04: every reply draft, newest first; at most one has status `current`.
+    drafts: list["ReplyDraftRead"] = Field(default_factory=list)
 
 
 class AiResultRead(BaseModel):
@@ -186,3 +188,29 @@ class RelabelInput(BaseModel):
         if not value:
             raise ValueError("Give a reason for the new label.")
         return value
+
+
+class ReplyDraftRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    message_id: uuid.UUID
+    language: str
+    detected_language: str | None
+    language_note: str | None
+    trigger: str
+    instruction: str
+    status: str
+    subject: str | None
+    body: str | None
+    reason: str | None
+    error_type: str | None
+    model: str | None
+    prompt_version: str
+    created_by: str
+    created_at: datetime
+    replaced_at: datetime | None
+
+
+class DraftLanguageInput(BaseModel):
+    language: Literal["vi", "en"]
