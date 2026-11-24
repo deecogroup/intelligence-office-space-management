@@ -2,6 +2,7 @@ from alembic import context
 
 from deeco.core.config import Settings
 from deeco.core.database import Base, build_engine
+from deeco.modules.billing import models as billing_models  # noqa: F401
 from deeco.modules.channels import models as channels_models  # noqa: F401
 from deeco.modules.directory import models as directory_models  # noqa: F401
 from deeco.modules.parking import models as parking_models  # noqa: F401
