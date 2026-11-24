@@ -109,8 +109,24 @@ INSTRUCTIONS: dict[str, str] = {
         "that BeBee staff will check the request and reply. Do not promise, approve or "
         "refuse anything, and do not ask for anything."
     ),
+    # US-05 (#46): the free-space check waits for the vehicle type, so the reply asks for it.
+    "ask_vehicle_type": (
+        "Thank the customer and confirm in one sentence what they asked for. Ask whether the "
+        "space is for a car or a scooter, since BeBee checks for a free space by vehicle type. "
+        "Ask for nothing else. Do not say whether a space is free, and do not promise, approve "
+        "or refuse anything."
+    ),
 }
 DEFAULT_INSTRUCTION = "acknowledge"
+ASK_VEHICLE_TYPE = "ask_vehicle_type"
+
+
+def instruction_for(request_type: str | None, extracted: Extracted | None) -> str:
+    """The instruction for an automatic draft. A New space request without a vehicle type
+    asks for it (US-05): the free-space check waits for the answer."""
+    if request_type == "new_space" and (extracted is None or extracted.vehicle_type is None):
+        return ASK_VEHICLE_TYPE
+    return DEFAULT_INSTRUCTION
 
 
 class ReplyView(BaseModel):

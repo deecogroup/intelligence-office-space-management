@@ -228,3 +228,14 @@ def test_no_draft_before_the_request_has_a_type(client: TestClient) -> None:
     )
     assert response.status_code == 422
     assert "no type" in response.json()["detail"]
+
+
+def test_availability_check_through_the_api_needs_a_new_space_request(client: TestClient) -> None:
+    tenant_id = _seed(client)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = client.get("/api/v1/requests", headers=headers).json()[0]
+    # Not labelled yet: only New space requests are checked (US-05).
+    response = client.post(f"/api/v1/requests/{first['id']}/availability", headers=headers)
+    assert response.status_code == 422
+    detail = client.get(f"/api/v1/requests/{first['id']}", headers=headers).json()
+    assert (detail["availability"], detail["availability_pending"]) == (None, None)

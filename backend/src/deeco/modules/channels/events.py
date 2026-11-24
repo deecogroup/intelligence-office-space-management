@@ -1,6 +1,7 @@
 """Events Channels raises after a request is stored, for the steps other stories add:
 staff notification (US-16 #57), sender match (US-02), labelling (US-03, `labelling.py`
-listens to `RequestCreated`), drafting (US-04 listens to `RequestLabelled`).
+listens to `RequestCreated`), drafting (US-04 listens to `RequestLabelled`) and the
+free-space check (US-05 listens to `RequestLabelled` and `RequestDetailsUpdated`).
 
 Handlers run after the ingest transaction commits, so they always see the stored rows,
 and a failing handler never undoes or blocks mail reading. Until the Platform job queue
@@ -70,8 +71,36 @@ class RequestRelabelled:
     to_type: str
 
 
+@dataclass(frozen=True)
+class RequestDetailsUpdated:
+    """The details of a labelled request were read again: a customer reply (US-04, US-06)
+    or a staff relabel. The free-space check (US-05) runs again."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    ai_result_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class AvailabilityChecked:
+    """Code checked for a free space for a New space request (US-05). `free_count` 0 is
+    where the waitlist (US-08 #49) starts."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    check_id: uuid.UUID
+    vehicle_type: str
+    free_count: int
+
+
 Event = (
-    RequestCreated | RequestMessageAdded | RequestLabelled | RequestNotLabelled | RequestRelabelled
+    RequestCreated
+    | RequestMessageAdded
+    | RequestLabelled
+    | RequestNotLabelled
+    | RequestRelabelled
+    | RequestDetailsUpdated
+    | AvailabilityChecked
 )
 Handler = Callable[[Event], None]
 

@@ -188,6 +188,37 @@ export type RequestDetail = {
   ai_results: AiResult[];
   corrections: LabelCorrection[];
   drafts: ReplyDraft[];
+  /** US-05: the latest free-space check (New space requests only). */
+  availability: AvailabilityCheck | null;
+  /** What the check waits for before it can run. */
+  availability_pending: "vehicle_type" | null;
+};
+
+export type SpaceCandidate = {
+  space_id: string;
+  zone_id: string;
+  zone_name: string;
+  number: string;
+};
+
+/** A snapshot from Parking: approval checks again, since a space may be taken meanwhile. */
+export type AvailabilityCheck = {
+  id: string;
+  trigger: "labelled" | "details_updated" | "staff";
+  vehicle_type: "car" | "scooter";
+  start_date: string;
+  /** `earliest`: no start date could be read, so the first date a card can be ready. */
+  start_date_source: "requested" | "earliest";
+  free_count: number;
+  candidates: SpaceCandidate[];
+  checked_at: string;
+  created_by: string;
+};
+
+export const AVAILABILITY_TRIGGER_NAMES: Record<AvailabilityCheck["trigger"], string> = {
+  labelled: "on arrival",
+  details_updated: "after the customer's details changed",
+  staff: "by staff",
 };
 
 /** US-04: reply drafts are written in Vietnamese or English only. */
