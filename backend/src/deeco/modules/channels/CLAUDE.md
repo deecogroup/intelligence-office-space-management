@@ -11,7 +11,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   Tables: `channel_accounts`, `requests`, `request_messages`, `request_status_history`,
   `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010),
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
-  `request_availability_checks` (0013); 0014 allows the `reply` draft trigger.
+  `request_availability_checks` (0013); 0015 allows the `reply` draft trigger.
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
   real Gmail client and sign-in are not (#41).
