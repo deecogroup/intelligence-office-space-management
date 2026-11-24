@@ -52,6 +52,8 @@ class FixedTransport:
 
     def create(self, **params: Any) -> Any:
         self.calls.append(params)
+        if not self.items:
+            raise AssertionError("FixedTransport has no answer left for this call")
         item = self.items.pop(0)
         if isinstance(item, BaseException):
             raise item
@@ -71,7 +73,8 @@ _RULES: list[tuple[str, tuple[str, ...]]] = [
     ("new_space", ("dang ky", "them cho", "register", "new space", "parking space", "sign up")),
 ]
 _PLATE = re.compile(
-    r"\d{2}\s*-?\s*[A-ZĐ][A-Z0-9Đ]?\s*[-.]?\s*(?:\d{3}[.\s]?\d{2}|\d{4,5})", re.IGNORECASE
+    r"(?<![0-9A-Za-z])\d{2}\s*-?\s*[A-ZĐ][A-Z0-9Đ]?\s*[-.]?\s*(?:\d{3}[.\s]?\d{2}|\d{4,5})(?!\d)",
+    re.IGNORECASE,
 )
 _DATE = re.compile(r"(?<!\d)\d{1,2}[/.\-]\d{1,2}(?:[/.\-]\d{2,4})?(?!\d)")
 _NOTICE = re.compile(r"\b(?:TB|INV|HD)[-\s]?\d{3,}[-\d]*\b", re.IGNORECASE)
@@ -110,8 +113,13 @@ class MockTransport:
             "language": "vi" if vietnamese else "en",
             "vehicle_type": vehicle,
             "plate_text": plate.group(0) if plate else None,
-            "start_date_text": dates[0] if dates else None,
-            "end_date_text": dates[1] if len(dates) > 1 else None,
+            # A cancellation's date is when the space stops (prompt rule).
+            "start_date_text": None if kind == "cancel_space" else (dates[0] if dates else None),
+            "end_date_text": (
+                (dates[0] if dates else None)
+                if kind == "cancel_space"
+                else (dates[1] if len(dates) > 1 else None)
+            ),
             "relative_start_date": None,
             "relative_end_date": None,
             "notice_number": notice.group(0) if notice else None,

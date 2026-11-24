@@ -405,6 +405,7 @@ def analyze_request(
     thread_context: Sequence[PriorMessage] = (),
     today: date,
     settings: Settings,
+    fixed_type: analysis.RequestType | None = None,
     transport: Transport | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> RequestAnalysis:
@@ -412,9 +413,11 @@ def analyze_request(
 
     Pass the latest customer message's subject and text; never the sender's name, address or
     member data. A message with no text must not be sent here (US-01: `no_text`).
-    Raises `LlmUnavailable` or `LlmInvalidOutput` when the call gives up.
+    `fixed_type` is a type staff set (US-03 relabel): the model extracts the details for that
+    type and its own label is ignored. Raises `LlmUnavailable` or `LlmInvalidOutput` when the
+    call gives up.
     """
-    user_text, source_text = build_input(subject, body, thread_context, today)
+    user_text, source_text = build_input(subject, body, thread_context, today, fixed_type)
     result = call_structured(
         session,
         task=ANALYZE_TASK,
@@ -430,6 +433,8 @@ def analyze_request(
         sleep=sleep,
     )
     output = result.output
+    if fixed_type is not None:
+        output = output.model_copy(update={"type": fixed_type})
     extracted = analysis.check(output, source_text, today)
     if result.log is not None:
         result.log.not_found_count = len(extracted.not_found)
@@ -475,7 +480,11 @@ def strip_quoted(text: str) -> str:
 
 
 def build_input(
-    subject: str | None, body: str, thread_context: Sequence[PriorMessage], today: date
+    subject: str | None,
+    body: str,
+    thread_context: Sequence[PriorMessage],
+    today: date,
+    fixed_type: str | None = None,
 ) -> tuple[str, str]:
     """The user message for the model, and the text grounding checks values against
     (exactly what the model saw, without the markup)."""
@@ -495,6 +504,12 @@ def build_input(
         f"<email>\n<subject>{_escape(subject or '')}</subject>\n<body>\n{_escape(latest)}\n"
         "</body>\n</email>"
     )
+    if fixed_type is not None:
+        # Our own text, outside the customer delimiters.
+        parts.append(
+            f"BeBee staff have checked this email and set its type to {fixed_type}. Use "
+            "that type and record the details that type needs."
+        )
     parts.append("Record this email with the record_request tool.")
     source_text = "\n".join([subject or "", latest, *(t for _, t in prior)])
     return "\n\n".join(parts), source_text

@@ -188,6 +188,20 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
     )
 
 
+def for_type(extracted: Extracted, request_type: str) -> Extracted:
+    """The same details, with missing fields from the code's table for another type: what
+    staff see straight after a relabel, before extraction for the new type has run."""
+    found = {
+        "vehicle_type": extracted.vehicle_type,
+        "plate": extracted.plate,
+        "start_date": extracted.start_date,
+        "end_date": extracted.end_date,
+        "notice_number": extracted.notice_number,
+    }
+    missing = {f for f in REQUIRED_FIELDS[request_type] if not _has_value(found[f])}
+    return extracted.model_copy(update={"missing_fields": [f for f in FIELDS if f in missing]})
+
+
 def clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"

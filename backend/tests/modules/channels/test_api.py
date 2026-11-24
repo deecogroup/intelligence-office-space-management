@@ -86,3 +86,97 @@ def test_request_detail_has_messages_and_history(client: TestClient) -> None:
     assert [h["to_status"] for h in detail["history"]] == ["new"]
     missing = client.get(f"/api/v1/requests/{uuid.uuid4()}", headers=headers)
     assert missing.status_code == 404
+
+
+def _first_request(client: TestClient, tenant_id: uuid.UUID) -> dict:
+    rows = client.get("/api/v1/requests", headers={"X-Tenant-Id": str(tenant_id)}).json()
+    return min(rows, key=lambda r: r["request_number"])
+
+
+def test_staff_relabel_through_the_api(client: TestClient) -> None:
+    tenant_id = _seed(client)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    assert first["type"] is None
+
+    response = client.post(
+        f"/api/v1/requests/{first['id']}/relabel",
+        json={"type": "fee_dispute", "reason": "The customer asks about a fee."},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["type"], body["type_source"]) == ("fee_dispute", "staff")
+    assert body["corrections"][0]["created_by"] == "dev-staff"
+    # No API key in tests: extraction for the new type failed and is recorded.
+    assert body["ai_results"][0]["status"] == "error"
+    assert _first_request(client, tenant_id)["type"] == "fee_dispute"
+
+
+def test_relabel_needs_a_known_type_and_a_reason(client: TestClient) -> None:
+    tenant_id = _seed(client)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    url = f"/api/v1/requests/{first['id']}/relabel"
+    assert (
+        client.post(url, json={"type": "parking", "reason": "x"}, headers=headers).status_code
+        == 422
+    )
+    assert (
+        client.post(url, json={"type": "other", "reason": " "}, headers=headers).status_code == 422
+    )
+
+
+def test_retry_label_only_for_not_labelled(client: TestClient) -> None:
+    tenant_id = _seed(client)
+    first = _first_request(client, tenant_id)
+    response = client.post(
+        f"/api/v1/requests/{first['id']}/retry-label", headers={"X-Tenant-Id": str(tenant_id)}
+    )
+    assert response.status_code == 422
+    assert "not labelled" in response.json()["detail"]
+
+
+def test_label_corrections_export_is_json_lines(client: TestClient) -> None:
+    import json
+
+    tenant_id = _seed(client)
+    headers = {"X-Tenant-Id": str(tenant_id)}
+    first = _first_request(client, tenant_id)
+    client.post(
+        f"/api/v1/requests/{first['id']}/relabel",
+        json={"type": "new_space", "reason": "Asks for a space."},
+        headers=headers,
+    )
+    response = client.get("/api/v1/requests/label-corrections/export", headers=headers)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    [line] = response.text.splitlines()
+    case = json.loads(line)
+    assert (case["source"], case["expected"]["type"]) == ("staff_correction", "new_space")
+
+
+def test_staff_actions_need_a_signed_in_user(tmp_path) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    from deeco.core.config import Settings
+    from deeco.main import create_app
+
+    url = f"sqlite:///{tmp_path / 'auth.db'}"
+    config = Config("alembic.ini")
+    config.attributes["database_url"] = url
+    command.upgrade(config, "head")
+    app = create_app(Settings(_env_file=None, app_env="production", database_url=url))
+    with TestClient(app) as anonymous:
+        headers = {"X-Tenant-Id": str(uuid.uuid4())}
+        response = anonymous.post(
+            f"/api/v1/requests/{uuid.uuid4()}/relabel",
+            json={"type": "other", "reason": "x"},
+            headers=headers,
+        )
+        assert response.status_code == 401
+        assert (
+            anonymous.get("/api/v1/requests/label-corrections/export", headers=headers).status_code
+            == 401
+        )
