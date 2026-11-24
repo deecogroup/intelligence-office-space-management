@@ -9,8 +9,11 @@ option (#41 open points) are decided.
 import base64
 import html
 import re
-from collections.abc import Iterable
+import unicodedata
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from email import policy as email_policy
+from email.message import EmailMessage
 from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 from typing import Protocol
@@ -201,3 +204,38 @@ def html_to_text(value: str) -> str:
     text = html.unescape("".join(extractor.parts))
     text = re.sub(r"[ \t\xa0]+", " ", text)
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
+
+
+# Sending (the client call joins with US-17 #58)
+
+
+def build_reply_raw(
+    *,
+    sender: str,
+    to: str,
+    subject: str,
+    body: str,
+    in_reply_to: str | None = None,
+    references: Sequence[str] = (),
+) -> str:
+    """The `raw` field for Gmail's `messages.send`: a UTF-8 MIME message, base64url.
+
+    Vietnamese diacritics must survive the send (US-04): the body is UTF-8 (`charset=utf-8`)
+    and the subject is RFC 2047 encoded, never ASCII-folded. Text is normalised to NFC, so
+    a decomposed accent is sent as one character. `in_reply_to` and `references` are RFC
+    Message-IDs without brackets, so the reply stays in the customer's thread.
+    """
+    message = EmailMessage(policy=email_policy.SMTP)
+    message["From"] = sender
+    message["To"] = to
+    message["Subject"] = unicodedata.normalize("NFC", subject)
+    if in_reply_to:
+        message["In-Reply-To"] = f"<{in_reply_to}>"
+    refs = [*references]
+    if in_reply_to and in_reply_to not in refs:
+        refs.append(in_reply_to)
+    if refs:
+        message["References"] = " ".join(f"<{r}>" for r in refs)
+    # Quoted-printable keeps the message seven-bit, so no relay can mangle the accents.
+    message.set_content(unicodedata.normalize("NFC", body), charset="utf-8", cte="quoted-printable")
+    return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")

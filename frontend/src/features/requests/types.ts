@@ -13,6 +13,8 @@ export type RequestListItem = {
   received_at: string;
   last_message_at: string;
   message_count: number;
+  type: string | null;
+  type_source: "ai" | "staff" | null;
 };
 
 export const GROUP_NAMES: Record<StatusGroup, string> = {
@@ -53,4 +55,180 @@ export function formatDateTime(value: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+/** US-03 request types, with the staff-facing name in English and Vietnamese. */
+export type RequestType =
+  | "new_space"
+  | "change_vehicle"
+  | "adjust_space"
+  | "cancel_space"
+  | "fee_dispute"
+  | "card_replacement"
+  | "other";
+
+export const TYPE_NAMES: Record<RequestType, { en: string; vi: string }> = {
+  new_space: { en: "New space", vi: "Đăng ký chỗ mới" },
+  change_vehicle: { en: "Change vehicle", vi: "Đổi xe" },
+  adjust_space: { en: "Adjust space", vi: "Điều chỉnh chỗ" },
+  cancel_space: { en: "Cancel space", vi: "Hủy chỗ" },
+  fee_dispute: { en: "Fee dispute", vi: "Khiếu nại phí" },
+  card_replacement: { en: "Card replacement", vi: "Cấp lại thẻ" },
+  other: { en: "Other", vi: "Khác" },
+};
+
+export const TYPE_COLORS: Record<RequestType, string> = {
+  new_space: "green",
+  change_vehicle: "cyan",
+  adjust_space: "geekblue",
+  cancel_space: "volcano",
+  fee_dispute: "gold",
+  card_replacement: "purple",
+  other: "default",
+};
+
+export function typeName(type: string | null): string {
+  return type && type in TYPE_NAMES ? TYPE_NAMES[type as RequestType].en : "Not labelled";
+}
+
+export const FIELD_NAMES: Record<string, string> = {
+  vehicle_type: "Vehicle type",
+  plate: "Plate",
+  start_date: "Start date",
+  end_date: "End date",
+  notice_number: "Notice number",
+};
+
+export const REASON_NAMES: Record<string, string> = {
+  ai_timeout: "The AI did not answer in time.",
+  ai_invalid: "The AI gave an answer that could not be used.",
+  empty_body: "The email has no text.",
+};
+
+export type PlateValue = { text: string; normalized: string; verified: boolean };
+
+export type DateValue = {
+  text: string;
+  value: string | null;
+  source: "text" | "relative" | null;
+  ambiguous: boolean;
+  candidates: string[];
+};
+
+export type Extracted = {
+  vehicle_type: "car" | "scooter" | null;
+  plate: PlateValue | null;
+  start_date: DateValue | null;
+  end_date: DateValue | null;
+  notice_number: string | null;
+  missing_fields: string[];
+  unclear: boolean;
+  not_found: string[];
+};
+
+export type MessageRead = {
+  id: string;
+  direction: "in" | "out";
+  sender_external_id: string;
+  sender_name: string | null;
+  received_at: string;
+  subject: string | null;
+  body_text: string;
+  has_text: boolean;
+};
+
+export type StatusChange = {
+  from_status: string | null;
+  to_status: string;
+  reason: string | null;
+  created_by: string;
+  created_at: string;
+};
+
+export type AiResult = {
+  id: string;
+  message_id: string;
+  trigger: "ingest" | "retry" | "relabel" | "reply";
+  status: "ok" | "invalid" | "error";
+  reason: string | null;
+  error_type: string | null;
+  model: string | null;
+  prompt_version: string;
+  type: string | null;
+  created_at: string;
+};
+
+export type LabelCorrection = {
+  id: string;
+  from_type: string | null;
+  from_source: string | null;
+  to_type: string;
+  reason: string;
+  created_by: string;
+  created_at: string;
+};
+
+export type RequestDetail = {
+  id: string;
+  request_number: number;
+  status: string;
+  status_group: StatusGroup;
+  status_reason: string | null;
+  sender_external_id: string;
+  created_at: string;
+  closed_at: string | null;
+  messages: MessageRead[];
+  history: StatusChange[];
+  type: string | null;
+  type_source: "ai" | "staff" | null;
+  language: string | null;
+  summary: string | null;
+  summary_en: string | null;
+  extracted: Extracted | null;
+  ai_results: AiResult[];
+  corrections: LabelCorrection[];
+  drafts: ReplyDraft[];
+};
+
+/** US-04: reply drafts are written in Vietnamese or English only. */
+export type DraftLanguage = "vi" | "en";
+
+export const DRAFT_LANGUAGE_NAMES: Record<DraftLanguage, string> = {
+  en: "English",
+  vi: "Tiếng Việt",
+};
+
+export type ReplyDraft = {
+  id: string;
+  message_id: string;
+  language: DraftLanguage;
+  /** What labelling found: vi, en or other. */
+  detected_language: string | null;
+  /** `language_not_supported`: the customer wrote another language. */
+  language_note: string | null;
+  trigger: "auto" | "staff" | "language_switch";
+  instruction: string;
+  /** At most one draft is `current`; earlier ones are `replaced`. */
+  status: "current" | "replaced" | "failed";
+  subject: string | null;
+  body: string | null;
+  reason: string | null;
+  error_type: string | null;
+  model: string | null;
+  prompt_version: string;
+  created_by: string;
+  created_at: string;
+  replaced_at: string | null;
+};
+
+export const DRAFT_TRIGGER_NAMES: Record<ReplyDraft["trigger"], string> = {
+  auto: "Drafted on arrival",
+  staff: "Drafted again by staff",
+  language_switch: "Language switched by staff",
+};
+
+/** An ISO date (YYYY-MM-DD) as dd/mm/yyyy, the way BeBee writes dates. */
+export function formatDate(value: string): string {
+  const [year, month, day] = value.split("-");
+  return `${day}/${month}/${year}`;
 }

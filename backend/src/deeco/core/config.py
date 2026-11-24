@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     llm_model: str = "claude-haiku-5-5"
     # Per-task override, for example LLM_MODEL_ANALYZE_REQUEST=claude-sonnet-5-5.
     llm_model_analyze_request: str | None = None
+    llm_model_draft_reply: str | None = None
     llm_timeout_seconds: float = 30.0
     # Attempts per call for timeouts, rate limits and server errors.
     llm_max_attempts: int = 3

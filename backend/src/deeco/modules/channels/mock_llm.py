@@ -52,11 +52,15 @@ class FixedTransport:
 
     def create(self, **params: Any) -> Any:
         self.calls.append(params)
+        if not self.items:
+            raise AssertionError("FixedTransport has no answer left for this call")
         item = self.items.pop(0)
         if isinstance(item, BaseException):
             raise item
         if isinstance(item, dict):
-            return tool_response(self.tool_name, item, usage=MockUsage(100, 50))
+            # The forced tool of this call, so one transport serves analyse and draft calls.
+            name = params.get("tool_choice", {}).get("name", self.tool_name)
+            return tool_response(name, item, usage=MockUsage(100, 50))
         return item
 
 
@@ -71,7 +75,8 @@ _RULES: list[tuple[str, tuple[str, ...]]] = [
     ("new_space", ("dang ky", "them cho", "register", "new space", "parking space", "sign up")),
 ]
 _PLATE = re.compile(
-    r"\d{2}\s*-?\s*[A-ZĐ][A-Z0-9Đ]?\s*[-.]?\s*(?:\d{3}[.\s]?\d{2}|\d{4,5})", re.IGNORECASE
+    r"(?<![0-9A-Za-z])\d{2}\s*-?\s*[A-ZĐ][A-Z0-9Đ]?\s*[-.]?\s*(?:\d{3}[.\s]?\d{2}|\d{4,5})(?!\d)",
+    re.IGNORECASE,
 )
 _DATE = re.compile(r"(?<!\d)\d{1,2}[/.\-]\d{1,2}(?:[/.\-]\d{2,4})?(?!\d)")
 _NOTICE = re.compile(r"\b(?:TB|INV|HD)[-\s]?\d{3,}[-\d]*\b", re.IGNORECASE)
@@ -86,6 +91,8 @@ def _ascii(text: str) -> str:
 
 class MockTransport:
     def create(self, **params: Any) -> MockResponse:
+        if params.get("tool_choice", {}).get("name") == "write_reply":
+            return _mock_draft(params["messages"][-1]["content"])
         text = params["messages"][-1]["content"]
         email = text.split("<email>", 1)[-1]
         plain = _ascii(email)
@@ -110,8 +117,13 @@ class MockTransport:
             "language": "vi" if vietnamese else "en",
             "vehicle_type": vehicle,
             "plate_text": plate.group(0) if plate else None,
-            "start_date_text": dates[0] if dates else None,
-            "end_date_text": dates[1] if len(dates) > 1 else None,
+            # A cancellation's date is when the space stops (prompt rule).
+            "start_date_text": None if kind == "cancel_space" else (dates[0] if dates else None),
+            "end_date_text": (
+                (dates[0] if dates else None)
+                if kind == "cancel_space"
+                else (dates[1] if len(dates) > 1 else None)
+            ),
             "relative_start_date": None,
             "relative_end_date": None,
             "notice_number": notice.group(0) if notice else None,
@@ -119,3 +131,29 @@ class MockTransport:
             "unclear": False,
         }
         return tool_response("record_request", data, usage=MockUsage(len(text) // 4, 120))
+
+
+_PLACEHOLDER_NAME = re.compile(r"^\{\{([a-z_]+)\}\}:", re.MULTILINE)
+
+
+def _mock_draft(text: str) -> MockResponse:
+    """A fixed acknowledgement in the asked language, with the placeholders it was offered."""
+    names = set(_PLACEHOLDER_NAME.findall(text))
+    vietnamese = "<language>vi</language>" in text
+    ref = " ({{request_number}})" if "request_number" in names else ""
+    plate = "plate" in names
+    if vietnamese:
+        about = " cho xe biển số {{plate}}" if plate else ""
+        body = (
+            "Kính gửi Quý khách,\n\n"
+            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}. Bộ phận quản lý bãi xe "
+            "sẽ kiểm tra và phản hồi sớm.\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
+        )
+    else:
+        about = " for plate {{plate}}" if plate else ""
+        body = (
+            "Dear customer,\n\n"
+            f"Thank you, we have received your request{ref}{about}. BeBee staff will check "
+            "it and reply soon.\n\nKind regards,\nBeBee Parking"
+        )
+    return tool_response("write_reply", {"body": body}, usage=MockUsage(len(text) // 4, 80))

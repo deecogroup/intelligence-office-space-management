@@ -5,7 +5,7 @@ The poller and other modules call these; they never query Channels tables.
 
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import exists, func, select
 from sqlalchemy.exc import IntegrityError
@@ -13,20 +13,26 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
-from deeco.modules.channels import events, statuses
+from deeco.modules.channels import events, replies, statuses, templates
 from deeco.modules.channels.models import (
     ChannelAccount,
     ChannelPollState,
     InboundIgnored,
+    LabelCorrection,
+    ReplyDraft,
     Request,
+    RequestAiResult,
     RequestMessage,
     RequestStatusHistory,
 )
 from deeco.modules.channels.schemas import (
+    AiResultRead,
     ChannelAccountRead,
     ChannelMessage,
     IngestResult,
+    LabelCorrectionRead,
     MessageRead,
+    ReplyDraftRead,
     RequestListItem,
     RequestRead,
     StatusChange,
@@ -40,6 +46,27 @@ EXTERNAL_REF_KEY = "external_ref"
 
 # Ignored without a request: mail sent by the mailbox itself outside any request thread.
 OWN_MAIL_WITHOUT_REQUEST = "own_mail_without_request"
+
+
+# Customer language and automatic emails (US-04 #45)
+
+RenderedEmail = templates.RenderedEmail
+
+
+def reply_language(detected: str | None) -> str:
+    """The language to write to a customer in: `vi` or `en` (any other language gets
+    English). Pass a request's `language`."""
+    return replies.reply_language(detected)[0]
+
+
+def waitlist_email(language: str, *, position: int, vehicle_type: str) -> RenderedEmail:
+    """US-08 (#49): the automatic "no space, you are #N" email, fixed text, in `vi` or `en`."""
+    return templates.waitlist_position(language, position=position, vehicle_type=vehicle_type)
+
+
+def space_held_email(language: str, *, vehicle_type: str, hold_until: date) -> RenderedEmail:
+    """US-09 (#50): the automatic "space held for you" email, fixed text, in `vi` or `en`."""
+    return templates.space_held(language, vehicle_type=vehicle_type, hold_until=hold_until)
 
 
 # Channel accounts
@@ -540,6 +567,8 @@ def list_requests(
                 received_at=_utc(received_at),
                 last_message_at=_utc(last_message_at),
                 message_count=count,
+                type=request.type,
+                type_source=request.type_source,
             )
         )
     return items
@@ -578,6 +607,21 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         )
         .order_by(RequestStatusHistory.created_at, RequestStatusHistory.id)
     )
+    ai_results = session.scalars(
+        select(RequestAiResult)
+        .where(RequestAiResult.tenant_id == tenant_id, RequestAiResult.request_id == request_id)
+        .order_by(RequestAiResult.created_at.desc(), RequestAiResult.id)
+    )
+    corrections = session.scalars(
+        select(LabelCorrection)
+        .where(LabelCorrection.tenant_id == tenant_id, LabelCorrection.request_id == request_id)
+        .order_by(LabelCorrection.created_at, LabelCorrection.id)
+    )
+    drafts = session.scalars(
+        select(ReplyDraft)
+        .where(ReplyDraft.tenant_id == tenant_id, ReplyDraft.request_id == request_id)
+        .order_by(ReplyDraft.created_at.desc(), ReplyDraft.id)
+    )
     return RequestRead(
         id=request.id,
         request_number=request.request_number,
@@ -589,6 +633,15 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         closed_at=request.closed_at,
         messages=[MessageRead.model_validate(m) for m in messages],
         history=[StatusChange.model_validate(h) for h in history],
+        type=request.type,
+        type_source=request.type_source,
+        language=request.language,
+        summary=request.summary,
+        summary_en=request.summary_en,
+        extracted=request.extracted,
+        ai_results=[AiResultRead.model_validate(r) for r in ai_results],
+        corrections=[LabelCorrectionRead.model_validate(c) for c in corrections],
+        drafts=[ReplyDraftRead.model_validate(d) for d in drafts],
     )
 
 

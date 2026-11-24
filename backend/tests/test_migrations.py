@@ -26,6 +26,9 @@ TABLES = {
     "channel_poll_state",
     "inbound_ignored",
     "llm_calls",
+    "request_ai_results",
+    "label_corrections",
+    "reply_drafts",
 }
 
 

@@ -4,13 +4,17 @@ import { App, Button, Card, Segmented, Space, Table, Tag, Typography } from "ant
 import type { TableColumnsType } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { RequestDrawer } from "./request-drawer";
 import {
   GROUP_COLORS,
   GROUP_NAMES,
   type RequestListItem,
+  type RequestType,
   STATUS_NAMES,
   type StatusGroup,
+  TYPE_COLORS,
   formatDateTime,
+  typeName,
 } from "./types";
 
 type GroupFilter = StatusGroup | "all";
@@ -24,6 +28,24 @@ const columns: TableColumnsType<RequestListItem> = [
     render: (_, row) => (
       <Tag color={GROUP_COLORS[row.status_group]}>{STATUS_NAMES[row.status] ?? row.status}</Tag>
     ),
+  },
+  {
+    title: "Type",
+    key: "type",
+    width: 170,
+    render: (_, row) =>
+      row.type ? (
+        <Space size={4}>
+          <Tag color={TYPE_COLORS[row.type as RequestType] ?? "default"}>{typeName(row.type)}</Tag>
+          {row.type_source === "staff" && (
+            <Typography.Text type="secondary" title="Set by staff">
+              ✎
+            </Typography.Text>
+          )}
+        </Space>
+      ) : (
+        <Typography.Text type="secondary">—</Typography.Text>
+      ),
   },
   {
     title: "Received",
@@ -72,6 +94,8 @@ export function RequestsPage() {
   const [group, setGroup] = useState<GroupFilter>("needs_staff");
   const [rows, setRows] = useState<RequestListItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const fetchData = useCallback(() => {
     const query = group === "all" ? "" : `?group=${group}`;
@@ -84,6 +108,23 @@ export function RequestsPage() {
   useEffect(() => {
     void fetchData();
   }, [fetchData]);
+
+  // Staff relabels as JSON Lines, for the AI test set after masking (US-03).
+  const exportCorrections = () => {
+    setExporting(true);
+    fetch("/api/v1/requests/label-corrections/export", { headers: { "X-Tenant-Id": tenantId } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "label-corrections.jsonl";
+        link.click();
+        URL.revokeObjectURL(url);
+      })
+      .catch(() => message.error("Could not export the label corrections."))
+      .finally(() => setExporting(false));
+  };
 
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
@@ -126,6 +167,9 @@ export function RequestsPage() {
           >
             Reload
           </Button>
+          <Button onClick={exportCorrections} loading={exporting}>
+            Export label corrections
+          </Button>
         </Space>
       </Card>
 
@@ -138,8 +182,17 @@ export function RequestsPage() {
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           scroll={{ x: 1000 }}
           locale={{ emptyText: "No requests yet." }}
+          onRow={(row) => ({ onClick: () => setOpenId(row.id), style: { cursor: "pointer" } })}
         />
       </Card>
+
+      <RequestDrawer
+        key={openId ?? "closed"}
+        tenantId={tenantId}
+        requestId={openId}
+        onClose={() => setOpenId(null)}
+        onChanged={() => void fetchData()}
+      />
     </Space>
   );
 }
