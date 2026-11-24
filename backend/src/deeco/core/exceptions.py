@@ -10,6 +10,14 @@ class ConflictError(Exception):
     """The requested operation conflicts with existing data."""
 
 
+class BusinessRuleError(Exception):
+    """The request is well-formed but a business rule refuses it (HTTP 422)."""
+
+
+class ConfirmationRequiredError(BusinessRuleError):
+    """Refused unless staff confirm (HTTP 422 with code `confirmation_required`)."""
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Translate application errors into HTTP responses in one place."""
 
@@ -20,9 +28,15 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConflictError)
     async def conflict_handler(request: Request, exc: ConflictError) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
-class BusinessRuleError(Exception):
-    """The request is well-formed but a business rule refuses it (HTTP 422)."""
 
+    @app.exception_handler(BusinessRuleError)
+    async def business_rule_handler(request: Request, exc: BusinessRuleError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
 
-class ConfirmationRequiredError(BusinessRuleError):
-    """Refused unless staff confirm (HTTP 422 with code `confirmation_required`)."""
+    @app.exception_handler(ConfirmationRequiredError)
+    async def confirmation_handler(
+        request: Request, exc: ConfirmationRequiredError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422, content={"detail": str(exc), "code": "confirmation_required"}
+        )

@@ -8,3 +8,5 @@ class Settings(BaseSettings):
     # Safe default: only APP_ENV=local enables the development sign-in stub.
     app_env: str = "production"
     database_url: str = "sqlite:///./deeco.db"
+    # Folder with the exported frontend. Set in the container image; unset when developing.
+    static_dir: str | None = None

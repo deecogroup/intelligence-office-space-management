@@ -17,6 +17,7 @@ compose.yaml    Local PostgreSQL, keeps the postgres_data volume
 - [Frontend README](frontend/README.md): setup, configuration and UI development.
 - [Backend README](backend/README.md): running the API, migrations and checks.
 - [Backend architecture](docs/PYTHON_BACKEND.md).
+- [CLAUDE.md](CLAUDE.md): rules and commands for Claude Code and developers; each module folder has its own.
 
 ## First run
 
