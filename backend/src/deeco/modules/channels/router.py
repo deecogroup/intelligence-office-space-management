@@ -7,7 +7,7 @@ from fastapi import APIRouter, Query, Request, Response
 from deeco.core.config import Settings
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
-from deeco.modules.channels import drafting, labelling, service
+from deeco.modules.channels import availability, drafting, labelling, service
 from deeco.modules.channels.schemas import (
     DraftLanguageInput,
     RelabelInput,
@@ -132,3 +132,15 @@ def switch_draft_language(
         actor=user.id,
         settings=_settings(request),
     )
+
+
+@router.post("/{request_id}/availability")
+def check_availability(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Check again for a free space (US-05). The stored result is a snapshot: a space may
+    have been taken since the last check."""
+    return availability.check_again(session, tenant_id, request_id, actor=user.id)

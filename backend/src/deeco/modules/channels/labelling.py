@@ -284,7 +284,7 @@ def reread_reply(
     except llm.LlmError as exc:
         result, failure = None, exc
     request = _request(session, tenant_id, request_id, lock=True)
-    _store_result(session, request, message, "reply", result, failure)
+    row = _store_result(session, request, message, "reply", result, failure)
     if result is None or request.type != request_type:
         session.commit()
         return "failed" if result is None else "skipped"
@@ -303,6 +303,11 @@ def reread_reply(
         },
     )
     session.commit()
+    events.publish(
+        events.RequestDetailsUpdated(
+            tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id
+        )
+    )
     return "updated"
 
 
@@ -326,11 +331,18 @@ def _reextract(
     except llm.LlmError as exc:
         result, failure = None, exc
     request = _request(session, tenant_id, request_id, lock=True)
-    _store_result(session, request, message, "relabel", result, failure)
+    row = _store_result(session, request, message, "relabel", result, failure)
     # Only if no other relabel happened meanwhile.
-    if result is not None and request.type == to_type:
+    updated = result is not None and request.type == to_type
+    if updated:
         _apply(request, result, type_source="staff")
     session.commit()
+    if updated:
+        events.publish(
+            events.RequestDetailsUpdated(
+                tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id
+            )
+        )
 
 
 # Test set export

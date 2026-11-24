@@ -2,14 +2,16 @@
 
 Owner: Bao. Requests, mailbox and the AI agent (#38, #41). US-01 (#42) is in: every email to
 the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are in; labelling
-(US-03 #44) and reply drafts in the customer's language (US-04 #45) run after ingest.
+(US-03 #44), reply drafts in the customer's language (US-04 #45) and the free-space check
+(US-05 #46) run after ingest.
 
 ## Owns
 
 - Incoming requests (for example email to the parking mailbox) and the AI agent that reads them.
   Tables: `channel_accounts`, `requests`, `request_messages`, `request_status_history`,
   `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010),
-  `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012).
+  `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
+  `request_availability_checks` (0013).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
   real Gmail client and sign-in are not (#41).
@@ -34,6 +36,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   names or addresses); the model writes `{{plate}}` and so on, and code fills the values from
   data (`replies.facts_for`, `format_date`, `format_vnd`). A digit outside a placeholder or an
   unknown placeholder fails validation. Instructions are keys in `replies.INSTRUCTIONS`.
+- Free-space check (US-05): `availability.py` runs after `RequestLabelled` (New space only)
+  and `RequestDetailsUpdated` (a reply or relabel read the details again), calls
+  `parking.service.check_availability` for the vehicle type from the start date, and stores
+  the snapshot (free count, up to 10 candidates, time) in `request_availability_checks`;
+  staff can check again (`POST /requests/{id}/availability`). Without a vehicle type no
+  check runs: `replies.instruction_for` makes the draft ask for it (`ask_vehicle_type`) and
+  `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
+  `parking.service.earliest_start_date`. `AvailabilityChecked` (free count 0) is where the
+  waitlist (US-08) starts. Spaces held for a waitlist offer (US-09) are Parking's to exclude.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
 - `adapters/gmail.build_reply_raw` builds the UTF-8 MIME message for sending (NFC,

@@ -1,10 +1,11 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from deeco.modules.channels.analysis import Extracted, RequestType
+from deeco.modules.parking.schemas import SpaceCandidate
 
 Direction = Literal["in", "out"]
 
@@ -148,6 +149,10 @@ class RequestRead(BaseModel):
     corrections: list["LabelCorrectionRead"] = Field(default_factory=list)
     # US-04: every reply draft, newest first; at most one has status `current`.
     drafts: list["ReplyDraftRead"] = Field(default_factory=list)
+    # US-05: the latest free-space check (New space requests only), and what the check
+    # waits for when it cannot run yet (`vehicle_type`).
+    availability: "AvailabilityCheckRead | None" = None
+    availability_pending: Literal["vehicle_type"] | None = None
 
 
 class AiResultRead(BaseModel):
@@ -214,3 +219,20 @@ class ReplyDraftRead(BaseModel):
 
 class DraftLanguageInput(BaseModel):
     language: Literal["vi", "en"]
+
+
+class AvailabilityCheckRead(BaseModel):
+    """A snapshot from Parking's `check_availability`; approval (US-07) checks again."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    trigger: Literal["labelled", "details_updated", "staff"]
+    vehicle_type: Literal["car", "scooter"]
+    start_date: date
+    # `earliest`: no start date could be read, so the first date a card can be ready.
+    start_date_source: Literal["requested", "earliest"]
+    free_count: int
+    candidates: list[SpaceCandidate]
+    checked_at: datetime
+    created_by: str
