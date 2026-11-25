@@ -1,5 +1,8 @@
+"use client";
+
 import { Button } from "antd";
-import type { ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { type ReactNode, useEffect } from "react";
 
 /**
  * Building blocks of the staff app UI/UX mock (ui-ux-template.html): flat square chips,
@@ -113,4 +116,11 @@ export function StatTile({ label, value, loading }: { label: string; value: Reac
       <strong>{loading ? "…" : value}</strong>
     </div>
   );
+}
+
+/** Client-side redirect: the static export cannot redirect on the server. */
+export function RedirectTo({ href }: { href: string }) {
+  const router = useRouter();
+  useEffect(() => router.replace(href), [router, href]);
+  return null;
 }
