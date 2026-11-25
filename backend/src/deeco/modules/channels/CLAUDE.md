@@ -103,6 +103,19 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   and `edited_from_draft`. A failed send changes nothing. The API gets the mailbox client from
   `router._mailboxes` (Gmail when configured; tests set `app.state.mailboxes`).
   `handle_manually` closes a request with a required note (`handled_note`).
+- Approve allocation (US-07 #48, `approval.py`): starts on Service requests from a New space
+  request ("Review and approve", page `/requests/approve?request=`). `GET
+  /requests/{id}/approval` is the screen, worked out by code: the company's vehicle matched by
+  the plate in the email, the start date (or the earliest a card can be ready), the first free
+  space from Parking, the next card in stock, the checks and the confirmation
+  (`templates.allocation_confirmation`, English and Vietnamese, with space, start date, card
+  code and first-month fee basis). Query values carry staff's choices. `POST
+  /requests/{id}/approve` creates the allocation through `parking.service.create_allocation`
+  (`commit=False`, `source_request_id`, the card code staff entered), records the
+  `approve_allocation` audit entry and commits, then sends the confirmation with
+  `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
+  false); approving again sends only the reply. Once approved, the screen shows the saved
+  allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
