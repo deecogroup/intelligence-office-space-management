@@ -185,6 +185,22 @@ Staff never edit a sent notice; accounting approves the corrected one. The custo
 15. **Type picks the statuses.** In the mockup choosing a request type resets the status filter to the statuses that exist for it. In the real app decide whether that should use the statuses present in the data now, or a fixed list of statuses each type can ever have.
 16. **Default view.** The mockup opens on all types and all statuses. Staff may prefer to open on "Needs staff"; confirm.
 
+## Import parking list (#26, batch 4, proposed for review)
+
+Mock: the four "Import parking list" boards at the end of `ui-ux-template.html`. Admin, Customers group, opened by the "Import from spreadsheet" button on Customer companies, Members and Vehicles (batch 3). One file fills all three lists, so it is one screen.
+
+- **Steps:** 1 Upload the file, 2 Check the rows, 3 Load into Directory. Step 2 saves nothing; Load asks for confirmation and repeats what will be added.
+- **Upload:** .xlsx only, up to 5 MB and 2,000 rows, the "Parking Tháng" sheet of the monthly template. A file that cannot be read shows a red banner with the reason, and Check file stays disabled.
+- **Check results:** tiles (rows read, companies, ready to load, rows with errors, rows to check), filter buttons (All rows, Errors, To check), then one card per company with its rows. Rows without a company get their own card.
+- **Error** (red, blocks the whole company): missing company, owner or plate; plate not in the Vietnamese format; plate twice in the file; plate held by another member; not exactly one vehicle type; bad date or a period outside the month; company deactivated.
+- **Check** (amber, never blocks): Tính phí does not match the dates, VAT or total wrong or blank, amount differs from the other rows of the same type, start or end on the 15th.
+- **New / Existing tags** on owner and plate show what Load will add.
+- **All or nothing per company.** A company with an error row is skipped; the others load. Uploading the corrected file again is safe: loaded rows are matched and not added twice.
+- **Loaded:** result per company (Loaded, Skipped), the history entry, and a reminder that new members have no email (the list has no email column).
+- **Not saved by the import yet:** card codes (Mã thẻ) and parking periods (Parking, later). Amounts are only checked; notices are calculated from the rates.
+- **Half-month rule:** follows the monthly list template. Start on or before the 15th = full month, after = half month. End on or before the 15th = half month, after = full month. (The batch 3 Rates hint "Half month is charged for a start or end after the 15th" does not apply to end dates.)
+- **Language:** import messages follow the staff app language.
+
 ## Still to design
 
 Admin forms (add company, member, vehicle, space; staff allowed list; car and scooter rates), reports, and the mobile layout of every screen.
