@@ -237,11 +237,15 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
    filters) stays put while the list scrolls, and the request beside it scrolls on its own.
    Narrow windows fall back to one long page. */
 @media (min-width: 1100px) {
-  .sr-layout { height: calc(100vh - 66px); min-height: 0; flex-wrap: nowrap; overflow: hidden; }
-  .sr-listpane { min-height: 0; }
-  .sr-listhead { flex: none; }
-  .sr-list { min-height: 0; }
-  .sr-detail { min-height: 0; overflow-y: auto; }
+  /* The page grows with the list: open filters push the list down instead of squeezing it. */
+  .sr-layout { flex-wrap: nowrap; align-items: flex-start; }
+  .sr-listpane { align-self: stretch; }
+  .sr-list { flex: none; overflow: visible; }
+  /* While the filters are hidden, the list's header stays under the top bar as the page
+     scrolls; open filters scroll away with the page, so they never cover the list. */
+  .sr-listhead:not(:has(.sr-fbody)) { position: sticky; top: 66px; z-index: 5; background: #fff; }
+  /* The open request stays in view beside the list and scrolls on its own. */
+  .sr-detail { position: sticky; top: 66px; max-height: calc(100vh - 66px); overflow-y: auto; }
 }
 .sr-listhead { border-bottom: 1px solid var(--ops-border); }
 
