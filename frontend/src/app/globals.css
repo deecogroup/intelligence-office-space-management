@@ -239,15 +239,18 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 @media (min-width: 1100px) {
   .sr-layout { height: calc(100vh - 66px); min-height: 0; flex-wrap: nowrap; overflow: hidden; }
   .sr-listpane { min-height: 0; }
-  .sr-listhead { flex: none; max-height: 70%; overflow-y: auto; }
+  .sr-listhead { flex: none; }
   .sr-list { min-height: 0; }
   .sr-detail { min-height: 0; overflow-y: auto; }
 }
 .sr-listhead { border-bottom: 1px solid var(--ops-border); }
 
 /* Conversation: the customer on the left, BeBee on the right, in a box that scrolls. */
-.sr-chat { display: flex; flex-direction: column; gap: 12px; height: 420px; margin: 0; padding: 14px; overflow-y: auto; list-style: none; background: var(--ops-bg); border: 1px solid var(--ops-border); }
-.sr-bubble { display: flex; flex-direction: column; gap: 4px; max-width: 78%; padding: 10px 12px; border: 1px solid var(--ops-border); }
+/* As tall as its messages, up to 420px; more messages scroll inside. */
+.sr-chat { display: flex; flex-direction: column; gap: 12px; max-height: 420px; margin: 0; padding: 14px; overflow-y: auto; list-style: none; background: var(--ops-bg); border: 1px solid var(--ops-border); border-radius: 12px; }
+.sr-bubble { display: flex; flex-direction: column; gap: 4px; max-width: 78%; padding: 10px 14px; border: 1px solid var(--ops-border); border-radius: 18px; }
+.sr-bubble-in { border-bottom-left-radius: 6px; }
+.sr-bubble-out { border-bottom-right-radius: 6px; }
 .sr-bubble p { margin: 0; white-space: pre-wrap; }
 .sr-bubble-in { align-self: flex-start; background: #fff; }
 .sr-bubble-out { align-self: flex-end; background: #e4eef1; border-color: #c9dde3; }

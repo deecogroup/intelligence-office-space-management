@@ -107,6 +107,8 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
 
       <Conversation detail={detail} />
 
+      <AiReadPanel detail={detail} />
+
       {composer ? (
         <ReplyPanel
           key={composer}
@@ -131,8 +133,7 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
       />
 
       <details className="sr-more-request">
-        <summary>More about this request: the AI&apos;s reading, free space, type and history</summary>
-        <AiReadPanel detail={detail} />
+        <summary>More about this request: free space, type and history</summary>
         {detail.type === "new_space" && (
           <AvailabilityPanel tenantId={tenantId} detail={detail} onChanged={changed} />
         )}

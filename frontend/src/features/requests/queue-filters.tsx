@@ -94,7 +94,8 @@ type Props = {
 };
 
 export function QueueFilters({ filter, counts, onChange, search, onSearch }: Props) {
-  const [open, setOpen] = useState(true);
+  // Hidden at first, so the list has the room; the header still shows the current selection.
+  const [open, setOpen] = useState(false);
   const [typesOpen, setTypesOpen] = useState(true);
   const [statusesOpen, setStatusesOpen] = useState(true);
 
