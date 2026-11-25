@@ -18,19 +18,6 @@ import { expect, test } from "@playwright/test";
 const BASE = "http://localhost:3000";
 const TENANT_ID = "b7ac05db-664e-5fad-af7b-6e3812e93557"; // BeBee sample data
 
-/** Open the Change vehicle modal on the first active allocation in the table. */
-async function openChangeVehicleModal(page: import("@playwright/test").Page) {
-  await page.goto(`${BASE}/parking/vehicles`);
-  const firstActions = page.getByRole("button", { name: /Actions/ }).first();
-  await firstActions.waitFor({ timeout: 10_000 });
-  await firstActions.click();
-  await page.getByText("Change vehicle", { exact: true }).click();
-  await expect(page.locator(".ant-modal-title")).toContainText("Change vehicle · space", {
-    timeout: 5_000,
-  });
-  // Wait for backend preview to load.
-  await expect(page.locator(".ant-modal .ant-spin-spinning")).toBeHidden({ timeout: 10_000 });
-}
 
 test.beforeEach(async ({ page }) => {
   // Set the dev tenant in localStorage so the app uses BeBee data.
