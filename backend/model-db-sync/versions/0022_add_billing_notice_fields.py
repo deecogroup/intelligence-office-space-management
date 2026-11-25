@@ -55,11 +55,14 @@ def upgrade() -> None:
             "ALTER TABLE billing_notices ADD CONSTRAINT ck_billing_notices_status"
             " CHECK (status IN ('draft', 'approved', 'sent', 'failed'))"
         )
-    # One notice per company per billing period per tenant (supported on all DBs).
-    op.create_unique_constraint(
+    # One notice per company per billing period per tenant.
+    # Use create_index (unique=True) instead of create_unique_constraint: the latter
+    # calls ADD CONSTRAINT which SQLite doesn't support outside batch mode.
+    op.create_index(
         "uq_billing_notices_tenant_company_period",
         "billing_notices",
         ["tenant_id", "company_id", "period_year", "period_month"],
+        unique=True,
     )
 
     # --- billing_notice_lines: add line_type, relax vehicle/unit constraints ---
@@ -147,8 +150,8 @@ def downgrade() -> None:
     op.drop_column("billing_notice_lines", "line_type")
 
     # Reverse billing_notices changes.
-    # Unique constraint: drop on all DBs (was added on all DBs in upgrade).
-    op.drop_constraint("uq_billing_notices_tenant_company_period", "billing_notices")
+    # Unique index: drop on all DBs (was added as an index in upgrade).
+    op.drop_index("uq_billing_notices_tenant_company_period", table_name="billing_notices")
     if is_postgres:
         op.execute(
             "ALTER TABLE billing_notices DROP CONSTRAINT IF EXISTS ck_billing_notices_status"
