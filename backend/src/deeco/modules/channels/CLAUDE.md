@@ -50,11 +50,16 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   adds one `llm_calls` row (flushed; the caller commits). It raises `LlmUnavailable` (reason
   `ai_timeout`) or `LlmInvalidOutput` (`ai_invalid`). `analyze_request` builds the input (latest
   message up to 8,000 characters, quoted history cut, up to 3 earlier thread messages, no
-  sender name or address) and runs the checks in `analysis.py`.
+  sender name or address) and runs the checks in `analysis.py`. Tools are `strict`: the API
+  rejects a type list with an enum (write nullable enums as `anyOf`, see `_nullable`), every
+  object needs `additionalProperties: false` and all properties required
+  (`test_tool_schemas_are_valid_for_strict_tool_use`). The mocks never send the schema, so
+  only a live run catches a schema the API refuses.
 - `analysis.py`: the tool output schema and the checks after the call: values not in the email
   are removed (grounding), dates are read day first and `03/04` is flagged ambiguous, plates go
-  through Directory's normalise and format check, missing fields are the model's list plus
-  `REQUIRED_FIELDS`. The vehicle owner and the brand and model (US-06) are grounded like
+  through Directory's normalise and format check, missing fields are what the type needs
+  and the email lacks: `REQUIRED_FIELDS`, plus the model's list for those fields only (the
+  model also lists fields the type never needs). The vehicle owner and the brand and model (US-06) are grounded like
   the notice number. `FIELDS` is in the order of BeBee's monthly parking list template.
 - Required details (US-06): `REQUIRED_FIELDS` per type (New space: owner, plate, brand and
   model, car or scooter, start date; CONFIRM with BeBee). `missing_required` is what a
@@ -133,4 +138,7 @@ AI test set: `tests/ai/cases.jsonl` (one JSON case per line, fictional or masked
 `uv run --locked python tests/ai/run.py --mock` checks the runner and the code checks (also
 run by pytest); `--live` makes real calls (needs `ANTHROPIC_API_KEY`, costs a few cents) and
 fails below the thresholds or `baseline.json`. Raise the baseline with `--update-baseline` in
-the pull request that changes the prompt, model or checks, with the report attached.
+the pull request that changes the prompt, model or checks, with the report attached. The live
+run also runs in CI (`.github/workflows/ai-test-set.yml`): on pull requests touching
+`llm.py`, `analysis.py`, the prompts or the cases, nightly, and by hand; it needs the
+`ANTHROPIC_API_KEY` repository secret and is skipped without it.

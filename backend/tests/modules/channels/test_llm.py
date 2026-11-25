@@ -282,3 +282,37 @@ def test_mock_llm_finds_plates(text: str, plate: str) -> None:
 
     match = _PLATE.search(text)
     assert match is not None and match.group(0) == plate
+
+
+# Strict tool use accepts only part of JSON Schema; the API answers anything else with a 400
+# on every call, which the mock transports never show (#41: the first live run hit this).
+
+
+def _schema_problems(schema: dict, path: str = "$") -> list[str]:
+    problems = []
+    if isinstance(schema.get("type"), list) and "enum" in schema:
+        problems.append(f"{path}: a type list with an enum (use anyOf)")
+    if schema.get("type") == "object":
+        if schema.get("additionalProperties") is not False:
+            problems.append(f"{path}: additionalProperties must be false")
+        if set(schema.get("required", [])) != set(schema.get("properties", {})):
+            problems.append(f"{path}: every property must be required")
+    for name, child in schema.get("properties", {}).items():
+        problems += _schema_problems(child, f"{path}.{name}")
+    if isinstance(schema.get("items"), dict):
+        problems += _schema_problems(schema["items"], f"{path}[]")
+    for i, option in enumerate(schema.get("anyOf", [])):
+        problems += _schema_problems(option, f"{path}|{i}")
+    return problems
+
+
+@pytest.mark.parametrize("tool", [llm.ANALYZE_TOOL, llm.DRAFT_TOOL], ids=lambda t: t.name)
+def test_tool_schemas_are_valid_for_strict_tool_use(tool) -> None:
+    assert tool.param()["strict"] is True
+    assert _schema_problems(tool.input_schema) == []
+
+
+def test_nullable_enum_is_written_as_any_of() -> None:
+    assert llm.ANALYZE_TOOL.input_schema["properties"]["vehicle_type"] == {
+        "anyOf": [{"type": "string", "enum": ["car", "scooter"]}, {"type": "null"}]
+    }

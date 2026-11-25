@@ -330,11 +330,11 @@ def _prompt(version: str) -> str:
 
 
 def _nullable(schema: dict) -> dict:
-    kind = schema["type"]
-    out = {**schema, "type": [kind, "null"]}
+    """`schema` or null. An enum is written as `anyOf`: strict tool use rejects a type list
+    with an enum (`{"type": ["string", "null"], "enum": [...]}` returns a 400)."""
     if "enum" in schema:
-        out["enum"] = [*schema["enum"], None]
-    return out
+        return {"anyOf": [schema, {"type": "null"}]}
+    return {**schema, "type": [schema["type"], "null"]}
 
 
 _TEXT = {"type": "string"}

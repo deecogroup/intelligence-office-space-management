@@ -246,8 +246,13 @@ def missing_required(extracted: Extracted | None, request_type: str | None) -> l
 
 
 def _finish(extracted: Extracted, request_type: str, today: date, listed: set[str]) -> Extracted:
+    """Missing fields are what the type needs and the email lacks (#41 schema): the code's
+    table, plus the model's list for those fields only. The first live run showed the model
+    also lists fields the type never needs (the vehicle owner on a cancellation), so those
+    are dropped."""
     found = _values(extracted)
-    missing = (listed | set(REQUIRED_FIELDS[request_type])) & set(FIELDS)
+    required = set(REQUIRED_FIELDS[request_type])
+    missing = (listed & required) | required
     missing = {f for f in missing if not _has_value(found[f])}
     return extracted.model_copy(
         update={
