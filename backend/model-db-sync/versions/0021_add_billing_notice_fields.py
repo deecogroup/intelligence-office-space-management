@@ -49,18 +49,18 @@ def upgrade() -> None:
     # Email address the notice was sent to (snapshot: company email may change later).
     op.add_column("billing_notices", sa.Column("email_to", sa.Text(), nullable=True))
 
-    # Constraints on the new columns.
-    op.create_check_constraint(
-        "ck_billing_notices_status",
-        "billing_notices",
-        "status IN ('draft', 'approved', 'sent', 'failed')",
-    )
-    # One notice per company per billing period per tenant.
-    op.create_unique_constraint(
-        "uq_billing_notices_tenant_company_period",
-        "billing_notices",
-        ["tenant_id", "company_id", "period_year", "period_month"],
-    )
+    # Constraints on the new columns (PostgreSQL only; SQLite has no ALTER TABLE ADD CONSTRAINT).
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notices ADD CONSTRAINT ck_billing_notices_status"
+            " CHECK (status IN ('draft', 'approved', 'sent', 'failed'))"
+        )
+        # One notice per company per billing period per tenant.
+        op.create_unique_constraint(
+            "uq_billing_notices_tenant_company_period",
+            "billing_notices",
+            ["tenant_id", "company_id", "period_year", "period_month"],
+        )
 
     # --- billing_notice_lines: add line_type, relax vehicle/unit constraints ---
     # 'allocation' lines carry vehicle_type and billing_unit.
@@ -72,11 +72,11 @@ def upgrade() -> None:
     op.execute("UPDATE billing_notice_lines SET line_type = 'allocation' WHERE line_type IS NULL")
     op.alter_column("billing_notice_lines", "line_type", nullable=False)
 
-    op.create_check_constraint(
-        "ck_billing_notice_lines_line_type",
-        "billing_notice_lines",
-        "line_type IN ('allocation', 'card_fee')",
-    )
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notice_lines ADD CONSTRAINT ck_billing_notice_lines_line_type"
+            " CHECK (line_type IN ('allocation', 'card_fee'))"
+        )
 
     # Drop old CHECK on vehicle_type and billing_unit so card_fee lines may be NULL.
     # Use IF EXISTS: the constraint may not be present if the table was created without it.
@@ -147,8 +147,14 @@ def downgrade() -> None:
     op.drop_column("billing_notice_lines", "line_type")
 
     # Reverse billing_notices changes.
-    op.drop_constraint("uq_billing_notices_tenant_company_period", "billing_notices")
-    op.drop_constraint("ck_billing_notices_status", "billing_notices")
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notices"
+            " DROP CONSTRAINT IF EXISTS uq_billing_notices_tenant_company_period"
+        )
+        op.execute(
+            "ALTER TABLE billing_notices DROP CONSTRAINT IF EXISTS ck_billing_notices_status"
+        )
     op.drop_column("billing_notices", "email_to")
     op.drop_column("billing_notices", "failed_reason")
     op.drop_column("billing_notices", "sent_at")
