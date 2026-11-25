@@ -8,6 +8,10 @@ export type RequestListItem = {
   status_reason: string | null;
   sender_external_id: string;
   sender_name: string | null;
+  /** The matched Directory member and company (US-02); empty for an unknown sender. */
+  member_id: string | null;
+  company_id: string | null;
+  company_name: string | null;
   subject: string | null;
   has_text: boolean;
   received_at: string;
@@ -15,7 +19,13 @@ export type RequestListItem = {
   message_count: number;
   type: string | null;
   type_source: "ai" | "staff" | null;
+  /** The AI summary in the customer's language, and the English line for staff (US-03). */
+  summary: string | null;
+  summary_en: string | null;
 };
+
+/** How many requests have this status and type (`type` null: no type yet). */
+export type RequestCount = { status: string; type: string | null; count: number };
 
 export const GROUP_NAMES: Record<StatusGroup, string> = {
   needs_staff: "Needs staff",
@@ -56,11 +66,53 @@ export const GROUP_STATUSES: Record<StatusGroup, string[]> = {
   closed: ["sent", "handled_manually", "closed_no_reply", "forwarded", "closed"],
 };
 
-export const GROUP_COLORS: Record<StatusGroup, string> = {
-  needs_staff: "orange",
-  waiting_on_customer: "blue",
-  closed: "default",
-};
+/** Chip colours (ui-guide.md, Statuses); every chip also has its text label. */
+export type Tone = "red" | "amber" | "teal" | "blue" | "green" | "grey";
+
+/** The 14 statuses in the order the staff app lists them, with their chip colour. */
+export const STATUSES: [status: string, tone: Tone][] = [
+  ["new", "grey"],
+  ["unknown_sender", "red"],
+  ["no_text", "red"],
+  ["not_labelled", "red"],
+  ["not_authorised", "red"],
+  ["needs_review", "amber"],
+  ["ai_draft_ready", "teal"],
+  ["needs_info", "blue"],
+  ["waiting_for_reply", "blue"],
+  ["sent", "green"],
+  ["handled_manually", "grey"],
+  ["closed_no_reply", "grey"],
+  ["forwarded", "grey"],
+  ["closed", "grey"],
+];
+export const STATUS_TONES: Record<string, Tone> = Object.fromEntries(STATUSES);
+export const ALL_STATUSES = STATUSES.map(([status]) => status);
+
+/** Processing stopped before the AI could help; each has a fixed guide (#38). */
+export const STALLED = ["unknown_sender", "no_text", "not_labelled", "not_authorised"];
+
+/** Status filter shortcuts. A quick view only ticks statuses; the screen does not depend on it. */
+export const QUICK_VIEWS: { name: string; statuses: string[] }[] = [
+  { name: "Needs staff", statuses: GROUP_STATUSES.needs_staff },
+  { name: "Waiting on customer", statuses: GROUP_STATUSES.waiting_on_customer },
+  { name: "Closed", statuses: GROUP_STATUSES.closed },
+  { name: "Stalled", statuses: STALLED },
+  { name: "All", statuses: ALL_STATUSES },
+];
+
+/** The `type` filter value for a request the AI has not labelled yet. */
+export const NO_TYPE = "none";
+
+/** "1 min ago", "3 h ago", "2 d ago": how long since the latest message. */
+export function formatAge(value: string, now: number = Date.now()): string {
+  const minutes = Math.max(0, Math.round((now - new Date(value).getTime()) / 60000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} d ago`;
+}
 
 export function formatDateTime(value: string): string {
   return new Date(value).toLocaleString("en-GB", {
@@ -92,18 +144,15 @@ export const TYPE_NAMES: Record<RequestType, { en: string; vi: string }> = {
   other: { en: "Other", vi: "Khác" },
 };
 
-export const TYPE_COLORS: Record<RequestType, string> = {
-  new_space: "green",
-  change_vehicle: "cyan",
-  adjust_space: "geekblue",
-  cancel_space: "volcano",
-  fee_dispute: "gold",
-  card_replacement: "purple",
-  other: "default",
-};
+export const REQUEST_TYPES = Object.keys(TYPE_NAMES) as RequestType[];
 
+/** The request type filter buttons: every type, then "No type yet". */
+export const TYPE_FILTERS: string[] = [...REQUEST_TYPES, NO_TYPE];
+
+/** "No type yet" before the AI has labelled the request (never "Not labelled", a status). */
 export function typeName(type: string | null): string {
-  return type && type in TYPE_NAMES ? TYPE_NAMES[type as RequestType].en : "Not labelled";
+  if (!type || type === NO_TYPE) return "No type yet";
+  return type in TYPE_NAMES ? TYPE_NAMES[type as RequestType].en : type;
 }
 
 /** In the order of BeBee's monthly parking list template (US-06). */
@@ -199,6 +248,9 @@ export type RequestDetail = {
   status_group: StatusGroup;
   status_reason: string | null;
   sender_external_id: string;
+  member_id: string | null;
+  company_id: string | null;
+  company_name: string | null;
   created_at: string;
   closed_at: string | null;
   messages: MessageRead[];
@@ -219,6 +271,26 @@ export type RequestDetail = {
   /** US-06: the template details the type needs, and those still missing. */
   details_required: string[];
   details_missing: string[];
+  /** #38: the fixed guide when processing stopped; `status_reason` picks its line. */
+  stall: StallGuide | null;
+};
+
+/** A button on the stall guide: an existing endpoint under `/v1/requests/{id}`. */
+export type StallAction = {
+  key: string;
+  label: string;
+  method: "POST";
+  path: string;
+  needs_input: boolean;
+};
+
+export type StallGuide = {
+  status: string;
+  title: string;
+  guide: string;
+  reasons: Record<string, string>;
+  actions: StallAction[];
+  resolved_by: string[];
 };
 
 export type SpaceCandidate = {

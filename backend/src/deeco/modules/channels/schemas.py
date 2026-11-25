@@ -126,6 +126,7 @@ class RequestListItem(BaseModel):
     # The matched Directory member and company (US-02); empty for an unknown sender.
     member_id: uuid.UUID | None
     company_id: uuid.UUID | None
+    company_name: str | None = None
     subject: str | None
     has_text: bool
     received_at: datetime
@@ -134,6 +135,17 @@ class RequestListItem(BaseModel):
     # US-03: the label, and whether the AI or staff set it.
     type: str | None = None
     type_source: str | None = None
+    # US-03: the AI summary in the customer's language, and the English line for staff.
+    summary: str | None = None
+    summary_en: str | None = None
+
+
+class RequestCount(BaseModel):
+    """How many requests have this status and type; `type` none: not labelled yet."""
+
+    status: str
+    type: str | None
+    count: int
 
 
 class MessageRead(BaseModel):
@@ -169,6 +181,7 @@ class RequestRead(BaseModel):
     sender_external_id: str
     member_id: uuid.UUID | None
     company_id: uuid.UUID | None
+    company_name: str | None = None
     created_at: datetime
     closed_at: datetime | None
     messages: list[MessageRead]

@@ -1,151 +1,122 @@
 "use client";
 
-import { App, Button, Card, Segmented, Select, Space, Table, Tag, Typography } from "antd";
-import type { TableColumnsType } from "antd";
+import { App, Button } from "antd";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
-import { RequestDrawer } from "./request-drawer";
+import { StatusChip, TypeChip } from "./chips";
 import {
-  GROUP_COLORS,
-  GROUP_NAMES,
+  ALL_FILTER,
+  QueueFilters,
+  type QueueFilter,
+  allStatuses,
+  allTypes,
+  shownCount,
+} from "./queue-filters";
+import { RequestDetailPanel } from "./request-detail";
+import {
   GROUP_STATUSES,
+  type RequestCount,
   type RequestListItem,
-  type RequestType,
-  STATUS_NAMES,
   type StatusGroup,
-  TYPE_COLORS,
+  TYPE_FILTERS,
+  formatAge,
   formatDateTime,
-  typeName,
 } from "./types";
 
-type GroupFilter = StatusGroup | "all";
-
-const GROUP_FILTERS: GroupFilter[] = [...(Object.keys(GROUP_NAMES) as StatusGroup[]), "all"];
-const ALL_STATUSES = Object.values(GROUP_STATUSES).flat();
+/** The most rows one call returns (the API's limit). */
+const PAGE = 100;
 
 /**
- * The queue's filters and the open request live in the URL (`?group=&status=&request=`), so
- * a link from a staff email (US-16) opens the request, and Back closes it.
+ * Service requests (ui-guide.md): one list, filtered, newest customer message first, with
+ * the selected request beside it. The open request is in the URL (`?request=`), so a link
+ * from a staff email (US-16) opens it; `?group=` (older links) starts the status filter on
+ * that group's statuses.
  */
-function useQueueParams() {
+export function RequestsPage() {
+  const { message } = App.useApp();
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-
-  const groupParam = params.get("group") as GroupFilter | null;
-  const group: GroupFilter = groupParam && GROUP_FILTERS.includes(groupParam) ? groupParam : "needs_staff";
-  const allowed = group === "all" ? ALL_STATUSES : GROUP_STATUSES[group];
-  const statusParam = params.get("status");
-  const status = statusParam && allowed.includes(statusParam) ? statusParam : null;
-  const openId = params.get("request");
-
-  const update = (changes: Record<string, string | null>, push = false) => {
-    const next = new URLSearchParams(params.toString());
-    for (const [key, value] of Object.entries(changes)) {
-      if (value === null) next.delete(key);
-      else next.set(key, value);
-    }
-    const query = next.toString();
-    const url = query ? `${pathname}?${query}` : pathname;
-    if (push) router.push(url, { scroll: false });
-    else router.replace(url, { scroll: false });
-  };
-
-  return { group, status, allowed, openId, update };
-}
-
-const columns: TableColumnsType<RequestListItem> = [
-  { title: "No.", dataIndex: "request_number", width: 70, render: (n: number) => `#${n}` },
-  {
-    title: "Status",
-    key: "status",
-    width: 180,
-    render: (_, row) => (
-      <Tag color={GROUP_COLORS[row.status_group]}>{STATUS_NAMES[row.status] ?? row.status}</Tag>
-    ),
-  },
-  {
-    title: "Type",
-    key: "type",
-    width: 170,
-    render: (_, row) =>
-      row.type ? (
-        <Space size={4}>
-          <Tag color={TYPE_COLORS[row.type as RequestType] ?? "default"}>{typeName(row.type)}</Tag>
-          {row.type_source === "staff" && (
-            <Typography.Text type="secondary" title="Set by staff">
-              ✎
-            </Typography.Text>
-          )}
-        </Space>
-      ) : (
-        <Typography.Text type="secondary">—</Typography.Text>
-      ),
-  },
-  {
-    title: "Received",
-    dataIndex: "received_at",
-    width: 160,
-    render: (value: string) => formatDateTime(value),
-  },
-  {
-    title: "Sender",
-    key: "sender",
-    width: 260,
-    render: (_, row) => (
-      <Space orientation="vertical" size={0}>
-        {row.sender_name && <Typography.Text>{row.sender_name}</Typography.Text>}
-        <Typography.Text type="secondary">{row.sender_external_id}</Typography.Text>
-      </Space>
-    ),
-  },
-  {
-    title: "Subject",
-    key: "subject",
-    render: (_, row) => (
-      <Space size="small" wrap>
-        <span>{row.subject || "(No subject)"}</span>
-        {!row.has_text && <Tag>No text</Tag>}
-      </Space>
-    ),
-  },
-  {
-    title: "Messages",
-    dataIndex: "message_count",
-    width: 70,
-    align: "center",
-  },
-  {
-    title: "Latest message",
-    dataIndex: "last_message_at",
-    width: 160,
-    render: (value: string) => formatDateTime(value),
-  },
-];
-
-export function RequestsPage() {
-  const { message } = App.useApp();
   const [tenantId, setTenantId] = useDevTenant();
-  const { group, status, allowed, openId, update } = useQueueParams();
+
+  const [filter, setFilter] = useState<QueueFilter>(() => {
+    const group = params.get("group") as StatusGroup | null;
+    return group && group in GROUP_STATUSES
+      ? { types: new Set(TYPE_FILTERS), statuses: new Set(GROUP_STATUSES[group]) }
+      : ALL_FILTER;
+  });
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
+  const [counts, setCounts] = useState<RequestCount[]>([]);
   const [rows, setRows] = useState<RequestListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
+  // Search waits until typing pauses, so each key press is not a call.
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const listPath = useMemo(() => {
+    const q = new URLSearchParams({ limit: String(PAGE) });
+    if (!allStatuses(filter)) filter.statuses.forEach((s) => q.append("status", s));
+    if (!allTypes(filter)) filter.types.forEach((t) => q.append("type", t));
+    if (query) q.set("q", query);
+    return `/v1/requests?${q}`;
+  }, [filter, query]);
+
+  // Filter clicks and typing can start calls close together; only the latest call's answer
+  // is shown, so a slow older answer never overwrites a newer one.
+  const latestCall = useRef(0);
   const fetchData = useCallback(() => {
-    const query = new URLSearchParams();
-    if (group !== "all") query.set("group", group);
-    if (status) query.set("status", status);
-    const suffix = query.size ? `?${query}` : "";
-    return tenantRequest<RequestListItem[]>(tenantId, `/v1/requests${suffix}`)
-      .then(setRows)
-      .catch(() => message.error("Could not load the request list."))
-      .finally(() => setLoading(false));
-  }, [tenantId, group, status, message]);
+    const call = ++latestCall.current;
+    const countsPath = query
+      ? `/v1/requests/counts?${new URLSearchParams({ q: query })}`
+      : "/v1/requests/counts";
+    const nothing = filter.statuses.size === 0 || filter.types.size === 0;
+    return Promise.all([
+      tenantRequest<RequestCount[]>(tenantId, countsPath),
+      nothing ? Promise.resolve([]) : tenantRequest<RequestListItem[]>(tenantId, listPath),
+    ])
+      .then(([nextCounts, nextRows]) => {
+        if (call !== latestCall.current) return;
+        setCounts(nextCounts);
+        setRows(nextRows);
+      })
+      .catch(() => {
+        if (call === latestCall.current) message.error("Could not load the requests.");
+      })
+      .finally(() => {
+        if (call === latestCall.current) setLoading(false);
+      });
+  }, [tenantId, listPath, query, filter, message]);
 
   useEffect(() => {
     void fetchData();
   }, [fetchData]);
+
+  const select = (id: string | null, push = false) => {
+    const next = new URLSearchParams(params.toString());
+    next.delete("group");
+    if (id) next.set("request", id);
+    else next.delete("request");
+    const url = next.size ? `${pathname}?${next}` : pathname;
+    if (push) router.push(url, { scroll: false });
+    else router.replace(url, { scroll: false });
+  };
+
+  // Without a choice in the URL the first row is open, as in the mockup.
+  const openId = params.get("request") ?? rows[0]?.id ?? null;
+  const total = counts.reduce((n, c) => n + c.count, 0);
+  const shown = shownCount(filter, counts);
+
+  const reset = () => {
+    setFilter(ALL_FILTER);
+    setSearch("");
+    setQuery(""); // no typing pause to wait for
+  };
 
   // Staff relabels as JSON Lines, for the AI test set after masking (US-03).
   const exportCorrections = () => {
@@ -164,88 +135,105 @@ export function RequestsPage() {
       .finally(() => setExporting(false));
   };
 
+  const empty = (
+    <div className="sr-empty">
+      {total === 0 && !query ? (
+        <b>No requests yet.</b>
+      ) : (
+        <>
+          <b>No requests match these filters.</b>
+          <br />
+          <button type="button" className="sr-link" onClick={reset}>
+            Show all requests
+          </button>
+        </>
+      )}
+    </div>
+  );
+
   return (
-    <Space orientation="vertical" size="large" style={{ width: "100%" }}>
-      <div>
-        <Typography.Title level={2}>Requests from email</Typography.Title>
-        <Typography.Text type="secondary">
-          Every email to the parking mailbox becomes one request; replies in the same thread join
-          that request.
-        </Typography.Text>
-      </div>
+    <div className="sr-layout">
+      <section className="sr-listpane" aria-label="Request list">
+        <div className="sr-lhead">
+          <h1>Service requests</h1>
+          <div className="sr-ltools">
+            <TenantSelect
+              value={tenantId}
+              onChange={(value) => {
+                setLoading(true);
+                setTenantId(value);
+                select(null);
+              }}
+            />
+            <Button size="small" onClick={() => void fetchData()}>
+              Reload
+            </Button>
+            <Button size="small" onClick={exportCorrections} loading={exporting}>
+              Export label corrections
+            </Button>
+          </div>
+        </div>
 
-      <Card>
-        <Space wrap size="middle" align="end">
-          <TenantSelect
-            value={tenantId}
-            onChange={(value) => {
-              setLoading(true);
-              setTenantId(value);
-              update({ request: null });
-            }}
-          />
-          <Segmented<GroupFilter>
-            value={group}
-            onChange={(value) => {
-              setLoading(true);
-              // A status from the old group would not match the new one.
-              update({ group: value, status: null });
-            }}
-            options={GROUP_FILTERS.map((g) => ({
-              value: g,
-              label: g === "all" ? "All" : GROUP_NAMES[g],
-            }))}
-          />
-          <Select<string>
-            aria-label="Status"
-            placeholder="Any status"
-            allowClear
-            style={{ minWidth: 180 }}
-            value={status ?? undefined}
-            onChange={(value) => {
-              setLoading(true);
-              update({ status: value ?? null });
-            }}
-            options={allowed.map((s) => ({ value: s, label: STATUS_NAMES[s] ?? s }))}
-          />
-          <Button
-            onClick={() => {
-              setLoading(true);
-              void fetchData();
-            }}
-          >
-            Reload
-          </Button>
-          <Button onClick={exportCorrections} loading={exporting}>
-            Export label corrections
-          </Button>
-        </Space>
-      </Card>
-
-      <Card>
-        <Table<RequestListItem>
-          rowKey="id"
-          columns={columns}
-          dataSource={rows}
-          loading={loading}
-          pagination={{ pageSize: 50, hideOnSinglePage: true }}
-          scroll={{ x: 1000 }}
-          locale={{ emptyText: "No requests yet." }}
-          onRow={(row) => ({
-            // Pushed, so Back closes the request.
-            onClick: () => update({ request: row.id }, true),
-            style: { cursor: "pointer" },
-          })}
+        <QueueFilters
+          filter={filter}
+          counts={counts}
+          onChange={(next) => {
+            setFilter(next);
+            select(null);
+          }}
+          search={search}
+          onSearch={setSearch}
         />
-      </Card>
 
-      <RequestDrawer
-        key={openId ?? "closed"}
-        tenantId={tenantId}
-        requestId={openId}
-        onClose={() => update({ request: null })}
-        onChanged={() => void fetchData()}
-      />
-    </Space>
+        <div className="sr-count" role="status">
+          {loading
+            ? "Loading…"
+            : `${shown} of ${total} requests shown · newest customer message first${
+                shown > rows.length ? ` · first ${rows.length} listed` : ""
+              }`}
+        </div>
+
+        <div className="sr-list">
+          {!loading && rows.length === 0
+            ? empty
+            : rows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  className="sr-row"
+                  aria-pressed={row.id === openId}
+                  onClick={() => select(row.id, true)}
+                >
+                  <span className="sr-row-t">
+                    <b>#{row.request_number}</b>
+                    <span title={formatDateTime(row.last_message_at)}>{formatAge(row.last_message_at)}</span>
+                  </span>
+                  <span className="sr-row-c">
+                    <StatusChip status={row.status} />
+                    <TypeChip type={row.type} />
+                    {row.message_count > 1 && <span className="sr-note">{row.message_count} messages</span>}
+                  </span>
+                  <span className="sr-row-co">{row.company_name ?? "Not matched to a member"}</span>
+                  <span className="sr-row-s">
+                    {row.summary_en ?? row.subject ?? (row.has_text ? "Not read yet." : "No text.")}
+                  </span>
+                </button>
+              ))}
+        </div>
+      </section>
+
+      <main className="sr-detail">
+        {openId ? (
+          <RequestDetailPanel
+            key={`${tenantId}:${openId}`}
+            tenantId={tenantId}
+            requestId={openId}
+            onChanged={() => void fetchData()}
+          />
+        ) : (
+          !loading && empty
+        )}
+      </main>
+    </div>
   );
 }
