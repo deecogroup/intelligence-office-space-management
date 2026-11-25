@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useState } from "react";
-import { StatusChip } from "./chips";
+import { OverdueChip, StatusChip } from "./chips";
 import {
   ALL_STATUSES,
   NO_TYPE,
@@ -21,18 +21,24 @@ import {
  * - A quick view is a shortcut that ticks statuses; it lights up when the ticks match it.
  * Counts come from `GET /requests/counts` (requests per status and type), so they cover
  * every request, not only the rows loaded.
+ * - "Overdue only" (US-18) narrows both filters to requests flagged Overdue.
  */
 
 const same = (set: Set<string>, list: string[]) =>
   set.size === list.length && list.every((x) => set.has(x));
 const typeOf = (c: RequestCount) => c.type ?? NO_TYPE;
 
-export type QueueFilter = { types: Set<string>; statuses: Set<string> };
+export type QueueFilter = { types: Set<string>; statuses: Set<string>; overdue: boolean };
 
 export const ALL_FILTER: QueueFilter = {
   types: new Set(TYPE_FILTERS),
   statuses: new Set(ALL_STATUSES),
+  overdue: false,
 };
+
+/** The count rows the Overdue switch lets through. */
+const flagged = (filter: QueueFilter, counts: RequestCount[]) =>
+  filter.overdue ? counts.filter((c) => c.overdue) : counts;
 
 export function allTypes(filter: QueueFilter) {
   return filter.types.size === TYPE_FILTERS.length;
@@ -48,7 +54,7 @@ export function quickViewName(filter: QueueFilter): string | null {
 
 /** The number of requests the filter shows. */
 export function shownCount(filter: QueueFilter, counts: RequestCount[]) {
-  return counts
+  return flagged(filter, counts)
     .filter((c) => filter.types.has(typeOf(c)) && filter.statuses.has(c.status))
     .reduce((n, c) => n + c.count, 0);
 }
@@ -68,7 +74,7 @@ function chooseType(filter: QueueFilter, type: string, counts: RequestCount[]): 
     types.size === TYPE_FILTERS.length
       ? new Set(ALL_STATUSES)
       : new Set(counts.filter((c) => types.has(typeOf(c))).map((c) => c.status));
-  return { types, statuses };
+  return { ...filter, types, statuses };
 }
 
 function chooseQuickView(filter: QueueFilter, name: string): QueueFilter {
@@ -89,25 +95,28 @@ type Props = {
   filter: QueueFilter;
   counts: RequestCount[];
   onChange: (next: QueueFilter) => void;
-  search: string;
-  onSearch: (text: string) => void;
 };
 
-export function QueueFilters({ filter, counts, onChange, search, onSearch }: Props) {
-  const [open, setOpen] = useState(true);
+export function QueueFilters({ filter, counts, onChange }: Props) {
+  // Hidden at first, so the list has the room; the header still shows the current selection.
+  const [open, setOpen] = useState(false);
   const [typesOpen, setTypesOpen] = useState(true);
   const [statusesOpen, setStatusesOpen] = useState(true);
 
+  const shown = flagged(filter, counts);
   const typeCount = (type: string) =>
-    counts
+    shown
       .filter((c) => typeOf(c) === type && filter.statuses.has(c.status))
       .reduce((n, c) => n + c.count, 0);
   const statusCount = (statuses: string[]) =>
-    counts
+    shown
       .filter((c) => statuses.includes(c.status) && filter.types.has(typeOf(c)))
       .reduce((n, c) => n + c.count, 0);
-  const inStatuses = counts
+  const inStatuses = shown
     .filter((c) => filter.statuses.has(c.status))
+    .reduce((n, c) => n + c.count, 0);
+  const overdueCount = counts
+    .filter((c) => c.overdue && filter.types.has(typeOf(c)) && filter.statuses.has(c.status))
     .reduce((n, c) => n + c.count, 0);
 
   const quick = quickViewName(filter);
@@ -119,6 +128,7 @@ export function QueueFilters({ filter, counts, onChange, search, onSearch }: Pro
       <div className="sr-fhead">
         <span>
           <b>Filters</b> · Status: {statusHead} · Type: {typeHead}
+          {filter.overdue && " · Overdue only"}
         </span>
         <Toggle open={open} onClick={() => setOpen(!open)} label="filters" />
       </div>
@@ -181,6 +191,16 @@ export function QueueFilters({ filter, counts, onChange, search, onSearch }: Pro
                     </FilterButton>
                   ))}
                 </div>
+                <div className="sr-sub">Requests no one acted on after two reminders</div>
+                <div className="sr-fbtns">
+                  <FilterButton
+                    pressed={filter.overdue}
+                    onClick={() => onChange({ ...filter, overdue: !filter.overdue })}
+                    count={overdueCount}
+                  >
+                    <OverdueChip /> only
+                  </FilterButton>
+                </div>
                 <div className="sr-sub">Or pick statuses</div>
                 <div className="sr-checks">
                   {STATUSES.map(([status]) => (
@@ -199,16 +219,6 @@ export function QueueFilters({ filter, counts, onChange, search, onSearch }: Pro
             )}
           </div>
 
-          <div className="sr-srow">
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => onSearch(e.target.value)}
-              placeholder="Search request number, sender or company"
-              aria-label="Search requests"
-              maxLength={100}
-            />
-          </div>
         </div>
       )}
     </section>

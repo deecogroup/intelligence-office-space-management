@@ -93,6 +93,10 @@ class Request(TenantRow, Base):
     last_customer_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_staff_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     assigned_to: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # US-18 stale reminders: when the request last started waiting on staff (created, last
+    # staff action, or back from waiting on the customer); empty while it is not with staff.
+    # The reminders sent in this wait; 2 is "Overdue" on the queue.
+    waiting_on_staff_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reminder_count: Mapped[int] = mapped_column(Integer, server_default="0")
     last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -347,7 +351,8 @@ class LabelCorrection(TenantRow, Base):
 DRAFT_LANGUAGES = ("vi", "en")
 # `reply`: written again after a customer reply changed the details (US-06, 0015).
 DRAFT_TRIGGERS = ("auto", "staff", "language_switch", "reply")
-DRAFT_STATUSES = ("current", "replaced", "failed")
+# `sent`: staff sent it (US-17), possibly edited; the sent text is on the message.
+DRAFT_STATUSES = ("current", "replaced", "failed", "sent")
 
 
 class ReplyDraft(TenantRow, Base):
@@ -469,6 +474,11 @@ class OutboundMessage(TenantRow, Base):
             ["channel_accounts.tenant_id", "channel_accounts.id"],
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "reply_draft_id"],
+            ["reply_drafts.tenant_id", "reply_drafts.id"],
+            ondelete="RESTRICT",
+        ),
         CheckConstraint(_in("kind", OUTBOUND_KINDS), name="kind"),
         CheckConstraint(_in("status", OUTBOUND_STATUSES), name="status"),
         CheckConstraint("attempts >= 0", name="attempts"),
@@ -488,3 +498,31 @@ class OutboundMessage(TenantRow, Base):
     external_thread_id: Mapped[str | None] = mapped_column(Text)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The AI draft a staff reply started from (US-17); empty when written from scratch.
+    reply_draft_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+# `default` applies to every type without its own row (and to requests not labelled yet).
+REMINDER_DEFAULT_TYPE = "default"
+
+
+class RequestReminderSetting(TenantRow, Base):
+    """When an untouched request is reminded (US-18 #59), per tenant and request type.
+    Without a row the code defaults in `reminders.py` apply. Calendar minutes."""
+
+    __tablename__ = "request_reminder_settings"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_reminder_settings_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "request_type", name="uq_request_reminder_settings_tenant_id_type"
+        ),
+        CheckConstraint("first_after_minutes > 0", name="first_after"),
+        CheckConstraint("repeat_after_minutes > 0", name="repeat_after"),
+    )
+
+    # A request type (`analysis.REQUEST_TYPES`) or `default`; checked in code.
+    request_type: Mapped[str] = mapped_column(Text)
+    # First reminder this long after the request started waiting on staff.
+    first_after_minutes: Mapped[int] = mapped_column(Integer)
+    # The second (last) reminder this long after the first; the request is then Overdue.
+    repeat_after_minutes: Mapped[int] = mapped_column(Integer)

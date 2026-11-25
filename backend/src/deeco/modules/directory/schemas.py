@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -29,7 +29,7 @@ class CompanyRead(_Read):
 class MemberRead(_Read):
     company_id: uuid.UUID
     full_name: str
-    email: str
+    email: str | None
     phone: str | None
     role: str
     job_title: str | None
@@ -137,7 +137,8 @@ class CompanyUpdate(_Write):
 class MemberCreate(_Write):
     company_id: uuid.UUID
     full_name: Text
-    email: EmailStr
+    # Optional (#26); a member without one cannot be matched as a sender until staff add it.
+    email: EmailStr | None = None
     phone: Text | None = None
     role: Role = "member"
     job_title: Text | None = None
@@ -203,3 +204,55 @@ class VehicleListItem(VehicleRead):
     member_name: str
     company_id: uuid.UUID
     company_name: str
+
+
+# Monthly parking list import (#26)
+
+ImportAction = Literal["new", "existing"]
+
+
+class ImportRow(BaseModel):
+    """One data row of the sheet, as read and checked. `row` is the Excel row number."""
+
+    row: int
+    stt: str | None
+    company: str | None
+    card_code: str | None
+    owner: str | None
+    plate: str | None
+    brand_model: str | None
+    vehicle_type: Literal["car", "scooter"] | None
+    start_date: date | None
+    end_date: date | None
+    fee_basis: Literal["full", "half"] | None
+    amount: int | None
+    vat: int | None
+    total: int | None
+    note: str | None
+    # What loading would do: None when the row has errors.
+    member_action: ImportAction | None = None
+    vehicle_action: ImportAction | None = None
+    # Errors stop the row's company from loading; warnings do not.
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ImportCompany(BaseModel):
+    name: str
+    action: ImportAction
+    rows: list[ImportRow]
+    # A company loads only when none of its rows has an error.
+    loaded: bool = False
+    # Why loading failed, when the database refused it.
+    errors: list[str] = Field(default_factory=list)
+
+
+class ImportReport(BaseModel):
+    sheet: str | None
+    month: date | None
+    dry_run: bool
+    # Problems with the file itself (no header, no month): nothing loads.
+    errors: list[str] = Field(default_factory=list)
+    companies: list[ImportCompany] = Field(default_factory=list)
+    # Rows with no company name, which belong to no company.
+    unassigned_rows: list[ImportRow] = Field(default_factory=list)

@@ -2,21 +2,22 @@
 
 import { App, Button, Dropdown, Input, Select, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import {
-  CreateAllocationModal,
   EditAllocationModal,
   EndAllocationModal,
   VoidAllocationModal,
 } from "./allocation-modals";
 import { type CompanyVehicles, type ParkedVehicle, formatDate, localToday } from "./types";
+import { ChangeVehicleModal } from "./vehicle-change";
 
 /** Fee columns stay empty until Billing (#33) provides `calculate_line`. */
 const NOT_YET = "";
 
-type Action = "edit" | "end" | "void";
+type Action = "edit" | "change" | "end" | "void";
 
 function note(row: ParkedVehicle) {
   const parts = [`Space ${row.space_number}`];
@@ -113,6 +114,7 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
           menu={{
             items: [
               { key: "edit", label: "Edit dates" },
+              { key: "change", label: "Change vehicle", disabled: row.card_status === "locked" },
               { key: "end", label: "End", disabled: row.card_status === "locked" },
               { type: "divider" },
               { key: "void", label: "Void (approved by mistake)", danger: true },
@@ -139,7 +141,6 @@ export function ParkingVehiclesPage() {
   const [vehicles, setVehicles] = useState<ParkedVehicle[]>([]);
   const [companies, setCompanies] = useState<CompanyVehicles[]>([]);
   const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
   const [action, setAction] = useState<{ kind: Action; row: ParkedVehicle } | null>(null);
 
   const fetchData = useCallback(() => {
@@ -175,7 +176,6 @@ export function ParkingVehiclesPage() {
   }
 
   function afterSave() {
-    setCreating(false);
     setAction(null);
     reload();
   }
@@ -189,9 +189,13 @@ export function ParkingVehiclesPage() {
     <>
       <SectionHeader
         title="Parking registration"
-        lead="Vehicles with a space in the selected date range. Leave &quot;To date&quot; empty to include spaces that start later."
-        addLabel="Add registration"
-        onAdd={() => setCreating(true)}
+        lead={
+          <>
+            Vehicles with a space in the selected date range. Leave &quot;To date&quot; empty to
+            include spaces that start later. New spaces are approved from their request on{" "}
+            <Link href="/requests">Service requests</Link>.
+          </>
+        }
       />
 
       <div className="filter-bar">
@@ -295,17 +299,17 @@ export function ParkingVehiclesPage() {
         />
       </ListCard>
 
-      <CreateAllocationModal
-        tenantId={tenantId}
-        open={creating}
-        onClose={() => setCreating(false)}
-        onSaved={afterSave}
-      />
       <EditAllocationModal
         tenantId={tenantId}
         row={rowFor("edit")}
         onClose={close}
         onSaved={afterSave}
+      />
+      <ChangeVehicleModal
+        tenantId={tenantId}
+        row={rowFor("change")}
+        onClose={close}
+        onSaved={reload}
       />
       <EndAllocationModal
         tenantId={tenantId}

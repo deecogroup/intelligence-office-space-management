@@ -125,7 +125,7 @@ class _account_lock:
 
 def run_worker(
     engine: Engine,
-    adapter_for: Callable[[ChannelAccountRead], ChannelAdapter],
+    adapter_for: Callable[[ChannelAccountRead], ChannelAdapter | None],
     settings: PollSettings,
     *,
     interval_seconds: float = 30,
@@ -144,8 +144,12 @@ def run_worker(
         for account in accounts:
             if next_try.get(account.id, now) > now:
                 continue
+            adapter = adapter_for(account)
+            if adapter is None:
+                # No client for this account here (for example a demo mailbox).
+                continue
             try:
-                poll_account(engine, adapter_for(account), account, settings)
+                poll_account(engine, adapter, account, settings)
                 next_try.pop(account.id, None)
             except Exception as exc:
                 with Session(engine) as session:

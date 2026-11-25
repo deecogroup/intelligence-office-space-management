@@ -1,10 +1,10 @@
 "use client";
 
-import { App, Button } from "antd";
+import { App } from "antd";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
-import { StatusChip, TypeChip } from "./chips";
+import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { OverdueChip, StatusChip, TypeChip } from "./chips";
 import {
   ALL_FILTER,
   QueueFilters,
@@ -14,6 +14,7 @@ import {
   shownCount,
 } from "./queue-filters";
 import { RequestDetailPanel } from "./request-detail";
+import { RequestReview } from "./review";
 import {
   GROUP_STATUSES,
   type RequestCount,
@@ -38,12 +39,12 @@ export function RequestsPage() {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
 
   const [filter, setFilter] = useState<QueueFilter>(() => {
     const group = params.get("group") as StatusGroup | null;
     return group && group in GROUP_STATUSES
-      ? { types: new Set(TYPE_FILTERS), statuses: new Set(GROUP_STATUSES[group]) }
+      ? { types: new Set(TYPE_FILTERS), statuses: new Set(GROUP_STATUSES[group]), overdue: false }
       : ALL_FILTER;
   });
   const [search, setSearch] = useState("");
@@ -51,7 +52,7 @@ export function RequestsPage() {
   const [counts, setCounts] = useState<RequestCount[]>([]);
   const [rows, setRows] = useState<RequestListItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [exporting, setExporting] = useState(false);
+  const [reloading, setReloading] = useState(false);
 
   // Search waits until typing pauses, so each key press is not a call.
   useEffect(() => {
@@ -64,6 +65,7 @@ export function RequestsPage() {
     if (!allStatuses(filter)) filter.statuses.forEach((s) => q.append("status", s));
     if (!allTypes(filter)) filter.types.forEach((t) => q.append("type", t));
     if (query) q.set("q", query);
+    if (filter.overdue) q.set("overdue", "true");
     return `/v1/requests?${q}`;
   }, [filter, query]);
 
@@ -97,11 +99,13 @@ export function RequestsPage() {
     void fetchData();
   }, [fetchData]);
 
-  const select = (id: string | null, push = false) => {
+  const select = (id: string | null, push = false, review = false) => {
     const next = new URLSearchParams(params.toString());
     next.delete("group");
     if (id) next.set("request", id);
     else next.delete("request");
+    if (review) next.set("review", "1");
+    else next.delete("review");
     const url = next.size ? `${pathname}?${next}` : pathname;
     if (push) router.push(url, { scroll: false });
     else router.replace(url, { scroll: false });
@@ -112,27 +116,15 @@ export function RequestsPage() {
   const total = counts.reduce((n, c) => n + c.count, 0);
   const shown = shownCount(filter, counts);
 
+  const reload = () => {
+    setReloading(true);
+    void fetchData().finally(() => setReloading(false));
+  };
+
   const reset = () => {
     setFilter(ALL_FILTER);
     setSearch("");
     setQuery(""); // no typing pause to wait for
-  };
-
-  // Staff relabels as JSON Lines, for the AI test set after masking (US-03).
-  const exportCorrections = () => {
-    setExporting(true);
-    fetch("/api/v1/requests/label-corrections/export", { headers: { "X-Tenant-Id": tenantId } })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(String(response.status));
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "label-corrections.jsonl";
-        link.click();
-        URL.revokeObjectURL(url);
-      })
-      .catch(() => message.error("Could not export the label corrections."))
-      .finally(() => setExporting(false));
   };
 
   const empty = (
@@ -151,46 +143,75 @@ export function RequestsPage() {
     </div>
   );
 
+  // The review screen for the open request (Approve allocation, Review change) takes the page.
+  if (openId && params.get("review") === "1") {
+    return (
+      <RequestReview
+        key={`${tenantId}:${openId}:review`}
+        tenantId={tenantId}
+        requestId={openId}
+        onBack={() => select(openId)}
+        onChanged={() => void fetchData()}
+      />
+    );
+  }
+
   return (
     <div className="sr-layout">
       <section className="sr-listpane" aria-label="Request list">
-        <div className="sr-lhead">
-          <h1>Service requests</h1>
-          <div className="sr-ltools">
-            <TenantSelect
-              value={tenantId}
-              onChange={(value) => {
-                setLoading(true);
-                setTenantId(value);
-                select(null);
-              }}
-            />
-            <Button size="small" onClick={() => void fetchData()}>
-              Reload
-            </Button>
-            <Button size="small" onClick={exportCorrections} loading={exporting}>
-              Export label corrections
-            </Button>
+        {/* Title, tenant and filters stay at the top; only the list below scrolls. */}
+        <div className="sr-listhead">
+          <div className="sr-lhead">
+            <h1>Service requests</h1>
+            <button
+              type="button"
+              className="sr-reload"
+              aria-label="Reload the requests"
+              title="Reload the requests"
+              aria-busy={reloading}
+              onClick={reload}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
           </div>
-        </div>
 
-        <QueueFilters
-          filter={filter}
-          counts={counts}
-          onChange={(next) => {
-            setFilter(next);
-            select(null);
-          }}
-          search={search}
-          onSearch={setSearch}
-        />
+          <QueueFilters
+            filter={filter}
+            counts={counts}
+            onChange={(next) => {
+              setFilter(next);
+              select(null);
+            }}
+          />
 
-        <div className="sr-count" role="status">
-          {loading
-            ? "Loading…"
-            : `${shown} of ${total} requests shown · newest customer message first${
-                shown > rows.length ? ` · first ${rows.length} listed` : ""
-              }`}
+          {/* Search sits under the filter box, so it stays visible when the filters are hidden. */}
+          <div className="sr-search">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search request number, sender or company"
+              aria-label="Search requests"
+              maxLength={100}
+            />
+          </div>
+
+          <div className="sr-count" role="status">
+            {loading
+              ? "Loading…"
+              : `${shown} of ${total} requests shown · newest customer message first${
+                  shown > rows.length ? ` · first ${rows.length} listed` : ""
+                }`}
+          </div>
         </div>
 
         <div className="sr-list">
@@ -210,6 +231,7 @@ export function RequestsPage() {
                   </span>
                   <span className="sr-row-c">
                     <StatusChip status={row.status} />
+                    {row.overdue && <OverdueChip />}
                     <TypeChip type={row.type} />
                     {row.message_count > 1 && <span className="sr-note">{row.message_count} messages</span>}
                   </span>
@@ -229,6 +251,7 @@ export function RequestsPage() {
             tenantId={tenantId}
             requestId={openId}
             onChanged={() => void fetchData()}
+            onReview={() => select(openId, true, true)}
           />
         ) : (
           !loading && empty

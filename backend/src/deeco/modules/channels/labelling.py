@@ -219,6 +219,7 @@ def relabel_request(
     from_type = request.type
     request.type = to_type
     request.type_source = "staff"
+    service.record_staff_action(request)
     if request.extracted:
         request.extracted = analysis.for_type(
             Extracted.model_validate(request.extracted), to_type

@@ -1,5 +1,8 @@
+"use client";
+
 import { Button } from "antd";
-import type { ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { type ReactNode, useEffect } from "react";
 
 /**
  * Building blocks of the staff app UI/UX mock (ui-ux-template.html): flat square chips,
@@ -12,6 +15,8 @@ const CHIP = {
   inactive: { background: "#EEF3F6", color: "#3E4E5C" },
   info: { background: "#E4EEF1", color: "#2F6F84" },
   warn: { background: "#FBF0DC", color: "#7A4E00" },
+  danger: { background: "#FBE4E1", color: "#7A2018" },
+  new: { background: "#E3E9F7", color: "#26408A" },
 } as const;
 
 export function Chip({
@@ -113,4 +118,11 @@ export function StatTile({ label, value, loading }: { label: string; value: Reac
       <strong>{loading ? "…" : value}</strong>
     </div>
   );
+}
+
+/** Client-side redirect: the static export cannot redirect on the server. */
+export function RedirectTo({ href }: { href: string }) {
+  const router = useRouter();
+  useEffect(() => router.replace(href), [router, href]);
+  return null;
 }

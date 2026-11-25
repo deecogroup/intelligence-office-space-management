@@ -53,6 +53,7 @@ class ParkedVehicle(BaseModel):
     company_id: uuid.UUID
     company_name: str
     allocation_id: uuid.UUID
+    space_id: uuid.UUID
     zone_name: str
     space_number: str
     start_date: date
@@ -91,16 +92,22 @@ class AllocationCreate(BaseModel):
     # otherwise the lowest-numbered card in stock.
     issue_card: bool = True
     card_id: uuid.UUID | None = None
+    # Or the code of the card the building issued: taken from stock when it is there,
+    # otherwise added as a new card and issued (US-07).
+    card_code: str | None = Field(default=None, max_length=50)
     # A card is registered 1 day before the start date; an earlier start needs this.
     confirm_short_notice: bool = False
+    # The service request this approval answers (US-07, from Service requests).
     source_request_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> "AllocationCreate":
         if self.end_date is not None and self.end_date < self.start_date:
             raise ValueError("Ngày kết thúc phải từ ngày bắt đầu trở đi.")
-        if self.card_id is not None and not self.issue_card:
+        if (self.card_id is not None or self.card_code) and not self.issue_card:
             raise ValueError("Bỏ chọn thẻ khi không cấp thẻ.")
+        if self.card_id is not None and self.card_code:
+            raise ValueError("Chọn thẻ trong kho hoặc nhập mã thẻ, không cả hai.")
         return self
 
 
@@ -158,6 +165,9 @@ class CardRead(BaseModel):
     issued_on: date | None
     warranty_ends_on: date | None
     updated_at: datetime
+    # Plates of the vehicles that used the card's allocation before the card's vehicle
+    # (US-10): a search by an old plate still finds the card.
+    earlier_plates: list[str] = Field(default_factory=list)
 
 
 class CardEventRead(BaseModel):
@@ -314,3 +324,182 @@ class CardFeeLine(BaseModel):
     vat_rate_percent: int
     vat_amount: int
     total_amount: int
+
+
+# Change vehicle (US-10)
+
+# What happens to the parking card: keep it (it moves to the new vehicle; default) or
+# replace it (old card locked with the old plate, new card from stock).
+# CONFIRM(#51, BeBee): which one is the rule; both are built until BeBee answers.
+CardAction = Literal["keep", "replace"]
+
+
+class VehicleChange(BaseModel):
+    """Staff approve a vehicle change on an allocation, from a request or the admin portal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_vehicle_id: uuid.UUID
+    # First day the new vehicle uses the space: today or earlier (DC-51 decision 2).
+    effective_date: date
+    card_action: CardAction = "keep"
+    # With `replace`: a card in stock picked by staff; otherwise the lowest-numbered one.
+    new_card_id: uuid.UUID | None = None
+    # An effective date before today needs this (staff saw the warning).
+    confirm_past_date: bool = False
+    # A new vehicle whose plate failed the format check needs this.
+    confirm_unverified_plate: bool = False
+    source_request_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _card(self) -> "VehicleChange":
+        if self.new_card_id is not None and self.card_action != "replace":
+            raise ValueError("Chỉ chọn thẻ mới khi thay thẻ.")
+        return self
+
+
+class VehicleSummary(BaseModel):
+    """A vehicle as the review screen shows it; names and plate come from Directory."""
+
+    vehicle_id: uuid.UUID
+    vehicle_type: VehicleType
+    plate: str
+    # False when the plate failed the format check: staff must confirm it.
+    plate_verified: bool
+    brand_model: str | None
+    member_id: uuid.UUID
+    member_name: str
+    active: bool
+
+
+class VehiclePeriod(BaseModel):
+    """One row of an allocation's vehicle history; dates inclusive, `valid_to` None = open."""
+
+    id: uuid.UUID
+    vehicle_id: uuid.UUID
+    plate: str
+    brand_model: str | None
+    valid_from: date
+    valid_to: date | None
+    changed_by: str
+    changed_at: datetime
+
+
+class ChangeWarning(BaseModel):
+    """Something staff confirm before approving; each has a `confirm_*` flag."""
+
+    code: Literal["past_date", "unverified_plate"]
+    message: str
+
+
+class VehicleChangePreview(BaseModel):
+    """What approving the change would do. Nothing is saved."""
+
+    allocation: ParkedVehicle
+    current_vehicle: VehicleSummary
+    new_vehicle: VehicleSummary | None
+    effective_date: date
+    card_action: CardAction
+    # The allocation's card (active or locked) that keep moves or replace locks.
+    current_card: StockCard | None
+    in_stock: int
+    # Replace takes this card unless staff pick another.
+    suggested_card: StockCard | None
+    stock_cards: list[StockCard]
+    # Set when the change cannot be approved, with the reason staff see.
+    blocked_reason: str | None
+    warnings: list[ChangeWarning]
+
+
+class VehicleChangeRead(BaseModel):
+    allocation: ParkedVehicle
+    old_vehicle: VehicleSummary
+    new_vehicle: VehicleSummary
+    effective_date: date
+    card_action: CardAction
+    # keep: the same card, now on the new vehicle. replace: the old card (locked, old
+    # plate) and the new card from stock. All None when the allocation had no card.
+    kept_card: CardRead | None
+    locked_card: CardRead | None
+    new_card: CardRead | None
+    history: list[VehiclePeriod]
+    # True when the same change was already saved (the form was submitted twice).
+    already_saved: bool
+    # Confirmation email for staff to check and send: the customer's language first.
+    drafts: list[ConfirmationDraft]
+
+
+# ---------------------------------------------------------------------------
+# Space type swap (US-11)
+# ---------------------------------------------------------------------------
+
+
+class WaitlistEntryRead(BaseModel):
+    """A member's place in the waitlist for a vehicle type."""
+
+    id: uuid.UUID
+    member_id: uuid.UUID
+    vehicle_type: str
+    vehicle_id: uuid.UUID | None
+    company_id: uuid.UUID
+    request_id: uuid.UUID | None
+    kind: str
+    swap_from_allocation_id: uuid.UUID | None
+    queued_at: datetime
+    status: str
+    status_reason: str | None
+    # Rank among 'waiting' and 'offered' entries of the same type; None for other statuses.
+    position: int | None
+
+
+class SwapRequest(BaseModel):
+    """Staff approve a space-type swap: end old allocation, start new on a different type."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_vehicle_type: VehicleType
+    # The specific space to allocate (must be free from effective_date onwards).
+    space_id: uuid.UUID
+    # First day on the new space; last day on the old space is effective_date - 1 day.
+    effective_date: date
+    card_action: CardAction = "keep"
+    # With `replace`: a card from stock picked by staff; otherwise lowest-numbered.
+    new_card_id: uuid.UUID | None = None
+    source_request_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _card(self) -> "SwapRequest":
+        if self.new_card_id is not None and self.card_action != "replace":
+            raise ValueError("Chỉ chọn thẻ mới khi thay thẻ.")
+        return self
+
+
+class SwapResult(BaseModel):
+    """Outcome of an approved space-type swap."""
+
+    # The allocation that was ended (end_reason='swapped').
+    old_allocation: ParkedVehicle
+    # The new allocation on the new vehicle type.
+    new_allocation: ParkedVehicle
+    # Confirmation drafts (Vietnamese + English) for staff to review and send.
+    drafts: list[ConfirmationDraft]
+
+
+class SwapWaitlistRequest(BaseModel):
+    """Join the waitlist for a space-type swap when no space is immediately available."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_vehicle_type: VehicleType
+    source_request_id: uuid.UUID | None = None
+
+
+class SwapWaitlistResult(BaseModel):
+    """Outcome of joining the swap waitlist."""
+
+    # The waitlist entry just created (kind='swap').
+    waitlist_entry: WaitlistEntryRead
+    # The existing allocation the member keeps while waiting.
+    kept_allocation: ParkedVehicle
+    # Drafts informing the customer of their position (Vietnamese + English).
+    drafts: list[ConfirmationDraft]

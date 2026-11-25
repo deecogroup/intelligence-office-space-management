@@ -12,10 +12,18 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010),
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
-  `outbound_messages` (0016).
+  `outbound_messages` (0016); `request_reminder_settings` and
+  `requests.waiting_on_staff_since` (0018).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
-  provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
-  real Gmail client and sign-in are not (#41).
+  provider-only fields go in `channel_data`, never in shared columns.
+- Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
+  client behind `GmailApi`: OAuth for the one parking mailbox (`GMAIL_*` settings), scopes
+  `gmail.readonly` and `gmail.send` only. It trades the refresh token for access tokens and
+  checks each new token belongs to `GMAIL_MAILBOX`. Send errors map to `SendError` (refused or
+  never connected), `SendRateLimited` and `SendOutcomeUnknown` (timeout after sending, 5xx).
+  `scripts/gmail_authorize.py` gets the refresh token (the owner signs in once in the
+  browser; the password is never used). The worker polls only when Gmail is configured, and
+  `adapter_for` skips any other account (demo mailboxes).
 - `poller.poll_account` reads one account; `service.ingest` stores one message. Dedupe key is
   `(channel_account_id, external_message_id)`; the cursor is saved after each batch.
 - Queue (staff app Service requests, `frontend/ui-ux-design/ui-guide.md`): `list_requests` takes
@@ -43,11 +51,16 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   adds one `llm_calls` row (flushed; the caller commits). It raises `LlmUnavailable` (reason
   `ai_timeout`) or `LlmInvalidOutput` (`ai_invalid`). `analyze_request` builds the input (latest
   message up to 8,000 characters, quoted history cut, up to 3 earlier thread messages, no
-  sender name or address) and runs the checks in `analysis.py`.
+  sender name or address) and runs the checks in `analysis.py`. Tools are `strict`: the API
+  rejects a type list with an enum (write nullable enums as `anyOf`, see `_nullable`), every
+  object needs `additionalProperties: false` and all properties required
+  (`test_tool_schemas_are_valid_for_strict_tool_use`). The mocks never send the schema, so
+  only a live run catches a schema the API refuses.
 - `analysis.py`: the tool output schema and the checks after the call: values not in the email
   are removed (grounding), dates are read day first and `03/04` is flagged ambiguous, plates go
-  through Directory's normalise and format check, missing fields are the model's list plus
-  `REQUIRED_FIELDS`. The vehicle owner and the brand and model (US-06) are grounded like
+  through Directory's normalise and format check, missing fields are what the type needs
+  and the email lacks: `REQUIRED_FIELDS`, plus the model's list for those fields only (the
+  model also lists fields the type never needs). The vehicle owner and the brand and model (US-06) are grounded like
   the notice number. `FIELDS` is in the order of BeBee's monthly parking list template.
 - Required details (US-06): `REQUIRED_FIELDS` per type (New space: owner, plate, brand and
   model, car or scooter, start date; CONFIRM with BeBee). `missing_required` is what a
@@ -82,6 +95,48 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. `AvailabilityChecked` (free count 0) is where the
   waitlist (US-08) starts. Spaces held for a waitlist offer (US-09) are Parking's to exclude.
+- Change vehicle (US-10 #51): `vehicle_change.propose` (`GET /requests/{id}/vehicle-change`)
+  builds the proposal from the request's checked details, on request and never stored: new
+  plate looked up in Directory (or the vehicle to create), the holder's space (staff choose
+  with `allocation_id` when there are several), `check_permission`, and Parking's
+  `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
+  `change_vehicle`; the request status is not changed there (sending, US-17, does it).
+- Staff replies (US-17 #58, `replying.py`): `send_staff_reply` (`POST /requests/{id}/reply`)
+  sends the text staff wrote or edited to the sender of the latest customer email, in the same
+  thread, through `outbound.send_reply` (one email per idempotency key; the editor makes one
+  key). After a send the request moves to `waiting_for_reply` (default), `sent` (final), or
+  `needs_info` when the draft asked for details. The draft is marked `sent` and
+  `outbound_messages.reply_draft_id` links it (migration 0017); `MessageRead` shows `sent_by`
+  and `edited_from_draft`. A failed send changes nothing. The API gets the mailbox client from
+  `router._mailboxes` (Gmail when configured; tests set `app.state.mailboxes`).
+  `handle_manually` closes a request with a required note (`handled_note`).
+- Approve allocation (US-07 #48, `approval.py`): starts on Service requests from a New space
+  request ("Review and approve", page `/requests/approve?request=`). `GET
+  /requests/{id}/approval` is the screen, worked out by code: the company's vehicle matched by
+  the plate in the email, the start date (or the earliest a card can be ready), the first free
+  space from Parking, the next card in stock, the checks and the confirmation
+  (`templates.allocation_confirmation`, English and Vietnamese, with space, start date, card
+  code and first-month fee basis). Query values carry staff's choices. `POST
+  /requests/{id}/approve` creates the allocation through `parking.service.create_allocation`
+  (`commit=False`, `source_request_id`, the card code staff entered), records the
+  `approve_allocation` audit entry and commits, then sends the confirmation with
+  `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
+  false); approving again sends only the reply. Once approved, the screen shows the saved
+  allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
+- Stale reminders (US-18 #59, `reminders.py`): a request with staff (group `needs_staff`,
+  stalls included) and no staff action for the set time gets a staff email; the same
+  time after it a second and last one, and the request is Overdue (`reminder_count` 2,
+  `service.is_overdue`, `list_requests(overdue=)`, `RequestCount.overdue`). The clock is
+  `waiting_on_staff_since`: set on arrival and when the request comes back to staff
+  (`set_request_status`), restarted by `service.record_staff_action` (reply, Gmail reply,
+  approve, relabel, handle manually, staff sender match), cleared while waiting on the
+  customer or closed. Customer follow-ups never move it. Times per tenant and type
+  (`GET/PUT /requests/reminder-settings`, `default` row, code defaults 4 h + 4 h, CONFIRM
+  with BeBee), calendar time with a quiet period at night (`REMINDER_QUIET_*`). The send
+  key is request + wait start + reminder number, so no repeat sends twice. Runs on a worker
+  thread (`run_worker`) until #21; `remind_tenant` is the per-tenant task. Mail goes to the
+  parking mailbox until US-16's staff recipient list exists. New staff action: call
+  `record_staff_action`.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
@@ -126,4 +181,7 @@ AI test set: `tests/ai/cases.jsonl` (one JSON case per line, fictional or masked
 `uv run --locked python tests/ai/run.py --mock` checks the runner and the code checks (also
 run by pytest); `--live` makes real calls (needs `ANTHROPIC_API_KEY`, costs a few cents) and
 fails below the thresholds or `baseline.json`. Raise the baseline with `--update-baseline` in
-the pull request that changes the prompt, model or checks, with the report attached.
+the pull request that changes the prompt, model or checks, with the report attached. The live
+run also runs in CI (`.github/workflows/ai-test-set.yml`): on pull requests touching
+`llm.py`, `analysis.py`, the prompts or the cases, nightly, and by hand; it needs the
+`ANTHROPIC_API_KEY` repository secret and is skipped without it.

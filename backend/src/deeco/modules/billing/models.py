@@ -5,12 +5,15 @@ Enum-like columns are stored as Text with a CheckConstraint (same pattern as par
 """
 
 import uuid
+from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
     CheckConstraint,
+    DateTime,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -29,6 +32,12 @@ BILLING_UNITS = ("full_month", "half_month")
 
 # Allowed values for the one_off_fee_type column.
 ONE_OFF_FEE_TYPES = ("lost_card",)
+
+# Allowed values for notice status (lifecycle: draft → approved → sent | failed).
+NOTICE_STATUSES = ("draft", "approved", "sent", "failed")
+
+# Allowed values for notice line type.
+LINE_TYPES = ("allocation", "card_fee")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -66,18 +75,27 @@ class RateCard(TenantRow, Base):
 
 
 class Notice(TenantRow, Base):
-    """A monthly payment notice issued to a tenant for a billing period.
+    """A monthly payment notice issued to one company for one billing period.
 
-    input_snapshot stores the rate card values used at the time the notice was
-    created, so the notice remains accurate even if rates change later.
+    input_snapshot stores the rate card values used at generation time so the
+    notice amounts can be recomputed exactly even if rates change later (US-13).
 
-    corrects_notice_id links this notice to the one it replaces when a correction
-    is issued; NULL means this notice is not a correction.
+    corrects_notice_id links a correction to the notice it supersedes (US-14).
     """
 
     __tablename__ = "billing_notices"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_billing_notices_tenant_id_id"),
+        # One notice per company per billing period per tenant.
+        # Stored as a unique index (not a named constraint) for SQLite compatibility.
+        Index(
+            "uq_billing_notices_tenant_company_period",
+            "tenant_id",
+            "company_id",
+            "period_year",
+            "period_month",
+            unique=True,
+        ),
         # A corrected notice must point at a notice belonging to the same tenant.
         ForeignKeyConstraint(
             ["tenant_id", "corrects_notice_id"],
@@ -85,21 +103,40 @@ class Notice(TenantRow, Base):
             name="fk_billing_notices_corrects_notice_billing_notices",
             ondelete="RESTRICT",
         ),
-        # period_month must be 1–12.
         CheckConstraint("period_month BETWEEN 1 AND 12", name="period_month_range"),
-        # period_year must be a plausible calendar year.
         CheckConstraint("period_year BETWEEN 2000 AND 9999", name="period_year_range"),
+        CheckConstraint(_in("status", NOTICE_STATUSES), name="ck_billing_notices_status"),
     )
 
     # Billing month (1–12) and year this notice covers.
     period_month: Mapped[int] = mapped_column(Integer)
     period_year: Mapped[int] = mapped_column(Integer)
 
+    # Company this notice is for.
+    company_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+
+    # Human-readable reference, e.g. BEE-2026-11-003. Sequential per tenant per month.
+    notice_number: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Lifecycle status: draft → approved → sent | failed.
+    status: Mapped[str] = mapped_column(Text, default="draft")
+
+    # Staff user id who approved this notice; set when status moves to 'approved'.
+    approved_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Delivery tracking: set when the email is sent successfully or fails.
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Email address the notice was delivered to (snapshot so it survives company email changes).
+    email_to: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # UUID of the earlier notice this one corrects; NULL if original.
     corrects_notice_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
 
     # JSON snapshot of the rate card amounts used when the notice was generated.
-    # Shape: {"rates": {"car_full_month": "500000.00", "scooter_full_month": "250000.00", ...}}
+    # Shape: {"rates": {"scooter_full_month": "250000.00", "car_full_month": "500000.00", ...}}
     input_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
 
     # Convenience back-reference to the lines that make up this notice.
@@ -107,11 +144,14 @@ class Notice(TenantRow, Base):
 
 
 class NoticeLine(TenantRow, Base):
-    """One line on a billing notice: vehicle, billing unit, amount, VAT and total.
+    """One line on a billing notice.
 
-    amount, vat_amount and total are always stored with 2 decimal places (VND).
-    vat_rate is stored on each line so historical lines are self-contained even if
-    the VAT rate changes in the future.
+    line_type distinguishes monthly allocation charges ('allocation') from one-off
+    card-replacement fees ('card_fee'). Card-fee lines leave vehicle_type and
+    billing_unit NULL and use description to explain the charge.
+
+    amount, vat_amount and total are stored in VND with 2 decimal places.
+    vat_rate is stored per line so historical lines are self-contained.
     """
 
     __tablename__ = "billing_notice_lines"
@@ -124,25 +164,39 @@ class NoticeLine(TenantRow, Base):
             name="fk_billing_notice_lines_notice_billing_notices",
             ondelete="RESTRICT",
         ),
-        CheckConstraint(_in("vehicle_type", VEHICLE_TYPES), name="vehicle_type"),
-        CheckConstraint(_in("billing_unit", BILLING_UNITS), name="billing_unit"),
-        # Amounts must be non-negative (a zero-amount line is unusual but valid).
+        CheckConstraint(_in("line_type", LINE_TYPES), name="ck_billing_notice_lines_line_type"),
+        # vehicle_type and billing_unit are required for allocation lines, NULL for card_fee.
+        CheckConstraint(
+            "line_type = 'card_fee' OR vehicle_type IN ('car', 'scooter')",
+            name="ck_billing_notice_lines_vehicle_type",
+        ),
+        CheckConstraint(
+            "line_type = 'card_fee' OR billing_unit IN ('full_month', 'half_month')",
+            name="ck_billing_notice_lines_billing_unit",
+        ),
         CheckConstraint("amount >= 0", name="amount_non_negative"),
         CheckConstraint("vat_amount >= 0", name="vat_amount_non_negative"),
         CheckConstraint("total >= 0", name="total_non_negative"),
-        # vat_rate is a fraction between 0 and 1, e.g. 0.10 for 10%.
         CheckConstraint("vat_rate >= 0 AND vat_rate < 1", name="vat_rate_range"),
     )
 
-    # UUID of the billing_notices row this line belongs to.
+    # Parent notice UUID.
     notice_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    vehicle_type: Mapped[str] = mapped_column(Text)
-    billing_unit: Mapped[str] = mapped_column(Text)
+
+    # 'allocation' for monthly parking charges; 'card_fee' for lost/damaged card fees.
+    line_type: Mapped[str] = mapped_column(Text, default="allocation")
+
+    # NULL for card_fee lines.
+    vehicle_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    billing_unit: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Human-readable label for card_fee lines (e.g. "Lost card: ABC-123 → XYZ-456").
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Base charge before VAT (Thành tiền), in VND.
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
 
-    # VAT fraction stored per line so it is self-contained (e.g. 0.1000 for 10%).
+    # VAT fraction stored per line (e.g. 0.1000 for 10%).
     vat_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4))
 
     # Computed VAT amount (Thuế 10%), in VND.

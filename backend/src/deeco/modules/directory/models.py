@@ -108,7 +108,8 @@ class Member(TenantRow, _Deactivatable, Base):
     company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     # Template "Chủ xe".
     full_name: Mapped[str] = mapped_column(Text)
-    email: Mapped[str] = mapped_column(Text)
+    # Optional (#26): the monthly parking list has no email column; staff add it later.
+    email: Mapped[str | None] = mapped_column(Text)
     phone: Mapped[str | None] = mapped_column(Text)
     # administrator or member; checked in code so new roles need no migration.
     role: Mapped[str] = mapped_column(Text, server_default="member")

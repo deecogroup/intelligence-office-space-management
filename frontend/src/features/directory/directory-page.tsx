@@ -16,11 +16,12 @@ import {
   Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader } from "@/components/ops";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { ApiError, errorMessage } from "@/lib/api";
+import { ImportButton } from "./import-parking-list";
 import type { CompanyListItem, MemberListItem, VehicleListItem } from "./types";
 
 type Kind = "companies" | "members" | "vehicles";
@@ -337,6 +338,7 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
         title="Customer companies"
         lead="The tenants in the building. Deactivating keeps their history for parking and billing."
         addLabel="Add company"
+        extra={<ImportButton />}
         onAdd={() => setEditing("new")}
       />
       <ListCard title={`${rows.length} companies`} toolbar={toolbar}>
@@ -441,7 +443,12 @@ function MembersTab({ tenantId }: { tenantId: string }) {
   const columns: TableColumnsType<MemberListItem> = [
     { title: "Name", dataIndex: "full_name", render: (name: string) => <strong style={{ fontWeight: 600 }}>{name}</strong> },
     { title: "Company", dataIndex: "company_name" },
-    { title: "Email", dataIndex: "email" },
+    {
+      title: "Email",
+      dataIndex: "email",
+      render: (email: string | null) =>
+        email ?? <Typography.Text type="secondary">No email</Typography.Text>,
+    },
     { title: "Phone", dataIndex: "phone" },
     {
       title: "Role",
@@ -477,6 +484,7 @@ function MembersTab({ tenantId }: { tenantId: string }) {
         title="Members"
         lead="People working at customer companies. Their email address is how the AI recognises who wrote in."
         addLabel="Add member"
+        extra={<ImportButton />}
         onAdd={() => setEditing("new")}
       />
       <ListCard
@@ -542,10 +550,8 @@ function MembersTab({ tenantId }: { tenantId: string }) {
         <Form.Item
           name="email"
           label="Email"
-          rules={[
-            { required: true, message: "Enter an email" },
-            { type: "email", message: "Invalid email" },
-          ]}
+          extra="Without an email, emails from this person show as Unknown sender."
+          rules={[{ type: "email", message: "Invalid email" }]}
         >
           <Input maxLength={254} />
         </Form.Item>
@@ -637,6 +643,7 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
         title="Vehicles"
         lead="Cars and scooters registered to members. Plates are checked against bookings at the gate."
         addLabel="Add vehicle"
+        extra={<ImportButton />}
         onAdd={() => setEditing("new")}
       />
       <ListCard title={`${rows.length} vehicles`} toolbar={toolbar}>
@@ -716,33 +723,18 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
   );
 }
 
-const SECTIONS = [
-  { key: "companies", label: "Companies" },
-  { key: "members", label: "Members" },
-  { key: "vehicles", label: "Vehicles" },
-] as const;
-
-export function DirectoryPage() {
+export function DirectoryPage({ kind }: { kind: Kind }) {
   const [tenantId, setTenantId] = useDevTenant();
-  const [section, setSection] = useState<Kind>("companies");
   return (
-    <div className="admin-layout">
-      <aside aria-label="Directory sections" className="admin-side">
-        <span className="admin-side-label">Customers</span>
-        {SECTIONS.map(({ key, label }) => (
-          <button key={key} type="button" aria-pressed={section === key} onClick={() => setSection(key)}>
-            {label}
-          </button>
-        ))}
-        <div className="admin-side-tenant">
-          <TenantSelect value={tenantId} onChange={setTenantId} />
-        </div>
-      </aside>
-      <div className="admin-main" key={`${tenantId}-${section}`}>
-        {section === "companies" && <CompaniesTab tenantId={tenantId} />}
-        {section === "members" && <MembersTab tenantId={tenantId} />}
-        {section === "vehicles" && <VehiclesTab tenantId={tenantId} />}
+    <>
+      <div className="dev-tenant-row">
+        <TenantSelect value={tenantId} onChange={setTenantId} />
       </div>
-    </div>
+      <Fragment key={tenantId}>
+        {kind === "companies" && <CompaniesTab tenantId={tenantId} />}
+        {kind === "members" && <MembersTab tenantId={tenantId} />}
+        {kind === "vehicles" && <VehiclesTab tenantId={tenantId} />}
+      </Fragment>
+    </>
   );
 }

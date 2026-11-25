@@ -1,0 +1,71 @@
+name: AI test set (live)
+
+# The live gate for the AI test set (#41, spec "CI gate"): real calls to Claude over every case in
+# backend/tests/ai/cases.jsonl, failing below the thresholds in run.py or a drop against
+# baseline.json. The free mock run is part of pytest in ci.yml, on every pull request.
+#
+# Runs on pull requests that touch the prompts, llm.py, the code checks or the cases; nightly on
+# main; and by hand. About 50 cases cost a few cents. It needs the ANTHROPIC_API_KEY repository
+# secret (held by Platform, #17); without it the job says so and passes, so nothing is blocked
+# before the secret exists. A separate workflow, so the nightly run does not re-run all of CI.
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - "backend/src/deeco/modules/channels/llm.py"
+      - "backend/src/deeco/modules/channels/analysis.py"
+      - "backend/src/deeco/modules/channels/prompts/**"
+      - "backend/tests/ai/**"
+      - ".github/workflows/ai-test-set.yml"
+  schedule:
+    - cron: "0 19 * * *" # 02:00 in Vietnam
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-test-set-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ai-test-set-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - name: Skip without the API key
+        id: key
+        working-directory: .
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "No ANTHROPIC_API_KEY secret: the live AI test set is skipped." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.key.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.key.outputs.run == 'true'
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.8"
+          working-directory: backend
+      - if: steps.key.outputs.run == 'true'
+        run: uv sync --locked
+      - name: Run the AI test set against Claude
+        if: steps.key.outputs.run == 'true'
+        # Prints ids and scores only, never email text or the key.
+        # The step fails when the runner does (a gate failed), after writing the summary.
+        run: |
+          set +e
+          uv run --locked python tests/ai/run.py --live --report ai-test-set-report.json > ai-test-set.txt 2>&1
+          status=$?
+          cat ai-test-set.txt
+          { echo '```'; cat ai-test-set.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status

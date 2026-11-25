@@ -1,5 +1,7 @@
 import json
 import uuid
+from collections.abc import Callable
+from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response
@@ -8,23 +10,38 @@ from deeco.core.config import Settings
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
 from deeco.modules.channels import (
+    approval,
     availability,
     drafting,
     labelling,
+    reminders,
+    replying,
     resume,
     service,
     stall_guide,
+    vehicle_change,
 )
+from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
 from deeco.modules.channels.schemas import (
+    ApprovalProposal,
+    ApprovalResult,
+    ApproveInput,
+    ChannelAccountRead,
     DraftLanguageInput,
+    HandleManuallyInput,
     RelabelInput,
+    ReminderSettingInput,
+    ReminderSettingRead,
+    ReplyInput,
     RequestCount,
     RequestListItem,
     RequestRead,
     StallGuide,
+    VehicleChangeProposal,
 )
 from deeco.modules.channels.statuses import STATUSES
+from deeco.modules.parking.schemas import CardAction
 from deeco.modules.platform.auth import StaffUserDep
 
 router = APIRouter(prefix="/requests", tags=["requests"])
@@ -40,6 +57,18 @@ def _settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
+def _mailboxes(request: Request) -> Callable[[ChannelAccountRead], ChannelAdapter | None]:
+    """How the API reaches a request's mailbox to send (US-17): the signed-in Gmail client
+    for the configured mailbox, none for any other. Tests set `app.state.mailboxes`."""
+    override = getattr(request.app.state, "mailboxes", None)
+    if override is not None:
+        return override
+    settings = _settings(request)
+    if not gmail_http.gmail_configured(settings):
+        return lambda account: None
+    return gmail_http.adapter_for(settings)
+
+
 @router.get("")
 def list_requests(
     tenant_id: TenantIdDep,
@@ -48,11 +77,13 @@ def list_requests(
     status: Annotated[list[Status] | None, Query()] = None,
     type: Annotated[list[TypeFilter] | None, Query()] = None,
     q: Search = None,
+    overdue: bool | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[RequestListItem]:
     """Repeat `status` and `type` to pick several (`type=none`: not labelled yet). `q`
-    searches the request number, the sender and the company name."""
+    searches the request number, the sender and the company name. `overdue=true`: only
+    requests flagged Overdue (US-18)."""
     return service.list_requests(
         session,
         tenant_id,
@@ -60,6 +91,7 @@ def list_requests(
         status=status,
         types=type,
         search=q,
+        overdue=overdue,
         offset=offset,
         limit=limit,
     )
@@ -94,6 +126,34 @@ def export_label_corrections(
 
 
 # Before "/{request_id}", which would otherwise take this path.
+# Before "/{request_id}", which would otherwise take these paths.
+@router.get("/reminder-settings")
+def list_reminder_settings(
+    tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> list[ReminderSettingRead]:
+    """US-18: when an untouched request is reminded, for `default` and every type."""
+    return reminders.list_settings(session, tenant_id)
+
+
+@router.put("/reminder-settings/{request_type}")
+def set_reminder_setting(
+    request_type: Literal[("default", *REQUEST_TYPES)],  # type: ignore[valid-type]
+    data: ReminderSettingInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> list[ReminderSettingRead]:
+    """Set the times for a type or `default`; both empty: follow the default again."""
+    return reminders.set_setting(
+        session,
+        tenant_id,
+        request_type,
+        first_after_minutes=data.first_after_minutes,
+        repeat_after_minutes=data.repeat_after_minutes,
+        actor=user.id,
+    )
+
+
 @router.get("/stall-guide")
 def get_stall_guide() -> list[StallGuide]:
     """Every stall status with its guide, buttons and the events that resolve it (#38)."""
@@ -206,6 +266,22 @@ def check_availability(
     return availability.check_again(session, tenant_id, request_id, actor=user.id)
 
 
+@router.get("/{request_id}/vehicle-change")
+def propose_vehicle_change(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    allocation_id: uuid.UUID | None = None,
+    card_action: CardAction = "keep",
+) -> VehicleChangeProposal:
+    """The vehicle change a Change vehicle email proposes (US-10): the new plate found in
+    Directory, the customer's space, the card and what is left for staff. Saves nothing;
+    staff approve with `POST /parking/allocations/{allocation_id}/vehicle-change`."""
+    return vehicle_change.propose(
+        session, tenant_id, request_id, allocation_id=allocation_id, card_action=card_action
+    )
+
+
 @router.post("/{request_id}/resume")
 def resume_request(
     request_id: uuid.UUID,
@@ -218,4 +294,88 @@ def resume_request(
     the request is not stalled or the stall is not resolved yet."""
     return resume.resume_request(
         session, tenant_id, request_id, actor=user.id, settings=_settings(request)
+    )
+
+
+@router.post("/{request_id}/reply")
+def send_reply(
+    request_id: uuid.UUID,
+    data: ReplyInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """Send staff's reply (US-17): the AI draft as edited, or text written from scratch, to
+    the customer who wrote, in the same thread. The same `idempotency_key` sends once."""
+    return replying.send_staff_reply(
+        session,
+        tenant_id,
+        request_id,
+        body=data.body,
+        outcome=data.outcome,
+        idempotency_key=data.idempotency_key,
+        actor=user.id,
+        adapter_for=_mailboxes(request),
+        draft_id=data.draft_id,
+    )
+
+
+@router.post("/{request_id}/handle-manually")
+def handle_manually(
+    request_id: uuid.UUID,
+    data: HandleManuallyInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Close a request dealt with outside the app (US-17); the note is required."""
+    return replying.handle_manually(session, tenant_id, request_id, note=data.note, actor=user.id)
+
+
+@router.get("/{request_id}/approval")
+def get_approval(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    vehicle_id: uuid.UUID | None = None,
+    space_id: uuid.UUID | None = None,
+    start_date: date | None = None,
+    card_code: Annotated[str | None, Query(max_length=40)] = None,
+) -> ApprovalProposal:
+    """The Approve allocation screen for a New space request (US-07): the proposed vehicle,
+    start date, free space, card and confirmation, worked out by code. The query values are
+    staff's choices on the screen; the confirmation follows them."""
+    return approval.proposal(
+        session,
+        tenant_id,
+        request_id,
+        vehicle_id=vehicle_id,
+        space_id=space_id,
+        start_date=start_date,
+        card_code=card_code,
+    )
+
+
+@router.post("/{request_id}/approve")
+def approve_allocation(
+    request_id: uuid.UUID,
+    data: ApproveInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> ApprovalResult:
+    """Approve the allocation and send the confirmation (US-07). The allocation is saved
+    with its start date and card before the reply is sent; a failed send keeps it and says
+    so (`sent` false). Refused with 409 and the next free space when the space was taken
+    meanwhile; a start date earlier than tomorrow needs `confirm_short_notice`."""
+    return approval.approve(
+        session,
+        tenant_id,
+        request_id,
+        data,
+        actor=user.id,
+        actor_name=user.full_name,
+        adapter_for=_mailboxes(request),
     )

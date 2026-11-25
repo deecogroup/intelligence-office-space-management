@@ -10,6 +10,7 @@ export type ParkedVehicle = {
   company_id: string;
   company_name: string;
   allocation_id: string;
+  space_id: string;
   zone_name: string;
   space_number: string;
   start_date: string;
@@ -113,6 +114,7 @@ export const CARD_ACTIONS: Record<string, string> = {
   retire: "Retired",
   return_to_stock: "Returned to stock",
   replace: "Replaced",
+  move_vehicle: "Moved to the new vehicle",
 };
 
 export function formatDateTime(value: string) {

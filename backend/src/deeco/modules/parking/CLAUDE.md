@@ -1,15 +1,28 @@
 # Module: parking
 
 Owner: Thuy. Zones, spaces, allocations and cards (#28), card replacement (#65, US-23).
+Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change-vehicle.md`.
 
 ## Owns
 
 - Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
-  `parking_card_events`, `parking_card_replacements` (migration 0009).
+  `parking_card_events`, `parking_card_replacements` (migration 0009),
+  `parking_allocation_vehicles` (0017, the vehicle history of an allocation).
+- Change vehicle (US-10): `change_vehicle` swaps the vehicle inside the same allocation from
+  the effective date (never ends it and starts another), closes the current history row the
+  day before and opens one for the new vehicle; the card is kept (`move_card_to_vehicle`) or
+  replaced (`lock_card`, then a card from stock) in the same transaction. The history always
+  spans the allocation's dates (create, date fixes, end and void keep it in step). Since 0017
+  an allocation may hold one active card plus locked ones of earlier vehicles: an active card
+  always carries the allocation's current vehicle. Effective date: today or earlier only.
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`.
+- Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
+  `create_allocation` takes `card_code` (the building's code: from stock, or added and
+  issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
+  what a request approved.
 
 ## Calls
 

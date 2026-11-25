@@ -44,7 +44,7 @@ from deeco.modules.channels.schemas import (
     OutgoingReply,
     SentMessage,
 )
-from deeco.modules.channels.service import EXTERNAL_REF_KEY
+from deeco.modules.channels.service import EXTERNAL_REF_KEY, record_staff_action
 
 logger = logging.getLogger("deeco.channels.outbound")
 
@@ -78,8 +78,10 @@ def send_reply(
     body: str,
     idempotency_key: str,
     actor: str,
+    reply_draft_id: uuid.UUID | None = None,
 ) -> SendResult:
-    """Reply to one customer message, in its thread, to its sender only (US-17). Commits."""
+    """Reply to one customer message, in its thread, to its sender only (US-17). Commits.
+    `reply_draft_id` is the AI draft the text started from, if any."""
     if not body.strip():
         raise BusinessRuleError("The reply is empty.")
     original = session.scalar(
@@ -113,6 +115,7 @@ def send_reply(
         request_id=request_id,
         idempotency_key=idempotency_key,
         actor=actor,
+        reply_draft_id=reply_draft_id,
         send=lambda: adapter.send_reply(account, reply),
         stored=lambda sent: _StoredReply(original.subject, body, sent),
     )
@@ -166,10 +169,13 @@ def _deliver(
     actor: str,
     send: Callable[[], SentMessage],
     stored: Callable[[SentMessage], _StoredReply] | None,
+    reply_draft_id: uuid.UUID | None = None,
 ) -> SendResult:
     tenant_id = account.tenant_id
     now = datetime.now(UTC)
-    row, claimed = _claim(session, account, kind, request_id, idempotency_key, actor, now)
+    row, claimed = _claim(
+        session, account, kind, request_id, idempotency_key, actor, now, reply_draft_id
+    )
     if row.kind != kind or row.request_id != request_id:
         session.rollback()
         raise BusinessRuleError("This idempotency key was used for another message.")
@@ -219,6 +225,7 @@ def _claim(
     idempotency_key: str,
     actor: str,
     now: datetime,
+    reply_draft_id: uuid.UUID | None = None,
 ) -> tuple[OutboundMessage, bool]:
     """The row for this key, and whether this call created it. A new row is committed as
     an attempt in flight (`sending`, one attempt) before the provider is called, so a call
@@ -237,6 +244,7 @@ def _claim(
         attempts=1,
         last_attempt_at=now,
         created_by=actor,
+        reply_draft_id=reply_draft_id,
     )
     session.add(row)
     try:
@@ -339,7 +347,7 @@ def _store_reply(
         created_by=actor,
     )
     session.add(message)
-    request.last_staff_action_at = sent.sent_at
+    record_staff_action(request, sent.sent_at)
     session.flush()
     return message.id
 

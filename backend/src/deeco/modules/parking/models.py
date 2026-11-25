@@ -36,6 +36,16 @@ ZONE_STATUSES = ("active", "inactive")
 SPACE_STATUSES = ("active", "disabled")
 CARD_STATUSES = ("in_stock", "active", "locked", "lost", "damaged", "retired")
 REPLACEMENT_REASONS = ("lost", "damaged", "chip_fault")
+WAITLIST_KINDS = ("new", "swap")
+WAITLIST_STATUSES = (
+    "waiting",
+    "offered",
+    "allocated",
+    "declined",
+    "expired",
+    "withdrawn",
+    "removed",
+)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -145,6 +155,47 @@ class Allocation(TenantRow, Base):
     voided_reason: Mapped[str | None] = mapped_column(Text)
 
 
+class AllocationVehicle(TenantRow, Base):
+    """Which vehicle used an allocation's space on which days (US-10, #28).
+
+    One row per period, dates inclusive; `valid_to` NULL means open-ended, like the
+    allocation. The first row is written with the allocation and the last row always ends on
+    the allocation's end date; `change_vehicle` closes the current row the day before the
+    effective date and opens one for the new vehicle. Rows of a voided allocation carry
+    `voided_at` and count nowhere (not in #28's field list: needed so the exclusion
+    constraint in migration 0017 ignores them, as the allocations one does).
+    """
+
+    __tablename__ = "parking_allocation_vehicles"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_parking_allocation_vehicles_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "allocation_id"],
+            ["parking_allocations.tenant_id", "parking_allocations.id"],
+            name="fk_parking_allocation_vehicles_allocation_parking_allocations",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "vehicle_id"],
+            ["directory_vehicles.tenant_id", "directory_vehicles.id"],
+            name="fk_parking_allocation_vehicles_vehicle_directory_vehicles",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("valid_to IS NULL OR valid_to >= valid_from", name="dates"),
+        CheckConstraint("changed_by = trim(changed_by) AND changed_by <> ''", name="changed_by"),
+        Index("ix_parking_allocation_vehicles_allocation_id", "allocation_id", "valid_from"),
+        Index("ix_parking_allocation_vehicles_vehicle_id", "vehicle_id"),
+    )
+
+    allocation_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    vehicle_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_to: Mapped[date | None] = mapped_column(Date)
+    # Staff user (or "system" for imported and seed rows) who approved this period.
+    changed_by: Mapped[str] = mapped_column(Text)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Card(TenantRow, Base):
     """A building-issued parking card (template column "Mã thẻ")."""
 
@@ -175,12 +226,15 @@ class Card(TenantRow, Base):
         CheckConstraint(
             "warranty_ends_on IS NULL OR issued_on IS NOT NULL", name="warranty_needs_issue"
         ),
+        # One active card per allocation (migration 0017; was "active or locked" in 0004).
+        # A vehicle change with a new card (US-10, DC-51 decision 1) leaves the old card
+        # locked on the same allocation, still showing the old plate.
         Index(
-            "uq_parking_cards_allocation_id_current",
+            "uq_parking_cards_allocation_id_active",
             "allocation_id",
             unique=True,
-            postgresql_where=text("status IN ('active', 'locked')"),
-            sqlite_where=text("status IN ('active', 'locked')"),
+            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
         ),
         Index(
             "uq_parking_cards_vehicle_id_active",
@@ -332,3 +386,73 @@ class CardReplacement(TenantRow, Base):
     replaced_on: Mapped[date] = mapped_column(Date)
     note: Mapped[str | None] = mapped_column(Text)
     source_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+class WaitlistEntry(TenantRow, Base):
+    """A member waiting for a space of a given vehicle type (US-08, US-11).
+
+    `kind = 'new'` is a fresh request; `kind = 'swap'` keeps the member's current
+    space (via `swap_from_allocation_id`) until the new one is allocated (US-11).
+
+    Position is derived (rank among 'waiting'/'offered' entries of the same type
+    ordered by queued_at, id) and never stored.
+    """
+
+    __tablename__ = "parking_waitlist_entries"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_parking_waitlist_entries_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "member_id"],
+            ["directory_members.tenant_id", "directory_members.id"],
+            name="fk_parking_waitlist_entries_member_directory_members",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "company_id"],
+            ["directory_companies.tenant_id", "directory_companies.id"],
+            name="fk_parking_waitlist_entries_company_directory_companies",
+            ondelete="RESTRICT",
+        ),
+        # swap entries must reference the allocation being swapped out of.
+        ForeignKeyConstraint(
+            ["tenant_id", "swap_from_allocation_id"],
+            ["parking_allocations.tenant_id", "parking_allocations.id"],
+            name="fk_parking_waitlist_entries_swap_from_allocation",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("vehicle_type", VEHICLE_TYPES), name="vehicle_type"),
+        CheckConstraint(_in("kind", WAITLIST_KINDS), name="kind"),
+        CheckConstraint(_in("status", WAITLIST_STATUSES), name="status"),
+        CheckConstraint(
+            "kind <> 'swap' OR swap_from_allocation_id IS NOT NULL",
+            name="swap_needs_allocation",
+        ),
+        CheckConstraint(
+            "status NOT IN ('declined', 'withdrawn', 'removed') OR"
+            " (status_reason IS NOT NULL AND trim(status_reason) <> '')",
+            name="closed_needs_reason",
+        ),
+        Index("ix_parking_waitlist_entries_member_id", "member_id"),
+        Index("ix_parking_waitlist_entries_vehicle_type_queued_at", "vehicle_type", "queued_at"),
+    )
+
+    # Who is waiting.
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The vehicle type they want.
+    vehicle_type: Mapped[str] = mapped_column(Text)
+    # The vehicle they will park (null when not known yet).
+    vehicle_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # Copied from the member at creation.
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The request that created this entry (null for admin-added entries).
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # 'new' for a fresh allocation; 'swap' keeps the old space until the new one arrives.
+    kind: Mapped[str] = mapped_column(Text, default="new")
+    # Required for kind='swap': the allocation the member holds while waiting.
+    swap_from_allocation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # Sort key; staff may change it (with a reason and audit entry).
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
+    # Lifecycle.
+    status: Mapped[str] = mapped_column(Text, default="waiting")
+    # Required for declined / withdrawn / removed.
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

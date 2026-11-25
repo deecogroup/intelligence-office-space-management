@@ -56,6 +56,9 @@ GROUPS: dict[str, tuple[str, ...]] = {
 
 STATUS_GROUP = {status: group for group, members in GROUPS.items() for status in members}
 
+# US-18: reminders per wait on staff; after the last one the request is Overdue.
+MAX_REMINDERS = 2
+
 # A customer message on one of these moves the request back to staff (`needs_review`).
 REOPEN_ON_CUSTOMER_MESSAGE = (*GROUPS[GROUP_WAITING_ON_CUSTOMER], *GROUPS[GROUP_CLOSED])
 
@@ -79,3 +82,6 @@ REASON_LABEL_RETRIED = "label_retried"
 REASON_STAFF_LABELLED = "staff_labelled"
 # Staff sent the question for missing details (US-06): the request waits in `needs_info`.
 REASON_DETAILS_REQUESTED = "details_requested"
+# US-17: staff sent a reply from the app, or closed a request dealt with outside it.
+REASON_REPLY_SENT = "reply_sent"
+REASON_HANDLED_MANUALLY = "handled_manually"

@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from deeco.core.config import Settings
 from deeco.core.database import SessionDep, build_engine
 from deeco.core.exceptions import register_exception_handlers
+from deeco.modules.billing.router import router as billing_router
 from deeco.modules.channels.router import router as channels_router
 from deeco.modules.directory.router import router as directory_router
 from deeco.modules.parking.router import router as parking_router
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(directory_router, prefix="/api/v1")
     app.include_router(parking_router, prefix="/api/v1")
     app.include_router(channels_router, prefix="/api/v1")
+    app.include_router(billing_router, prefix="/api/v1")
 
     # The staff app is a static export served from the same container. Mounted last so the
     # routes above win; API routes stay under /api/v1 and the app is served at /.
