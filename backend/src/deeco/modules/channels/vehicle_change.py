@@ -1,0 +1,235 @@
+"""US-10 (#51): propose a vehicle change from a Change vehicle email.
+
+The AI only reads the email (US-03): the new plate, its brand and model, and the date the
+customer starts using it, each checked by code in `analysis.py`. This module turns that into
+a proposal for staff, in code and without writing anything:
+
+- the new plate is looked up in Directory (`find_vehicle_by_plate`); when it is not there,
+  the proposal says which vehicle to create (same owner as the space);
+- the space is the holder's current allocation (the new vehicle's owner, else the sender);
+  with several, staff choose (`allocation_id`);
+- the sender's role is checked (`check_permission`, Change vehicle);
+- Parking's `preview_vehicle_change` gives the card, the stock and any reason the change
+  is refused (other owner, other type, vehicle on another space, no card in stock...).
+
+Staff approve with Parking's `change_vehicle`, or make the same change in the admin portal.
+A missing effective date is a question to the customer (US-06 asks for `start_date`).
+"""
+
+import uuid
+from datetime import date
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from deeco.core.exceptions import BusinessRuleError, NotFoundError
+from deeco.modules.channels.analysis import Extracted
+from deeco.modules.channels.models import Request
+from deeco.modules.channels.schemas import (
+    NewVehicleSuggestion,
+    ProposalStep,
+    VehicleChangeProposal,
+)
+from deeco.modules.directory import service as directory
+from deeco.modules.parking import service as parking
+from deeco.modules.parking.schemas import CardAction, VehicleSummary
+
+PROPOSED_TYPE = "change_vehicle"
+
+
+def propose(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    *,
+    allocation_id: uuid.UUID | None = None,
+    card_action: CardAction = "keep",
+    today: date | None = None,
+) -> VehicleChangeProposal:
+    """The proposal for one Change vehicle request. Reads only; never commits."""
+    request = session.scalar(
+        select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
+    )
+    if request is None:
+        raise NotFoundError("Request not found.")
+    if request.type != PROPOSED_TYPE:
+        raise BusinessRuleError("Chỉ yêu cầu Đổi xe mới có đề xuất đổi xe.")
+    extracted = Extracted.model_validate(request.extracted) if request.extracted else None
+    today = today or parking.tenant_today()
+    steps: list[ProposalStep] = []
+
+    plate = extracted.plate if extracted else None
+    brand_model = extracted.vehicle_model if extracted else None
+    effective, effective_text, candidates = _effective_date(extracted, steps)
+
+    def proposal(**fields) -> VehicleChangeProposal:
+        values = {
+            "request_id": request.id,
+            "plate": plate,
+            "brand_model": brand_model,
+            "effective_date": effective,
+            "effective_date_text": effective_text,
+            "effective_date_candidates": candidates,
+            "new_vehicle": None,
+            "vehicle_to_create": None,
+            "permission": None,
+            "allocations": [],
+            "allocation_id": None,
+            "review": None,
+            **fields,
+        }
+        return VehicleChangeProposal(**values, steps=steps, ready=not steps)
+
+    if request.member_id is None:
+        steps.insert(
+            0, _step("unknown_sender", "Chưa biết người gửi: liên kết với thành viên trước.")
+        )
+        return proposal()
+
+    new_vehicle = directory.find_vehicle_by_plate(session, tenant_id, plate.text) if plate else None
+    if plate is None:
+        steps.insert(0, _step("plate_missing", "Email chưa có biển số xe mới: hỏi lại khách."))
+    elif not plate.verified:
+        steps.append(
+            _step(
+                "plate_unverified",
+                f"Biển số {plate.text} không đúng định dạng biển Việt Nam (chưa xác minh). "
+                "Kiểm tra lại với khách rồi xác nhận.",
+            )
+        )
+
+    permission = None
+    if new_vehicle is not None:
+        permission = directory.check_permission(
+            session, tenant_id, request.member_id, "change_vehicle", new_vehicle.id
+        )
+        if not permission.allowed:
+            steps.append(_step("not_authorised", permission.reason or "Không được phép."))
+
+    # Whose space: the new vehicle's owner when the sender may ask for that vehicle (their
+    # own, or any of the company's for an administrator); otherwise the sender's own, and
+    # Parking refuses a vehicle of another member with the reason (it would be a transfer).
+    holder_id = request.member_id
+    if new_vehicle is not None and permission is not None and permission.allowed:
+        holder_id = new_vehicle.member_id
+    allocations = _held_by(session, tenant_id, holder_id, today)
+    chosen = _choose(allocations, allocation_id, steps)
+
+    to_create = None
+    if plate is not None and new_vehicle is None:
+        to_create = NewVehicleSuggestion(
+            member_id=chosen.member_id if chosen else holder_id,
+            plate=plate.text,
+            plate_verified=plate.verified,
+            brand_model=brand_model,
+            vehicle_type=chosen.vehicle_type.value if chosen else None,
+        )
+        steps.append(
+            _step(
+                "create_vehicle",
+                f"Biển số {plate.text} chưa có trong Danh bạ: tạo xe cho chủ chỗ đậu trước.",
+            )
+        )
+
+    review = None
+    if chosen is not None and effective is not None:
+        review = parking.preview_vehicle_change(
+            session,
+            tenant_id,
+            chosen.allocation_id,
+            new_vehicle.id if new_vehicle else None,
+            effective,
+            card_action,
+        )
+        if review.blocked_reason and new_vehicle is not None:
+            steps.append(_step("blocked", review.blocked_reason))
+        for warning in review.warnings:
+            if warning.code != "unverified_plate":  # already a step from the email's plate
+                steps.append(_step("confirm", warning.message))
+
+    return proposal(
+        new_vehicle=_summary(new_vehicle) if new_vehicle else None,
+        vehicle_to_create=to_create,
+        permission=permission,
+        allocations=allocations,
+        allocation_id=chosen.allocation_id if chosen else None,
+        review=review,
+    )
+
+
+def _effective_date(extracted: Extracted | None, steps: list[ProposalStep]):
+    """The start date the email gives, as the effective date. Missing or ambiguous is a
+    step for staff; a relative date ("thứ Hai tới") is a suggestion staff check."""
+    value = extracted.start_date if extracted else None
+    if value is None or (value.value is None and not value.ambiguous):
+        steps.append(
+            _step(
+                "effective_date_missing",
+                "Email chưa có ngày bắt đầu dùng xe mới: hỏi lại khách (ngày hiệu lực bắt buộc).",
+            )
+        )
+        return None, value.text if value else None, []
+    if value.ambiguous:
+        steps.append(
+            _step(
+                "effective_date_ambiguous",
+                f"Ngày “{value.text}” đọc được hai cách: chọn đúng ngày với khách.",
+            )
+        )
+        return None, value.text, value.candidates
+    if value.source == "relative":
+        steps.append(
+            _step(
+                "effective_date_suggested",
+                f"Ngày hiệu lực {value.value:%d/%m/%Y} được suy ra từ “{value.text}”: "
+                "kiểm tra lại.",
+            )
+        )
+    return value.value, value.text, []
+
+
+def _held_by(session: Session, tenant_id: uuid.UUID, member_id: uuid.UUID, today: date):
+    """The member's current and future spaces, from Parking's `list_vehicles` used as it is.
+    Not filtered by company: an allocation keeps the company it was created with, and the
+    member may have moved since. A tenant has hundreds of allocations, not millions."""
+    rows = parking.list_vehicles(session, tenant_id, on_date=today, limit=10_000)
+    return [r for r in rows if r.member_id == member_id]
+
+
+def _choose(allocations, allocation_id: uuid.UUID | None, steps: list[ProposalStep]):
+    if allocation_id is not None:
+        chosen = next((a for a in allocations if a.allocation_id == allocation_id), None)
+        if chosen is None:
+            raise BusinessRuleError("Chỗ đậu đã chọn không phải của người giữ chỗ này.")
+        return chosen
+    if not allocations:
+        steps.append(_step("no_allocation", "Người giữ chỗ không có chỗ đậu nào đang dùng."))
+        return None
+    if len(allocations) > 1:
+        numbers = ", ".join(a.space_number for a in allocations)
+        steps.append(
+            _step(
+                "choose_allocation",
+                f"Khách có {len(allocations)} chỗ ({numbers}) và email không nói chỗ nào: "
+                "chọn chỗ trước khi duyệt.",
+            )
+        )
+        return None
+    return allocations[0]
+
+
+def _summary(vehicle) -> VehicleSummary:
+    return VehicleSummary(
+        vehicle_id=vehicle.id,
+        vehicle_type=vehicle.vehicle_type,
+        plate=vehicle.plate_raw,
+        plate_verified=vehicle.plate_verified,
+        brand_model=vehicle.brand_model,
+        member_id=vehicle.member_id,
+        member_name=vehicle.member.full_name,
+        active=vehicle.deactivated_at is None,
+    )
+
+
+def _step(code: str, message: str) -> ProposalStep:
+    return ProposalStep(code=code, message=message)

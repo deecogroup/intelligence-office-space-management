@@ -21,6 +21,7 @@ from deeco.modules.directory.schemas import CompanyRead
 from deeco.modules.parking.models import (
     CARD_STATUSES,
     Allocation,
+    AllocationVehicle,
     Card,
     CardEvent,
     CardReplacement,
@@ -32,6 +33,7 @@ from deeco.modules.parking.schemas import (
     AllocationEnd,
     AllocationUpdate,
     Availability,
+    CardAction,
     CardBulkResult,
     CardDetail,
     CardEventRead,
@@ -42,6 +44,7 @@ from deeco.modules.parking.schemas import (
     CardStatusChange,
     CardStock,
     CardSummary,
+    ChangeWarning,
     CompanyVehicles,
     ConfirmationDraft,
     FeeLine,
@@ -53,6 +56,11 @@ from deeco.modules.parking.schemas import (
     ReplacementReason,
     SpaceCandidate,
     StockCard,
+    VehicleChange,
+    VehicleChangePreview,
+    VehicleChangeRead,
+    VehiclePeriod,
+    VehicleSummary,
     VehicleType,
 )
 
@@ -160,10 +168,11 @@ def list_vehicles(
     """Vehicles holding a space on or after `on_date` (future starts included), and up to
     `to_date` when given, sorted by company name, zone and space.
 
-    Each row carries the allocation's current card (active or locked), if any, and the
-    company, owner and plate from Directory. Sorting by company name needs Directory, so
-    the matching rows are sorted and paged here rather than in SQL; a tenant has hundreds
-    of allocations, not millions.
+    Each row carries the allocation's current card (active or locked, on the allocation's
+    current vehicle), if any, and the company, owner and plate from Directory. A card locked
+    by a vehicle change with a new card keeps the old vehicle, so it is not the current one.
+    Sorting by company name needs Directory, so the matching rows are sorted and paged here
+    rather than in SQL; a tenant has hundreds of allocations, not millions.
     """
     query = (
         select(Allocation, Zone.vehicle_type, Zone.name, Space.number, Card.code, Card.status)
@@ -174,6 +183,7 @@ def list_vehicles(
             and_(
                 Card.tenant_id == Allocation.tenant_id,
                 Card.allocation_id == Allocation.id,
+                Card.vehicle_id == Allocation.vehicle_id,
                 Card.status.in_(("active", "locked")),
             ),
         )
@@ -309,7 +319,8 @@ def create_allocation(
         )
     if _overlaps(
         session, tenant_id, Allocation.vehicle_id == vehicle.id, data.start_date, data.end_date
-    ):
+    ) or _vehicle_busy(session, tenant_id, vehicle.id, data.start_date, data.end_date):
+        # The history also covers vehicles changed out of an allocation (US-10).
         raise ConflictError("Xe này đã có chỗ đậu trong khoảng ngày này.")
     _check_space_limit(
         session, tenant_id, company, zone.vehicle_type, data.start_date, data.end_date
@@ -339,6 +350,9 @@ def create_allocation(
     )
     session.add(allocation)
     try:
+        _flush_or_conflict(session)
+        # The first row of the vehicle history (#28: written at creation).
+        session.add(_period(allocation, vehicle.id, data.start_date, data.end_date, actor))
         _flush_or_conflict(session)
     except ConflictError as exc:
         # Another approval took the space between the check above and this insert.
@@ -424,6 +438,8 @@ def update_allocation(
         _check_space_limit(
             session, tenant_id, company, vehicle_type, start, end, ignore=allocation.id
         )
+    periods = _periods(session, tenant_id, allocation.id, lock=True)
+    _fit_periods(session, tenant_id, allocation, periods, start, end)
     for name, value in changes.items():
         setattr(allocation, name, value)
     _flush_or_conflict(session)
@@ -457,6 +473,8 @@ def end_allocation(
         raise BusinessRuleError("Đăng ký này đã kết thúc.")
     if data.end_date < allocation.start_date:
         raise BusinessRuleError("Ngày kết thúc phải từ ngày bắt đầu trở đi.")
+    periods = _periods(session, tenant_id, allocation.id, lock=True)
+    _fit_periods(session, tenant_id, allocation, periods, allocation.start_date, data.end_date)
     allocation.end_date = data.end_date
     allocation.end_reason = data.end_reason
     if data.end_date < tenant_today():
@@ -482,6 +500,9 @@ def void_allocation(
     allocation = _open_allocation(session, tenant_id, allocation_id)
     allocation.voided_at = datetime.now(UTC)
     allocation.voided_reason = reason
+    # Its vehicle history counts nowhere either, so the plates are free again.
+    for period in _periods(session, tenant_id, allocation.id, lock=True):
+        period.voided_at = allocation.voided_at
     for card in session.scalars(
         select(Card)
         .where(
@@ -617,6 +638,102 @@ def _overlaps(session, tenant_id, condition, start: date, end: date | None) -> b
             )
         )
     )
+
+
+def _period(
+    allocation: Allocation, vehicle_id: uuid.UUID, valid_from: date, valid_to: date | None, actor
+) -> AllocationVehicle:
+    return AllocationVehicle(
+        tenant_id=allocation.tenant_id,
+        allocation_id=allocation.id,
+        vehicle_id=vehicle_id,
+        valid_from=valid_from,
+        valid_to=valid_to,
+        changed_by=actor,
+        created_by=actor,
+    )
+
+
+def _periods(
+    session: Session, tenant_id: uuid.UUID, allocation_id: uuid.UUID, *, lock: bool = False
+) -> list[AllocationVehicle]:
+    """The allocation's vehicle history, oldest first; voided rows are left out."""
+    query = (
+        select(AllocationVehicle)
+        .where(
+            AllocationVehicle.tenant_id == tenant_id,
+            AllocationVehicle.allocation_id == allocation_id,
+            AllocationVehicle.voided_at.is_(None),
+        )
+        .order_by(AllocationVehicle.valid_from)
+    )
+    if lock:
+        query = query.with_for_update()
+    return list(session.scalars(query))
+
+
+def _vehicle_busy(
+    session: Session,
+    tenant_id: uuid.UUID,
+    vehicle_id: uuid.UUID,
+    start: date,
+    end: date | None,
+    *,
+    ignore: uuid.UUID | None = None,
+) -> bool:
+    """Whether the vehicle used another space on a day from `start` to `end` (inclusive),
+    by the vehicle history. `ignore` leaves one allocation out."""
+    conditions = [
+        AllocationVehicle.tenant_id == tenant_id,
+        AllocationVehicle.vehicle_id == vehicle_id,
+        AllocationVehicle.voided_at.is_(None),
+        or_(AllocationVehicle.valid_to.is_(None), AllocationVehicle.valid_to >= start),
+    ]
+    if end is not None:
+        conditions.append(AllocationVehicle.valid_from <= end)
+    if ignore is not None:
+        conditions.append(AllocationVehicle.allocation_id != ignore)
+    return session.scalar(select(exists().where(*conditions)))
+
+
+def _fit_periods(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    periods: list[AllocationVehicle],
+    start: date,
+    end: date | None,
+) -> None:
+    """Keep the vehicle history on the allocation's new dates: the first row starts on the
+    start date and the last row ends on the end date. Refused when the new dates would cut
+    a vehicle change out, or would give an earlier vehicle days it had on another space."""
+    if not periods:
+        # Allocations from before migration 0017 always have a row; be safe anyway.
+        session.add(_period(allocation, allocation.vehicle_id, start, end, allocation.created_by))
+        return
+    first, last = periods[0], periods[-1]
+    if len(periods) > 1:
+        if first.valid_to is not None and start > first.valid_to:
+            raise BusinessRuleError(
+                f"Xe đã được đổi từ ngày {periods[1].valid_from:%d/%m/%Y}, nên ngày bắt đầu "
+                f"phải trước ngày đó."
+            )
+        if end is not None and end < last.valid_from:
+            raise BusinessRuleError(
+                f"Xe đã được đổi từ ngày {last.valid_from:%d/%m/%Y}, nên ngày kết thúc phải "
+                f"từ ngày đó trở đi."
+            )
+    if start < first.valid_from and _vehicle_busy(
+        session,
+        tenant_id,
+        first.vehicle_id,
+        start,
+        first.valid_from - timedelta(days=1),
+        ignore=allocation.id,
+    ):
+        raise ConflictError("Xe này đã có chỗ khác trong khoảng ngày mới.")
+    first.valid_from = start
+    last.valid_to = end
 
 
 def _open_allocation(session: Session, tenant_id: uuid.UUID, allocation_id: uuid.UUID):
@@ -947,6 +1064,13 @@ def change_card_status(
             raise BusinessRuleError(
                 "Đăng ký của thẻ này đã kết thúc. Trả thẻ về kho hoặc loại bỏ thẻ."
             )
+        if card.vehicle_id != allocation.vehicle_id:
+            # Locked by a vehicle change with a new card (US-10): an active card always
+            # belongs to the allocation's current vehicle.
+            raise BusinessRuleError(
+                f"Thẻ {card.code} thuộc xe cũ của đăng ký này; xe đã được đổi. "
+                "Trả thẻ về kho hoặc loại bỏ thẻ."
+            )
     _change_card(session, card, data.status, actor, data.reason, action)
     try:
         session.flush()
@@ -1041,6 +1165,10 @@ def _card_reads(session: Session, tenant_id: uuid.UUID, cards) -> list[CardRead]
     companies = directory.get_companies(
         session, tenant_id, (a.company_id for a in allocations.values())
     )
+    earlier = _earlier_vehicles(session, tenant_id, cards)
+    old_vehicles = directory.get_vehicles(
+        session, tenant_id, (v for ids in earlier.values() for v in ids)
+    )
     result = []
     for card in cards:
         allocation = allocations.get(card.allocation_id)
@@ -1060,8 +1188,47 @@ def _card_reads(session: Session, tenant_id: uuid.UUID, cards) -> list[CardRead]
                 issued_on=card.issued_on,
                 warranty_ends_on=card.warranty_ends_on,
                 updated_at=card.updated_at,
+                earlier_plates=[old_vehicles[v].plate_raw for v in earlier.get(card.id, [])],
             )
         )
+    return result
+
+
+def _earlier_vehicles(
+    session: Session, tenant_id: uuid.UUID, cards: list[Card]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """For each card, the vehicles that used its allocation before the card's vehicle,
+    oldest first (#28: "search by plate matches the card's vehicle and the earlier vehicles
+    of its allocation"). A card kept through a vehicle change lists the old vehicle; a card
+    locked by a change with a new card lists none of the later ones."""
+    allocation_ids = {c.allocation_id for c in cards if c.allocation_id and c.vehicle_id}
+    if not allocation_ids:
+        return {}
+    by_allocation: dict[uuid.UUID, list[AllocationVehicle]] = {}
+    for period in session.scalars(
+        select(AllocationVehicle)
+        .where(
+            AllocationVehicle.tenant_id == tenant_id,
+            AllocationVehicle.allocation_id.in_(allocation_ids),
+            AllocationVehicle.voided_at.is_(None),
+        )
+        .order_by(AllocationVehicle.valid_from)
+    ):
+        by_allocation.setdefault(period.allocation_id, []).append(period)
+    result: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for card in cards:
+        periods = by_allocation.get(card.allocation_id, [])
+        last = max(
+            (i for i, p in enumerate(periods) if p.vehicle_id == card.vehicle_id), default=None
+        )
+        if last is None:
+            continue
+        seen: list[uuid.UUID] = []
+        for period in periods[:last]:
+            if period.vehicle_id != card.vehicle_id and period.vehicle_id not in seen:
+                seen.append(period.vehicle_id)
+        if seen:
+            result[card.id] = seen
     return result
 
 
@@ -1073,7 +1240,11 @@ def _card_matches(card: CardRead, search: str) -> bool:
         if value and text_ in value.lower():
             return True
     plate = directory.normalize_plate(search)
-    return bool(plate and card.plate and plate in directory.normalize_plate(card.plate))
+    if not plate:
+        return False
+    return any(
+        plate in directory.normalize_plate(p) for p in (card.plate, *card.earlier_plates) if p
+    )
 
 
 # Card replacement (US-23)
@@ -1315,12 +1486,17 @@ def _replace_blocker(
         return f"Thẻ {card.code} đã được báo {_STATUS_NAMES[card.status]}. Chọn đúng lý do."
     if allocation is None or allocation.voided_at or allocation.ended_processed_at:
         return f"Đăng ký của thẻ {card.code} đã kết thúc, nên không cấp thẻ thay."
+    # Another card in use for the allocation's current vehicle. A card locked by a vehicle
+    # change (US-10) keeps the old vehicle and does not count.
     current = session.scalar(
         select(Card.code).where(
             Card.tenant_id == card.tenant_id,
             Card.allocation_id == allocation.id,
-            Card.status.in_(("active", "locked")),
             Card.id != card.id,
+            or_(
+                Card.status == "active",
+                and_(Card.status == "locked", Card.vehicle_id == allocation.vehicle_id),
+            ),
         )
     )
     if current:
@@ -1496,4 +1672,555 @@ def confirmation_draft(facts: _DraftFacts, language: Language) -> ConfirmationDr
     )
     return ConfirmationDraft(
         language="en", subject=f"New parking card {facts.new_code} for {facts.plate}", body=body
+    )
+
+
+# Change vehicle (US-10, #51)
+
+
+def move_card_to_vehicle(
+    session: Session,
+    tenant_id: uuid.UUID,
+    card_id: uuid.UUID,
+    vehicle_id: uuid.UUID,
+    actor: str,
+    *,
+    reason: str | None = None,
+) -> Card:
+    """Move an issued card (active or locked) to its allocation's current vehicle, in the
+    caller's transaction (#28 decision 6). Flushes, never commits.
+
+    Called after the allocation's vehicle changed: the card must end up on the vehicle the
+    allocation now has, so an active card always matches it.
+    """
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id).with_for_update()
+    )
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    if card.status not in ("active", "locked"):
+        raise BusinessRuleError(f"Thẻ {card.code} đang {_STATUS_NAMES[card.status]}.")
+    allocation = _allocations(session, tenant_id, [card.allocation_id])[card.allocation_id]
+    if allocation.vehicle_id != vehicle_id:
+        raise BusinessRuleError("Thẻ chỉ chuyển sang xe hiện tại của đăng ký.")
+    card.vehicle_id = vehicle_id
+    _record_card_event(session, card, card.status, "move_vehicle", reason, actor)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Xe mới đã có một thẻ đang hoạt động.") from exc
+    return card
+
+
+def lock_card(
+    session: Session, tenant_id: uuid.UUID, card_id: uuid.UUID, actor: str, *, reason: str
+) -> Card:
+    """Lock an active card; it keeps its allocation and vehicle (the old plate). Flushes,
+    never commits."""
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.id == card_id).with_for_update()
+    )
+    if card is None:
+        raise NotFoundError("Không tìm thấy thẻ.")
+    _change_card(session, card, "locked", actor, reason, "lock")
+    session.flush()
+    return card
+
+
+def list_vehicle_history(
+    session: Session, tenant_id: uuid.UUID, allocation_id: uuid.UUID
+) -> list[VehiclePeriod]:
+    """The vehicles that used the allocation's space, oldest first."""
+    allocation = session.scalar(
+        select(Allocation).where(Allocation.tenant_id == tenant_id, Allocation.id == allocation_id)
+    )
+    if allocation is None:
+        raise NotFoundError("Không tìm thấy đăng ký.")
+    return _history(session, tenant_id, allocation.id)
+
+
+def preview_vehicle_change(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    new_vehicle_id: uuid.UUID | None,
+    effective_date: date,
+    card_action: CardAction = "keep",
+) -> VehicleChangePreview:
+    """What approving the change would do, for the review screen: both vehicles, the card,
+    the cards in stock, and why it cannot be approved or what staff must confirm. Without a
+    new vehicle (its plate is not in Directory yet) it shows what it can. Saves nothing."""
+    allocation = session.scalar(
+        select(Allocation).where(Allocation.tenant_id == tenant_id, Allocation.id == allocation_id)
+    )
+    if allocation is None:
+        raise NotFoundError("Không tìm thấy đăng ký.")
+    stock = session.scalars(
+        select(Card)
+        .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
+        .order_by(func.length(Card.code), Card.code)
+        .limit(MAX_STOCK_CHOICES)
+    ).all()
+    stock_cards = [StockCard(id=c.id, code=c.code) for c in stock]
+    current_card = _current_card(session, tenant_id, allocation)
+    blocked, warnings = _change_problems(
+        session, tenant_id, allocation, new_vehicle_id, effective_date, card_action, tenant_today()
+    )
+    summaries = _summaries(session, tenant_id, [allocation.vehicle_id, new_vehicle_id])
+    return VehicleChangePreview(
+        allocation=_view(session, tenant_id, allocation.id),
+        current_vehicle=summaries[allocation.vehicle_id],
+        new_vehicle=summaries.get(new_vehicle_id) if new_vehicle_id else None,
+        effective_date=effective_date,
+        card_action=card_action,
+        current_card=StockCard(id=current_card.id, code=current_card.code)
+        if current_card
+        else None,
+        in_stock=count_cards_in_stock(session, tenant_id),
+        suggested_card=stock_cards[0] if stock_cards else None,
+        stock_cards=stock_cards,
+        blocked_reason=blocked[1] if blocked else None,
+        warnings=warnings,
+    )
+
+
+def change_vehicle(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    data: VehicleChange,
+    actor: str,
+) -> VehicleChangeRead:
+    """Swap the vehicle inside the same allocation from `effective_date` (#28 decision 1).
+
+    The allocation stays one tenancy, so billing still sees one allocation and a change in
+    the month bills one full month (US-20); it is never ended and started again. The current
+    history row ends the day before the effective date, a row for the new vehicle starts on
+    it, and `allocations.vehicle_id` becomes the new vehicle. The card follows `card_action`
+    in the same transaction: `keep` moves it to the new vehicle; `replace` locks it (it
+    keeps the old plate) and issues a card from stock to the new vehicle, refused with
+    nothing changed when the stock is empty. Staff approve this, from a request the AI read
+    or in the admin portal; the AI never calls it. Submitting the same change twice returns
+    the first result.
+    """
+    allocation = _open_allocation(session, tenant_id, allocation_id)
+    periods = _periods(session, tenant_id, allocation.id, lock=True)
+    if (
+        len(periods) > 1
+        and allocation.vehicle_id == data.new_vehicle_id
+        and periods[-1].valid_from == data.effective_date
+    ):
+        # The form was submitted twice: report what the first submit saved.
+        session.rollback()
+        return _change_read(session, tenant_id, allocation_id, data, already_saved=True)
+    blocked, warnings = _change_problems(
+        session,
+        tenant_id,
+        allocation,
+        data.new_vehicle_id,
+        data.effective_date,
+        data.card_action,
+        tenant_today(),
+        new_card_id=data.new_card_id,
+    )
+    if blocked:
+        code, message = blocked
+        error = {"vehicle_not_found": NotFoundError, "vehicle_busy": ConflictError}.get(
+            code, BusinessRuleError
+        )
+        raise error(message)
+    confirmed = {
+        "past_date": data.confirm_past_date,
+        "unverified_plate": data.confirm_unverified_plate,
+    }
+    for warning in warnings:
+        if not confirmed[warning.code]:
+            raise ConfirmationRequiredError(warning.message)
+
+    card = _current_card(session, tenant_id, allocation)
+    old_vehicle_id = allocation.vehicle_id
+    new_plate = directory.get_vehicles(session, tenant_id, [data.new_vehicle_id])[
+        data.new_vehicle_id
+    ].plate_raw
+    periods[-1].valid_to = data.effective_date - timedelta(days=1)
+    session.add(
+        _period(allocation, data.new_vehicle_id, data.effective_date, allocation.end_date, actor)
+    )
+    allocation.vehicle_id = data.new_vehicle_id
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        # Another approval put the new vehicle on a space between the check and now.
+        session.rollback()
+        raise ConflictError(
+            "Xe mới vừa được đăng ký chỗ khác trong khoảng ngày này. Tải lại để xem."
+        ) from exc
+
+    why = f"Vehicle changed to {new_plate} from {data.effective_date.isoformat()}"
+    if data.card_action == "keep":
+        if card is not None:
+            move_card_to_vehicle(
+                session, tenant_id, card.id, allocation.vehicle_id, actor, reason=why
+            )
+    else:
+        if card is not None and card.status == "active":
+            lock_card(session, tenant_id, card.id, actor, reason=f"{why}; replaced by a new card")
+        old_code = f" (replaces card {card.code})" if card is not None else ""
+        take_card_from_stock(
+            session, tenant_id, allocation, actor, card_id=data.new_card_id, reason=why + old_code
+        )
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="change_vehicle",
+        entity="allocation",
+        entity_id=allocation.id,
+        changes={
+            "old_vehicle_id": old_vehicle_id,
+            "new_vehicle_id": data.new_vehicle_id,
+            "effective_date": data.effective_date,
+            "card_action": data.card_action,
+            **({"card_id": card.id} if card is not None else {}),
+            **({"source_request_id": data.source_request_id} if data.source_request_id else {}),
+        },
+    )
+    session.commit()
+    return _change_read(session, tenant_id, allocation_id, data, already_saved=False)
+
+
+def _current_card(session: Session, tenant_id: uuid.UUID, allocation: Allocation) -> Card | None:
+    """The allocation's card for its current vehicle: active, else locked."""
+    cards = session.scalars(
+        select(Card).where(
+            Card.tenant_id == tenant_id,
+            Card.allocation_id == allocation.id,
+            Card.vehicle_id == allocation.vehicle_id,
+            Card.status.in_(("active", "locked")),
+        )
+    ).all()
+    return next((c for c in cards if c.status == "active"), cards[0] if cards else None)
+
+
+def _change_problems(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    new_vehicle_id: uuid.UUID | None,
+    effective_date: date,
+    card_action: CardAction,
+    today: date,
+    *,
+    new_card_id: uuid.UUID | None = None,
+) -> tuple[tuple[str, str] | None, list[ChangeWarning]]:
+    """Why the change cannot be approved (a code and the message, first reason only), and
+    the warnings staff must confirm. Reads only."""
+    warnings: list[ChangeWarning] = []
+
+    def blocked(code: str, message: str):
+        return (code, message), warnings
+
+    if allocation.voided_at is not None:
+        return blocked("voided", "Đăng ký này đã bị hủy.")
+    if allocation.ended_processed_at is not None or (
+        allocation.end_date is not None and allocation.end_date < today
+    ):
+        return blocked("ended", "Đăng ký này đã kết thúc, không đổi xe được.")
+    # DC-51 decision 2: no future-dated changes in version 1; staff record them on the day.
+    # CONFIRM(#51, team): a daily job for future dates, if BeBee needs it.
+    if effective_date > today:
+        return blocked(
+            "future_date",
+            f"Ngày hiệu lực {effective_date:%d/%m/%Y} chưa tới. Ghi nhận đổi xe vào đúng "
+            "ngày đó (chưa hỗ trợ hẹn ngày đổi xe).",
+        )
+    periods = _periods(session, tenant_id, allocation.id)
+    current_from = periods[-1].valid_from if periods else allocation.start_date
+    if effective_date <= current_from:
+        return blocked(
+            "before_current",
+            f"Ngày hiệu lực phải sau ngày {current_from:%d/%m/%Y}, ngày xe hiện tại bắt đầu "
+            "dùng chỗ này. Nếu đăng ký sai xe ngay từ đầu, hãy hủy đăng ký và duyệt lại.",
+        )
+    new = directory.get_vehicle(session, tenant_id, new_vehicle_id) if new_vehicle_id else None
+    if new is None:
+        return blocked(
+            "vehicle_not_found",
+            "Biển số mới chưa có trong Danh bạ. Tạo xe trước (cùng chủ xe với đăng ký).",
+        )
+    if new.id == allocation.vehicle_id:
+        return blocked("same_vehicle", "Xe này đang dùng chỗ này rồi.")
+    if new.deactivated_at or new.member.deactivated_at or new.company.deactivated_at:
+        return blocked("inactive", "Xe mới, chủ xe hoặc công ty đã ngưng dùng.")
+    if new.member_id != allocation.member_id:
+        holder = directory.get_members(session, tenant_id, [allocation.member_id])[
+            allocation.member_id
+        ]
+        return blocked(
+            "other_owner",
+            f"Xe {new.plate_raw} thuộc {new.member.full_name}, không phải người giữ chỗ "
+            f"({holder.full_name}). Đổi sang xe của người khác là chuyển nhượng chỗ, "
+            "chưa hỗ trợ.",
+        )
+    space, zone = session.execute(
+        select(Space, Zone)
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
+    ).one()
+    if new.vehicle_type != zone.vehicle_type:
+        return blocked(
+            "other_type",
+            f"Chỗ {space.number} dành cho {_TYPE_NAMES[zone.vehicle_type]}, nhưng xe mới là "
+            f"{_TYPE_NAMES[new.vehicle_type]}. Đổi loại xe là yêu cầu Điều chỉnh chỗ (US-11).",
+        )
+    # The allocations constraint covers the new vehicle over the whole allocation, the
+    # history one from the effective date; check both so staff see a clear reason.
+    taken = _other_space_of(session, tenant_id, new.id, allocation)
+    if taken is not None or _vehicle_busy(
+        session, tenant_id, new.id, effective_date, allocation.end_date, ignore=allocation.id
+    ):
+        where = f" (chỗ {taken})" if taken else ""
+        return blocked(
+            "vehicle_busy",
+            f"Xe {new.plate_raw} đang có chỗ đậu khác{where} trong khoảng ngày này.",
+        )
+    if card_action == "replace":
+        if new_card_id is not None:
+            in_stock = session.scalar(
+                select(
+                    exists().where(
+                        Card.tenant_id == tenant_id,
+                        Card.id == new_card_id,
+                        Card.status == "in_stock",
+                    )
+                )
+            )
+            if not in_stock:
+                return blocked(
+                    "card_not_in_stock", "Thẻ đã chọn không còn trong kho. Chọn thẻ khác."
+                )
+        elif not count_cards_in_stock(session, tenant_id):
+            return blocked(
+                "no_stock",
+                "Hết thẻ trong kho nên không thay thẻ được. Chọn giữ thẻ cũ, hoặc nhập thêm thẻ.",
+            )
+    if effective_date < today:
+        warnings.append(
+            ChangeWarning(
+                code="past_date",
+                message=f"Ngày hiệu lực {effective_date:%d/%m/%Y} đã qua. Kiểm tra lại với "
+                "khách rồi xác nhận.",
+            )
+        )
+    if not new.plate_verified:
+        warnings.append(
+            ChangeWarning(
+                code="unverified_plate",
+                message=f"Biển số {new.plate_raw} không đúng định dạng biển Việt Nam (chưa xác "
+                "minh). Kiểm tra lại rồi xác nhận.",
+            )
+        )
+    return None, warnings
+
+
+def _other_space_of(
+    session: Session, tenant_id: uuid.UUID, vehicle_id: uuid.UUID, allocation: Allocation
+) -> str | None:
+    """The space number of another allocation of the vehicle that overlaps this one."""
+    conditions = [
+        Allocation.tenant_id == tenant_id,
+        Allocation.vehicle_id == vehicle_id,
+        Allocation.id != allocation.id,
+        Allocation.voided_at.is_(None),
+        or_(Allocation.end_date.is_(None), Allocation.end_date >= allocation.start_date),
+    ]
+    if allocation.end_date is not None:
+        conditions.append(Allocation.start_date <= allocation.end_date)
+    return session.scalar(
+        select(Space.number)
+        .join(
+            Allocation,
+            and_(Allocation.tenant_id == Space.tenant_id, Allocation.space_id == Space.id),
+        )
+        .where(*conditions)
+        .limit(1)
+    )
+
+
+def _summaries(session: Session, tenant_id: uuid.UUID, ids) -> dict[uuid.UUID, VehicleSummary]:
+    vehicles = directory.get_vehicles(session, tenant_id, (i for i in ids if i is not None))
+    members = directory.get_members(session, tenant_id, (v.member_id for v in vehicles.values()))
+    return {
+        v.id: VehicleSummary(
+            vehicle_id=v.id,
+            vehicle_type=v.vehicle_type,
+            plate=v.plate_raw,
+            plate_verified=v.plate_verified,
+            brand_model=v.brand_model,
+            member_id=v.member_id,
+            member_name=members[v.member_id].full_name,
+            active=v.deactivated_at is None,
+        )
+        for v in vehicles.values()
+    }
+
+
+def _history(
+    session: Session, tenant_id: uuid.UUID, allocation_id: uuid.UUID
+) -> list[VehiclePeriod]:
+    periods = _periods(session, tenant_id, allocation_id)
+    vehicles = directory.get_vehicles(session, tenant_id, (p.vehicle_id for p in periods))
+    return [
+        VehiclePeriod(
+            id=p.id,
+            vehicle_id=p.vehicle_id,
+            plate=vehicles[p.vehicle_id].plate_raw,
+            brand_model=vehicles[p.vehicle_id].brand_model,
+            valid_from=p.valid_from,
+            valid_to=p.valid_to,
+            changed_by=p.changed_by,
+            changed_at=p.created_at,
+        )
+        for p in periods
+    ]
+
+
+def _change_read(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    data: VehicleChange,
+    *,
+    already_saved: bool,
+) -> VehicleChangeRead:
+    allocation = _allocations(session, tenant_id, [allocation_id])[allocation_id]
+    history = _history(session, tenant_id, allocation_id)
+    # The vehicle of the period just before the one that starts on the effective date.
+    index = next(i for i, p in enumerate(history) if p.valid_from == data.effective_date)
+    old_vehicle_id = history[index - 1].vehicle_id
+    summaries = _summaries(session, tenant_id, [old_vehicle_id, allocation.vehicle_id])
+    cards = session.scalars(
+        select(Card).where(Card.tenant_id == tenant_id, Card.allocation_id == allocation_id)
+    ).all()
+    reads = {c.id: c for c in _card_reads(session, tenant_id, cards)}
+    current = next(
+        (
+            reads[c.id]
+            for c in cards
+            if c.status in ("active", "locked") and c.vehicle_id == allocation.vehicle_id
+        ),
+        None,
+    )
+    locked_old = next(
+        (reads[c.id] for c in cards if c.status == "locked" and c.vehicle_id == old_vehicle_id),
+        None,
+    )
+    if data.card_action == "keep":
+        kept, locked, new = current, None, None
+    else:
+        kept, locked, new = None, locked_old, current
+    view = _view(session, tenant_id, allocation_id)
+    member = directory.get_members(session, tenant_id, [allocation.member_id])[allocation.member_id]
+    company = directory.get_companies(session, tenant_id, [allocation.company_id])[
+        allocation.company_id
+    ]
+    language: Language = next(
+        (lang for lang in (member.language, company.language) if lang in ("vi", "en")), "vi"
+    )
+    facts = _ChangeFacts(
+        member_name=member.full_name,
+        zone_name=view.zone_name,
+        space_number=view.space_number,
+        old_plate=summaries[old_vehicle_id].plate,
+        new_plate=summaries[allocation.vehicle_id].plate,
+        new_brand_model=summaries[allocation.vehicle_id].brand_model,
+        effective_date=data.effective_date,
+        kept_code=kept.code if kept else None,
+        locked_code=locked.code if locked else None,
+        new_code=new.code if new else None,
+    )
+    other = "en" if language == "vi" else "vi"
+    return VehicleChangeRead(
+        allocation=view,
+        old_vehicle=summaries[old_vehicle_id],
+        new_vehicle=summaries[allocation.vehicle_id],
+        effective_date=data.effective_date,
+        card_action=data.card_action,
+        kept_card=kept,
+        locked_card=locked,
+        new_card=new,
+        history=history,
+        already_saved=already_saved,
+        drafts=[vehicle_change_draft(facts, language), vehicle_change_draft(facts, other)],
+    )
+
+
+class _ChangeFacts(NamedTuple):
+    member_name: str
+    zone_name: str
+    space_number: str
+    old_plate: str
+    new_plate: str
+    new_brand_model: str | None
+    effective_date: date
+    kept_code: str | None
+    locked_code: str | None
+    new_code: str | None
+
+
+def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> ConfirmationDraft:
+    """The confirmation reply for staff to check and send (US-10, US-04).
+
+    Plates, dates and card codes come from the saved change; nothing is written by the AI.
+    The monthly fee is unchanged: the allocation goes on and the vehicle type is the same.
+    """
+    day = facts.effective_date
+    vehicle = facts.new_plate + (f" ({facts.new_brand_model})" if facts.new_brand_model else "")
+    if language == "vi":
+        if facts.kept_code:
+            card = f"Thẻ xe {facts.kept_code} tiếp tục dùng cho xe mới."
+        elif facts.new_code and facts.locked_code:
+            card = (
+                f"Thẻ cũ {facts.locked_code} đã bị khóa. Thẻ mới của xe là {facts.new_code}, "
+                "vui lòng nhận thẻ tại quầy quản lý."
+            )
+        elif facts.new_code:
+            card = f"Thẻ xe mới là {facts.new_code}, vui lòng nhận thẻ tại quầy quản lý."
+        else:
+            card = ""
+        body = (
+            f"Kính gửi anh/chị {facts.member_name},\n\n"
+            f"Ban quản lý đã cập nhật chỗ đậu {facts.space_number} ({facts.zone_name}): từ ngày "
+            f"{day:%d/%m/%Y}, xe {vehicle} thay cho xe {facts.old_plate}."
+            + (f" {card}" if card else "")
+            + "\n\nPhí giữ xe hằng tháng không thay đổi.\n\n"
+            "Trân trọng,\nBan quản lý BeBee"
+        )
+        return ConfirmationDraft(
+            language="vi", subject=f"Xác nhận đổi xe cho chỗ {facts.space_number}", body=body
+        )
+    if facts.kept_code:
+        card = f"Parking card {facts.kept_code} now works for the new vehicle."
+    elif facts.new_code and facts.locked_code:
+        card = (
+            f"The old card {facts.locked_code} is locked. Your new card is {facts.new_code}; "
+            "please collect it at the management desk."
+        )
+    elif facts.new_code:
+        card = f"Your new card is {facts.new_code}; please collect it at the management desk."
+    else:
+        card = ""
+    body = (
+        f"Dear {facts.member_name},\n\n"
+        f"We have updated parking space {facts.space_number} ({facts.zone_name}): from "
+        f"{day.day} {_MONTHS_EN[day.month - 1]} {day.year}, vehicle {vehicle} replaces "
+        f"vehicle {facts.old_plate}."
+        + (f" {card}" if card else "")
+        + "\n\nYour monthly parking fee does not change.\n\n"
+        "Best regards,\nBeBee Building Management"
+    )
+    return ConfirmationDraft(
+        language="en",
+        subject=f"Vehicle change confirmed for space {facts.space_number}",
+        body=body,
     )

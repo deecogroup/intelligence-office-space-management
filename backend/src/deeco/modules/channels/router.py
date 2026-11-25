@@ -19,6 +19,7 @@ from deeco.modules.channels import (
     resume,
     service,
     stall_guide,
+    vehicle_change,
 )
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
@@ -37,8 +38,10 @@ from deeco.modules.channels.schemas import (
     RequestListItem,
     RequestRead,
     StallGuide,
+    VehicleChangeProposal,
 )
 from deeco.modules.channels.statuses import STATUSES
+from deeco.modules.parking.schemas import CardAction
 from deeco.modules.platform.auth import StaffUserDep
 
 router = APIRouter(prefix="/requests", tags=["requests"])
@@ -261,6 +264,22 @@ def check_availability(
     """Check again for a free space (US-05). The stored result is a snapshot: a space may
     have been taken since the last check."""
     return availability.check_again(session, tenant_id, request_id, actor=user.id)
+
+
+@router.get("/{request_id}/vehicle-change")
+def propose_vehicle_change(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    allocation_id: uuid.UUID | None = None,
+    card_action: CardAction = "keep",
+) -> VehicleChangeProposal:
+    """The vehicle change a Change vehicle email proposes (US-10): the new plate found in
+    Directory, the customer's space, the card and what is left for staff. Saves nothing;
+    staff approve with `POST /parking/allocations/{allocation_id}/vehicle-change`."""
+    return vehicle_change.propose(
+        session, tenant_id, request_id, allocation_id=allocation_id, card_action=card_action
+    )
 
 
 @router.post("/{request_id}/resume")

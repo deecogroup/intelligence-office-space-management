@@ -12,11 +12,12 @@ import {
   VoidAllocationModal,
 } from "./allocation-modals";
 import { type CompanyVehicles, type ParkedVehicle, formatDate, localToday } from "./types";
+import { ChangeVehicleModal } from "./vehicle-change";
 
 /** Fee columns stay empty until Billing (#33) provides `calculate_line`. */
 const NOT_YET = "";
 
-type Action = "edit" | "end" | "void";
+type Action = "edit" | "change" | "end" | "void";
 
 function note(row: ParkedVehicle) {
   const parts = [`Space ${row.space_number}`];
@@ -113,6 +114,7 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
           menu={{
             items: [
               { key: "edit", label: "Edit dates" },
+              { key: "change", label: "Change vehicle", disabled: row.card_status === "locked" },
               { key: "end", label: "End", disabled: row.card_status === "locked" },
               { type: "divider" },
               { key: "void", label: "Void (approved by mistake)", danger: true },
@@ -302,6 +304,12 @@ export function ParkingVehiclesPage() {
         row={rowFor("edit")}
         onClose={close}
         onSaved={afterSave}
+      />
+      <ChangeVehicleModal
+        tenantId={tenantId}
+        row={rowFor("change")}
+        onClose={close}
+        onSaved={reload}
       />
       <EndAllocationModal
         tenantId={tenantId}
