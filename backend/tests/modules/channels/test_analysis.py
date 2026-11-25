@@ -163,8 +163,25 @@ def test_ambiguous_date_is_not_missing() -> None:
 
 
 def test_unknown_missing_field_names_are_dropped() -> None:
-    result = check(output(missing_fields=["phone", "plate"]), "hello", TODAY)
+    result = check(
+        output(type="card_replacement", missing_fields=["phone", "plate"]), "hello", TODAY
+    )
     assert result.missing_fields == ["plate"]
+
+
+def test_fields_the_type_never_needs_are_not_missing() -> None:
+    # Seen in the first live run: the model lists the vehicle owner and model for an
+    # "Other" email and for a cancellation; neither type needs them.
+    assert (
+        check(output(missing_fields=["vehicle_owner", "plate"]), "hello", TODAY).missing_fields
+        == []
+    )
+    cancel = check(
+        output(type="cancel_space", missing_fields=["vehicle_owner", "vehicle_model", "end_date"]),
+        "hello",
+        TODAY,
+    )
+    assert cancel.missing_fields == ["end_date"]
 
 
 @pytest.mark.parametrize(

@@ -198,7 +198,7 @@ def test_missing_fields_follow_the_template_order() -> None:
 def test_the_question_never_asks_for_more_than_the_type_needs() -> None:
     # The model listed an end date for a New space request; the template does not ask it.
     result = check(output(missing_fields=["end_date"]), NO_PLATE_EMAIL, TODAY)
-    assert result.missing_fields == ["plate", "end_date"]
+    assert result.missing_fields == ["plate"]
     assert missing_required(result, "new_space") == ["plate"]
     assert missing_required(None, "change_vehicle") == ["plate", "vehicle_model", "start_date"]
     assert missing_required(None, "other") == []
