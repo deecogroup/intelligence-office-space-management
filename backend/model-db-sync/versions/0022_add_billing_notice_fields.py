@@ -10,8 +10,8 @@ US-20 (#61): Send monthly payment notices.
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0021"
-down_revision = "0020"
+revision = "0022"
+down_revision = "0021"
 branch_labels = None
 depends_on = None
 
@@ -49,18 +49,18 @@ def upgrade() -> None:
     # Email address the notice was sent to (snapshot: company email may change later).
     op.add_column("billing_notices", sa.Column("email_to", sa.Text(), nullable=True))
 
-    # Constraints on the new columns (PostgreSQL only; SQLite has no ALTER TABLE ADD CONSTRAINT).
+    # Check constraint on status (PostgreSQL only; SQLite ignores ADD CONSTRAINT CHECK).
     if is_postgres:
         op.execute(
             "ALTER TABLE billing_notices ADD CONSTRAINT ck_billing_notices_status"
             " CHECK (status IN ('draft', 'approved', 'sent', 'failed'))"
         )
-        # One notice per company per billing period per tenant.
-        op.create_unique_constraint(
-            "uq_billing_notices_tenant_company_period",
-            "billing_notices",
-            ["tenant_id", "company_id", "period_year", "period_month"],
-        )
+    # One notice per company per billing period per tenant (supported on all DBs).
+    op.create_unique_constraint(
+        "uq_billing_notices_tenant_company_period",
+        "billing_notices",
+        ["tenant_id", "company_id", "period_year", "period_month"],
+    )
 
     # --- billing_notice_lines: add line_type, relax vehicle/unit constraints ---
     # 'allocation' lines carry vehicle_type and billing_unit.
@@ -147,11 +147,9 @@ def downgrade() -> None:
     op.drop_column("billing_notice_lines", "line_type")
 
     # Reverse billing_notices changes.
+    # Unique constraint: drop on all DBs (was added on all DBs in upgrade).
+    op.drop_constraint("uq_billing_notices_tenant_company_period", "billing_notices")
     if is_postgres:
-        op.execute(
-            "ALTER TABLE billing_notices"
-            " DROP CONSTRAINT IF EXISTS uq_billing_notices_tenant_company_period"
-        )
         op.execute(
             "ALTER TABLE billing_notices DROP CONSTRAINT IF EXISTS ck_billing_notices_status"
         )

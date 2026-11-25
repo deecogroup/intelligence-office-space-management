@@ -30,16 +30,13 @@ FeeBasis = Literal["full", "half"]
 _CUTOFF_DAY = 15
 
 
-def fee_basis(month: date, start: date, end: date | None) -> FeeBasis | None:
+def fee_basis(month: date, start: date, end: date | None) -> FeeBasis:
     """Whether a space is charged a full or a half month in `month`.
 
-    Rule (BeBee monthly parking template):
-    - Registered before the 15th: a full month; after the 15th: half a month.
-    - Cancelled (last day) before the 15th: half a month; after the 15th: a full month.
-    A space that started in an earlier month, or runs past this one, is full on that side.
-
-    Returns None when the start or end falls exactly on the 15th: the template says only
-    "before" and "after", so the rule is not defined for that edge case.
+    Rule confirmed with BeBee (26 Nov 2026):
+    - Start before the 15th: full month. Start on or after the 15th: half month.
+    - End on or before the 15th: half month. End after the 15th: full month.
+    A side that falls outside this month is always full on that side.
 
     Raises ValueError when the period does not touch `month` or ends before it starts.
     """
@@ -51,14 +48,12 @@ def fee_basis(month: date, start: date, end: date | None) -> FeeBasis | None:
         raise ValueError("The period is outside the month.")
 
     half = False
-    for day, half_if_after in ((start, True), (end, False)):
-        if day is None or not first <= day <= last:
-            continue
-        if day.day == _CUTOFF_DAY:
-            return None
-        after = day.day > _CUTOFF_DAY
-        if after == half_if_after:
-            half = True
+    # Start within this month on or after the 15th → charged half.
+    if first <= start <= last and start.day >= _CUTOFF_DAY:
+        half = True
+    # End within this month on or before the 15th → charged half.
+    if end is not None and first <= end <= last and end.day <= _CUTOFF_DAY:
+        half = True
     return "half" if half else "full"
 
 

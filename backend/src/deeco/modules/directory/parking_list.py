@@ -254,12 +254,6 @@ def _read_row(cells: list, number: int, layout: _Layout, month: date) -> ImportR
             basis = billing.fee_basis(month, start, end)
         except ValueError:
             errors.append(f"The start and end dates do not fit the month {month:%m/%Y}.")
-        else:
-            if basis is None:
-                warnings.append(
-                    "Starts or ends on the 15th. The template only covers before and after "
-                    "the 15th, so the fee was not checked."
-                )
     full, half = _marked(cell("fee_full")), _marked(cell("fee_half"))
     marked = "full" if full and not half else "half" if half and not full else None
     if full and half:

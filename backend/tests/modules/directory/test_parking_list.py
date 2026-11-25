@@ -169,7 +169,8 @@ def test_amounts_are_checked_against_the_template_rules() -> None:
             line("Công ty Mới", "A", "59-F5 000.01", start=nov(20), full=1),
             line("Công ty Mới", "B", "59-F5 000.02", vat=20_000),
             line("Công ty Mới", "C", "59-F5 000.03", total=300_000),
-            line("Công ty Mới", "D", "59-F5 000.04", start=nov(15)),
+            # Registered on the 15th (counts as "after"): basis is half, but marked full.
+            line("Công ty Mới", "D", "59-F5 000.04", start=nov(15), full=1),
             line("Công ty Mới", "E", "59-F5 000.05", amount="250,000", vat=25_000, total=275_000),
             line("Công ty Mới", "F", "59-F5 000.06", amount=260_000),
             line("Công ty Mới", "G", "59-F5 000.07", vat=None, total=None),
@@ -179,7 +180,7 @@ def test_amounts_are_checked_against_the_template_rules() -> None:
     assert rows["A"].warnings == ["From the start and end dates, the fee should be half month."]
     assert rows["B"].warnings == ["VAT should be 25,000 (10% of 250,000)."]
     assert rows["C"].warnings == ["Total should be 275,000."]
-    assert "on the 15th" in rows["D"].warnings[0]
+    assert rows["D"].warnings == ["From the start and end dates, the fee should be half month."]
     assert rows["E"].amount == 250_000
     assert "Amount differs from the other rows of this type (250,000)." in rows["F"].warnings
     assert rows["G"].warnings == ["VAT or total is blank, so they were not checked."]
