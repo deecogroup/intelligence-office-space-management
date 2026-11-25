@@ -190,9 +190,19 @@ export function RequestsPage() {
               setFilter(next);
               select(null);
             }}
-            search={search}
-            onSearch={setSearch}
           />
+
+          {/* Search sits under the filter box, so it stays visible when the filters are hidden. */}
+          <div className="sr-search">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search request number, sender or company"
+              aria-label="Search requests"
+              maxLength={100}
+            />
+          </div>
 
           <div className="sr-count" role="status">
             {loading

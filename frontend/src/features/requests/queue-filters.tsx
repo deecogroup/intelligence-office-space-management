@@ -89,11 +89,9 @@ type Props = {
   filter: QueueFilter;
   counts: RequestCount[];
   onChange: (next: QueueFilter) => void;
-  search: string;
-  onSearch: (text: string) => void;
 };
 
-export function QueueFilters({ filter, counts, onChange, search, onSearch }: Props) {
+export function QueueFilters({ filter, counts, onChange }: Props) {
   // Hidden at first, so the list has the room; the header still shows the current selection.
   const [open, setOpen] = useState(false);
   const [typesOpen, setTypesOpen] = useState(true);
@@ -200,16 +198,6 @@ export function QueueFilters({ filter, counts, onChange, search, onSearch }: Pro
             )}
           </div>
 
-          <div className="sr-srow">
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => onSearch(e.target.value)}
-              placeholder="Search request number, sender or company"
-              aria-label="Search requests"
-              maxLength={100}
-            />
-          </div>
         </div>
       )}
     </section>

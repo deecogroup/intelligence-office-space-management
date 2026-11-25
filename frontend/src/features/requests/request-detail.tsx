@@ -196,7 +196,7 @@ function Conversation({ detail }: { detail: RequestDetail }) {
                 · {formatDateTime(m.received_at)}
               </span>
               {m.subject && <span className="sr-bubble-subject">{m.subject}</span>}
-              <p className={m.has_text ? undefined : "sr-faded"}>{m.has_text ? m.body_text : "(No text)"}</p>
+              <MessageText message={m} />
               {out && (
                 <span className="sr-bubble-status">
                   {m.sent_by ? "✓ Sent from the app" : "✓ Sent from Gmail"}
@@ -213,6 +213,40 @@ function Conversation({ detail }: { detail: RequestDetail }) {
         })}
       </ol>
     </section>
+  );
+}
+
+/**
+ * A message's own text. A reply's quoted earlier emails ("On ... wrote:", `>` lines) are
+ * hidden behind a toggle, as in Gmail: they are already in the conversation above.
+ */
+function MessageText({ message }: { message: RequestDetail["messages"][number] }) {
+  const [quoted, setQuoted] = useState(false);
+  if (!message.has_text) return <p className="sr-faded">(No text)</p>;
+  if (message.body_new === null || quoted) {
+    return (
+      <>
+        <p>{message.body_text}</p>
+        {quoted && (
+          <button type="button" className="sr-quote-toggle" onClick={() => setQuoted(false)}>
+            Hide earlier text
+          </button>
+        )}
+      </>
+    );
+  }
+  return (
+    <>
+      <p>{message.body_new}</p>
+      <button
+        type="button"
+        className="sr-quote-toggle"
+        aria-label="Show the earlier text this message quotes"
+        onClick={() => setQuoted(true)}
+      >
+        ··· Show earlier text
+      </button>
+    </>
   );
 }
 

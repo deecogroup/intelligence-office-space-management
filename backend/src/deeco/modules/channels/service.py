@@ -14,7 +14,15 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
-from deeco.modules.channels import analysis, events, replies, stall_guide, statuses, templates
+from deeco.modules.channels import (
+    analysis,
+    events,
+    quoting,
+    replies,
+    stall_guide,
+    statuses,
+    templates,
+)
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
     ChannelAccount,
@@ -945,6 +953,8 @@ def _messages_read(
     read = []
     for m in messages:
         item = MessageRead.model_validate(m)
+        if m.has_text:
+            item.body_new = quoting.quoted_part_removed(m.body_text)
         if m.outbound_message_id:
             item.sent_by = m.sent_by
             draft = drafts.get(m.outbound_message_id)
