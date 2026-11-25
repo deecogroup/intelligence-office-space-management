@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, time
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,6 +20,17 @@ class Settings(BaseSettings):
     channel_poll_overlap_minutes: int = 10
     channel_poll_batch_size: int = 50
     channel_poll_start_at: datetime | None = None
+
+    # Stale request reminders (US-18): how often the worker checks, and the quiet period at
+    # night (local time, `reminder_utc_offset_hours`; Vietnam is UTC+7) when none are sent.
+    # Equal start and end turn the quiet period off. The times before a reminder are set per
+    # tenant and request type in the app (`request_reminder_settings`).
+    reminder_check_interval_seconds: int = 300
+    reminder_quiet_start: time = time(20, 0)
+    reminder_quiet_end: time = time(7, 0)
+    reminder_utc_offset_hours: int = 7
+    # The staff app's address, for links in staff emails (https://parking.example.com).
+    app_base_url: str | None = None
 
     # The parking mailbox in Gmail (#41): OAuth for that one account, read and send only.
     # Client id and secret belong to the Google Cloud OAuth client; the refresh token comes

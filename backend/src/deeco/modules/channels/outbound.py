@@ -44,7 +44,7 @@ from deeco.modules.channels.schemas import (
     OutgoingReply,
     SentMessage,
 )
-from deeco.modules.channels.service import EXTERNAL_REF_KEY
+from deeco.modules.channels.service import EXTERNAL_REF_KEY, record_staff_action
 
 logger = logging.getLogger("deeco.channels.outbound")
 
@@ -347,7 +347,7 @@ def _store_reply(
         created_by=actor,
     )
     session.add(message)
-    request.last_staff_action_at = sent.sent_at
+    record_staff_action(request, sent.sent_at)
     session.flush()
     return message.id
 

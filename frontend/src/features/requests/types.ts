@@ -24,12 +24,17 @@ export type RequestListItem = {
   /** The AI summary in the customer's language, and the English line for staff (US-03). */
   summary: string | null;
   summary_en: string | null;
+  /** US-18: the last reminder went out and no staff action since. */
+  overdue: boolean;
+  reminder_count: number;
 };
 
 /** How many requests have this status and type (`type` null: no type yet). */
 export type RequestCount = {
   status: string;
   type: string | null;
+  /** US-18: Overdue requests are counted apart. */
+  overdue: boolean;
   count: number;
 };
 
@@ -294,6 +299,11 @@ export type RequestDetail = {
   summary: string | null;
   summary_en: string | null;
   extracted: Extracted | null;
+  /** US-18: reminders sent in the current wait on staff; Overdue after the last one. */
+  overdue: boolean;
+  reminder_count: number;
+  last_reminder_at: string | null;
+  waiting_on_staff_since: string | null;
   ai_results: AiResult[];
   corrections: LabelCorrection[];
   drafts: ReplyDraft[];

@@ -22,7 +22,7 @@ import {
 } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
-import { StatusChip, TypeChip } from "./chips";
+import { OverdueChip, StatusChip, TypeChip } from "./chips";
 import {
   ASK_INSTRUCTIONS,
   AVAILABILITY_TRIGGER_NAMES,
@@ -106,6 +106,17 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
         <h2>#{detail.request_number}</h2>
         <span className="sr-lab">Status</span>
         <StatusChip status={detail.status} />
+        {detail.overdue && (
+          <span
+            title={
+              detail.waiting_on_staff_since
+                ? `No staff action since ${formatDateTime(detail.waiting_on_staff_since)}; two reminders sent`
+                : "Two reminders sent"
+            }
+          >
+            <OverdueChip />
+          </span>
+        )}
         <span className="sr-lab">Type</span>
         <TypeChip type={detail.type} />
         {detail.type_source === "staff" && (

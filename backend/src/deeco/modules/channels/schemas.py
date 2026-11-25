@@ -138,6 +138,10 @@ class RequestListItem(BaseModel):
     # US-03: the AI summary in the customer's language, and the English line for staff.
     summary: str | None = None
     summary_en: str | None = None
+    # US-18: no staff action after the last reminder; "Overdue" on the queue.
+    overdue: bool = False
+    reminder_count: int = 0
+    waiting_on_staff_since: datetime | None = None
 
 
 class ReplyInput(BaseModel):
@@ -159,7 +163,26 @@ class RequestCount(BaseModel):
 
     status: str
     type: str | None
+    # US-18: Overdue requests are counted apart, so the Overdue filter has its count too.
+    overdue: bool = False
     count: int
+
+
+class ReminderSettingRead(BaseModel):
+    """When an untouched request is reminded (US-18), in minutes. `inherited`: the type
+    has no times of its own and uses `default` (for `default`: the code default)."""
+
+    request_type: str
+    first_after_minutes: int
+    repeat_after_minutes: int
+    inherited: bool
+
+
+class ReminderSettingInput(BaseModel):
+    """Both empty: the type follows the default again."""
+
+    first_after_minutes: int | None = Field(default=None, ge=1, le=7 * 24 * 60)
+    repeat_after_minutes: int | None = Field(default=None, ge=1, le=7 * 24 * 60)
 
 
 class MessageRead(BaseModel):
@@ -235,6 +258,11 @@ class RequestRead(BaseModel):
     stall: "StallGuide | None" = None
     # US-07: allocations staff approved from this request (Approve allocation screen).
     allocations: list[ParkedVehicle] = Field(default_factory=list)
+    # US-18: reminders sent in the current wait on staff; Overdue after the last one.
+    overdue: bool = False
+    reminder_count: int = 0
+    last_reminder_at: datetime | None = None
+    waiting_on_staff_since: datetime | None = None
 
 
 class StallAction(BaseModel):

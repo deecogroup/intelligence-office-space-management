@@ -238,6 +238,7 @@ def approve(
                 "card_code": allocation.card_code,
             },
         )
+        service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
 
     try:

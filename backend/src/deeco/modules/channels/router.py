@@ -14,6 +14,7 @@ from deeco.modules.channels import (
     availability,
     drafting,
     labelling,
+    reminders,
     replying,
     resume,
     service,
@@ -29,6 +30,8 @@ from deeco.modules.channels.schemas import (
     DraftLanguageInput,
     HandleManuallyInput,
     RelabelInput,
+    ReminderSettingInput,
+    ReminderSettingRead,
     ReplyInput,
     RequestCount,
     RequestListItem,
@@ -71,11 +74,13 @@ def list_requests(
     status: Annotated[list[Status] | None, Query()] = None,
     type: Annotated[list[TypeFilter] | None, Query()] = None,
     q: Search = None,
+    overdue: bool | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[RequestListItem]:
     """Repeat `status` and `type` to pick several (`type=none`: not labelled yet). `q`
-    searches the request number, the sender and the company name."""
+    searches the request number, the sender and the company name. `overdue=true`: only
+    requests flagged Overdue (US-18)."""
     return service.list_requests(
         session,
         tenant_id,
@@ -83,6 +88,7 @@ def list_requests(
         status=status,
         types=type,
         search=q,
+        overdue=overdue,
         offset=offset,
         limit=limit,
     )
@@ -117,6 +123,34 @@ def export_label_corrections(
 
 
 # Before "/{request_id}", which would otherwise take this path.
+# Before "/{request_id}", which would otherwise take these paths.
+@router.get("/reminder-settings")
+def list_reminder_settings(
+    tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> list[ReminderSettingRead]:
+    """US-18: when an untouched request is reminded, for `default` and every type."""
+    return reminders.list_settings(session, tenant_id)
+
+
+@router.put("/reminder-settings/{request_type}")
+def set_reminder_setting(
+    request_type: Literal[("default", *REQUEST_TYPES)],  # type: ignore[valid-type]
+    data: ReminderSettingInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> list[ReminderSettingRead]:
+    """Set the times for a type or `default`; both empty: follow the default again."""
+    return reminders.set_setting(
+        session,
+        tenant_id,
+        request_type,
+        first_after_minutes=data.first_after_minutes,
+        repeat_after_minutes=data.repeat_after_minutes,
+        actor=user.id,
+    )
+
+
 @router.get("/stall-guide")
 def get_stall_guide() -> list[StallGuide]:
     """Every stall status with its guide, buttons and the events that resolve it (#38)."""

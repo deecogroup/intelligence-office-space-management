@@ -6,7 +6,7 @@ import threading
 
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
-from deeco.modules.channels import availability, drafting, labelling, poller, resume
+from deeco.modules.channels import availability, drafting, labelling, poller, reminders, resume
 from deeco.modules.channels.adapters import gmail_http
 
 logger = logging.getLogger("deeco.worker")
@@ -27,14 +27,20 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
         resume.register(engine, settings),
     ]
     polling = _start_poller(engine, settings, stop)
+    # Stale request reminders (US-18) on their own thread until the job queue (#21).
+    reminding = _start_reminders(engine, settings, stop)
     logger.info(
-        "Worker started (app_env=%s, mailbox polling=%s)", settings.app_env, polling is not None
+        "Worker started (app_env=%s, mailbox polling=%s, stale reminders=%s)",
+        settings.app_env,
+        polling is not None,
+        reminding is not None,
     )
     try:
         stop.wait()
     finally:
-        if polling is not None:
-            polling.join(timeout=settings.gmail_timeout_seconds + 5)
+        for thread in (polling, reminding):
+            if thread is not None:
+                thread.join(timeout=settings.gmail_timeout_seconds + 5)
         for unsubscribe in unsubscribers:
             unsubscribe()
         engine.dispose()
@@ -56,6 +62,21 @@ def _start_poller(engine, settings: Settings, stop: threading.Event) -> threadin
         ),
         kwargs={"interval_seconds": settings.channel_poll_interval_seconds, "stop": stop},
         name="mailbox-poller",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_reminders(engine, settings: Settings, stop: threading.Event) -> threading.Thread | None:
+    """Remind staff about untouched requests; the reminders go out through Gmail."""
+    if not gmail_http.gmail_configured(settings):
+        return None
+    thread = threading.Thread(
+        target=reminders.run_worker,
+        args=(engine, gmail_http.adapter_for(settings), settings),
+        kwargs={"stop": stop},
+        name="stale-reminders",
         daemon=True,
     )
     thread.start()

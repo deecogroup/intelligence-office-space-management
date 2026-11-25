@@ -93,6 +93,10 @@ class Request(TenantRow, Base):
     last_customer_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_staff_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     assigned_to: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # US-18 stale reminders: when the request last started waiting on staff (created, last
+    # staff action, or back from waiting on the customer); empty while it is not with staff.
+    # The reminders sent in this wait; 2 is "Overdue" on the queue.
+    waiting_on_staff_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reminder_count: Mapped[int] = mapped_column(Integer, server_default="0")
     last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -496,3 +500,29 @@ class OutboundMessage(TenantRow, Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The AI draft a staff reply started from (US-17); empty when written from scratch.
     reply_draft_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+# `default` applies to every type without its own row (and to requests not labelled yet).
+REMINDER_DEFAULT_TYPE = "default"
+
+
+class RequestReminderSetting(TenantRow, Base):
+    """When an untouched request is reminded (US-18 #59), per tenant and request type.
+    Without a row the code defaults in `reminders.py` apply. Calendar minutes."""
+
+    __tablename__ = "request_reminder_settings"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_reminder_settings_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "request_type", name="uq_request_reminder_settings_tenant_id_type"
+        ),
+        CheckConstraint("first_after_minutes > 0", name="first_after"),
+        CheckConstraint("repeat_after_minutes > 0", name="repeat_after"),
+    )
+
+    # A request type (`analysis.REQUEST_TYPES`) or `default`; checked in code.
+    request_type: Mapped[str] = mapped_column(Text)
+    # First reminder this long after the request started waiting on staff.
+    first_after_minutes: Mapped[int] = mapped_column(Integer)
+    # The second (last) reminder this long after the first; the request is then Overdue.
+    repeat_after_minutes: Mapped[int] = mapped_column(Integer)

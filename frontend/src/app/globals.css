@@ -121,6 +121,8 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-tone-blue { background: #e3e9f7; color: #26408a; }
 .sr-tone-green { background: #ddf0e3; color: #1f5a33; }
 .sr-tone-grey { background: #e8ecef; color: #3e4e5c; }
+/* US-18: outlined, so it never reads as a status chip. */
+.sr-overdue { background: transparent; color: #a1261b; border: 1.5px solid currentColor; text-transform: uppercase; letter-spacing: 0.03em; font-size: 11px; }
 .sr-type { display: inline-flex; align-items: center; gap: 5px; padding: 1px 10px 1px 7px; border: 1px solid var(--ops-navy); border-radius: 999px; background: #fff; color: var(--ops-navy); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .sr-type svg { flex: none; }
 .sr-type-none { border-style: dashed; border-color: #8a98a5; color: var(--ops-muted); }
