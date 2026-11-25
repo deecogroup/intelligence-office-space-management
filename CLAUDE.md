@@ -63,5 +63,4 @@ Image: `docker build -t deeco .` (frontend export + API + worker in one image).
   `main` is production; release PRs go `develop` to `main` with a merge commit.
 - Commit subjects and PR titles start with `[DC-<n>]`, then a Conventional Commit subject.
 - Never push or commit directly to `develop` or `main`. One non-author reviewer per PR.
-- Details: [docs/BRANCHING_STRATEGY.md](docs/BRANCHING_STRATEGY.md) and
-  [docs/TEAM_WORKFLOW_AGREEMENT.md](docs/TEAM_WORKFLOW_AGREEMENT.md).
+- Details: the `git-branching-workflow` plugin in `deecogroup/dee-co-claude-skills`.

@@ -102,9 +102,6 @@ dependencies or build artifacts.
 
 ## Files
 - `git-branching-workflow` skill: installed from the Dee-Co plugins (`deecogroup/dee-co-claude-skills`), not stored in this repository.
-- `docs/BRANCHING_STRATEGY.md`: branch, PR, promotion, hotfix policy.
-- `docs/HOW_TO_USE_SKILL.md`: install, invoke, validate and example prompts.
-- `.github/PULL_REQUEST_TEMPLATE.md`: PR checklist.
 - `.github/CODEOWNERS.example`: example only; rename and customize.
 
 > macOS Finder hides `.github`. Press **Cmd + Shift + .** to show hidden folders, or run `ls -la`.
@@ -127,4 +124,4 @@ hotfix/* (from production tag) -> PR -> main -> PATCH tag -> PROD
 - Require human approval and passing CI for both branches.
 - Team must approve review counts, branch promotion procedure, and tag/deployment ownership first.
 
-Start with `docs/HOW_TO_USE_SKILL.md`. 
+The branching policy, PR template and how-to live with the `git-branching-workflow` plugin in `deecogroup/dee-co-claude-skills`.
