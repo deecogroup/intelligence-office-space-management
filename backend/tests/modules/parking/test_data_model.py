@@ -237,8 +237,10 @@ def test_card_rules(session: Session) -> None:
     refused(session, lambda: make_card(session, "abc1"))
     refused(session, lambda: make_card(session, "0003", allocation, status="in_stock"))
     refused(session, lambda: make_card(session, "0004", status="lost"))
-    # One active or locked card per allocation, one active card per vehicle.
-    refused(session, lambda: make_card(session, "0005", allocation, status="locked"))
+    # One active card per allocation, one active card per vehicle. Since 0017 (DC-51
+    # decision 1) a locked card may sit next to the active one: a vehicle change with a new
+    # card locks the old card on the same allocation.
+    make_card(session, "0005", allocation, status="locked")
     refused(
         session,
         lambda: make_card(

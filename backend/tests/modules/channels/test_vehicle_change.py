@@ -1,0 +1,285 @@
+"""US-10 (#51): the vehicle change a Change vehicle email proposes.
+
+The AI has read the email (US-03): plate, brand and model, start date, each checked by
+code. These tests cover what code proposes from that, and that it never changes data;
+Parking's own tests cover the change itself.
+"""
+
+import uuid
+from datetime import date, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from deeco.core.tenancy import set_tenant
+from deeco.modules.channels.analysis import DateValue, Extracted, PlateValue
+from deeco.modules.channels.models import Request
+from deeco.modules.directory import service as directory
+from deeco.modules.directory.schemas import VehicleCreate
+from deeco.modules.parking import seed as parking_seed
+from deeco.modules.parking.models import AllocationVehicle, Card
+from deeco.modules.parking.schemas import AllocationCreate
+from deeco.modules.parking.service import create_allocation, tenant_today
+
+BEBEE = parking_seed.BEBEE_TENANT_ID
+HEADERS = {"X-Tenant-Id": str(BEBEE)}
+TODAY = tenant_today()
+
+
+def sid(key: str) -> str:
+    return str(parking_seed.seed_id(BEBEE, key))
+
+
+@pytest.fixture
+def seeded(client: TestClient) -> TestClient:
+    with Session(client.app.state.engine) as session:
+        parking_seed.seed(session)
+    return client
+
+
+def plate(text: str) -> PlateValue:
+    normalized = directory.normalize_plate(text)
+    return PlateValue(
+        text=text, normalized=normalized, verified=directory.check_plate_format(normalized)
+    )
+
+
+def request_for(
+    client: TestClient,
+    member: str | None = "giang",
+    *,
+    new_plate: str | None = "59-K1 777.88",
+    start: DateValue | None = None,
+    model: str | None = "Honda Lead",
+    request_type: str = "change_vehicle",
+) -> str:
+    """A labelled Change vehicle request, as US-03 leaves it."""
+    if start is None:
+        start = DateValue(text=f"{TODAY:%d/%m/%Y}", value=TODAY, source="text")
+    extracted = Extracted(
+        vehicle_type=None,
+        plate=plate(new_plate) if new_plate else None,
+        start_date=start,
+        end_date=None,
+        notice_number=None,
+        missing_fields=[],
+        unclear=False,
+        not_found=[],
+        vehicle_model=model,
+    )
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        number = (session.scalar(select(func.max(Request.request_number))) or 0) + 1
+        request = Request(
+            tenant_id=BEBEE,
+            request_number=number,
+            status="ai_draft_ready",
+            type=request_type,
+            extracted=extracted.model_dump(mode="json"),
+            sender_external_id="sender@example.com",
+            member_id=uuid.UUID(sid(f"member:{member}")) if member else None,
+        )
+        session.add(request)
+        session.commit()
+        return str(request.id)
+
+
+def add_vehicle(client: TestClient, member: str = "giang", **fields) -> str:
+    data = {"plate": "59-K1 777.88", "vehicle_type": "scooter", "brand_model": "Honda Lead"}
+    data.update(fields)
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        vehicle = directory.create_vehicle(
+            session, BEBEE, VehicleCreate(member_id=sid(f"member:{member}"), **data), "staff"
+        )
+    return str(vehicle.id)
+
+
+def propose(client: TestClient, request_id: str, **params):
+    return client.get(
+        f"/api/v1/requests/{request_id}/vehicle-change", params=params, headers=HEADERS
+    )
+
+
+def codes(body: dict) -> list[str]:
+    return [s["code"] for s in body["steps"]]
+
+
+def counts(client: TestClient) -> tuple[int, int]:
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        history = session.scalar(select(func.count()).select_from(AllocationVehicle))
+        cards = session.scalar(select(func.count()).where(Card.status == "active"))
+    return history, cards
+
+
+def test_proposes_the_new_plate_on_the_customers_space(seeded: TestClient) -> None:
+    """AC 1: the AI finds the new plate and proposes the switch on the existing space."""
+    new = add_vehicle(seeded)
+    before = counts(seeded)
+    body = propose(seeded, request_for(seeded)).json()
+    assert body["ready"] is True and body["steps"] == []
+    assert body["new_vehicle"]["vehicle_id"] == new
+    assert (body["new_vehicle"]["plate"], body["new_vehicle"]["brand_model"]) == (
+        "59-K1 777.88",
+        "Honda Lead",
+    )
+    assert body["allocation_id"] == sid("allocation:s1-01")
+    assert body["effective_date"] == TODAY.isoformat()
+    assert body["permission"]["allowed"] is True
+    review = body["review"]
+    assert review["current_vehicle"]["plate"] == "59-B1 234.56"
+    assert review["current_card"]["code"] == "0004"
+    assert review["blocked_reason"] is None
+    # It never changes data.
+    assert counts(seeded) == before
+
+
+def test_staff_approve_the_proposal_through_parking(seeded: TestClient) -> None:
+    """AC 1-2: staff check plate and date, then approve; the change keeps the request id."""
+    new = add_vehicle(seeded)
+    request_id = request_for(seeded)
+    body = propose(seeded, request_id).json()
+    approved = seeded.post(
+        f"/api/v1/parking/allocations/{body['allocation_id']}/vehicle-change",
+        json={
+            "new_vehicle_id": new,
+            "effective_date": body["effective_date"],
+            "source_request_id": request_id,
+        },
+        headers=HEADERS,
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["allocation"]["plate"] == "59-K1 777.88"
+
+
+def test_a_plate_not_in_directory_says_which_vehicle_to_create(seeded: TestClient) -> None:
+    body = propose(seeded, request_for(seeded, new_plate="59-K1 555.66")).json()
+    assert body["new_vehicle"] is None
+    assert codes(body) == ["create_vehicle"]
+    suggestion = body["vehicle_to_create"]
+    assert suggestion == {
+        "member_id": sid("member:giang"),
+        "plate": "59-K1 555.66",
+        "plate_verified": True,
+        "brand_model": "Honda Lead",
+        "vehicle_type": "scooter",
+    }
+    assert body["allocation_id"] == sid("allocation:s1-01")
+
+
+def test_a_plate_in_the_wrong_format_is_unverified(seeded: TestClient) -> None:
+    """Scenario 7: shown as unverified and staff must confirm."""
+    body = propose(seeded, request_for(seeded, new_plate="NG-0123")).json()
+    assert body["plate"]["verified"] is False
+    assert codes(body) == ["plate_unverified", "create_vehicle"]
+    assert body["vehicle_to_create"]["plate_verified"] is False
+
+
+def test_two_spaces_without_saying_which_needs_a_choice(seeded: TestClient) -> None:
+    """Scenario 8: staff must choose before approving."""
+    new = add_vehicle(seeded)
+    with Session(seeded.app.state.engine) as session:
+        parking_seed.seed_free_spaces(session, BEBEE)
+        session.commit()
+        set_tenant(session, BEBEE)
+        second = add_vehicle(seeded, plate="59-K1 999.00")
+        create_allocation(
+            session,
+            BEBEE,
+            AllocationCreate(
+                vehicle_id=second,
+                space_id=sid("space:S2-01"),
+                start_date=TODAY + timedelta(days=2),
+                issue_card=False,
+            ),
+            "staff",
+        )
+    third = add_vehicle(seeded, plate="59-K1 111.00")
+    request_id = request_for(seeded, new_plate="59-K1 111.00")
+    body = propose(seeded, request_id).json()
+    assert codes(body) == ["choose_allocation"]
+    assert body["allocation_id"] is None and body["review"] is None
+    assert sorted(a["space_number"] for a in body["allocations"]) == ["S1-01", "S2-01"]
+    chosen = propose(seeded, request_id, allocation_id=sid("allocation:s1-01")).json()
+    assert chosen["ready"] is True and chosen["new_vehicle"]["vehicle_id"] == third
+    assert new != third
+
+
+def test_a_missing_effective_date_is_a_question(seeded: TestClient) -> None:
+    add_vehicle(seeded)
+    missing = DateValue(text="", value=None, source=None)
+    body = propose(seeded, request_for(seeded, start=missing)).json()
+    assert codes(body) == ["effective_date_missing"]
+    assert body["review"] is None
+
+
+def test_an_ambiguous_date_is_left_to_staff(seeded: TestClient) -> None:
+    add_vehicle(seeded)
+    both = DateValue(
+        text="03/04",
+        value=None,
+        source=None,
+        ambiguous=True,
+        candidates=[date(2027, 4, 3), date(2027, 3, 4)],
+    )
+    body = propose(seeded, request_for(seeded, start=both)).json()
+    assert codes(body) == ["effective_date_ambiguous"]
+    assert body["effective_date"] is None
+    assert body["effective_date_candidates"] == ["2027-04-03", "2027-03-04"]
+
+
+def test_a_past_date_is_a_warning(seeded: TestClient) -> None:
+    """Scenario 9."""
+    add_vehicle(seeded)
+    past = TODAY - timedelta(days=4)
+    start = DateValue(text=f"{past:%d/%m/%Y}", value=past, source="text")
+    body = propose(seeded, request_for(seeded, start=start)).json()
+    assert codes(body) == ["confirm"]
+    assert "đã qua" in body["steps"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    ("vehicle", "reason"),
+    [
+        ({"plate": "51K-111.22", "vehicle_type": "car"}, "Điều chỉnh chỗ"),
+        ({"member": "linh"}, "chuyển nhượng"),
+    ],
+)
+def test_a_refused_change_says_why(seeded: TestClient, vehicle: dict, reason: str) -> None:
+    """Scenario 6 through the proposal: other type, or another member's vehicle."""
+    add_vehicle(seeded, **vehicle)
+    body = propose(seeded, request_for(seeded, new_plate=vehicle.get("plate", "59-K1 777.88")))
+    steps = body.json()["steps"]
+    assert any(s["code"] == "blocked" and reason in s["message"] for s in steps)
+
+
+def test_a_member_cannot_change_a_colleagues_vehicle(seeded: TestClient) -> None:
+    """Directory permissions: a member only for their own vehicles."""
+    add_vehicle(seeded)  # Giang's
+    body = propose(seeded, request_for(seeded, member="binh")).json()
+    assert "not_authorised" in codes(body)
+    assert body["permission"]["allowed"] is False
+
+
+def test_an_administrator_may_ask_for_a_colleague(seeded: TestClient) -> None:
+    add_vehicle(seeded)  # Giang's; Anh is Acme's administrator
+    body = propose(seeded, request_for(seeded, member="anh")).json()
+    assert body["permission"]["allowed"] is True
+    assert body["allocation_id"] == sid("allocation:s1-01")
+    assert body["ready"] is True
+
+
+def test_an_unknown_sender_or_missing_plate_stops_early(seeded: TestClient) -> None:
+    unknown = propose(seeded, request_for(seeded, member=None)).json()
+    assert codes(unknown) == ["unknown_sender"]
+    no_plate = propose(seeded, request_for(seeded, new_plate=None)).json()
+    assert codes(no_plate)[0] == "plate_missing"
+
+
+def test_only_change_vehicle_requests_have_a_proposal(seeded: TestClient) -> None:
+    response = propose(seeded, request_for(seeded, request_type="new_space"))
+    assert response.status_code == 422
+    assert propose(seeded, str(uuid.uuid4())).status_code == 404

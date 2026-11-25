@@ -165,6 +165,9 @@ class CardRead(BaseModel):
     issued_on: date | None
     warranty_ends_on: date | None
     updated_at: datetime
+    # Plates of the vehicles that used the card's allocation before the card's vehicle
+    # (US-10): a search by an old plate still finds the card.
+    earlier_plates: list[str] = Field(default_factory=list)
 
 
 class CardEventRead(BaseModel):
@@ -321,3 +324,106 @@ class CardFeeLine(BaseModel):
     vat_rate_percent: int
     vat_amount: int
     total_amount: int
+
+
+# Change vehicle (US-10)
+
+# What happens to the parking card: keep it (it moves to the new vehicle; default) or
+# replace it (old card locked with the old plate, new card from stock).
+# CONFIRM(#51, BeBee): which one is the rule; both are built until BeBee answers.
+CardAction = Literal["keep", "replace"]
+
+
+class VehicleChange(BaseModel):
+    """Staff approve a vehicle change on an allocation, from a request or the admin portal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_vehicle_id: uuid.UUID
+    # First day the new vehicle uses the space: today or earlier (DC-51 decision 2).
+    effective_date: date
+    card_action: CardAction = "keep"
+    # With `replace`: a card in stock picked by staff; otherwise the lowest-numbered one.
+    new_card_id: uuid.UUID | None = None
+    # An effective date before today needs this (staff saw the warning).
+    confirm_past_date: bool = False
+    # A new vehicle whose plate failed the format check needs this.
+    confirm_unverified_plate: bool = False
+    source_request_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _card(self) -> "VehicleChange":
+        if self.new_card_id is not None and self.card_action != "replace":
+            raise ValueError("Chỉ chọn thẻ mới khi thay thẻ.")
+        return self
+
+
+class VehicleSummary(BaseModel):
+    """A vehicle as the review screen shows it; names and plate come from Directory."""
+
+    vehicle_id: uuid.UUID
+    vehicle_type: VehicleType
+    plate: str
+    # False when the plate failed the format check: staff must confirm it.
+    plate_verified: bool
+    brand_model: str | None
+    member_id: uuid.UUID
+    member_name: str
+    active: bool
+
+
+class VehiclePeriod(BaseModel):
+    """One row of an allocation's vehicle history; dates inclusive, `valid_to` None = open."""
+
+    id: uuid.UUID
+    vehicle_id: uuid.UUID
+    plate: str
+    brand_model: str | None
+    valid_from: date
+    valid_to: date | None
+    changed_by: str
+    changed_at: datetime
+
+
+class ChangeWarning(BaseModel):
+    """Something staff confirm before approving; each has a `confirm_*` flag."""
+
+    code: Literal["past_date", "unverified_plate"]
+    message: str
+
+
+class VehicleChangePreview(BaseModel):
+    """What approving the change would do. Nothing is saved."""
+
+    allocation: ParkedVehicle
+    current_vehicle: VehicleSummary
+    new_vehicle: VehicleSummary | None
+    effective_date: date
+    card_action: CardAction
+    # The allocation's card (active or locked) that keep moves or replace locks.
+    current_card: StockCard | None
+    in_stock: int
+    # Replace takes this card unless staff pick another.
+    suggested_card: StockCard | None
+    stock_cards: list[StockCard]
+    # Set when the change cannot be approved, with the reason staff see.
+    blocked_reason: str | None
+    warnings: list[ChangeWarning]
+
+
+class VehicleChangeRead(BaseModel):
+    allocation: ParkedVehicle
+    old_vehicle: VehicleSummary
+    new_vehicle: VehicleSummary
+    effective_date: date
+    card_action: CardAction
+    # keep: the same card, now on the new vehicle. replace: the old card (locked, old
+    # plate) and the new card from stock. All None when the allocation had no card.
+    kept_card: CardRead | None
+    locked_card: CardRead | None
+    new_card: CardRead | None
+    history: list[VehiclePeriod]
+    # True when the same change was already saved (the form was submitted twice).
+    already_saved: bool
+    # Confirmation email for staff to check and send: the customer's language first.
+    drafts: list[ConfirmationDraft]

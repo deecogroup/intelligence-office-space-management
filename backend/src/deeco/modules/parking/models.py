@@ -145,6 +145,47 @@ class Allocation(TenantRow, Base):
     voided_reason: Mapped[str | None] = mapped_column(Text)
 
 
+class AllocationVehicle(TenantRow, Base):
+    """Which vehicle used an allocation's space on which days (US-10, #28).
+
+    One row per period, dates inclusive; `valid_to` NULL means open-ended, like the
+    allocation. The first row is written with the allocation and the last row always ends on
+    the allocation's end date; `change_vehicle` closes the current row the day before the
+    effective date and opens one for the new vehicle. Rows of a voided allocation carry
+    `voided_at` and count nowhere (not in #28's field list: needed so the exclusion
+    constraint in migration 0017 ignores them, as the allocations one does).
+    """
+
+    __tablename__ = "parking_allocation_vehicles"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_parking_allocation_vehicles_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "allocation_id"],
+            ["parking_allocations.tenant_id", "parking_allocations.id"],
+            name="fk_parking_allocation_vehicles_allocation_parking_allocations",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "vehicle_id"],
+            ["directory_vehicles.tenant_id", "directory_vehicles.id"],
+            name="fk_parking_allocation_vehicles_vehicle_directory_vehicles",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint("valid_to IS NULL OR valid_to >= valid_from", name="dates"),
+        CheckConstraint("changed_by = trim(changed_by) AND changed_by <> ''", name="changed_by"),
+        Index("ix_parking_allocation_vehicles_allocation_id", "allocation_id", "valid_from"),
+        Index("ix_parking_allocation_vehicles_vehicle_id", "vehicle_id"),
+    )
+
+    allocation_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    vehicle_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    valid_from: Mapped[date] = mapped_column(Date)
+    valid_to: Mapped[date | None] = mapped_column(Date)
+    # Staff user (or "system" for imported and seed rows) who approved this period.
+    changed_by: Mapped[str] = mapped_column(Text)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Card(TenantRow, Base):
     """A building-issued parking card (template column "Mã thẻ")."""
 
@@ -175,12 +216,15 @@ class Card(TenantRow, Base):
         CheckConstraint(
             "warranty_ends_on IS NULL OR issued_on IS NOT NULL", name="warranty_needs_issue"
         ),
+        # One active card per allocation (migration 0017; was "active or locked" in 0004).
+        # A vehicle change with a new card (US-10, DC-51 decision 1) leaves the old card
+        # locked on the same allocation, still showing the old plate.
         Index(
-            "uq_parking_cards_allocation_id_current",
+            "uq_parking_cards_allocation_id_active",
             "allocation_id",
             unique=True,
-            postgresql_where=text("status IN ('active', 'locked')"),
-            sqlite_where=text("status IN ('active', 'locked')"),
+            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
         ),
         Index(
             "uq_parking_cards_vehicle_id_active",

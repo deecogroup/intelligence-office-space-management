@@ -13,6 +13,7 @@ from deeco.modules.parking.schemas import (
     AllocationUpdate,
     AllocationVoid,
     Availability,
+    CardAction,
     CardBulkCreate,
     CardBulkResult,
     CardCreate,
@@ -28,6 +29,10 @@ from deeco.modules.parking.schemas import (
     ParkedVehicle,
     ReplacementPreview,
     ReplacementReason,
+    VehicleChange,
+    VehicleChangePreview,
+    VehicleChangeRead,
+    VehiclePeriod,
     VehicleType,
 )
 
@@ -184,6 +189,42 @@ def end_allocation(
     allocation_id: uuid.UUID, data: AllocationEnd, tenant_id: TenantIdDep, session: SessionDep
 ) -> ParkedVehicle:
     return service.end_allocation(session, tenant_id, allocation_id, data, STAFF_ACTOR)
+
+
+@router.get("/allocations/{allocation_id}/vehicles")
+def list_vehicle_history(
+    allocation_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> list[VehiclePeriod]:
+    """The vehicles that used the allocation's space, oldest first (US-10)."""
+    return service.list_vehicle_history(session, tenant_id, allocation_id)
+
+
+@router.get("/allocations/{allocation_id}/vehicle-change")
+def preview_vehicle_change(
+    allocation_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    effective_date: date,
+    new_vehicle_id: uuid.UUID | None = None,
+    card_action: CardAction = "keep",
+) -> VehicleChangePreview:
+    """The review screen before staff approve a vehicle change (US-10): old and new
+    vehicle, the card and the cards in stock, and why it cannot be approved. Saves nothing."""
+    return service.preview_vehicle_change(
+        session, tenant_id, allocation_id, new_vehicle_id, effective_date, card_action
+    )
+
+
+@router.post("/allocations/{allocation_id}/vehicle-change")
+def change_vehicle(
+    allocation_id: uuid.UUID, data: VehicleChange, tenant_id: TenantIdDep, session: SessionDep
+) -> VehicleChangeRead:
+    """Staff approve a vehicle change (US-10): the same allocation continues with the new
+    vehicle from the effective date, the card is kept (moved) or replaced in the same
+    transaction. A past date or an unverified plate needs its `confirm_*` flag (422
+    `confirmation_required`); a future date is refused. Submitting twice returns the first
+    result."""
+    return service.change_vehicle(session, tenant_id, allocation_id, data, STAFF_ACTOR)
 
 
 @router.post("/allocations/{allocation_id}/void", status_code=status.HTTP_204_NO_CONTENT)

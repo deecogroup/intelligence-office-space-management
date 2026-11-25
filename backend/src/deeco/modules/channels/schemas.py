@@ -4,8 +4,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from deeco.modules.channels.analysis import Extracted, RequestType
-from deeco.modules.parking.schemas import MonthBasis, ParkedVehicle, SpaceCandidate
+from deeco.modules.channels.analysis import Extracted, PlateValue, RequestType
+from deeco.modules.directory.schemas import PermissionResult
+from deeco.modules.parking.schemas import (
+    MonthBasis,
+    ParkedVehicle,
+    SpaceCandidate,
+    VehicleChangePreview,
+    VehicleSummary,
+)
 
 Direction = Literal["in", "out"]
 
@@ -369,6 +376,159 @@ class AvailabilityCheckRead(BaseModel):
     candidates: list[SpaceCandidate]
     checked_at: datetime
     created_by: str
+
+
+# US-07: approve an allocation from a New space request
+
+
+class ApprovalVehicle(BaseModel):
+    """A vehicle of the requesting company, from Directory."""
+
+    id: uuid.UUID
+    plate: str
+    vehicle_type: Literal["car", "scooter"]
+    brand_model: str | None
+    member_name: str
+    # Already holds a space today or from a later start: cannot get a second one.
+    has_space: bool
+
+
+class ApprovalCheck(BaseModel):
+    """One line of "Checks before approving". `block` turns Approve off; `confirm` needs
+    staff to confirm before approving (a start date too soon)."""
+
+    key: str
+    level: Literal["ok", "block", "confirm", "note"]
+    text: str
+
+
+class ApprovalReply(BaseModel):
+    """The confirmation, built by code from the choices on the screen (no AI wording)."""
+
+    language: Literal["vi", "en"]
+    to: str
+    subject: str
+    body: str
+
+
+class ApprovalProposal(BaseModel):
+    """What the Approve allocation screen shows. Computed by code at the time of the call:
+    spaces and cards are checked again on approval."""
+
+    request_id: uuid.UUID
+    request_number: int
+    status: str
+    company_id: uuid.UUID | None
+    company_name: str | None
+    sender: str
+    asked_at: datetime
+    plate_text: str | None
+    vehicle_type: Literal["car", "scooter"] | None
+    vehicle: ApprovalVehicle | None
+    # The company's vehicles, for picking another one (the plate may be typed differently).
+    vehicles: list[ApprovalVehicle]
+    start_date: date
+    # `requested`: read from the email; `earliest`: none could be read; `staff`: changed here.
+    start_date_source: Literal["requested", "earliest", "staff"]
+    earliest_start_date: date
+    first_month: MonthBasis
+    free_count: int
+    spaces: list[SpaceCandidate]
+    space_id: uuid.UUID | None
+    space_taken: bool
+    cards_in_stock: int
+    card_code: str | None
+    # `stock`: the next card in stock; `staff`: typed by staff (taken from stock or added).
+    card_source: Literal["stock", "staff"] | None
+    checks: list[ApprovalCheck]
+    reply: ApprovalReply | None
+    approved: list[ParkedVehicle]
+
+
+class ApproveInput(BaseModel):
+    """Approve and send the confirmation. `idempotency_key` is made once per screen, so a
+    double click or a retry sends one email."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_id: uuid.UUID
+    space_id: uuid.UUID
+    start_date: date
+    card_code: str = Field(min_length=1, max_length=40)
+    confirm_short_notice: bool = False
+    reply_body: str = Field(min_length=1, max_length=20000)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+class ApprovalResult(BaseModel):
+    """The allocation is saved even when the reply could not be sent (`send_error`)."""
+
+    request: RequestRead
+    allocation: ParkedVehicle
+    sent: bool
+    send_error: str | None = None
+
+
+# Change vehicle (US-10)
+
+ProposalStepCode = Literal[
+    "unknown_sender",
+    "plate_missing",
+    "plate_unverified",
+    "create_vehicle",
+    "not_authorised",
+    "no_allocation",
+    "choose_allocation",
+    "effective_date_missing",
+    "effective_date_ambiguous",
+    "effective_date_suggested",
+    "blocked",
+    "confirm",
+]
+
+
+class ProposalStep(BaseModel):
+    """Something staff do or check before approving, in the order they come."""
+
+    code: ProposalStepCode
+    message: str
+
+
+class NewVehicleSuggestion(BaseModel):
+    """The vehicle to create in Directory when the new plate is not there yet: same owner
+    as the space. Staff create it (with `plate_confirmed` for an unverified plate)."""
+
+    member_id: uuid.UUID
+    plate: str
+    plate_verified: bool
+    brand_model: str | None
+    vehicle_type: Literal["car", "scooter"] | None
+
+
+class VehicleChangeProposal(BaseModel):
+    """What the AI's reading of a Change vehicle email proposes (US-10). Built by code from
+    the request's checked details, Directory and Parking; it never changes data. Staff
+    approve it with `POST /parking/allocations/{allocation_id}/vehicle-change`."""
+
+    request_id: uuid.UUID
+    # The new plate as the email gives it, checked by Directory's format check.
+    plate: PlateValue | None
+    brand_model: str | None
+    # The effective date (the email's start date), only when code read it without doubt.
+    effective_date: date | None
+    effective_date_text: str | None
+    effective_date_candidates: list[date]
+    new_vehicle: VehicleSummary | None
+    vehicle_to_create: NewVehicleSuggestion | None
+    permission: PermissionResult | None
+    # The holder's current and future spaces; staff choose when there are several.
+    allocations: list[ParkedVehicle]
+    allocation_id: uuid.UUID | None
+    # Parking's review for the chosen space and date: card, stock, why it is refused.
+    review: VehicleChangePreview | None
+    # What is left before approving; empty when staff can approve as proposed.
+    steps: list[ProposalStep]
+    ready: bool
 
 
 # US-07: approve an allocation from a New space request

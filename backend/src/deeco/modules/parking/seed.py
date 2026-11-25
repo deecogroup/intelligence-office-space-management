@@ -8,7 +8,8 @@ Per tenant:
   ended allocation (card locked) and a future-start allocation, C1-04 disabled, C1-05 free
   (it only has a voided allocation).
 - Zone S1 (scooters), 4 spaces, all allocated. S1-02 lost its first card and has a new one;
-  S1-03 changed vehicle and kept its card.
+  S1-03 changed vehicle on 1 Nov 2026 and kept its card (the old scooter until 31 Oct).
+- Vehicle history (US-10): one row per allocation, two for S1-03.
 - 12 cards: 6 active, 1 locked, 1 lost, 4 in stock, each with its history (added, issued,
   locked or reported lost).
 
@@ -17,12 +18,11 @@ zone C2 with 10 car spaces and zone S2 with 15 scooter spaces, none allocated. T
 `seed(session)` without them, so "C1-05 is the only free car space" and "S1 is full" hold.
 
 The Directory seed (companies, members, vehicles) is loaded first, since allocations and
-cards point at its rows. The waitlist entries come with US-08 and the vehicle history row
-for S1-03 with US-10.
+cards point at its rows. The waitlist entries come with US-08.
 """
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -30,7 +30,14 @@ from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.core.tenancy import set_tenant
 from deeco.modules.directory import seed as directory_seed
-from deeco.modules.parking.models import Allocation, Card, CardEvent, Space, Zone
+from deeco.modules.parking.models import (
+    Allocation,
+    AllocationVehicle,
+    Card,
+    CardEvent,
+    Space,
+    Zone,
+)
 from deeco.modules.parking.service import CARD_WARRANTY_MONTHS, _add_months
 from deeco.shared.seed import BEBEE_TENANT_ID, OTHER_TENANT_ID, TENANTS, seed_id
 
@@ -69,7 +76,7 @@ ALLOCATIONS = [
     ),
     ("S1-01", "s1-01", "giang", "scooter-giang", "acme", date(2026, 5, 1), None, None, None),
     ("S1-02", "s1-02", "hoa", "scooter-hoa", "lotus", date(2026, 3, 1), None, None, None),
-    ("S1-03", "s1-03", "khanh", "scooter-khanh-new", "lotus", date(2026, 11, 1), None, None, None),
+    ("S1-03", "s1-03", "khanh", "scooter-khanh-new", "lotus", date(2026, 10, 1), None, None, None),
     ("S1-04", "s1-04", "linh", "scooter-linh", "acme", date(2026, 9, 1), None, None, None),
 ]
 
@@ -81,13 +88,17 @@ CARDS = [
     ("0004", "active", "s1-01", date(2026, 5, 1)),
     ("0005", "lost", "s1-02", date(2026, 3, 1)),
     ("0006", "active", "s1-02", date(2026, 9, 15)),
-    ("0007", "active", "s1-03", date(2026, 11, 1)),  # kept after the vehicle change
+    ("0007", "active", "s1-03", date(2026, 10, 1)),  # kept after the vehicle change
     ("0008", "active", "s1-04", date(2026, 9, 1)),
     ("0009", "in_stock", None, None),
     ("0010", "in_stock", None, None),
     ("0011", "in_stock", None, None),
     ("0012", "in_stock", None, None),
 ]
+
+# Earlier vehicles of an allocation (US-10): allocation key -> (vehicle, from, to). The
+# allocation's own vehicle follows from the day after the last one.
+EARLIER_VEHICLES = {"s1-03": [("scooter-khanh-old", date(2026, 10, 1), date(2026, 10, 31))]}
 
 # Last change of the seed cards that are no longer active: action, reason, when.
 CARD_ENDINGS = {
@@ -146,6 +157,25 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
         )
     session.flush()
 
+    for _space, key, _member, _vehicle, _company, start, end, _reason, voided in ALLOCATIONS:
+        periods = [(sid(f"vehicle:{v}"), s, e) for v, s, e in EARLIER_VEHICLES.get(key, [])]
+        current_from = periods[-1][2] + timedelta(days=1) if periods else start
+        periods.append((vehicle_of[key], current_from, end))
+        for n, (vehicle_id, valid_from, valid_to) in enumerate(periods):
+            session.merge(
+                AllocationVehicle(
+                    id=sid(f"allocation-vehicle:{key}:{n}"),
+                    tenant_id=tenant_id,
+                    allocation_id=sid(f"allocation:{key}"),
+                    vehicle_id=vehicle_id,
+                    valid_from=valid_from,
+                    valid_to=valid_to,
+                    changed_by="system",
+                    voided_at=datetime(2026, 11, 2, tzinfo=UTC) if voided else None,
+                )
+            )
+    session.flush()
+
     for code, status, allocation_key, issued_on in CARDS:
         session.merge(
             Card(
@@ -167,9 +197,19 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
         allocation_id = sid(f"allocation:{allocation_key}") if allocation_key else None
         vehicle_id = vehicle_of[allocation_key] if allocation_key else None
         events = [("add", None, "in_stock", None, None, None, datetime(2026, 1, 5, tzinfo=UTC))]
+        earlier = EARLIER_VEHICLES.get(allocation_key or "", [])
         if issued_on:
             at = datetime(issued_on.year, issued_on.month, issued_on.day, 9, tzinfo=UTC)
-            events.append(("issue", "in_stock", "active", None, allocation_id, vehicle_id, at))
+            first_vehicle = sid(f"vehicle:{earlier[0][0]}") if earlier else vehicle_id
+            events.append(("issue", "in_stock", "active", None, allocation_id, first_vehicle, at))
+        if earlier and status == "active":
+            # Kept through the vehicle change: moved to the new vehicle on the change day.
+            changed = earlier[-1][2] + timedelta(days=1)
+            at = datetime(changed.year, changed.month, changed.day, 9, tzinfo=UTC)
+            reason = "Vehicle changed (seed)"
+            events.append(
+                ("move_vehicle", "active", "active", reason, allocation_id, vehicle_id, at)
+            )
         if status in CARD_ENDINGS:
             action, reason, at = CARD_ENDINGS[status]
             events.append((action, "active", status, reason, allocation_id, vehicle_id, at))
