@@ -122,7 +122,7 @@ def handle_manually(
         session.rollback()
         raise BusinessRuleError("This request is already closed.")
     request.handled_note = note
-    request.last_staff_action_at = datetime.now(UTC)
+    service.record_staff_action(request)
     service.set_request_status(
         session,
         tenant_id,

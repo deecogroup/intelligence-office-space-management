@@ -23,6 +23,11 @@ export function TypeChip({ type }: { type: string | null }) {
   );
 }
 
+/** US-18: no staff action after the last reminder. Text, not only colour. */
+export function OverdueChip() {
+  return <span className="sr-chip sr-overdue">Overdue</span>;
+}
+
 function TagIcon() {
   return (
     <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true" focusable="false">

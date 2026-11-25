@@ -12,7 +12,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `channel_poll_state`, `inbound_ignored` (migration 0006), `llm_calls` (0010),
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
-  `outbound_messages` (0016).
+  `outbound_messages` (0016); `request_reminder_settings` and
+  `requests.waiting_on_staff_since` (0018).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns.
 - Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
@@ -116,6 +117,20 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
   false); approving again sends only the reply. Once approved, the screen shows the saved
   allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
+- Stale reminders (US-18 #59, `reminders.py`): a request with staff (group `needs_staff`,
+  stalls included) and no staff action for the set time gets a staff email; the same
+  time after it a second and last one, and the request is Overdue (`reminder_count` 2,
+  `service.is_overdue`, `list_requests(overdue=)`, `RequestCount.overdue`). The clock is
+  `waiting_on_staff_since`: set on arrival and when the request comes back to staff
+  (`set_request_status`), restarted by `service.record_staff_action` (reply, Gmail reply,
+  approve, relabel, handle manually, staff sender match), cleared while waiting on the
+  customer or closed. Customer follow-ups never move it. Times per tenant and type
+  (`GET/PUT /requests/reminder-settings`, `default` row, code defaults 4 h + 4 h, CONFIRM
+  with BeBee), calendar time with a quiet period at night (`REMINDER_QUIET_*`). The send
+  key is request + wait start + reminder number, so no repeat sends twice. Runs on a worker
+  thread (`run_worker`) until #21; `remind_tenant` is the per-tenant task. Mail goes to the
+  parking mailbox until US-16's staff recipient list exists. New staff action: call
+  `record_staff_action`.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send

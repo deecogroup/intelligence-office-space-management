@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -345,6 +345,8 @@ def _create_request(
         status=statuses.NEW,
         sender_external_id=message.sender_external_id,
         last_customer_message_at=message.received_at,
+        # US-18: the reminder clock starts when the email arrived.
+        waiting_on_staff_since=message.received_at,
         created_by=SYSTEM_ACTOR,
     )
     session.add(request)
@@ -410,7 +412,7 @@ def _add_to_request(
     else:
         # A staff reply typed directly in Gmail: stored in the thread, status unchanged
         # (the reply editor, US-17, sets waiting_for_reply or sent).
-        request.last_staff_action_at = _latest(request.last_staff_action_at, message)
+        record_staff_action(request, _latest(request.last_staff_action_at, message))
     audit.record(
         tenant_id=tenant_id,
         actor=SYSTEM_ACTOR,
@@ -489,6 +491,9 @@ def match_sender(
     if request is None:
         raise NotFoundError("Request not found.")
     event = _rematch(session, request, actor)
+    if event:
+        # Staff linked the sender (US-18: a staff action).
+        record_staff_action(request)
     session.commit()
     if event:
         events.publish(event)
@@ -643,6 +648,7 @@ def set_request_status(
         return
     request.status = to_status
     request.status_reason = status_reason
+    _follow_staff_clock(request, from_status, to_status)
     if statuses.STATUS_GROUP[to_status] == statuses.GROUP_CLOSED:
         request.closed_at = request.closed_at or datetime.now(UTC)
     else:
@@ -657,6 +663,42 @@ def set_request_status(
         changes={"from_status": from_status, "to_status": to_status},
     )
     session.flush()
+
+
+def record_staff_action(request: Request, at: datetime | None = None) -> None:
+    """Staff acted on the request (reply, approve, relabel, note): the reminder clock
+    starts again and the Overdue flag goes (US-18). Customer messages never call this."""
+    at = at or datetime.now(UTC)
+    request.last_staff_action_at = at
+    if statuses.STATUS_GROUP[request.status] == statuses.GROUP_NEEDS_STAFF:
+        request.waiting_on_staff_since = at
+    request.reminder_count = 0
+    request.last_reminder_at = None
+
+
+def mark_staff_action(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> None:
+    """`record_staff_action` by id, for flows that hold the read model. Flush-only."""
+    request = session.scalar(
+        select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
+    )
+    if request is None:
+        raise NotFoundError("Request not found.")
+    record_staff_action(request)
+    session.flush()
+
+
+def _follow_staff_clock(request: Request, from_status: str, to_status: str) -> None:
+    """US-18: the clock runs only while the request is with staff. It starts when the
+    request comes back to staff (a customer reply on a waiting or closed request) and stops,
+    with its reminders, when it leaves. Moves within the staff group keep it running, so a
+    stalled request is still reminded."""
+    was_staff = statuses.STATUS_GROUP[from_status] == statuses.GROUP_NEEDS_STAFF
+    is_staff = statuses.STATUS_GROUP[to_status] == statuses.GROUP_NEEDS_STAFF
+    if was_staff == is_staff:
+        return
+    request.waiting_on_staff_since = datetime.now(UTC) if is_staff else None
+    request.reminder_count = 0
+    request.last_reminder_at = None
 
 
 def _history(
@@ -697,6 +739,7 @@ def list_requests(
     status: str | Sequence[str] | None = None,
     types: Sequence[str] | None = None,
     search: str | None = None,
+    overdue: bool | None = None,
     offset: int = 0,
     limit: int = 50,
 ) -> list[RequestListItem]:
@@ -707,7 +750,7 @@ def list_requests(
     query = (
         select(Request, activity.c.received_at, activity.c.last_message_at, activity.c.count)
         .join(activity, activity.c.request_id == Request.id)
-        .where(*_filters(session, tenant_id, group, status, types, search))
+        .where(*_filters(session, tenant_id, group, status, types, search, overdue))
     )
     rows = session.execute(
         query.order_by(activity.c.last_message_at.desc(), Request.request_number.desc())
@@ -743,6 +786,9 @@ def list_requests(
                 type_source=request.type_source,
                 summary=request.summary,
                 summary_en=request.summary_en,
+                overdue=is_overdue(request),
+                reminder_count=request.reminder_count,
+                waiting_on_staff_since=request.waiting_on_staff_since,
             )
         )
     return items
@@ -755,13 +801,29 @@ def count_requests(
     queue's filter buttons. Each button's count is a sum over these rows, so it can follow
     the other filter without another call."""
     activity = _activity(tenant_id)
+    overdue = _overdue_condition().label("overdue")
     rows = session.execute(
-        select(Request.status, Request.type, func.count())
+        select(Request.status, Request.type, overdue, func.count())
         .join(activity, activity.c.request_id == Request.id)
         .where(*_filters(session, tenant_id, None, None, None, search))
-        .group_by(Request.status, Request.type)
+        .group_by(Request.status, Request.type, overdue)
     ).all()
-    return [RequestCount(status=s, type=t, count=n) for s, t, n in rows]
+    return [RequestCount(status=s, type=t, overdue=bool(o), count=n) for s, t, o, n in rows]
+
+
+def is_overdue(request: Request) -> bool:
+    """US-18: the last reminder went out and staff have not acted since."""
+    return (
+        statuses.STATUS_GROUP[request.status] == statuses.GROUP_NEEDS_STAFF
+        and request.reminder_count >= statuses.MAX_REMINDERS
+    )
+
+
+def _overdue_condition():
+    return and_(
+        Request.status.in_(statuses.GROUPS[statuses.GROUP_NEEDS_STAFF]),
+        Request.reminder_count >= statuses.MAX_REMINDERS,
+    )
 
 
 def _activity(tenant_id: uuid.UUID):
@@ -786,8 +848,11 @@ def _filters(
     status: str | Sequence[str] | None,
     types: Sequence[str] | None,
     search: str | None,
+    overdue: bool | None = None,
 ) -> list:
     conditions: list = [Request.tenant_id == tenant_id]
+    if overdue is not None:
+        conditions.append(_overdue_condition() if overdue else ~_overdue_condition())
     if group is not None:
         if group not in statuses.GROUPS:
             raise BusinessRuleError(f"Unknown status group: {group}")
@@ -929,6 +994,10 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         details_missing=analysis.missing_required(extracted, request.type),
         stall=stall_guide.get_stall_guide(request.status),
         allocations=parking.list_request_allocations(session, tenant_id, request.id),
+        overdue=is_overdue(request),
+        reminder_count=request.reminder_count,
+        last_reminder_at=request.last_reminder_at,
+        waiting_on_staff_since=request.waiting_on_staff_since,
     )
 
 
