@@ -179,6 +179,9 @@ class MessageRead(BaseModel):
     sent_by: str | None = None
     reply_draft_id: uuid.UUID | None = None
     edited_from_draft: bool | None = None
+    # The message without the earlier emails it quotes ("On ... wrote:" and `>` lines), for
+    # the conversation; none when it quotes nothing.
+    body_new: str | None = None
 
 
 class StatusChange(BaseModel):
