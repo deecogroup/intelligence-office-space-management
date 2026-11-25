@@ -229,3 +229,63 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
   .sr-checks, .sr-facts { grid-template-columns: 1fr; }
   .sr-facts dd { margin-bottom: 6px; }
 }
+
+/* The top bar stays at the top of every page. */
+.app-header { position: sticky; top: 0; z-index: 100; }
+
+/* Service requests fills the window under the top bar: the list's header (title, tenant,
+   filters) stays put while the list scrolls, and the request beside it scrolls on its own.
+   Narrow windows fall back to one long page. */
+@media (min-width: 1100px) {
+  .sr-layout { height: calc(100vh - 66px); min-height: 0; flex-wrap: nowrap; overflow: hidden; }
+  .sr-listpane { min-height: 0; }
+  .sr-listhead { flex: none; max-height: 70%; overflow-y: auto; }
+  .sr-list { min-height: 0; }
+  .sr-detail { min-height: 0; overflow-y: auto; }
+}
+.sr-listhead { border-bottom: 1px solid var(--ops-border); }
+
+/* Conversation: the customer on the left, BeBee on the right, in a box that scrolls. */
+.sr-chat { display: flex; flex-direction: column; gap: 12px; height: 420px; margin: 0; padding: 14px; overflow-y: auto; list-style: none; background: var(--ops-bg); border: 1px solid var(--ops-border); }
+.sr-bubble { display: flex; flex-direction: column; gap: 4px; max-width: 78%; padding: 10px 12px; border: 1px solid var(--ops-border); }
+.sr-bubble p { margin: 0; white-space: pre-wrap; }
+.sr-bubble-in { align-self: flex-start; background: #fff; }
+.sr-bubble-out { align-self: flex-end; background: #e4eef1; border-color: #c9dde3; }
+.sr-bubble-meta { color: var(--ops-muted); font-size: 12px; }
+.sr-bubble-subject { font-weight: 500; }
+.sr-bubble-status { color: #1f5a33; font-size: 12px; font-weight: 600; }
+
+/* Actions under the conversation (SR-1044 in the mockup). */
+.sr-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+.sr-actionbar .sr-btn-s { border-color: var(--ops-accent); color: #2a6478; font-weight: 600; }
+.sr-actionnote { flex-basis: 100%; margin: 0; }
+.sr-more-request { margin-top: 20px; }
+.sr-more-request > summary { padding: 10px 12px; background: #fff; border: 1px solid var(--ops-border); color: #2a6478; font-weight: 500; cursor: pointer; }
+
+/* Review screens: Approve allocation (US-07), Review change (US-10 to US-12). */
+.sr-review { max-width: 1360px; margin: 0 auto; padding: 20px 28px 40px; font-size: 14px; }
+.sr-crumbs { margin: 0 0 8px; color: var(--ops-muted); font-size: 13px; }
+.sr-crumbs .sr-link { margin: 0; font-size: 13px; }
+.sr-review-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.sr-review-head h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.sr-review-lead { margin: 6px 0 16px; color: #3e4e5c; }
+.sr-review-cols { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+.sr-review-main { flex: 2 1 640px; min-width: 0; }
+.sr-review-main > .sr-panel:first-child, .sr-review-aside > .sr-panel:first-child { margin-top: 0; }
+.sr-review-aside { flex: 1 1 380px; min-width: 0; }
+.sr-review-section h2, .sr-review-h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.sr-review-decisions { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.sr-table-wrap { overflow-x: auto; }
+.sr-table { width: 100%; min-width: 520px; border-collapse: collapse; }
+.sr-table th { padding: 8px 8px 8px 0; color: var(--ops-muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-align: left; text-transform: uppercase; }
+.sr-table td { padding: 10px 8px 10px 0; border-top: 1px solid var(--ops-border); vertical-align: middle; }
+.sr-num { font-variant-numeric: tabular-nums; }
+.sr-missing-text { color: #7a2018; font-weight: 600; }
+.sr-ok-text { color: #1f5a33; font-weight: 600; }
+.sr-checks-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.sr-check-ok > span:first-child { color: #1f5a33; font-weight: 700; }
+.sr-check-no > span:first-child { color: #7a2018; font-weight: 700; }
+.sr-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ops-border); }
+.sr-tab { margin-bottom: -1px; padding: 10px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--ops-muted); font: inherit; font-weight: 500; cursor: pointer; }
+.sr-tab[aria-selected="true"] { border-bottom-color: var(--ops-accent); color: var(--ops-navy); font-weight: 600; }
+.sr-radio-row { display: block; padding: 3px 0; }

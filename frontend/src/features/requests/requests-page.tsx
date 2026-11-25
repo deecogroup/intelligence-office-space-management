@@ -14,6 +14,7 @@ import {
   shownCount,
 } from "./queue-filters";
 import { RequestDetailPanel } from "./request-detail";
+import { RequestReview } from "./review";
 import {
   GROUP_STATUSES,
   type RequestCount,
@@ -97,11 +98,13 @@ export function RequestsPage() {
     void fetchData();
   }, [fetchData]);
 
-  const select = (id: string | null, push = false) => {
+  const select = (id: string | null, push = false, review = false) => {
     const next = new URLSearchParams(params.toString());
     next.delete("group");
     if (id) next.set("request", id);
     else next.delete("request");
+    if (review) next.set("review", "1");
+    else next.delete("review");
     const url = next.size ? `${pathname}?${next}` : pathname;
     if (push) router.push(url, { scroll: false });
     else router.replace(url, { scroll: false });
@@ -151,46 +154,62 @@ export function RequestsPage() {
     </div>
   );
 
+  // The review screen for the open request (Approve allocation, Review change) takes the page.
+  if (openId && params.get("review") === "1") {
+    return (
+      <RequestReview
+        key={`${tenantId}:${openId}:review`}
+        tenantId={tenantId}
+        requestId={openId}
+        onBack={() => select(openId)}
+        onChanged={() => void fetchData()}
+      />
+    );
+  }
+
   return (
     <div className="sr-layout">
       <section className="sr-listpane" aria-label="Request list">
-        <div className="sr-lhead">
-          <h1>Service requests</h1>
-          <div className="sr-ltools">
-            <TenantSelect
-              value={tenantId}
-              onChange={(value) => {
-                setLoading(true);
-                setTenantId(value);
-                select(null);
-              }}
-            />
-            <Button size="small" onClick={() => void fetchData()}>
-              Reload
-            </Button>
-            <Button size="small" onClick={exportCorrections} loading={exporting}>
-              Export label corrections
-            </Button>
+        {/* Title, tenant and filters stay at the top; only the list below scrolls. */}
+        <div className="sr-listhead">
+          <div className="sr-lhead">
+            <h1>Service requests</h1>
+            <div className="sr-ltools">
+              <TenantSelect
+                value={tenantId}
+                onChange={(value) => {
+                  setLoading(true);
+                  setTenantId(value);
+                  select(null);
+                }}
+              />
+              <Button size="small" onClick={() => void fetchData()}>
+                Reload
+              </Button>
+              <Button size="small" onClick={exportCorrections} loading={exporting}>
+                Export label corrections
+              </Button>
+            </div>
           </div>
-        </div>
 
-        <QueueFilters
-          filter={filter}
-          counts={counts}
-          onChange={(next) => {
-            setFilter(next);
-            select(null);
-          }}
-          search={search}
-          onSearch={setSearch}
-        />
+          <QueueFilters
+            filter={filter}
+            counts={counts}
+            onChange={(next) => {
+              setFilter(next);
+              select(null);
+            }}
+            search={search}
+            onSearch={setSearch}
+          />
 
-        <div className="sr-count" role="status">
-          {loading
-            ? "Loading…"
-            : `${shown} of ${total} requests shown · newest customer message first${
-                shown > rows.length ? ` · first ${rows.length} listed` : ""
-              }`}
+          <div className="sr-count" role="status">
+            {loading
+              ? "Loading…"
+              : `${shown} of ${total} requests shown · newest customer message first${
+                  shown > rows.length ? ` · first ${rows.length} listed` : ""
+                }`}
+          </div>
         </div>
 
         <div className="sr-list">
@@ -229,6 +248,7 @@ export function RequestsPage() {
             tenantId={tenantId}
             requestId={openId}
             onChanged={() => void fetchData()}
+            onReview={() => select(openId, true, true)}
           />
         ) : (
           !loading && empty
