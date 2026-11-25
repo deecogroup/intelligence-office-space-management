@@ -17,6 +17,8 @@ depends_on = None
 
 
 def upgrade() -> None:
+    is_postgres = op.get_bind().dialect.name == "postgresql"
+
     # --- billing_notices: new columns ---
     # Every notice belongs to exactly one company.
     op.add_column("billing_notices", sa.Column("company_id", sa.Uuid(), nullable=True))
@@ -76,23 +78,32 @@ def upgrade() -> None:
         "line_type IN ('allocation', 'card_fee')",
     )
 
-    # Drop old NOT NULL + CHECK on vehicle_type and billing_unit so card_fee lines may be NULL.
-    op.drop_constraint("ck_billing_notice_lines_vehicle_type", "billing_notice_lines")
-    op.drop_constraint("ck_billing_notice_lines_billing_unit", "billing_notice_lines")
+    # Drop old CHECK on vehicle_type and billing_unit so card_fee lines may be NULL.
+    # Use IF EXISTS: the constraint may not be present if the table was created without it.
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " DROP CONSTRAINT IF EXISTS ck_billing_notice_lines_vehicle_type"
+        )
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " DROP CONSTRAINT IF EXISTS ck_billing_notice_lines_billing_unit"
+        )
     op.alter_column("billing_notice_lines", "vehicle_type", nullable=True)
     op.alter_column("billing_notice_lines", "billing_unit", nullable=True)
 
     # Re-add the constraints with NULL allowed for card_fee lines.
-    op.create_check_constraint(
-        "ck_billing_notice_lines_vehicle_type",
-        "billing_notice_lines",
-        "line_type = 'card_fee' OR vehicle_type IN ('car', 'scooter')",
-    )
-    op.create_check_constraint(
-        "ck_billing_notice_lines_billing_unit",
-        "billing_notice_lines",
-        "line_type = 'card_fee' OR billing_unit IN ('full_month', 'half_month')",
-    )
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " ADD CONSTRAINT ck_billing_notice_lines_vehicle_type"
+            " CHECK (line_type = 'card_fee' OR vehicle_type IN ('car', 'scooter'))"
+        )
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " ADD CONSTRAINT ck_billing_notice_lines_billing_unit"
+            " CHECK (line_type = 'card_fee' OR billing_unit IN ('full_month', 'half_month'))"
+        )
 
     # Optional: store description for card_fee lines (e.g. card code, reason).
     op.add_column(
@@ -102,23 +113,37 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    is_postgres = op.get_bind().dialect.name == "postgresql"
+
     # Reverse billing_notice_lines changes first.
     op.drop_column("billing_notice_lines", "description")
-    op.drop_constraint("ck_billing_notice_lines_vehicle_type", "billing_notice_lines")
-    op.drop_constraint("ck_billing_notice_lines_billing_unit", "billing_notice_lines")
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " DROP CONSTRAINT IF EXISTS ck_billing_notice_lines_vehicle_type"
+        )
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " DROP CONSTRAINT IF EXISTS ck_billing_notice_lines_billing_unit"
+        )
     op.alter_column("billing_notice_lines", "vehicle_type", nullable=False)
     op.alter_column("billing_notice_lines", "billing_unit", nullable=False)
-    op.create_check_constraint(
-        "ck_billing_notice_lines_vehicle_type",
-        "billing_notice_lines",
-        "vehicle_type IN ('car', 'scooter')",
-    )
-    op.create_check_constraint(
-        "ck_billing_notice_lines_billing_unit",
-        "billing_notice_lines",
-        "billing_unit IN ('full_month', 'half_month')",
-    )
-    op.drop_constraint("ck_billing_notice_lines_line_type", "billing_notice_lines")
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " ADD CONSTRAINT ck_billing_notice_lines_vehicle_type"
+            " CHECK (vehicle_type IN ('car', 'scooter'))"
+        )
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " ADD CONSTRAINT ck_billing_notice_lines_billing_unit"
+            " CHECK (billing_unit IN ('full_month', 'half_month'))"
+        )
+    if is_postgres:
+        op.execute(
+            "ALTER TABLE billing_notice_lines"
+            " DROP CONSTRAINT IF EXISTS ck_billing_notice_lines_line_type"
+        )
     op.drop_column("billing_notice_lines", "line_type")
 
     # Reverse billing_notices changes.
