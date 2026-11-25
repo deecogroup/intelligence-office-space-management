@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -37,6 +37,7 @@ from deeco.modules.channels.schemas import (
     LabelCorrectionRead,
     MessageRead,
     ReplyDraftRead,
+    RequestCount,
     RequestListItem,
     RequestRead,
     StatusChange,
@@ -674,47 +675,43 @@ def _history(
 # Staff reads
 
 
+# The `type` filter value for a request the AI has not labelled yet ("No type yet").
+NO_TYPE = "none"
+
+
 def list_requests(
     session: Session,
     tenant_id: uuid.UUID,
     *,
     group: str | None = None,
-    status: str | None = None,
+    status: str | Sequence[str] | None = None,
+    types: Sequence[str] | None = None,
+    search: str | None = None,
     offset: int = 0,
     limit: int = 50,
 ) -> list[RequestListItem]:
-    """Newest first, with status, received time and sender (from the first message)."""
-    first = (
-        select(
-            RequestMessage.request_id,
-            func.min(RequestMessage.received_at).label("received_at"),
-            func.max(RequestMessage.received_at).label("last_message_at"),
-            func.count().label("message_count"),
-        )
-        .where(RequestMessage.tenant_id == tenant_id)
-        .group_by(RequestMessage.request_id)
-        .subquery()
-    )
+    """Newest customer message first, with status, type, sender (from the first message),
+    company and the AI summary. `status` and `types` take several values; `types` may hold
+    `NO_TYPE`. `search` matches the request number, the sender or the company name."""
+    activity = _activity(tenant_id)
     query = (
-        select(Request, first.c.received_at, first.c.last_message_at, first.c.message_count)
-        .join(first, first.c.request_id == Request.id)
-        .where(Request.tenant_id == tenant_id)
+        select(Request, activity.c.received_at, activity.c.last_message_at, activity.c.count)
+        .join(activity, activity.c.request_id == Request.id)
+        .where(*_filters(session, tenant_id, group, status, types, search))
     )
-    if group is not None:
-        if group not in statuses.GROUPS:
-            raise BusinessRuleError(f"Unknown status group: {group}")
-        query = query.where(Request.status.in_(statuses.GROUPS[group]))
-    if status is not None:
-        query = query.where(Request.status == status)
     rows = session.execute(
-        query.order_by(first.c.last_message_at.desc(), Request.request_number.desc())
+        query.order_by(activity.c.last_message_at.desc(), Request.request_number.desc())
         .offset(offset)
         .limit(limit)
     ).all()
     firsts = _first_messages(session, tenant_id, [row[0].id for row in rows])
+    companies = directory_service.get_companies(
+        session, tenant_id, {row[0].company_id for row in rows if row[0].company_id}
+    )
     items = []
     for request, received_at, last_message_at, count in rows:
         message = firsts[request.id]
+        company = companies.get(request.company_id) if request.company_id else None
         items.append(
             RequestListItem(
                 id=request.id,
@@ -726,6 +723,7 @@ def list_requests(
                 sender_name=message.sender_name,
                 member_id=request.member_id,
                 company_id=request.company_id,
+                company_name=company.name if company else None,
                 subject=message.subject,
                 has_text=message.has_text,
                 received_at=_utc(received_at),
@@ -733,9 +731,99 @@ def list_requests(
                 message_count=count,
                 type=request.type,
                 type_source=request.type_source,
+                summary=request.summary,
+                summary_en=request.summary_en,
             )
         )
     return items
+
+
+def count_requests(
+    session: Session, tenant_id: uuid.UUID, *, search: str | None = None
+) -> list[RequestCount]:
+    """How many requests have each status and type (`type` none: not labelled yet), for the
+    queue's filter buttons. Each button's count is a sum over these rows, so it can follow
+    the other filter without another call."""
+    activity = _activity(tenant_id)
+    rows = session.execute(
+        select(Request.status, Request.type, func.count())
+        .join(activity, activity.c.request_id == Request.id)
+        .where(*_filters(session, tenant_id, None, None, None, search))
+        .group_by(Request.status, Request.type)
+    ).all()
+    return [RequestCount(status=s, type=t, count=n) for s, t, n in rows]
+
+
+def _activity(tenant_id: uuid.UUID):
+    """Per request: first and latest message time, and the number of messages."""
+    return (
+        select(
+            RequestMessage.request_id,
+            func.min(RequestMessage.received_at).label("received_at"),
+            func.max(RequestMessage.received_at).label("last_message_at"),
+            func.count().label("count"),
+        )
+        .where(RequestMessage.tenant_id == tenant_id)
+        .group_by(RequestMessage.request_id)
+        .subquery()
+    )
+
+
+def _filters(
+    session: Session,
+    tenant_id: uuid.UUID,
+    group: str | None,
+    status: str | Sequence[str] | None,
+    types: Sequence[str] | None,
+    search: str | None,
+) -> list:
+    conditions: list = [Request.tenant_id == tenant_id]
+    if group is not None:
+        if group not in statuses.GROUPS:
+            raise BusinessRuleError(f"Unknown status group: {group}")
+        conditions.append(Request.status.in_(statuses.GROUPS[group]))
+    if status:
+        wanted = [status] if isinstance(status, str) else list(status)
+        unknown = [s for s in wanted if s not in statuses.STATUSES]
+        if unknown:
+            raise BusinessRuleError(f"Unknown request status: {unknown[0]}")
+        conditions.append(Request.status.in_(wanted))
+    if types:
+        named = [t for t in types if t != NO_TYPE]
+        unknown = [t for t in named if t not in analysis.REQUEST_TYPES]
+        if unknown:
+            raise BusinessRuleError(f"Unknown request type: {unknown[0]}")
+        match = [Request.type.in_(named)] if named else []
+        if NO_TYPE in types:
+            match.append(Request.type.is_(None))
+        conditions.append(or_(*match))
+    if search and search.strip():
+        conditions.append(_search(session, tenant_id, search.strip()))
+    return conditions
+
+
+def _search(session: Session, tenant_id: uuid.UUID, text: str):
+    """Request number ("12", "#12"), sender address or name, or company name."""
+    like = f"%{text.lower()}%"
+    sender = exists().where(
+        RequestMessage.tenant_id == Request.tenant_id,
+        RequestMessage.request_id == Request.id,
+        RequestMessage.direction == "in",
+        func.lower(func.coalesce(RequestMessage.sender_name, "")).like(like),
+    )
+    matches = [func.lower(Request.sender_external_id).like(like), sender]
+    number = text.lstrip("#")
+    if number.isdigit():
+        matches.append(Request.request_number == int(number))
+    company_ids = [
+        c.id
+        for c in directory_service.list_companies(
+            session, tenant_id, search=text, include_inactive=True
+        )
+    ]
+    if company_ids:
+        matches.append(Request.company_id.in_(company_ids))
+    return or_(*matches)
 
 
 def _first_messages(
@@ -796,6 +884,11 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         .limit(1)
     )
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None
+    company = (
+        directory_service.get_company(session, tenant_id, request.company_id)
+        if request.company_id
+        else None
+    )
     return RequestRead(
         id=request.id,
         request_number=request.request_number,
@@ -805,6 +898,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         sender_external_id=request.sender_external_id,
         member_id=request.member_id,
         company_id=request.company_id,
+        company_name=company.name if company else None,
         created_at=request.created_at,
         closed_at=request.closed_at,
         messages=[MessageRead.model_validate(m) for m in messages],

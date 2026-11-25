@@ -25,6 +25,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `adapter_for` skips any other account (demo mailboxes).
 - `poller.poll_account` reads one account; `service.ingest` stores one message. Dedupe key is
   `(channel_account_id, external_message_id)`; the cursor is saved after each batch.
+- Queue (staff app Service requests, `frontend/ui-ux-design/ui-guide.md`): `list_requests` takes
+  several `status` and `type` values (`type=none`: not labelled yet) and `search` (request
+  number, sender, company name); rows carry `company_name` and the AI summary.
+  `count_requests` (`GET /requests/counts`) returns requests per status and type, so the
+  filter buttons' counts follow the other filter without another call.
 - US-02 (#43): a new request's sender is matched with `directory.service.find_member_by_identity`
   before `RequestCreated` is raised. A match fills `member_id` and `company_id`; no match (or a
   deactivated member) sets `unknown_sender` and raises `SenderUnknown`, and nothing downstream

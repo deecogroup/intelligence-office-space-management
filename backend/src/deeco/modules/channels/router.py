@@ -15,9 +15,11 @@ from deeco.modules.channels import (
     service,
     stall_guide,
 )
+from deeco.modules.channels.analysis import REQUEST_TYPES
 from deeco.modules.channels.schemas import (
     DraftLanguageInput,
     RelabelInput,
+    RequestCount,
     RequestListItem,
     RequestRead,
     StallGuide,
@@ -29,6 +31,9 @@ router = APIRouter(prefix="/requests", tags=["requests"])
 
 StatusGroup = Literal["needs_staff", "waiting_on_customer", "closed"]
 Status = Literal[STATUSES]  # type: ignore[valid-type]
+# A request type, or "none" for a request the AI has not labelled yet.
+TypeFilter = Literal[(*REQUEST_TYPES, service.NO_TYPE)]  # type: ignore[valid-type]
+Search = Annotated[str | None, Query(max_length=100)]
 
 
 def _settings(request: Request) -> Settings:
@@ -40,13 +45,33 @@ def list_requests(
     tenant_id: TenantIdDep,
     session: SessionDep,
     group: StatusGroup | None = None,
-    status: Status | None = None,
+    status: Annotated[list[Status] | None, Query()] = None,
+    type: Annotated[list[TypeFilter] | None, Query()] = None,
+    q: Search = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[RequestListItem]:
+    """Repeat `status` and `type` to pick several (`type=none`: not labelled yet). `q`
+    searches the request number, the sender and the company name."""
     return service.list_requests(
-        session, tenant_id, group=group, status=status, offset=offset, limit=limit
+        session,
+        tenant_id,
+        group=group,
+        status=status,
+        types=type,
+        search=q,
+        offset=offset,
+        limit=limit,
     )
+
+
+# Before "/{request_id}", which would otherwise take this path.
+@router.get("/counts")
+def count_requests(
+    tenant_id: TenantIdDep, session: SessionDep, q: Search = None
+) -> list[RequestCount]:
+    """Requests per status and type, for the queue's filter buttons."""
+    return service.count_requests(session, tenant_id, search=q)
 
 
 # Before "/{request_id}", which would otherwise take this path.
