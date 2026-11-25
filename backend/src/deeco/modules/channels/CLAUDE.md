@@ -14,8 +14,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
   `outbound_messages` (0016).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
-  provider-only fields go in `channel_data`, never in shared columns. Gmail parsing is in; the
-  real Gmail client and sign-in are not (#41).
+  provider-only fields go in `channel_data`, never in shared columns.
+- Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
+  client behind `GmailApi`: OAuth for the one parking mailbox (`GMAIL_*` settings), scopes
+  `gmail.readonly` and `gmail.send` only. It trades the refresh token for access tokens and
+  checks each new token belongs to `GMAIL_MAILBOX`. Send errors map to `SendError` (refused or
+  never connected), `SendRateLimited` and `SendOutcomeUnknown` (timeout after sending, 5xx).
+  `scripts/gmail_authorize.py` gets the refresh token (the owner signs in once in the
+  browser; the password is never used). The worker polls only when Gmail is configured, and
+  `adapter_for` skips any other account (demo mailboxes).
 - `poller.poll_account` reads one account; `service.ingest` stores one message. Dedupe key is
   `(channel_account_id, external_message_id)`; the cursor is saved after each batch.
 - US-02 (#43): a new request's sender is matched with `directory.service.find_member_by_identity`
