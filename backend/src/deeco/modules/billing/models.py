@@ -13,6 +13,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -86,12 +87,14 @@ class Notice(TenantRow, Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_billing_notices_tenant_id_id"),
         # One notice per company per billing period per tenant.
-        UniqueConstraint(
+        # Stored as a unique index (not a named constraint) for SQLite compatibility.
+        Index(
+            "uq_billing_notices_tenant_company_period",
             "tenant_id",
             "company_id",
             "period_year",
             "period_month",
-            name="uq_billing_notices_tenant_company_period",
+            unique=True,
         ),
         # A corrected notice must point at a notice belonging to the same tenant.
         ForeignKeyConstraint(
