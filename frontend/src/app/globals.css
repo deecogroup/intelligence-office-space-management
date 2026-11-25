@@ -248,6 +248,12 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
   .sr-detail { position: sticky; top: 66px; max-height: calc(100vh - 66px); overflow-y: auto; }
 }
 .sr-listhead { border-bottom: 1px solid var(--ops-border); }
+/* Reload: an icon at the right of the list's title; it turns while the list loads. */
+.sr-reload { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 1px solid #c9d2da; background: #fff; color: var(--ops-navy); cursor: pointer; }
+.sr-reload:hover { border-color: var(--ops-accent); color: var(--ops-accent); }
+.sr-reload[aria-busy="true"] svg { animation: sr-spin 0.8s linear infinite; }
+@keyframes sr-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sr-reload[aria-busy="true"] svg { animation: none; } }
 
 /* Conversation: the customer on the left, BeBee on the right, in a box that scrolls. */
 /* As tall as its messages, up to 420px; more messages scroll inside. */

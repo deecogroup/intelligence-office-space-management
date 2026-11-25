@@ -1,9 +1,9 @@
 "use client";
 
-import { App, Button } from "antd";
+import { App } from "antd";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { StatusChip, TypeChip } from "./chips";
 import {
   ALL_FILTER,
@@ -39,7 +39,7 @@ export function RequestsPage() {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
 
   const [filter, setFilter] = useState<QueueFilter>(() => {
     const group = params.get("group") as StatusGroup | null;
@@ -52,7 +52,7 @@ export function RequestsPage() {
   const [counts, setCounts] = useState<RequestCount[]>([]);
   const [rows, setRows] = useState<RequestListItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [exporting, setExporting] = useState(false);
+  const [reloading, setReloading] = useState(false);
 
   // Search waits until typing pauses, so each key press is not a call.
   useEffect(() => {
@@ -115,27 +115,15 @@ export function RequestsPage() {
   const total = counts.reduce((n, c) => n + c.count, 0);
   const shown = shownCount(filter, counts);
 
+  const reload = () => {
+    setReloading(true);
+    void fetchData().finally(() => setReloading(false));
+  };
+
   const reset = () => {
     setFilter(ALL_FILTER);
     setSearch("");
     setQuery(""); // no typing pause to wait for
-  };
-
-  // Staff relabels as JSON Lines, for the AI test set after masking (US-03).
-  const exportCorrections = () => {
-    setExporting(true);
-    fetch("/api/v1/requests/label-corrections/export", { headers: { "X-Tenant-Id": tenantId } })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(String(response.status));
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "label-corrections.jsonl";
-        link.click();
-        URL.revokeObjectURL(url);
-      })
-      .catch(() => message.error("Could not export the label corrections."))
-      .finally(() => setExporting(false));
   };
 
   const empty = (
@@ -174,22 +162,25 @@ export function RequestsPage() {
         <div className="sr-listhead">
           <div className="sr-lhead">
             <h1>Service requests</h1>
-            <div className="sr-ltools">
-              <TenantSelect
-                value={tenantId}
-                onChange={(value) => {
-                  setLoading(true);
-                  setTenantId(value);
-                  select(null);
-                }}
-              />
-              <Button size="small" onClick={() => void fetchData()}>
-                Reload
-              </Button>
-              <Button size="small" onClick={exportCorrections} loading={exporting}>
-                Export label corrections
-              </Button>
-            </div>
+            <button
+              type="button"
+              className="sr-reload"
+              aria-label="Reload the requests"
+              title="Reload the requests"
+              aria-busy={reloading}
+              onClick={reload}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
           </div>
 
           <QueueFilters
