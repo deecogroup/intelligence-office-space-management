@@ -151,6 +151,9 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-n { margin-left: auto; color: var(--ops-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .sr-srow { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
 .sr-srow input[type="search"] { flex: 1 1 220px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--ops-border); background: var(--ops-bg); font: inherit; }
+.sr-search { margin: 0 16px 10px; }
+.sr-search input { width: 100%; min-height: 38px; padding: 6px 12px; border: 1px solid var(--ops-border); background: var(--ops-bg); font: inherit; }
+.sr-search input:focus { border-color: var(--ops-accent); background: #fff; outline: none; }
 .sr-count { padding: 0 16px 8px; color: var(--ops-muted); font-size: 13px; }
 
 /* List rows: number and age; status and type chips; company; AI summary. */
@@ -221,6 +224,81 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
   .sr-checks, .sr-facts { grid-template-columns: 1fr; }
   .sr-facts dd { margin-bottom: 6px; }
 }
+
+/* The top bar stays at the top of every page. */
+.app-header { position: sticky; top: 0; z-index: 100; }
+
+/* Service requests fills the window under the top bar: the list's header (title, tenant,
+   filters) stays put while the list scrolls, and the request beside it scrolls on its own.
+   Narrow windows fall back to one long page. */
+@media (min-width: 1100px) {
+  /* The page grows with the list: open filters push the list down instead of squeezing it. */
+  .sr-layout { flex-wrap: nowrap; align-items: flex-start; }
+  .sr-listpane { align-self: stretch; }
+  .sr-list { flex: none; overflow: visible; }
+  /* While the filters are hidden, the list's header stays under the top bar as the page
+     scrolls; open filters scroll away with the page, so they never cover the list. */
+  .sr-listhead:not(:has(.sr-fbody)) { position: sticky; top: 66px; z-index: 5; background: #fff; }
+  /* The open request stays in view beside the list and scrolls on its own. */
+  .sr-detail { position: sticky; top: 66px; max-height: calc(100vh - 66px); overflow-y: auto; }
+}
+.sr-listhead { border-bottom: 1px solid var(--ops-border); }
+/* Reload: an icon at the right of the list's title; it turns while the list loads. */
+.sr-reload { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 1px solid #c9d2da; background: #fff; color: var(--ops-navy); cursor: pointer; }
+.sr-reload:hover { border-color: var(--ops-accent); color: var(--ops-accent); }
+.sr-reload[aria-busy="true"] svg { animation: sr-spin 0.8s linear infinite; }
+@keyframes sr-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sr-reload[aria-busy="true"] svg { animation: none; } }
+
+/* Conversation: the customer on the left, BeBee on the right, in a box that scrolls. */
+/* As tall as its messages, up to 420px; more messages scroll inside. */
+.sr-chat { display: flex; flex-direction: column; gap: 12px; max-height: 420px; margin: 0; padding: 14px; overflow-y: auto; list-style: none; background: var(--ops-bg); border: 1px solid var(--ops-border); border-radius: 12px; }
+.sr-bubble { display: flex; flex-direction: column; gap: 4px; max-width: 78%; padding: 10px 14px; border: 1px solid var(--ops-border); border-radius: 18px; }
+.sr-bubble-in { border-bottom-left-radius: 6px; }
+.sr-bubble-out { border-bottom-right-radius: 6px; }
+.sr-bubble p { margin: 0; white-space: pre-wrap; }
+.sr-bubble-in { align-self: flex-start; background: #fff; }
+.sr-bubble-out { align-self: flex-end; background: #e4eef1; border-color: #c9dde3; }
+.sr-bubble-meta { color: var(--ops-muted); font-size: 12px; }
+.sr-bubble-subject { font-weight: 500; }
+.sr-bubble-status { color: #1f5a33; font-size: 12px; font-weight: 600; }
+.sr-quote-toggle { align-self: flex-start; padding: 0 8px; border: 1px solid var(--ops-border); border-radius: 999px; background: transparent; color: var(--ops-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.sr-quote-toggle:hover { color: var(--ops-navy); border-color: var(--ops-muted); }
+
+/* Actions under the conversation (SR-1044 in the mockup). */
+.sr-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+.sr-actionbar .sr-btn-s { border-color: var(--ops-accent); color: #2a6478; font-weight: 600; }
+.sr-actionnote { flex-basis: 100%; margin: 0; }
+.sr-more-request { margin-top: 20px; }
+.sr-more-request > summary { padding: 10px 12px; background: #fff; border: 1px solid var(--ops-border); color: #2a6478; font-weight: 500; cursor: pointer; }
+
+/* Review screens: Approve allocation (US-07), Review change (US-10 to US-12). */
+.sr-review { max-width: 1360px; margin: 0 auto; padding: 20px 28px 40px; font-size: 14px; }
+.sr-crumbs { margin: 0 0 8px; color: var(--ops-muted); font-size: 13px; }
+.sr-crumbs .sr-link { margin: 0; font-size: 13px; }
+.sr-review-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.sr-review-head h1 { margin: 0; font-size: 24px; font-weight: 600; }
+.sr-review-lead { margin: 6px 0 16px; color: #3e4e5c; }
+.sr-review-cols { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px; }
+.sr-review-main { flex: 2 1 640px; min-width: 0; }
+.sr-review-main > .sr-panel:first-child, .sr-review-aside > .sr-panel:first-child { margin-top: 0; }
+.sr-review-aside { flex: 1 1 380px; min-width: 0; }
+.sr-review-section h2, .sr-review-h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.sr-review-decisions { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.sr-table-wrap { overflow-x: auto; }
+.sr-table { width: 100%; min-width: 520px; border-collapse: collapse; }
+.sr-table th { padding: 8px 8px 8px 0; color: var(--ops-muted); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-align: left; text-transform: uppercase; }
+.sr-table td { padding: 10px 8px 10px 0; border-top: 1px solid var(--ops-border); vertical-align: middle; }
+.sr-num { font-variant-numeric: tabular-nums; }
+.sr-missing-text { color: #7a2018; font-weight: 600; }
+.sr-ok-text { color: #1f5a33; font-weight: 600; }
+.sr-checks-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.sr-check-ok > span:first-child { color: #1f5a33; font-weight: 700; }
+.sr-check-no > span:first-child { color: #7a2018; font-weight: 700; }
+.sr-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ops-border); }
+.sr-tab { margin-bottom: -1px; padding: 10px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--ops-muted); font: inherit; font-weight: 500; cursor: pointer; }
+.sr-tab[aria-selected="true"] { border-bottom-color: var(--ops-accent); color: var(--ops-navy); font-weight: 600; }
+.sr-radio-row { display: block; padding: 3px 0; }
 
 /* Approve allocation (US-07, ui-guide.md): opened from a New space request. */
 .ap-page { max-width: 1360px; margin: 0 auto; font-size: 14px; }

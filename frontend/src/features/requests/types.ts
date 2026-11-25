@@ -237,6 +237,8 @@ export type MessageRead = {
   sent_by: string | null;
   reply_draft_id: string | null;
   edited_from_draft: boolean | null;
+  /** The message without the earlier emails it quotes; null when it quotes nothing. */
+  body_new: string | null;
 };
 
 export type StatusChange = {
