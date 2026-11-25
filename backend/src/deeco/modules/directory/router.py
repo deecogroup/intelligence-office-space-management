@@ -1,17 +1,18 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, File, Query, UploadFile, status
 
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import STAFF_ACTOR, TenantIdDep
-from deeco.modules.directory import service
+from deeco.modules.directory import parking_list, service
 from deeco.modules.directory.schemas import (
     CompanyCreate,
     CompanyListItem,
     CompanyRead,
     CompanyUpdate,
     Deactivate,
+    ImportReport,
     MemberCreate,
     MemberDeactivate,
     MemberListItem,
@@ -175,3 +176,22 @@ def reactivate_vehicle(
     vehicle_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
 ) -> VehicleRead:
     return service.reactivate_vehicle(session, tenant_id, vehicle_id, STAFF_ACTOR)
+
+
+# Monthly parking list import (#26)
+
+
+@router.post("/import/parking-list")
+def import_parking_list(
+    file: Annotated[UploadFile, File(description="The monthly parking list (.xlsx)")],
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    dry_run: bool = True,
+) -> ImportReport:
+    """Check the list and report per row; with `dry_run=false`, also load the companies
+    that have no errors. A dry run is the default, so nothing is saved by mistake."""
+    # One byte over the limit is enough for the importer to refuse the file.
+    content = file.file.read(parking_list.MAX_BYTES + 1)
+    return parking_list.import_parking_list(
+        session, tenant_id, content, dry_run=dry_run, actor=STAFF_ACTOR
+    )

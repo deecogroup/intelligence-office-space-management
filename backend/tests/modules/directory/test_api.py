@@ -91,6 +91,26 @@ def test_member_crud(seeded: TestClient) -> None:
     assert call(seeded, "POST", f"{path}/deactivate", {"reason": "Nghỉ việc"}).status_code == 200
 
 
+def test_member_email_is_optional(seeded: TestClient) -> None:
+    # #26: the monthly parking list has no email column. Several members may have none.
+    body = {"company_id": sid("company:acme"), "full_name": "Không Có Email"}
+    first = call(seeded, "POST", "members", body)
+    second = call(seeded, "POST", "members", {**body, "full_name": "Cũng Không Có"})
+    assert (first.status_code, second.status_code) == (201, 201)
+    assert first.json()["email"] is None and second.json()["email"] is None
+
+    # Staff add the email later; it is lower-cased and still unique per tenant.
+    path = f"members/{first.json()['id']}"
+    added = call(seeded, "PATCH", path, {"email": "Them@Acme.Example"})
+    assert added.json()["email"] == "them@acme.example"
+    duplicate = call(
+        seeded, "PATCH", f"members/{second.json()['id']}", {"email": "them@acme.example"}
+    )
+    assert duplicate.status_code == 409
+    # And can remove it again.
+    assert call(seeded, "PATCH", path, {"email": None}).json()["email"] is None
+
+
 def test_member_with_vehicles_cannot_be_deactivated(seeded: TestClient) -> None:
     response = call(seeded, "POST", f"members/{sid('member:anh')}/deactivate", {"reason": "x"})
     assert response.status_code == 422

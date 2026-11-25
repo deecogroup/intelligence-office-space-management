@@ -395,7 +395,6 @@ def list_vehicles(
 _REQUIRED = {
     "name",
     "full_name",
-    "email",
     "role",
     "plate",
     "vehicle_type",
@@ -408,12 +407,31 @@ _REQUIRED = {
 def create_company(
     session: Session, tenant_id: uuid.UUID, data: CompanyCreate, actor: str
 ) -> CompanyRead:
+    company = _add_company(session, tenant_id, data, actor)
+    session.commit()
+    return CompanyRead.model_validate(company)
+
+
+def _add_company(
+    session: Session, tenant_id: uuid.UUID, data: CompanyCreate, actor: str
+) -> Company:
+    """Flush only: the caller commits (the import saves one company at a time)."""
     company = Company(tenant_id=tenant_id, created_by=actor, **data.model_dump())
     session.add(company)
     _save(session, "Tên công ty đã tồn tại.")
     _audit(session, Action.COMPANY_CREATED, company.id, actor, after=data.model_dump())
-    session.commit()
-    return CompanyRead.model_validate(company)
+    return company
+
+
+def find_company_by_name(session: Session, tenant_id: uuid.UUID, name: str) -> CompanyRead | None:
+    """The company with this name, ignoring case and surrounding spaces, active or not (#23)."""
+    company = session.scalar(
+        select(Company).where(
+            Company.tenant_id == tenant_id,
+            func.lower(Company.name) == func.lower(name.strip()),
+        )
+    )
+    return CompanyRead.model_validate(company) if company else None
 
 
 def update_company(
@@ -455,15 +473,22 @@ def reactivate_company(
 def create_member(
     session: Session, tenant_id: uuid.UUID, data: MemberCreate, actor: str
 ) -> MemberRead:
+    member = _add_member(session, tenant_id, data, actor)
+    session.commit()
+    return MemberRead.model_validate(member)
+
+
+def _add_member(session: Session, tenant_id: uuid.UUID, data: MemberCreate, actor: str) -> Member:
+    """Flush only: the caller commits."""
     _active_company(session, tenant_id, data.company_id)
     values = data.model_dump()
-    values["email"] = values["email"].lower()
+    if values["email"]:
+        values["email"] = values["email"].lower()
     member = Member(tenant_id=tenant_id, created_by=actor, **values)
     session.add(member)
     _save(session, "Email này đã thuộc về một thành viên khác.")
     _audit(session, Action.MEMBER_CREATED, member.id, actor, after=values)
-    session.commit()
-    return MemberRead.model_validate(member)
+    return member
 
 
 def update_member(
@@ -574,6 +599,15 @@ def reactivate_member(
 def create_vehicle(
     session: Session, tenant_id: uuid.UUID, data: VehicleCreate, actor: str
 ) -> VehicleRead:
+    vehicle = _add_vehicle(session, tenant_id, data, actor)
+    session.commit()
+    return VehicleRead.model_validate(vehicle)
+
+
+def _add_vehicle(
+    session: Session, tenant_id: uuid.UUID, data: VehicleCreate, actor: str
+) -> Vehicle:
+    """Flush only: the caller commits."""
     _active_member(session, tenant_id, data.member_id)
     plate, verified = _checked_plate(data.plate, data.plate_confirmed)
     vehicle = Vehicle(
@@ -590,8 +624,7 @@ def create_vehicle(
     _save_vehicle(session, tenant_id, plate)
     created = {"member_id": data.member_id, "plate": plate, "vehicle_type": data.vehicle_type}
     _audit(session, Action.VEHICLE_CREATED, vehicle.id, actor, after=created)
-    session.commit()
-    return VehicleRead.model_validate(vehicle)
+    return vehicle
 
 
 def update_vehicle(
