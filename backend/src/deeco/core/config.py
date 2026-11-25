@@ -21,6 +21,16 @@ class Settings(BaseSettings):
     channel_poll_batch_size: int = 50
     channel_poll_start_at: datetime | None = None
 
+    # The parking mailbox in Gmail (#41): OAuth for that one account, read and send only.
+    # Client id and secret belong to the Google Cloud OAuth client; the refresh token comes
+    # from `scripts/gmail_authorize.py` (the mailbox owner signs in once). Key Vault in
+    # Azure, `.env` locally; never logged. The mailbox password is never used or stored.
+    gmail_mailbox: str | None = None
+    gmail_client_id: str | None = None
+    gmail_client_secret: SecretStr | None = None
+    gmail_refresh_token: SecretStr | None = None
+    gmail_timeout_seconds: float = 30.0
+
     # Claude calls through `modules/channels/llm.py` (#41). The key comes from Key Vault in
     # Azure and from `.env` locally; it is never logged. `MOCK_LLM=1` answers from a local
     # rule-based mock, for tests and local work without a key.

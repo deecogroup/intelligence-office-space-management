@@ -6,7 +6,8 @@ import threading
 
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
-from deeco.modules.channels import availability, drafting, labelling, resume
+from deeco.modules.channels import availability, drafting, labelling, poller, resume
+from deeco.modules.channels.adapters import gmail_http
 
 logger = logging.getLogger("deeco.worker")
 
@@ -14,8 +15,8 @@ logger = logging.getLogger("deeco.worker")
 def run(stop: threading.Event, settings: Settings | None = None) -> int:
     settings = settings or Settings()
     engine = build_engine(settings.database_url)
-    # Requests stored in this process are labelled after ingest (US-03). The mailbox poller
-    # joins this loop once the Gmail client exists (#41); the job queue (#21) replaces both.
+    # The mailbox poller reads the Gmail parking mailbox (#41) on its own thread; the job
+    # queue (#21) will replace the loop. Requests it stores are labelled (US-03).
     # Labelled requests get a reply draft in the customer's language (US-04), and New space
     # requests a free-space check (US-05). A `no_text` request continues when the customer
     # replies with text (#38).
@@ -25,15 +26,40 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
         availability.register(engine),
         resume.register(engine, settings),
     ]
-    logger.info("Worker started (app_env=%s); no jobs are processed yet", settings.app_env)
+    polling = _start_poller(engine, settings, stop)
+    logger.info(
+        "Worker started (app_env=%s, mailbox polling=%s)", settings.app_env, polling is not None
+    )
     try:
         stop.wait()
     finally:
+        if polling is not None:
+            polling.join(timeout=settings.gmail_timeout_seconds + 5)
         for unsubscribe in unsubscribers:
             unsubscribe()
         engine.dispose()
     logger.info("Worker stopping")
     return 0
+
+
+def _start_poller(engine, settings: Settings, stop: threading.Event) -> threading.Thread | None:
+    """Poll the Gmail parking mailbox when it is configured (GMAIL_* settings)."""
+    if not gmail_http.gmail_configured(settings):
+        logger.info("Gmail is not configured (GMAIL_* settings); the mailbox is not polled")
+        return None
+    thread = threading.Thread(
+        target=poller.run_worker,
+        args=(
+            engine,
+            gmail_http.adapter_for(settings),
+            poller.PollSettings.from_settings(settings),
+        ),
+        kwargs={"interval_seconds": settings.channel_poll_interval_seconds, "stop": stop},
+        name="mailbox-poller",
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 def main() -> int:
