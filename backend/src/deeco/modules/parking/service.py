@@ -26,6 +26,7 @@ from deeco.modules.parking.models import (
     CardEvent,
     CardReplacement,
     Space,
+    WaitlistEntry,
     Zone,
 )
 from deeco.modules.parking.schemas import (
@@ -56,12 +57,17 @@ from deeco.modules.parking.schemas import (
     ReplacementReason,
     SpaceCandidate,
     StockCard,
+    SwapRequest,
+    SwapResult,
+    SwapWaitlistRequest,
+    SwapWaitlistResult,
     VehicleChange,
     VehicleChangePreview,
     VehicleChangeRead,
     VehiclePeriod,
     VehicleSummary,
     VehicleType,
+    WaitlistEntryRead,
 )
 
 MAX_CANDIDATES = 10
@@ -2224,3 +2230,342 @@ def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> Confirmatio
         subject=f"Vehicle change confirmed for space {facts.space_number}",
         body=body,
     )
+
+
+# ---------------------------------------------------------------------------
+# Space type swap (US-11)
+# ---------------------------------------------------------------------------
+
+
+def _waitlist_position(
+    session: Session, tenant_id: uuid.UUID, entry_id: uuid.UUID, vehicle_type: str
+) -> int | None:
+    """Rank of the entry among 'waiting' and 'offered' entries of the same type (1-based).
+
+    Returns None when the entry has any other status.
+    """
+    # Rank is derived from (queued_at, id) ordering among active entries.
+    result = session.execute(
+        select(func.count()).where(
+            WaitlistEntry.tenant_id == tenant_id,
+            WaitlistEntry.vehicle_type == vehicle_type,
+            WaitlistEntry.status.in_(("waiting", "offered")),
+            or_(
+                WaitlistEntry.queued_at
+                < select(WaitlistEntry.queued_at)
+                .where(WaitlistEntry.id == entry_id)
+                .scalar_subquery(),
+                and_(
+                    WaitlistEntry.queued_at
+                    == select(WaitlistEntry.queued_at)
+                    .where(WaitlistEntry.id == entry_id)
+                    .scalar_subquery(),
+                    WaitlistEntry.id
+                    < select(WaitlistEntry.id)
+                    .where(WaitlistEntry.id == entry_id)
+                    .scalar_subquery(),
+                ),
+            ),
+        )
+    ).scalar()
+    return int(result) + 1 if result is not None else None
+
+
+def _waitlist_read(
+    session: Session, tenant_id: uuid.UUID, entry: WaitlistEntry
+) -> WaitlistEntryRead:
+    position = None
+    if entry.status in ("waiting", "offered"):
+        position = _waitlist_position(session, tenant_id, entry.id, entry.vehicle_type)
+    return WaitlistEntryRead(
+        id=entry.id,
+        member_id=entry.member_id,
+        vehicle_type=entry.vehicle_type,
+        vehicle_id=entry.vehicle_id,
+        company_id=entry.company_id,
+        request_id=entry.request_id,
+        kind=entry.kind,
+        swap_from_allocation_id=entry.swap_from_allocation_id,
+        queued_at=entry.queued_at,
+        status=entry.status,
+        status_reason=entry.status_reason,
+        position=position,
+    )
+
+
+def _swap_draft(
+    old: ParkedVehicle,
+    new: ParkedVehicle,
+    effective_date: date,
+    language: Language,
+) -> ConfirmationDraft:
+    """Confirmation draft informing the customer of their approved space-type swap."""
+    day = effective_date
+    old_type = _TYPE_NAMES[old.vehicle_type]
+    new_type = _TYPE_NAMES[new.vehicle_type]
+    if language == "vi":
+        body = (
+            f"Kính gửi anh/chị {old.member_name},\n\n"
+            f"Ban quản lý đã duyệt đổi chỗ đậu cho {old_type} {old.plate} sang "
+            f"chỗ {new.space_number} ({new.zone_name}) dành cho {new_type}, "
+            f"hiệu lực từ ngày {day:%d/%m/%Y}.\n\n"
+            f"Chỗ cũ: {old.space_number} ({old.zone_name}) — kết thúc ngày "
+            f"{(day - timedelta(days=1)):%d/%m/%Y}.\n"
+            f"Chỗ mới: {new.space_number} ({new.zone_name}) — bắt đầu từ ngày {day:%d/%m/%Y}.\n\n"
+            "Trân trọng,\nBan quản lý BeBee"
+        )
+        return ConfirmationDraft(
+            language="vi",
+            subject=f"Đã duyệt đổi chỗ sang {new_type} cho xe {old.plate}",
+            body=body,
+        )
+    old_type_en = "scooter" if old.vehicle_type == "scooter" else "car"
+    new_type_en = "scooter" if new.vehicle_type == "scooter" else "car"
+    body = (
+        f"Dear {old.member_name},\n\n"
+        f"We have approved your request to change parking space type for vehicle {old.plate} "
+        f"from {old_type_en} to {new_type_en}, effective {day.day} "
+        f"{_MONTHS_EN[day.month - 1]} {day.year}.\n\n"
+        f"Old space: {old.space_number} ({old.zone_name}) — ended "
+        f"{(day - timedelta(days=1)).day} {_MONTHS_EN[(day - timedelta(days=1)).month - 1]} "
+        f"{(day - timedelta(days=1)).year}.\n"
+        f"New space: {new.space_number} ({new.zone_name}) — from "
+        f"{day.day} {_MONTHS_EN[day.month - 1]} {day.year}.\n\n"
+        "Best regards,\nBeBee Building Management"
+    )
+    return ConfirmationDraft(
+        language="en",
+        subject=f"Space type change approved for vehicle {old.plate}",
+        body=body,
+    )
+
+
+def _waitlist_draft(
+    member_name: str,
+    plate: str,
+    vehicle_type: str,
+    position: int,
+    language: Language,
+) -> ConfirmationDraft:
+    """Draft informing the customer they have been added to the swap waitlist."""
+    type_vi = _TYPE_NAMES[vehicle_type]
+    if language == "vi":
+        body = (
+            f"Kính gửi anh/chị {member_name},\n\n"
+            f"Hiện tại không còn chỗ trống cho {type_vi}. "
+            f"Xe {plate} đã được đưa vào danh sách chờ (vị trí #{position}). "
+            "Chúng tôi sẽ liên hệ khi có chỗ trống.\n\n"
+            "Trân trọng,\nBan quản lý BeBee"
+        )
+        return ConfirmationDraft(
+            language="vi",
+            subject=f"Danh sách chờ chỗ {type_vi} cho xe {plate}",
+            body=body,
+        )
+    type_en = "scooter" if vehicle_type == "scooter" else "car"
+    body = (
+        f"Dear {member_name},\n\n"
+        f"There are no {type_en} spaces available at this time. "
+        f"Vehicle {plate} has been added to the waitlist (position #{position}). "
+        "We will contact you when a space becomes available.\n\n"
+        "Best regards,\nBeBee Building Management"
+    )
+    return ConfirmationDraft(
+        language="en",
+        subject=f"Waitlist for {type_en} space — vehicle {plate}",
+        body=body,
+    )
+
+
+def swap_allocation(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    data: SwapRequest,
+    actor: str,
+) -> SwapResult:
+    """Approve a space-type swap: end the current allocation and start a new one.
+
+    The old allocation ends on `effective_date - 1 day` (end_reason='swapped');
+    the new one starts on `effective_date` on the chosen space of the new type.
+    Both are written in one transaction. Card handling follows `data.card_action`:
+    'keep' moves the existing card to the new allocation's vehicle;
+    'replace' locks the old card and issues a new one from stock.
+
+    The freed old space is not released here; the caller (or a background job) triggers
+    the waitlist offer when the allocation-ended event runs (US-12/US-09).
+    """
+    old_allocation = _open_allocation(session, tenant_id, allocation_id)
+    if old_allocation.ended_processed_at is not None:
+        raise BusinessRuleError("Đăng ký này đã kết thúc.")
+    if data.effective_date < old_allocation.start_date:
+        raise BusinessRuleError("Ngày hiệu lực phải từ ngày bắt đầu của đăng ký trở đi.")
+
+    # Verify the new space belongs to the tenant, is the correct type, and is free.
+    row = session.execute(
+        select(Space, Zone)
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(Space.tenant_id == tenant_id, Space.id == data.space_id)
+        .with_for_update(of=Space)
+    ).first()
+    if row is None:
+        raise NotFoundError("Không tìm thấy chỗ đậu mới.")
+    space, zone = row
+    if zone.vehicle_type != data.new_vehicle_type.value:
+        raise BusinessRuleError(
+            f"Chỗ {space.number} dành cho {_TYPE_NAMES[zone.vehicle_type]}, "
+            f"không phải {_TYPE_NAMES[data.new_vehicle_type.value]}."
+        )
+    if space.status != "active" or zone.status != "active":
+        raise BusinessRuleError(f"Chỗ {space.number} đang tạm ngưng sử dụng.")
+    if _overlaps(session, tenant_id, Allocation.space_id == space.id, data.effective_date, None):
+        raise ConflictError(
+            f"Chỗ {space.number} đã có đăng ký từ ngày {data.effective_date:%d/%m/%Y}."
+        )
+
+    # Load the old allocation's vehicle for card handling and drafts.
+    end_date_old = data.effective_date - timedelta(days=1)
+    # Can't end before start.
+    if end_date_old < old_allocation.start_date:
+        end_date_old = old_allocation.start_date
+
+    # --- End old allocation ---
+    periods = _periods(session, tenant_id, old_allocation.id, lock=True)
+    _fit_periods(
+        session, tenant_id, old_allocation, periods, old_allocation.start_date, end_date_old
+    )
+    old_allocation.end_date = end_date_old
+    old_allocation.end_reason = "swapped"
+    if end_date_old < tenant_today():
+        _process_ended(session, tenant_id, old_allocation, actor)
+    _flush_or_conflict(session)
+
+    # --- Create new allocation ---
+    new_allocation_row = Allocation(
+        tenant_id=tenant_id,
+        space_id=space.id,
+        member_id=old_allocation.member_id,
+        vehicle_id=old_allocation.vehicle_id,
+        company_id=old_allocation.company_id,
+        start_date=data.effective_date,
+        end_date=None,
+        source_request_id=data.source_request_id,
+        approved_by=actor,
+        approved_at=datetime.now(UTC),
+        created_by=actor,
+    )
+    session.add(new_allocation_row)
+    try:
+        _flush_or_conflict(session)
+        session.add(
+            _period(new_allocation_row, old_allocation.vehicle_id, data.effective_date, None, actor)
+        )
+        _flush_or_conflict(session)
+    except ConflictError as exc:
+        hint = _next_free_hint(session, tenant_id, data.new_vehicle_type.value, data.effective_date)
+        raise ConflictError(f"{exc}{hint}") from exc
+
+    # --- Card handling ---
+    old_card = _current_card(session, tenant_id, old_allocation)
+    if old_allocation.ended_processed_at is None and old_card is not None:
+        # Only handle the card if the old allocation hasn't already locked it.
+        why = f"Space swapped to {space.number} from {data.effective_date.isoformat()}"
+        if data.card_action == "keep" and old_card.status == "active":
+            # Move card to the new allocation and re-issue it there.
+            old_card.allocation_id = new_allocation_row.id
+            session.flush()
+        elif data.card_action == "replace":
+            lock_card(session, tenant_id, old_card.id, actor, reason=f"{why}; replaced")
+            take_card_from_stock(
+                session, tenant_id, new_allocation_row, actor, card_id=data.new_card_id
+            )
+
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="swap_allocation",
+        entity="allocation",
+        entity_id=old_allocation.id,
+        changes={
+            "new_allocation_id": new_allocation_row.id,
+            "new_space_id": space.id,
+            "effective_date": data.effective_date,
+            "card_action": data.card_action,
+            **({"source_request_id": data.source_request_id} if data.source_request_id else {}),
+        },
+    )
+    session.commit()
+
+    old_view = _view(session, tenant_id, old_allocation.id)
+    new_view = _view(session, tenant_id, new_allocation_row.id)
+    drafts = [_swap_draft(old_view, new_view, data.effective_date, lang) for lang in ("vi", "en")]
+    return SwapResult(old_allocation=old_view, new_allocation=new_view, drafts=drafts)
+
+
+def join_swap_waitlist(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    data: SwapWaitlistRequest,
+    actor: str,
+) -> SwapWaitlistResult:
+    """Add the allocation's member to the swap waitlist for a new space type.
+
+    The existing allocation is kept. If the member already has an active swap waitlist
+    entry for the same type, that entry is returned (idempotent).
+    """
+    allocation = _open_allocation(session, tenant_id, allocation_id)
+    if allocation.ended_processed_at is not None:
+        raise BusinessRuleError("Đăng ký này đã kết thúc.")
+
+    # Idempotent: return an existing active entry for this allocation and type.
+    existing = session.scalar(
+        select(WaitlistEntry).where(
+            WaitlistEntry.tenant_id == tenant_id,
+            WaitlistEntry.swap_from_allocation_id == allocation_id,
+            WaitlistEntry.vehicle_type == data.new_vehicle_type.value,
+            WaitlistEntry.kind == "swap",
+            WaitlistEntry.status.in_(("waiting", "offered")),
+        )
+    )
+    if existing is not None:
+        entry_read = _waitlist_read(session, tenant_id, existing)
+    else:
+        now = datetime.now(UTC)
+        entry = WaitlistEntry(
+            tenant_id=tenant_id,
+            member_id=allocation.member_id,
+            vehicle_type=data.new_vehicle_type.value,
+            vehicle_id=allocation.vehicle_id,
+            company_id=allocation.company_id,
+            request_id=data.source_request_id,
+            kind="swap",
+            swap_from_allocation_id=allocation_id,
+            queued_at=now,
+            status="waiting",
+            created_by=actor,
+        )
+        session.add(entry)
+        session.flush()
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="join_swap_waitlist",
+            entity="waitlist_entry",
+            entity_id=entry.id,
+            changes={
+                "allocation_id": allocation_id,
+                "new_vehicle_type": data.new_vehicle_type.value,
+                **({"source_request_id": data.source_request_id} if data.source_request_id else {}),
+            },
+        )
+        session.commit()
+        entry_read = _waitlist_read(session, tenant_id, entry)
+
+    kept = _view(session, tenant_id, allocation_id)
+    pos = entry_read.position or 1
+    drafts = [
+        _waitlist_draft(kept.member_name, kept.plate, data.new_vehicle_type.value, pos, lang)
+        for lang in ("vi", "en")
+    ]
+    return SwapWaitlistResult(waitlist_entry=entry_read, kept_allocation=kept, drafts=drafts)

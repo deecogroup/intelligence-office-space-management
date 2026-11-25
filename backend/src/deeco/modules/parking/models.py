@@ -36,6 +36,16 @@ ZONE_STATUSES = ("active", "inactive")
 SPACE_STATUSES = ("active", "disabled")
 CARD_STATUSES = ("in_stock", "active", "locked", "lost", "damaged", "retired")
 REPLACEMENT_REASONS = ("lost", "damaged", "chip_fault")
+WAITLIST_KINDS = ("new", "swap")
+WAITLIST_STATUSES = (
+    "waiting",
+    "offered",
+    "allocated",
+    "declined",
+    "expired",
+    "withdrawn",
+    "removed",
+)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -376,3 +386,73 @@ class CardReplacement(TenantRow, Base):
     replaced_on: Mapped[date] = mapped_column(Date)
     note: Mapped[str | None] = mapped_column(Text)
     source_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+class WaitlistEntry(TenantRow, Base):
+    """A member waiting for a space of a given vehicle type (US-08, US-11).
+
+    `kind = 'new'` is a fresh request; `kind = 'swap'` keeps the member's current
+    space (via `swap_from_allocation_id`) until the new one is allocated (US-11).
+
+    Position is derived (rank among 'waiting'/'offered' entries of the same type
+    ordered by queued_at, id) and never stored.
+    """
+
+    __tablename__ = "parking_waitlist_entries"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_parking_waitlist_entries_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "member_id"],
+            ["directory_members.tenant_id", "directory_members.id"],
+            name="fk_parking_waitlist_entries_member_directory_members",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "company_id"],
+            ["directory_companies.tenant_id", "directory_companies.id"],
+            name="fk_parking_waitlist_entries_company_directory_companies",
+            ondelete="RESTRICT",
+        ),
+        # swap entries must reference the allocation being swapped out of.
+        ForeignKeyConstraint(
+            ["tenant_id", "swap_from_allocation_id"],
+            ["parking_allocations.tenant_id", "parking_allocations.id"],
+            name="fk_parking_waitlist_entries_swap_from_allocation",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("vehicle_type", VEHICLE_TYPES), name="vehicle_type"),
+        CheckConstraint(_in("kind", WAITLIST_KINDS), name="kind"),
+        CheckConstraint(_in("status", WAITLIST_STATUSES), name="status"),
+        CheckConstraint(
+            "kind <> 'swap' OR swap_from_allocation_id IS NOT NULL",
+            name="swap_needs_allocation",
+        ),
+        CheckConstraint(
+            "status NOT IN ('declined', 'withdrawn', 'removed') OR"
+            " (status_reason IS NOT NULL AND trim(status_reason) <> '')",
+            name="closed_needs_reason",
+        ),
+        Index("ix_parking_waitlist_entries_member_id", "member_id"),
+        Index("ix_parking_waitlist_entries_vehicle_type_queued_at", "vehicle_type", "queued_at"),
+    )
+
+    # Who is waiting.
+    member_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The vehicle type they want.
+    vehicle_type: Mapped[str] = mapped_column(Text)
+    # The vehicle they will park (null when not known yet).
+    vehicle_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # Copied from the member at creation.
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The request that created this entry (null for admin-added entries).
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # 'new' for a fresh allocation; 'swap' keeps the old space until the new one arrives.
+    kind: Mapped[str] = mapped_column(Text, default="new")
+    # Required for kind='swap': the allocation the member holds while waiting.
+    swap_from_allocation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # Sort key; staff may change it (with a reason and audit entry).
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=func.now())
+    # Lifecycle.
+    status: Mapped[str] = mapped_column(Text, default="waiting")
+    # Required for declined / withdrawn / removed.
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

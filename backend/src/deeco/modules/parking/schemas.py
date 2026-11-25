@@ -427,3 +427,79 @@ class VehicleChangeRead(BaseModel):
     already_saved: bool
     # Confirmation email for staff to check and send: the customer's language first.
     drafts: list[ConfirmationDraft]
+
+
+# ---------------------------------------------------------------------------
+# Space type swap (US-11)
+# ---------------------------------------------------------------------------
+
+
+class WaitlistEntryRead(BaseModel):
+    """A member's place in the waitlist for a vehicle type."""
+
+    id: uuid.UUID
+    member_id: uuid.UUID
+    vehicle_type: str
+    vehicle_id: uuid.UUID | None
+    company_id: uuid.UUID
+    request_id: uuid.UUID | None
+    kind: str
+    swap_from_allocation_id: uuid.UUID | None
+    queued_at: datetime
+    status: str
+    status_reason: str | None
+    # Rank among 'waiting' and 'offered' entries of the same type; None for other statuses.
+    position: int | None
+
+
+class SwapRequest(BaseModel):
+    """Staff approve a space-type swap: end old allocation, start new on a different type."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_vehicle_type: VehicleType
+    # The specific space to allocate (must be free from effective_date onwards).
+    space_id: uuid.UUID
+    # First day on the new space; last day on the old space is effective_date - 1 day.
+    effective_date: date
+    card_action: CardAction = "keep"
+    # With `replace`: a card from stock picked by staff; otherwise lowest-numbered.
+    new_card_id: uuid.UUID | None = None
+    source_request_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _card(self) -> "SwapRequest":
+        if self.new_card_id is not None and self.card_action != "replace":
+            raise ValueError("Chỉ chọn thẻ mới khi thay thẻ.")
+        return self
+
+
+class SwapResult(BaseModel):
+    """Outcome of an approved space-type swap."""
+
+    # The allocation that was ended (end_reason='swapped').
+    old_allocation: ParkedVehicle
+    # The new allocation on the new vehicle type.
+    new_allocation: ParkedVehicle
+    # Confirmation drafts (Vietnamese + English) for staff to review and send.
+    drafts: list[ConfirmationDraft]
+
+
+class SwapWaitlistRequest(BaseModel):
+    """Join the waitlist for a space-type swap when no space is immediately available."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_vehicle_type: VehicleType
+    source_request_id: uuid.UUID | None = None
+
+
+class SwapWaitlistResult(BaseModel):
+    """Outcome of joining the swap waitlist."""
+
+    # The waitlist entry just created (kind='swap').
+    waitlist_entry: WaitlistEntryRead
+    # The existing allocation the member keeps while waiting.
+    kept_allocation: ParkedVehicle
+    # Drafts informing the customer of their position (Vietnamese + English).
+    drafts: list[ConfirmationDraft]

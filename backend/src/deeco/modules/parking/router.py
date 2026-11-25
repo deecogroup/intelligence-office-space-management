@@ -29,6 +29,10 @@ from deeco.modules.parking.schemas import (
     ParkedVehicle,
     ReplacementPreview,
     ReplacementReason,
+    SwapRequest,
+    SwapResult,
+    SwapWaitlistRequest,
+    SwapWaitlistResult,
     VehicleChange,
     VehicleChangePreview,
     VehicleChangeRead,
@@ -233,3 +237,40 @@ def void_allocation(
 ) -> Response:
     service.void_allocation(session, tenant_id, allocation_id, data.reason, STAFF_ACTOR)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Space type swap (US-11)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/allocations/{allocation_id}/swap", response_model=SwapResult, status_code=201)
+def swap_allocation(
+    allocation_id: uuid.UUID,
+    data: SwapRequest,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+) -> SwapResult:
+    """Approve a space-type swap (US-11): end the current allocation and start a new one on
+    a space of the new type, in one transaction. Use `GET /parking/availability` first to
+    verify a space is free. Returns both allocations and confirmation drafts."""
+    return service.swap_allocation(session, tenant_id, allocation_id, data, STAFF_ACTOR)
+
+
+@router.post(
+    "/allocations/{allocation_id}/swap-waitlist",
+    response_model=SwapWaitlistResult,
+    status_code=201,
+)
+def join_swap_waitlist(
+    allocation_id: uuid.UUID,
+    data: SwapWaitlistRequest,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+) -> SwapWaitlistResult:
+    """Join the swap waitlist when no space of the new type is free (US-11).
+
+    The existing allocation is kept. If the member already has an active swap waitlist
+    entry for this allocation and type, the existing entry is returned (idempotent).
+    """
+    return service.join_swap_waitlist(session, tenant_id, allocation_id, data, STAFF_ACTOR)
