@@ -29,7 +29,7 @@ def upgrade() -> None:
             onupdate=sa.func.now(),
             nullable=False,
         ),
-        sa.Column("created_by", sa.Text(), nullable=True),
+        sa.Column("created_by", sa.Text(), server_default="system", nullable=False),
         sa.Column("member_id", sa.Uuid(), nullable=False),
         sa.Column("vehicle_type", sa.Text(), nullable=False),
         sa.Column("vehicle_id", sa.Uuid(), nullable=True),
