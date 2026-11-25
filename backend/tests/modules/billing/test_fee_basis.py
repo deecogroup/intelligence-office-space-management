@@ -38,9 +38,19 @@ def test_template_rule(start: date, end: date | None, expected: str) -> None:
     assert fee_basis(NOV, start, end) == expected
 
 
-@pytest.mark.parametrize(("start", "end"), [(nov(15), None), (nov(1), nov(15))])
-def test_the_15th_itself_is_not_defined(start: date, end: date | None) -> None:
-    assert fee_basis(NOV, start, end) is None
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        # Start on the 15th: on or after → half month (confirmed BeBee 26 Nov 2026).
+        (nov(15), None, "half"),
+        (nov(15), nov(30), "half"),
+        # End on the 15th: on or before → half month.
+        (nov(1), nov(15), "half"),
+        (date(2026, 10, 5), nov(15), "half"),
+    ],
+)
+def test_the_15th_counts_as_cutoff(start: date, end: date | None, expected: str) -> None:
+    assert fee_basis(NOV, start, end) == expected
 
 
 def test_any_day_of_the_month_names_the_month() -> None:

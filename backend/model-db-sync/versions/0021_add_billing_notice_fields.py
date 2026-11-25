@@ -1,0 +1,134 @@
+"""Add company, status, notice number and send tracking columns to billing_notices.
+
+Also adds line_type to billing_notice_lines to distinguish allocation lines from
+one-off card-fee lines, and relaxes the vehicle_type / billing_unit constraints
+so card-fee lines (line_type = 'card_fee') may leave those columns NULL.
+
+US-20 (#61): Send monthly payment notices.
+"""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0021"
+down_revision = "0020"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    # --- billing_notices: new columns ---
+    # Every notice belongs to exactly one company.
+    op.add_column("billing_notices", sa.Column("company_id", sa.Uuid(), nullable=True))
+    # Sequential human-readable number, e.g. BEE-2026-11-003.
+    op.add_column("billing_notices", sa.Column("notice_number", sa.Text(), nullable=True))
+    # Lifecycle: draft → approved → sent | failed.
+    op.add_column(
+        "billing_notices",
+        sa.Column("status", sa.Text(), nullable=True),
+    )
+    # Backfill defaults for pre-existing rows (there should be none in production yet).
+    op.execute("UPDATE billing_notices SET status = 'draft' WHERE status IS NULL")
+    op.alter_column("billing_notices", "status", nullable=False)
+
+    # Staff user id who approved this notice for sending.
+    op.add_column("billing_notices", sa.Column("approved_by", sa.Text(), nullable=True))
+    op.add_column(
+        "billing_notices",
+        sa.Column("approved_at", sa.DateTime(timezone=True), nullable=True),
+    )
+    # When the email was successfully delivered.
+    op.add_column(
+        "billing_notices",
+        sa.Column("sent_at", sa.DateTime(timezone=True), nullable=True),
+    )
+    # Error message if the send attempt failed.
+    op.add_column("billing_notices", sa.Column("failed_reason", sa.Text(), nullable=True))
+    # Email address the notice was sent to (snapshot: company email may change later).
+    op.add_column("billing_notices", sa.Column("email_to", sa.Text(), nullable=True))
+
+    # Constraints on the new columns.
+    op.create_check_constraint(
+        "ck_billing_notices_status",
+        "billing_notices",
+        "status IN ('draft', 'approved', 'sent', 'failed')",
+    )
+    # One notice per company per billing period per tenant.
+    op.create_unique_constraint(
+        "uq_billing_notices_tenant_company_period",
+        "billing_notices",
+        ["tenant_id", "company_id", "period_year", "period_month"],
+    )
+
+    # --- billing_notice_lines: add line_type, relax vehicle/unit constraints ---
+    # 'allocation' lines carry vehicle_type and billing_unit.
+    # 'card_fee' lines carry only the monetary amounts (vehicle_type and billing_unit are NULL).
+    op.add_column(
+        "billing_notice_lines",
+        sa.Column("line_type", sa.Text(), nullable=True),
+    )
+    op.execute("UPDATE billing_notice_lines SET line_type = 'allocation' WHERE line_type IS NULL")
+    op.alter_column("billing_notice_lines", "line_type", nullable=False)
+
+    op.create_check_constraint(
+        "ck_billing_notice_lines_line_type",
+        "billing_notice_lines",
+        "line_type IN ('allocation', 'card_fee')",
+    )
+
+    # Drop old NOT NULL + CHECK on vehicle_type and billing_unit so card_fee lines may be NULL.
+    op.drop_constraint("ck_billing_notice_lines_vehicle_type", "billing_notice_lines")
+    op.drop_constraint("ck_billing_notice_lines_billing_unit", "billing_notice_lines")
+    op.alter_column("billing_notice_lines", "vehicle_type", nullable=True)
+    op.alter_column("billing_notice_lines", "billing_unit", nullable=True)
+
+    # Re-add the constraints with NULL allowed for card_fee lines.
+    op.create_check_constraint(
+        "ck_billing_notice_lines_vehicle_type",
+        "billing_notice_lines",
+        "line_type = 'card_fee' OR vehicle_type IN ('car', 'scooter')",
+    )
+    op.create_check_constraint(
+        "ck_billing_notice_lines_billing_unit",
+        "billing_notice_lines",
+        "line_type = 'card_fee' OR billing_unit IN ('full_month', 'half_month')",
+    )
+
+    # Optional: store description for card_fee lines (e.g. card code, reason).
+    op.add_column(
+        "billing_notice_lines",
+        sa.Column("description", sa.Text(), nullable=True),
+    )
+
+
+def downgrade() -> None:
+    # Reverse billing_notice_lines changes first.
+    op.drop_column("billing_notice_lines", "description")
+    op.drop_constraint("ck_billing_notice_lines_vehicle_type", "billing_notice_lines")
+    op.drop_constraint("ck_billing_notice_lines_billing_unit", "billing_notice_lines")
+    op.alter_column("billing_notice_lines", "vehicle_type", nullable=False)
+    op.alter_column("billing_notice_lines", "billing_unit", nullable=False)
+    op.create_check_constraint(
+        "ck_billing_notice_lines_vehicle_type",
+        "billing_notice_lines",
+        "vehicle_type IN ('car', 'scooter')",
+    )
+    op.create_check_constraint(
+        "ck_billing_notice_lines_billing_unit",
+        "billing_notice_lines",
+        "billing_unit IN ('full_month', 'half_month')",
+    )
+    op.drop_constraint("ck_billing_notice_lines_line_type", "billing_notice_lines")
+    op.drop_column("billing_notice_lines", "line_type")
+
+    # Reverse billing_notices changes.
+    op.drop_constraint("uq_billing_notices_tenant_company_period", "billing_notices")
+    op.drop_constraint("ck_billing_notices_status", "billing_notices")
+    op.drop_column("billing_notices", "email_to")
+    op.drop_column("billing_notices", "failed_reason")
+    op.drop_column("billing_notices", "sent_at")
+    op.drop_column("billing_notices", "approved_at")
+    op.drop_column("billing_notices", "approved_by")
+    op.drop_column("billing_notices", "status")
+    op.drop_column("billing_notices", "notice_number")
+    op.drop_column("billing_notices", "company_id")
