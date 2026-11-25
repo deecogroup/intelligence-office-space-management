@@ -10,6 +10,7 @@ export type ParkedVehicle = {
   company_id: string;
   company_name: string;
   allocation_id: string;
+  space_id: string;
   zone_name: string;
   space_number: string;
   start_date: string;

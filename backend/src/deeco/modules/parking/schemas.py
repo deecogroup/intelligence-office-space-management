@@ -53,6 +53,7 @@ class ParkedVehicle(BaseModel):
     company_id: uuid.UUID
     company_name: str
     allocation_id: uuid.UUID
+    space_id: uuid.UUID
     zone_name: str
     space_number: str
     start_date: date
@@ -91,16 +92,22 @@ class AllocationCreate(BaseModel):
     # otherwise the lowest-numbered card in stock.
     issue_card: bool = True
     card_id: uuid.UUID | None = None
+    # Or the code of the card the building issued: taken from stock when it is there,
+    # otherwise added as a new card and issued (US-07).
+    card_code: str | None = Field(default=None, max_length=50)
     # A card is registered 1 day before the start date; an earlier start needs this.
     confirm_short_notice: bool = False
+    # The service request this approval answers (US-07, from Service requests).
     source_request_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def _dates(self) -> "AllocationCreate":
         if self.end_date is not None and self.end_date < self.start_date:
             raise ValueError("Ngày kết thúc phải từ ngày bắt đầu trở đi.")
-        if self.card_id is not None and not self.issue_card:
+        if (self.card_id is not None or self.card_code) and not self.issue_card:
             raise ValueError("Bỏ chọn thẻ khi không cấp thẻ.")
+        if self.card_id is not None and self.card_code:
+            raise ValueError("Chọn thẻ trong kho hoặc nhập mã thẻ, không cả hai.")
         return self
 
 

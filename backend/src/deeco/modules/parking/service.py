@@ -199,6 +199,7 @@ def list_vehicles(
             company_id=allocation.company_id,
             company_name=companies[allocation.company_id].name,
             allocation_id=allocation.id,
+            space_id=allocation.space_id,
             zone_name=zone_name,
             space_number=space_number,
             start_date=allocation.start_date,
@@ -260,14 +261,20 @@ def has_active_allocation(
 
 
 def create_allocation(
-    session: Session, tenant_id: uuid.UUID, data: AllocationCreate, actor: str
+    session: Session,
+    tenant_id: uuid.UUID,
+    data: AllocationCreate,
+    actor: str,
+    *,
+    commit: bool = True,
 ) -> ParkedVehicle:
     """Allocate a space to a vehicle (staff approval, US-07), optionally issuing a card.
 
     Refused with a clear reason when the vehicle, its owner or company is inactive, the
     vehicle type does not match the zone, the space or zone is not active, or the space or
     vehicle already has an allocation in the date range. The database constraints refuse
-    the same overlap if two approvals race.
+    the same overlap if two approvals race. `commit=False` leaves the transaction to the
+    caller (approval from a service request, which records its own audit entry).
     """
     vehicle = directory.get_vehicles(session, tenant_id, [data.vehicle_id]).get(data.vehicle_id)
     if vehicle is None:
@@ -337,7 +344,9 @@ def create_allocation(
         # Another approval took the space between the check above and this insert.
         hint = _next_free_hint(session, tenant_id, zone_type, data.start_date)
         raise ConflictError(f"{exc}{hint}") from exc
-    if data.issue_card:
+    if data.issue_card and data.card_code:
+        issue_card_code(session, tenant_id, allocation, data.card_code, actor)
+    elif data.issue_card:
         take_card_from_stock(session, tenant_id, allocation, actor, card_id=data.card_id)
     audit.record(
         tenant_id=tenant_id,
@@ -350,10 +359,30 @@ def create_allocation(
             "vehicle_id": vehicle.id,
             "start_date": data.start_date,
             "end_date": data.end_date,
+            **({"source_request_id": data.source_request_id} if data.source_request_id else {}),
         },
     )
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return _view(session, tenant_id, allocation.id)
+
+
+def list_request_allocations(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
+) -> list[ParkedVehicle]:
+    """Allocations approved from one service request (US-07), voided ones left out."""
+    ids = session.scalars(
+        select(Allocation.id)
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.source_request_id == request_id,
+            Allocation.voided_at.is_(None),
+        )
+        .order_by(Allocation.created_at)
+    ).all()
+    return [_view(session, tenant_id, allocation_id) for allocation_id in ids]
 
 
 def update_allocation(
@@ -617,6 +646,37 @@ def take_card_from_stock(
     if card is None:
         raise BusinessRuleError("Hết thẻ trong kho. Bỏ chọn cấp thẻ hoặc nhập thêm thẻ.")
     _issue_card(session, card, allocation, actor, reason)
+    return card
+
+
+def issue_card_code(
+    session: Session, tenant_id: uuid.UUID, allocation: Allocation, code: str, actor: str
+) -> Card:
+    """Issue the card the building gave for this vehicle (US-07). The code is taken from
+    stock when it is there; a code BeBee does not have yet is added and issued at once. A
+    code already issued to a vehicle is refused. Flushes, never commits."""
+    code = code.strip().upper()
+    if not code:
+        raise BusinessRuleError("Nhập mã thẻ.")
+    if len(code) > MAX_CARD_CODE:
+        raise BusinessRuleError(f"Mã thẻ dài quá {MAX_CARD_CODE} ký tự.")
+    card = session.scalar(
+        select(Card).where(Card.tenant_id == tenant_id, Card.code == code).with_for_update()
+    )
+    if card is None:
+        card = Card(tenant_id=tenant_id, code=code, status="in_stock", created_by=actor)
+        session.add(card)
+        try:
+            session.flush()
+        except IntegrityError as exc:
+            session.rollback()
+            raise ConflictError(f"Mã thẻ {code} vừa được người khác thêm. Thử lại.") from exc
+        _record_card_event(session, card, None, "add", None, actor)
+    elif card.status != "in_stock":
+        raise ConflictError(
+            f"Thẻ {code} không còn trong kho ({_STATUS_NAMES[card.status]}). Nhập mã khác."
+        )
+    _issue_card(session, card, allocation, actor, None)
     return card
 
 
