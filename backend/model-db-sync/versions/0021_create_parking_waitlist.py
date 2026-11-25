@@ -5,8 +5,8 @@ Revises: 0020
 Create Date: 2026-11-26
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0021"
 down_revision = "0020"
@@ -19,8 +19,16 @@ def upgrade() -> None:
         "parking_waitlist_entries",
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("tenant_id", sa.Uuid(), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), onupdate=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            onupdate=sa.func.now(),
+            nullable=False,
+        ),
         sa.Column("created_by", sa.Text(), nullable=True),
         sa.Column("member_id", sa.Uuid(), nullable=False),
         sa.Column("vehicle_type", sa.Text(), nullable=False),
@@ -29,7 +37,9 @@ def upgrade() -> None:
         sa.Column("request_id", sa.Uuid(), nullable=True),
         sa.Column("kind", sa.Text(), nullable=False, server_default="new"),
         sa.Column("swap_from_allocation_id", sa.Uuid(), nullable=True),
-        sa.Column("queued_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "queued_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("status", sa.Text(), nullable=False, server_default="waiting"),
         sa.Column("status_reason", sa.Text(), nullable=True),
         # Primary key
