@@ -11,7 +11,7 @@ CONFIRM(BeBee workshops): the wording, the sign-off and whether to add the build
 from dataclasses import dataclass
 from datetime import date
 
-from deeco.modules.channels.replies import VEHICLE_NAMES, ReplyLanguage, format_date
+from deeco.modules.channels.replies import VEHICLE_NAMES, ReplyLanguage, format_date, reply_subject
 
 SIGN_OFF = {
     "en": "Kind regards,\nBeBee Parking",
@@ -86,6 +86,65 @@ def space_held(language: str, *, vehicle_type: str, hold_until: date) -> Rendere
             "not hear from you, the space will be offered to the next person on the waitlist."
         )
     return RenderedEmail(lang, subject, _wrap(lang, text))
+
+
+FIRST_MONTH = {
+    "full": {
+        "en": "billed as a full month (the space starts before the 15th)",
+        "vi": "tính trọn tháng (bắt đầu trước ngày 15)",
+    },
+    "half": {
+        "en": "billed as half a month (the space starts on or after the 15th)",
+        "vi": "tính nửa tháng (bắt đầu từ ngày 15 trở đi)",
+    },
+}
+
+
+def allocation_confirmation(
+    language: str,
+    *,
+    subject: str | None,
+    request_number: int,
+    vehicle_type: str,
+    plate: str,
+    space: str,
+    zone: str,
+    start_date: date,
+    first_month: str,
+    card_code: str,
+) -> RenderedEmail:
+    """US-07: the confirmation staff send when they approve an allocation. Every value comes
+    from the approval: space, start date, card code and the first month's fee basis. Staff
+    may edit it before sending. No amount: the payment notice (US-20) carries the fee."""
+    lang = _language(language)
+    vehicle = _vehicle(vehicle_type, lang)
+    start = format_date(start_date)
+    basis = FIRST_MONTH[first_month][lang]
+    if lang == "vi":
+        text = (
+            f"Cảm ơn Quý khách đã gửi yêu cầu số {request_number}. Chúng tôi xác nhận chỗ đậu "
+            f"{vehicle} cho xe {plate}:\n\n"
+            f"- Chỗ đậu: {space} (khu {zone})\n"
+            f"- Ngày bắt đầu: {start}\n"
+            f"- Mã thẻ xe: {card_code}\n"
+            f"- Tháng đầu: {basis}\n\n"
+            "Chỗ đậu được gia hạn hằng tháng cho đến khi Quý khách báo ngưng. Quý khách nhận "
+            "thẻ tại quầy lễ tân từ ngày bắt đầu. Thông báo phí sẽ được gửi riêng.\n\n"
+            "Nếu có thông tin nào chưa đúng, vui lòng trả lời email này."
+        )
+    else:
+        text = (
+            f"Thank you for request {request_number}. We confirm a {vehicle} space for "
+            f"vehicle {plate}:\n\n"
+            f"- Space: {space} (zone {zone})\n"
+            f"- Start date: {start}\n"
+            f"- Parking card: {card_code}\n"
+            f"- First month: {basis}\n\n"
+            "The space runs month by month until you ask to cancel it. Please collect the card "
+            "at the front desk from the start date. The payment notice is sent separately.\n\n"
+            "If anything is wrong, please reply to this email."
+        )
+    return RenderedEmail(lang, reply_subject(subject, lang), _wrap(lang, text))
 
 
 def _wrap(language: ReplyLanguage, text: str) -> str:

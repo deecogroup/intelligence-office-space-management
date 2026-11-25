@@ -1,6 +1,7 @@
 import json
 import uuid
 from collections.abc import Callable
+from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response
@@ -9,6 +10,7 @@ from deeco.core.config import Settings
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
 from deeco.modules.channels import (
+    approval,
     availability,
     drafting,
     labelling,
@@ -20,6 +22,9 @@ from deeco.modules.channels import (
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
 from deeco.modules.channels.schemas import (
+    ApprovalProposal,
+    ApprovalResult,
+    ApproveInput,
     ChannelAccountRead,
     DraftLanguageInput,
     HandleManuallyInput,
@@ -273,3 +278,51 @@ def handle_manually(
 ) -> RequestRead:
     """Close a request dealt with outside the app (US-17); the note is required."""
     return replying.handle_manually(session, tenant_id, request_id, note=data.note, actor=user.id)
+
+
+@router.get("/{request_id}/approval")
+def get_approval(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    vehicle_id: uuid.UUID | None = None,
+    space_id: uuid.UUID | None = None,
+    start_date: date | None = None,
+    card_code: Annotated[str | None, Query(max_length=40)] = None,
+) -> ApprovalProposal:
+    """The Approve allocation screen for a New space request (US-07): the proposed vehicle,
+    start date, free space, card and confirmation, worked out by code. The query values are
+    staff's choices on the screen; the confirmation follows them."""
+    return approval.proposal(
+        session,
+        tenant_id,
+        request_id,
+        vehicle_id=vehicle_id,
+        space_id=space_id,
+        start_date=start_date,
+        card_code=card_code,
+    )
+
+
+@router.post("/{request_id}/approve")
+def approve_allocation(
+    request_id: uuid.UUID,
+    data: ApproveInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> ApprovalResult:
+    """Approve the allocation and send the confirmation (US-07). The allocation is saved
+    with its start date and card before the reply is sent; a failed send keeps it and says
+    so (`sent` false). Refused with 409 and the next free space when the space was taken
+    meanwhile; a start date earlier than tomorrow needs `confirm_short_notice`."""
+    return approval.approve(
+        session,
+        tenant_id,
+        request_id,
+        data,
+        actor=user.id,
+        actor_name=user.full_name,
+        adapter_for=_mailboxes(request),
+    )

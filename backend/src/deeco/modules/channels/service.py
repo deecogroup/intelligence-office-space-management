@@ -45,6 +45,7 @@ from deeco.modules.channels.schemas import (
 )
 from deeco.modules.directory import service as directory_service
 from deeco.modules.directory.schemas import MemberDetail
+from deeco.modules.parking import service as parking
 
 SYSTEM_ACTOR = "system"
 CHANNELS = ("email",)
@@ -919,6 +920,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         details_required=list(analysis.REQUIRED_FIELDS.get(request.type or "", ())),
         details_missing=analysis.missing_required(extracted, request.type),
         stall=stall_guide.get_stall_guide(request.status),
+        allocations=parking.list_request_allocations(session, tenant_id, request.id),
     )
 
 

@@ -6,8 +6,8 @@ import "antd/dist/reset.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "DeeCo Initiatives",
-  description: "Workspace for the DeeCo team",
+  title: "BeBee Operations",
+  description: "BeBee parking operations for staff",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

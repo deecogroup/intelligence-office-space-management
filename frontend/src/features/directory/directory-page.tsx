@@ -16,7 +16,7 @@ import {
   Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader } from "@/components/ops";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
@@ -716,33 +716,18 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
   );
 }
 
-const SECTIONS = [
-  { key: "companies", label: "Companies" },
-  { key: "members", label: "Members" },
-  { key: "vehicles", label: "Vehicles" },
-] as const;
-
-export function DirectoryPage() {
+export function DirectoryPage({ kind }: { kind: Kind }) {
   const [tenantId, setTenantId] = useDevTenant();
-  const [section, setSection] = useState<Kind>("companies");
   return (
-    <div className="admin-layout">
-      <aside aria-label="Directory sections" className="admin-side">
-        <span className="admin-side-label">Customers</span>
-        {SECTIONS.map(({ key, label }) => (
-          <button key={key} type="button" aria-pressed={section === key} onClick={() => setSection(key)}>
-            {label}
-          </button>
-        ))}
-        <div className="admin-side-tenant">
-          <TenantSelect value={tenantId} onChange={setTenantId} />
-        </div>
-      </aside>
-      <div className="admin-main" key={`${tenantId}-${section}`}>
-        {section === "companies" && <CompaniesTab tenantId={tenantId} />}
-        {section === "members" && <MembersTab tenantId={tenantId} />}
-        {section === "vehicles" && <VehiclesTab tenantId={tenantId} />}
+    <>
+      <div className="dev-tenant-row">
+        <TenantSelect value={tenantId} onChange={setTenantId} />
       </div>
-    </div>
+      <Fragment key={tenantId}>
+        {kind === "companies" && <CompaniesTab tenantId={tenantId} />}
+        {kind === "members" && <MembersTab tenantId={tenantId} />}
+        {kind === "vehicles" && <VehiclesTab tenantId={tenantId} />}
+      </Fragment>
+    </>
   );
 }

@@ -1,3 +1,5 @@
+import type { ParkedVehicle } from "@/features/parking/types";
+
 export type StatusGroup = "needs_staff" | "waiting_on_customer" | "closed";
 
 export type RequestListItem = {
@@ -25,7 +27,11 @@ export type RequestListItem = {
 };
 
 /** How many requests have this status and type (`type` null: no type yet). */
-export type RequestCount = { status: string; type: string | null; count: number };
+export type RequestCount = {
+  status: string;
+  type: string | null;
+  count: number;
+};
 
 export const GROUP_NAMES: Record<StatusGroup, string> = {
   needs_staff: "Needs staff",
@@ -63,7 +69,13 @@ export const GROUP_STATUSES: Record<StatusGroup, string[]> = {
     "ai_draft_ready",
   ],
   waiting_on_customer: ["needs_info", "waiting_for_reply"],
-  closed: ["sent", "handled_manually", "closed_no_reply", "forwarded", "closed"],
+  closed: [
+    "sent",
+    "handled_manually",
+    "closed_no_reply",
+    "forwarded",
+    "closed",
+  ],
 };
 
 /** Chip colours (ui-guide.md, Statuses); every chip also has its text label. */
@@ -90,7 +102,12 @@ export const STATUS_TONES: Record<string, Tone> = Object.fromEntries(STATUSES);
 export const ALL_STATUSES = STATUSES.map(([status]) => status);
 
 /** Processing stopped before the AI could help; each has a fixed guide (#38). */
-export const STALLED = ["unknown_sender", "no_text", "not_labelled", "not_authorised"];
+export const STALLED = [
+  "unknown_sender",
+  "no_text",
+  "not_labelled",
+  "not_authorised",
+];
 
 /** Status filter shortcuts. A quick view only ticks statuses; the screen does not depend on it. */
 export const QUICK_VIEWS: { name: string; statuses: string[] }[] = [
@@ -106,7 +123,10 @@ export const NO_TYPE = "none";
 
 /** "1 min ago", "3 h ago", "2 d ago": how long since the latest message. */
 export function formatAge(value: string, now: number = Date.now()): string {
-  const minutes = Math.max(0, Math.round((now - new Date(value).getTime()) / 60000));
+  const minutes = Math.max(
+    0,
+    Math.round((now - new Date(value).getTime()) / 60000),
+  );
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.floor(minutes / 60);
@@ -173,7 +193,11 @@ export const REASON_NAMES: Record<string, string> = {
   details_requested: "Staff asked the customer for the missing details.",
 };
 
-export type PlateValue = { text: string; normalized: string; verified: boolean };
+export type PlateValue = {
+  text: string;
+  normalized: string;
+  verified: boolean;
+};
 
 export type DateValue = {
   text: string;
@@ -280,6 +304,8 @@ export type RequestDetail = {
   details_missing: string[];
   /** #38: the fixed guide when processing stopped; `status_reason` picks its line. */
   stall: StallGuide | null;
+  /** US-07: allocations approved from this request. */
+  allocations: ParkedVehicle[];
 };
 
 /** A button on the stall guide: an existing endpoint under `/v1/requests/{id}`. */
@@ -321,7 +347,10 @@ export type AvailabilityCheck = {
   created_by: string;
 };
 
-export const AVAILABILITY_TRIGGER_NAMES: Record<AvailabilityCheck["trigger"], string> = {
+export const AVAILABILITY_TRIGGER_NAMES: Record<
+  AvailabilityCheck["trigger"],
+  string
+> = {
   labelled: "on arrival",
   details_updated: "after the customer's details changed",
   staff: "by staff",
@@ -366,10 +395,72 @@ export const DRAFT_TRIGGER_NAMES: Record<ReplyDraft["trigger"], string> = {
 };
 
 /** US-06: drafts that ask the customer for details. Sending one puts the request in Needs info. */
-export const ASK_INSTRUCTIONS = ["ask_missing_details", "ask_remaining_details", "ask_vehicle_type"];
+export const ASK_INSTRUCTIONS = [
+  "ask_missing_details",
+  "ask_remaining_details",
+  "ask_vehicle_type",
+];
 
 /** An ISO date (YYYY-MM-DD) as dd/mm/yyyy, the way BeBee writes dates. */
 export function formatDate(value: string): string {
   const [year, month, day] = value.split("-");
   return `${day}/${month}/${year}`;
 }
+
+/** US-07: a vehicle of the requesting company, from Directory. */
+export type ApprovalVehicle = {
+  id: string;
+  plate: string;
+  vehicle_type: "car" | "scooter";
+  brand_model: string | null;
+  member_name: string;
+  has_space: boolean;
+};
+
+/** A line of "Checks before approving": `block` turns Approve off, `confirm` needs a tick. */
+export type ApprovalCheck = {
+  key: string;
+  level: "ok" | "block" | "confirm" | "note";
+  text: string;
+};
+
+/** The Approve allocation screen, worked out by code (`GET /requests/{id}/approval`). */
+export type ApprovalProposal = {
+  request_id: string;
+  request_number: number;
+  status: string;
+  company_id: string | null;
+  company_name: string | null;
+  sender: string;
+  asked_at: string;
+  plate_text: string | null;
+  vehicle_type: "car" | "scooter" | null;
+  vehicle: ApprovalVehicle | null;
+  vehicles: ApprovalVehicle[];
+  start_date: string;
+  start_date_source: "requested" | "earliest" | "staff";
+  earliest_start_date: string;
+  first_month: "full" | "half";
+  free_count: number;
+  spaces: SpaceCandidate[];
+  space_id: string | null;
+  space_taken: boolean;
+  cards_in_stock: number;
+  card_code: string | null;
+  card_source: "stock" | "staff" | null;
+  checks: ApprovalCheck[];
+  reply: {
+    language: "vi" | "en";
+    to: string;
+    subject: string;
+    body: string;
+  } | null;
+  approved: ParkedVehicle[];
+};
+
+export type ApprovalResult = {
+  request: RequestDetail;
+  allocation: ParkedVehicle;
+  sent: boolean;
+  send_error: string | null;
+};

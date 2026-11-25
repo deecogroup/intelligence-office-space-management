@@ -1,7 +1,25 @@
 "use client";
 
-import { Alert, App, Button, Input, Modal, Radio, Segmented, Select, Spin } from "antd";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Alert,
+  App,
+  Button,
+  Input,
+  Modal,
+  Radio,
+  Segmented,
+  Select,
+  Spin,
+} from "antd";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { StatusChip, TypeChip } from "./chips";
@@ -46,7 +64,6 @@ type Changed = (next: RequestDetail) => void;
 
 /** The review screen each request type opens, and its button (ui-guide.md, actions). */
 export const REVIEWS: Partial<Record<RequestType, string>> = {
-  new_space: "Review and approve",
   change_vehicle: "Review change",
   adjust_space: "Review change",
   cancel_space: "Review change",
@@ -78,7 +95,8 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
     setDetail(next);
     onChanged();
   };
-  const latestIn = [...detail.messages].reverse().find((m) => m.direction === "in") ?? null;
+  const latestIn =
+    [...detail.messages].reverse().find((m) => m.direction === "in") ?? null;
   const lastActivity = detail.messages.at(-1)?.received_at ?? detail.created_at;
   const current = detail.drafts.find((d) => d.status === "current") ?? null;
 
@@ -90,7 +108,9 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
         <StatusChip status={detail.status} />
         <span className="sr-lab">Type</span>
         <TypeChip type={detail.type} />
-        {detail.type_source === "staff" && <span className="sr-note">set by staff</span>}
+        {detail.type_source === "staff" && (
+          <span className="sr-note">set by staff</span>
+        )}
         <span className="sr-grow" />
         <span className="sr-note" title={formatDateTime(lastActivity)}>
           {formatAge(lastActivity)}
@@ -103,7 +123,10 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
           : detail.sender_external_id}
       </p>
 
-      {detail.stall && <StallPanel tenantId={tenantId} detail={detail} onChanged={changed} />}
+      {detail.stall && (
+        <StallPanel tenantId={tenantId} detail={detail} onChanged={changed} />
+      )}
+      <ApprovedPanel detail={detail} />
 
       <Conversation detail={detail} />
 
@@ -234,6 +257,7 @@ function ActionBar({
   const closed = detail.status_group === "closed";
   return (
     <div className="sr-actionbar">
+      <ReviewAndApprove detail={detail} />
       {review && !detail.stall && (
         <Button type="primary" onClick={onReview}>
           {review}
@@ -318,26 +342,43 @@ function StallPanel({
   const { message } = App.useApp();
   const [busy, setBusy] = useState<string | null>(null);
   const stall = detail.stall!;
-  const reason = (detail.status_reason && stall.reasons[detail.status_reason]) || null;
+  const reason =
+    (detail.status_reason && stall.reasons[detail.status_reason]) || null;
 
   const run = (action: StallAction) => {
     if (action.needs_input) {
-      document.getElementById("sr-relabel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document
+        .getElementById("sr-relabel")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     setBusy(action.key);
-    tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}${action.path}`, action.method)
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}${action.path}`,
+      action.method,
+    )
       .then((next) => {
         onChanged(next);
-        if (next.status === detail.status) message.info("Still stopped: the cause is not fixed yet.");
-        else message.success(`Continued: now ${STATUS_NAMES[next.status] ?? next.status}.`);
+        if (next.status === detail.status)
+          message.info("Still stopped: the cause is not fixed yet.");
+        else
+          message.success(
+            `Continued: now ${STATUS_NAMES[next.status] ?? next.status}.`,
+          );
       })
-      .catch((error) => message.error(errorMessage(error, "Could not continue the request.")))
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not continue the request.")),
+      )
       .finally(() => setBusy(null));
   };
 
   return (
-    <Panel label="Why this stopped" title={`Why this stopped: ${stall.title}`} className="sr-stop">
+    <Panel
+      label="Why this stopped"
+      title={`Why this stopped: ${stall.title}`}
+      className="sr-stop"
+    >
       {reason && <p className="sr-reason">{reason}</p>}
       <p>{stall.guide}</p>
       {stall.actions.length > 0 && (
@@ -355,7 +396,9 @@ function StallPanel({
         </div>
       )}
       {stall.resolved_by.length > 0 && (
-        <p className="sr-note sr-mt">When the cause is fixed, the request continues by itself.</p>
+        <p className="sr-note sr-mt">
+          When the cause is fixed, the request continues by itself.
+        </p>
       )}
     </Panel>
   );
@@ -366,23 +409,32 @@ function DateText({ date }: { date: DateValue | null }) {
   if (date.ambiguous) {
     return (
       <>
-        &ldquo;{date.text}&rdquo; <span className="sr-flag sr-tone-amber">Check: day and month could be swapped</span>{" "}
-        <span className="sr-note">{date.candidates.map(formatDate).join(" or ")}</span>
+        &ldquo;{date.text}&rdquo;{" "}
+        <span className="sr-flag sr-tone-amber">
+          Check: day and month could be swapped
+        </span>{" "}
+        <span className="sr-note">
+          {date.candidates.map(formatDate).join(" or ")}
+        </span>
       </>
     );
   }
   if (!date.value) {
     return (
       <>
-        &ldquo;{date.text}&rdquo; <span className="sr-flag sr-tone-grey">Could not read the date</span>
+        &ldquo;{date.text}&rdquo;{" "}
+        <span className="sr-flag sr-tone-grey">Could not read the date</span>
       </>
     );
   }
   return (
     <>
-      {formatDate(date.value)} <span className="sr-note">&ldquo;{date.text}&rdquo;</span>
+      {formatDate(date.value)}{" "}
+      <span className="sr-note">&ldquo;{date.text}&rdquo;</span>
       {date.source === "relative" && (
-        <span className="sr-flag sr-tone-blue">Suggested by the AI, check it</span>
+        <span className="sr-flag sr-tone-blue">
+          Suggested by the AI, check it
+        </span>
       )}
     </>
   );
@@ -397,7 +449,9 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
     return (
       <Panel label="What the AI read" title="What the AI read">
         <p className="sr-note">
-          {detail.stall ? "Nothing yet: the AI reads it once the request continues." : "The AI has not read it yet."}
+          {detail.stall
+            ? "Nothing yet: the AI reads it once the request continues."
+            : "The AI has not read it yet."}
         </p>
       </Panel>
     );
@@ -419,8 +473,15 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
         <dl className="sr-facts">
           <dt>Request type</dt>
           <dd>
-            {detail.type ? TYPE_NAMES[detail.type as RequestType]?.en ?? detail.type : "No type yet"}
-            {detail.language && <span className="sr-note"> · written in {detail.language.toUpperCase()}</span>}
+            {detail.type
+              ? (TYPE_NAMES[detail.type as RequestType]?.en ?? detail.type)
+              : "No type yet"}
+            {detail.language && (
+              <span className="sr-note">
+                {" "}
+                · written in {detail.language.toUpperCase()}
+              </span>
+            )}
           </dd>
           <dt>{FIELD_NAMES.vehicle_owner}</dt>
           <dd>{e.vehicle_owner ?? notFound}</dd>
@@ -428,9 +489,12 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
           <dd>
             {e.plate ? (
               <>
-                {e.plate.normalized} <span className="sr-note">&ldquo;{e.plate.text}&rdquo;</span>
+                {e.plate.normalized}{" "}
+                <span className="sr-note">&ldquo;{e.plate.text}&rdquo;</span>
                 {!e.plate.verified && (
-                  <span className="sr-flag sr-tone-amber">Unverified: not a Vietnamese plate format</span>
+                  <span className="sr-flag sr-tone-amber">
+                    Unverified: not a Vietnamese plate format
+                  </span>
                 )}
               </>
             ) : (
@@ -440,7 +504,13 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
           <dt>{FIELD_NAMES.vehicle_model}</dt>
           <dd>{e.vehicle_model ?? notFound}</dd>
           <dt>{FIELD_NAMES.vehicle_type}</dt>
-          <dd>{e.vehicle_type === "car" ? "Car" : e.vehicle_type === "scooter" ? "Scooter" : notFound}</dd>
+          <dd>
+            {e.vehicle_type === "car"
+              ? "Car"
+              : e.vehicle_type === "scooter"
+                ? "Scooter"
+                : notFound}
+          </dd>
           <dt>Start date</dt>
           <dd>
             <DateText date={e.start_date} />
@@ -462,9 +532,15 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
           </p>
           <ul className="sr-checklist">
             {detail.details_required.map((f) => (
-              <li key={f} className={missing.has(f) ? "sr-missing" : "sr-found"}>
-                <span aria-hidden>{missing.has(f) ? "✗" : "✓"}</span> {FIELD_NAMES[f] ?? f}
-                <span className="sr-visually-hidden">{missing.has(f) ? ": missing" : ": found"}</span>
+              <li
+                key={f}
+                className={missing.has(f) ? "sr-missing" : "sr-found"}
+              >
+                <span aria-hidden>{missing.has(f) ? "✗" : "✓"}</span>{" "}
+                {FIELD_NAMES[f] ?? f}
+                <span className="sr-visually-hidden">
+                  {missing.has(f) ? ": missing" : ": found"}
+                </span>
               </li>
             ))}
           </ul>
@@ -480,7 +556,12 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
         />
       )}
       {e?.unclear && (
-        <Alert className="sr-mt" type="info" showIcon title="The AI could not tell what the customer wants." />
+        <Alert
+          className="sr-mt"
+          type="info"
+          showIcon
+          title="The AI could not tell what the customer wants."
+        />
       )}
       {e && e.not_found.length > 0 && (
         <p className="sr-note sr-mt">
@@ -505,16 +586,23 @@ export function AvailabilityPanel({
   const { message } = App.useApp();
   const [busy, setBusy] = useState(false);
   const check = detail.availability;
-  const canCheck = detail.availability_pending === null && detail.status_group !== "closed";
+  const canCheck =
+    detail.availability_pending === null && detail.status_group !== "closed";
 
   const checkAgain = () => {
     setBusy(true);
-    tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/availability`, "POST")
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}/availability`,
+      "POST",
+    )
       .then((next) => {
         onChanged(next);
         message.success("Checked again.");
       })
-      .catch((error) => message.error(errorMessage(error, "Could not check for a free space.")))
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not check for a free space.")),
+      )
       .finally(() => setBusy(false));
   };
 
@@ -532,31 +620,42 @@ export function AvailabilityPanel({
     >
       {detail.availability_pending === "vehicle_type" ? (
         <p>
-          <span className="sr-flag sr-tone-amber">Waiting for the vehicle type</span> Spaces are
-          counted per vehicle type. The draft asks the customer for it; the check runs when they
-          answer.
+          <span className="sr-flag sr-tone-amber">
+            Waiting for the vehicle type
+          </span>{" "}
+          Spaces are counted per vehicle type. The draft asks the customer for
+          it; the check runs when they answer.
         </p>
       ) : !check ? (
         <p className="sr-note">Not checked yet.</p>
       ) : (
         <>
           <p>
-            <span className={`sr-chip ${check.free_count > 0 ? "sr-tone-green" : "sr-tone-red"}`}>
+            <span
+              className={`sr-chip ${check.free_count > 0 ? "sr-tone-green" : "sr-tone-red"}`}
+            >
               {check.free_count > 0 ? `Free: ${check.free_count}` : "None free"}
             </span>{" "}
-            {check.vehicle_type === "car" ? "Car" : "Scooter"} spaces from {formatDate(check.start_date)}
+            {check.vehicle_type === "car" ? "Car" : "Scooter"} spaces from{" "}
+            {formatDate(check.start_date)}
             {check.start_date_source === "earliest" && (
-              <span className="sr-flag sr-tone-amber">No start date read: earliest card date used</span>
+              <span className="sr-flag sr-tone-amber">
+                No start date read: earliest card date used
+              </span>
             )}
           </p>
           {check.candidates.length > 0 && (
             <p className="sr-mt">
-              Candidates: {check.candidates.map((c) => `${c.zone_name} · ${c.number}`).join(", ")}
+              Candidates:{" "}
+              {check.candidates
+                .map((c) => `${c.zone_name} · ${c.number}`)
+                .join(", ")}
             </p>
           )}
           <p className="sr-note sr-mt">
-            Checked {formatDateTime(check.checked_at)} {AVAILABILITY_TRIGGER_NAMES[check.trigger]}. A
-            snapshot: approval checks again.
+            Checked {formatDateTime(check.checked_at)}{" "}
+            {AVAILABILITY_TRIGGER_NAMES[check.trigger]}. A snapshot: approval
+            checks again.
           </p>
         </>
       )}
@@ -604,18 +703,27 @@ export function ReplyPanel({
   const failedLast = newest !== null && newest.status === "failed";
   const earlier = detail.drafts.filter((d) => d.status !== "current");
   const canDraft = detail.type !== null && DRAFTABLE.includes(detail.status);
-  const latestIn = [...detail.messages].reverse().find((m) => m.direction === "in") ?? null;
+  const latestIn =
+    [...detail.messages].reverse().find((m) => m.direction === "in") ?? null;
   if (!latestIn) return null;
 
   const run = (path: string, body: unknown, done: string) => {
     setBusy(true);
-    tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/${path}`, "POST", body)
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}/${path}`,
+      "POST",
+      body,
+    )
       .then((next) => {
         onChanged(next);
-        if (next.drafts[0]?.status === "failed") message.warning("The AI could not write the draft.");
+        if (next.drafts[0]?.status === "failed")
+          message.warning("The AI could not write the draft.");
         else message.success(done);
       })
-      .catch((error) => message.error(errorMessage(error, "Could not write the draft.")))
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not write the draft.")),
+      )
       .finally(() => setBusy(false));
   };
 
@@ -625,7 +733,12 @@ export function ReplyPanel({
       content:
         "The AI writes the draft again in this language. Your edits are replaced; the current text is kept in the draft history.",
       okText: "Switch language",
-      onOk: () => run("draft/language", { language }, "Draft written in the new language."),
+      onOk: () =>
+        run(
+          "draft/language",
+          { language },
+          "Draft written in the new language.",
+        ),
     });
 
   const draftAgain = () =>
@@ -642,7 +755,12 @@ export function ReplyPanel({
       label="Reply"
       title={
         <>
-          Reply {current && <span className="sr-ai">· starts from the AI draft, you decide</span>}
+          Reply{" "}
+          {current && (
+            <span className="sr-ai">
+              · starts from the AI draft, you decide
+            </span>
+          )}
         </>
       }
       extra={
@@ -675,7 +793,8 @@ export function ReplyPanel({
           title="The last draft failed"
           description={
             <>
-              {DRAFT_FAILURES[newest.reason ?? ""] ?? "The AI could not write the draft."}{" "}
+              {DRAFT_FAILURES[newest.reason ?? ""] ??
+                "The AI could not write the draft."}{" "}
               {current
                 ? "The draft below is still the current one."
                 : "Write the reply yourself or try again."}
@@ -734,9 +853,13 @@ function ReplyEditor({
   const [outcome, setOutcome] = useState<Outcome>("waiting_for_reply");
   const [sending, setSending] = useState(false);
   const key = useRef(newKey());
-  const asks = fromDraft && draft !== null && ASK_INSTRUCTIONS.includes(draft.instruction);
-  const edited = fromDraft && draft !== null && text.trim() !== (draft.body ?? "").trim();
-  const missingNames = detail.details_missing.map((f) => FIELD_NAMES[f] ?? f).join(", ");
+  const asks =
+    fromDraft && draft !== null && ASK_INSTRUCTIONS.includes(draft.instruction);
+  const edited =
+    fromDraft && draft !== null && text.trim() !== (draft.body ?? "").trim();
+  const missingNames = detail.details_missing
+    .map((f) => FIELD_NAMES[f] ?? f)
+    .join(", ");
   const blocked = !text.trim() ? "Write the reply first." : null;
   const cleanSubject = (subject ?? "").replace(/^\s*(re|tl|aw)\s*:\s*/i, "");
 
@@ -749,12 +872,17 @@ function ReplyEditor({
       // Returning the call keeps the dialog busy until it ends, so it cannot be sent twice.
       onOk: () => {
         setSending(true);
-        return tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/reply`, "POST", {
-          body: text,
-          outcome,
-          idempotency_key: key.current,
-          draft_id: fromDraft && draft ? draft.id : null,
-        })
+        return tenantRequest<RequestDetail>(
+          tenantId,
+          `/v1/requests/${detail.id}/reply`,
+          "POST",
+          {
+            body: text,
+            outcome,
+            idempotency_key: key.current,
+            draft_id: fromDraft && draft ? draft.id : null,
+          },
+        )
           .then((next) => {
             key.current = newKey();
             onChanged(next);
@@ -763,7 +891,9 @@ function ReplyEditor({
               `Reply sent: it is in the conversation. The request is now ${STATUS_NAMES[next.status] ?? next.status}.`,
             );
           })
-          .catch((error) => message.error(errorMessage(error, "The reply was not sent.")))
+          .catch((error) =>
+            message.error(errorMessage(error, "The reply was not sent.")),
+          )
           .finally(() => setSending(false));
       },
     });
@@ -784,7 +914,9 @@ function ReplyEditor({
             onChanged(next);
             message.success("Waiting for the customer's details.");
           })
-          .catch((error) => message.error(errorMessage(error, "Could not mark it as sent."))),
+          .catch((error) =>
+            message.error(errorMessage(error, "Could not mark it as sent.")),
+          ),
     });
 
   return (
@@ -795,7 +927,8 @@ function ReplyEditor({
           <>
             {" "}
             · {DRAFT_LANGUAGE_NAMES[draft.language]} draft,{" "}
-            {DRAFT_TRIGGER_NAMES[draft.trigger].toLowerCase()} {formatDateTime(draft.created_at)}
+            {DRAFT_TRIGGER_NAMES[draft.trigger].toLowerCase()}{" "}
+            {formatDateTime(draft.created_at)}
           </>
         )}
       </p>
@@ -857,7 +990,12 @@ function ReplyEditor({
         />
       </fieldset>
       <div className="sr-acts sr-acts-tight sr-mt">
-        <Button type="primary" onClick={send} loading={sending} disabled={blocked !== null}>
+        <Button
+          type="primary"
+          onClick={send}
+          loading={sending}
+          disabled={blocked !== null}
+        >
           Send reply
         </Button>
         {onClose && (
@@ -884,15 +1022,95 @@ function DraftHistory({ drafts }: { drafts: ReplyDraft[] }) {
         {drafts.map((d) => (
           <li key={d.id}>
             <span className="sr-note">
-              {DRAFT_LANGUAGE_NAMES[d.language]} · {DRAFT_TRIGGER_NAMES[d.trigger]} by {d.created_by},{" "}
+              {DRAFT_LANGUAGE_NAMES[d.language]} ·{" "}
+              {DRAFT_TRIGGER_NAMES[d.trigger]} by {d.created_by},{" "}
               {formatDateTime(d.created_at)}
-              {d.status === "failed" ? " · failed" : d.status === "sent" ? " · sent" : ""}
+              {d.status === "failed"
+                ? " · failed"
+                : d.status === "sent"
+                  ? " · sent"
+                  : ""}
             </span>
             {d.body && <p className="sr-body sr-faded">{d.body}</p>}
           </li>
         ))}
       </ol>
     </details>
+  );
+}
+
+/**
+ * US-07: an AI draft ready New space request is approved on its own screen, which proposes
+ * the space, card and confirmation. Shown on every open New space request; when it cannot be
+ * approved yet the line beside it says why (principle 6).
+ */
+function ReviewAndApprove({ detail }: { detail: RequestDetail }) {
+  const router = useRouter();
+  if (
+    detail.type !== "new_space" ||
+    detail.stall ||
+    detail.allocations.length > 0
+  )
+    return null;
+  const ready =
+    detail.status === "ai_draft_ready" && detail.details_missing.length === 0;
+  const why =
+    detail.details_missing.length > 0
+      ? "Details are still missing: ask the customer first (reply above)."
+      : detail.status !== "ai_draft_ready"
+        ? "The AI draft is not ready yet; you can still review the approval."
+        : detail.availability?.free_count === 0
+          ? "The last check found no free space; the approval checks again."
+          : null;
+  return (
+    <>
+      <Button
+        type={ready ? "primary" : "default"}
+        onClick={() => router.push(`/requests/approve?request=${detail.id}`)}
+      >
+        Review and approve
+      </Button>
+      {why && <span className="sr-note">{why}</span>}
+    </>
+  );
+}
+
+/** US-07: what was approved from this request, and whether the confirmation went out. */
+function ApprovedPanel({ detail }: { detail: RequestDetail }) {
+  if (detail.allocations.length === 0) return null;
+  const sent = detail.status_group === "closed";
+  return (
+    <section
+      className={`sr-panel ${sent ? "" : "sr-stop"}`}
+      aria-label="Approved allocation"
+      role={sent ? undefined : "alert"}
+    >
+      <div className="sr-panel-head">
+        <h3>
+          {sent
+            ? "Allocation approved"
+            : "Allocation approved, but the reply was not sent"}
+        </h3>
+      </div>
+      <ul className="sr-checklist">
+        {detail.allocations.map((a) => (
+          <li key={a.allocation_id}>
+            {a.plate} · space {a.space_number} ({a.zone_name}) from{" "}
+            {formatDate(a.start_date)} · card {a.card_code ?? "none"}
+          </li>
+        ))}
+      </ul>
+      {!sent && (
+        <div className="sr-acts">
+          <Link href={`/requests/approve?request=${detail.id}`}>
+            Try sending again
+          </Link>
+          <span className="sr-note">
+            The space is held. Only the confirmation is left to send.
+          </span>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -912,16 +1130,23 @@ export function HandleManually({
 
   const save = () => {
     setSaving(true);
-    tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/handle-manually`, "POST", {
-      note: note.trim(),
-    })
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}/handle-manually`,
+      "POST",
+      {
+        note: note.trim(),
+      },
+    )
       .then((next) => {
         onChanged(next);
         setOpen(false);
         setNote("");
         message.success("Closed as handled manually.");
       })
-      .catch((error) => message.error(errorMessage(error, "Could not close the request.")))
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not close the request.")),
+      )
       .finally(() => setSaving(false));
   };
 
@@ -937,7 +1162,10 @@ export function HandleManually({
         okButtonProps={{ disabled: !note.trim() }}
         onCancel={() => setOpen(false)}
       >
-        <p>For a request dealt with outside the app. Nothing is sent to the customer.</p>
+        <p>
+          For a request dealt with outside the app. Nothing is sent to the
+          customer.
+        </p>
         <Input.TextArea
           aria-label="How it was handled"
           placeholder="How was it handled? For example: called the customer, space confirmed by phone."
@@ -969,19 +1197,32 @@ function RelabelPanel({
   const save = () => {
     if (!type) return;
     setBusy(true);
-    tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/relabel`, "POST", { type, reason })
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}/relabel`,
+      "POST",
+      { type, reason },
+    )
       .then((next) => {
         onChanged(next);
         setType(null);
         setReason("");
-        message.success("Type changed. The details were read again for the new type.");
+        message.success(
+          "Type changed. The details were read again for the new type.",
+        );
       })
-      .catch((error) => message.error(errorMessage(error, "Could not change the type.")))
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not change the type.")),
+      )
       .finally(() => setBusy(false));
   };
 
   return (
-    <section id="sr-relabel" className="sr-panel" aria-label="Change the request type">
+    <section
+      id="sr-relabel"
+      className="sr-panel"
+      aria-label="Change the request type"
+    >
       <div className="sr-panel-head">
         <h3>{detail.type ? "Change the type" : "Set the type"}</h3>
       </div>
@@ -1005,7 +1246,12 @@ function RelabelPanel({
           autoSize={{ minRows: 2, maxRows: 4 }}
         />
         <div className="sr-acts sr-acts-tight">
-          <Button type="primary" onClick={save} loading={busy} disabled={!type || !reason.trim()}>
+          <Button
+            type="primary"
+            onClick={save}
+            loading={busy}
+            disabled={!type || !reason.trim()}
+          >
             Save type
           </Button>
           <span className="sr-note">
@@ -1072,14 +1318,17 @@ function HistoryPanel({ detail }: { detail: RequestDetail }) {
           {detail.ai_results.map((r) => (
             <li key={r.id}>
               <span className="sr-inline">
-                <span className={`sr-chip ${r.status === "ok" ? "sr-tone-green" : "sr-tone-red"}`}>
+                <span
+                  className={`sr-chip ${r.status === "ok" ? "sr-tone-green" : "sr-tone-red"}`}
+                >
                   {r.status === "ok" ? "OK" : (r.reason ?? r.status)}
                 </span>
                 {AI_TRIGGERS[r.trigger]}
                 {r.type && <TypeChip type={r.type} />}
               </span>
               <span className="sr-note">
-                {formatDateTime(r.created_at)} · {r.model ?? "no model"} · {r.prompt_version}
+                {formatDateTime(r.created_at)} · {r.model ?? "no model"} ·{" "}
+                {r.prompt_version}
               </span>
             </li>
           ))}

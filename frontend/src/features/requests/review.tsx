@@ -1,23 +1,22 @@
 "use client";
 
-import { App, Button, Select, Spin } from "antd";
+import { App, Button, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { StatusChip } from "./chips";
-import { AiReadPanel, ReplyPanel } from "./request-detail";
+import { ReplyPanel } from "./request-detail";
 import {
-  FIELD_NAMES,
   type RequestDetail,
   formatAge,
   formatDate,
 } from "./types";
 
 /**
- * The review screens a request opens (ui-ux-design: "Approve allocation (US-07)" and
- * "Change, adjust, cancel review (US-10 to US-12)"). They gather what staff check before
- * deciding: the proposed space or the allocation to change, the parking cards, the checks,
- * and the reply. The reply is sent for real (US-17). Approving, changing and cancelling an
- * allocation from here are not wired yet: those buttons say why (ui-guide.md, principle 6).
+ * The review screen for a change, adjustment or cancellation (ui-ux-design: "Change, adjust,
+ * cancel review (US-10 to US-12)"): what the customer wrote, the company's allocations, what
+ * the change would be, and the reply, which is sent for real (US-17). Making the change from
+ * here is not wired yet: that button says why (ui-guide.md, principle 6). New space requests
+ * are approved on their own page (US-07, `/requests/approve`).
  */
 
 type Props = {
@@ -26,8 +25,6 @@ type Props = {
   onBack: () => void;
   onChanged: () => void;
 };
-
-type CardStock = { in_stock: number; next_code: string | null };
 
 type Allocation = {
   vehicle_id: string;
@@ -65,7 +62,8 @@ export function RequestReview({ tenantId, requestId, onBack, onChanged }: Props)
     onChanged();
   };
   const props = { tenantId, detail, onBack, onChanged: changed };
-  return detail.type === "new_space" ? <ApproveAllocation {...props} /> : <ReviewChange {...props} />;
+  // New space requests are approved on their own page (US-07, `/requests/approve`).
+  return <ReviewChange {...props} />;
 }
 
 type ScreenProps = {
@@ -120,15 +118,6 @@ function Section({ label, title, children }: { label: string; title: string; chi
   );
 }
 
-function Check({ ok, children }: { ok: boolean; children: ReactNode }) {
-  return (
-    <li className={ok ? "sr-check-ok" : "sr-check-no"}>
-      <span aria-hidden>{ok ? "✓" : "✗"}</span> {children}
-      <span className="sr-visually-hidden">{ok ? " (passed)" : " (not passed)"}</span>
-    </li>
-  );
-}
-
 function sender(detail: RequestDetail) {
   const latest = [...detail.messages].reverse().find((m) => m.direction === "in");
   return `${detail.company_name ?? "Not matched to a member"} · ${detail.sender_external_id} · asked ${formatAge(latest?.received_at ?? detail.created_at)}`;
@@ -157,146 +146,6 @@ function ReplyAndDecision({
         <p className="sr-note sr-mt">{blockedNote}</p>
       </section>
     </>
-  );
-}
-
-/** US-07: approve a space for a New space request. */
-function ApproveAllocation(props: ScreenProps) {
-  const { tenantId, detail } = props;
-  const [stock, setStock] = useState<CardStock | null>(null);
-  const check = detail.availability;
-  const candidates = check?.candidates ?? [];
-  const [spaceId, setSpaceId] = useState<string | null>(candidates[0]?.space_id ?? null);
-  const e = detail.extracted;
-
-  useEffect(() => {
-    void tenantRequest<CardStock>(tenantId, "/v1/parking/cards/stock").then(setStock);
-  }, [tenantId]);
-
-  const type = e?.vehicle_type ? VEHICLE[e.vehicle_type] : null;
-  const start = e?.start_date?.value ? formatDate(e.start_date.value) : null;
-  const missing = detail.details_missing.map((f) => FIELD_NAMES[f] ?? f);
-  const free = (check?.free_count ?? 0) > 0;
-  const cardsOk = (stock?.in_stock ?? 0) >= 1;
-
-  return (
-    <Frame
-      detail={detail}
-      title="Approve allocation"
-      onBack={props.onBack}
-      lead={`${sender(detail)}${type ? ` for 1 ${type.toLowerCase()} space` : ""}${start ? ` from ${start}` : ""}.`}
-      aside={
-        <ReplyAndDecision
-          {...props}
-          decisions={
-            <>
-              <Button type="primary" disabled>
-                Approve and send reply
-              </Button>
-              <Button disabled>Offer waitlist instead</Button>
-            </>
-          }
-          blockedNote={
-            <>
-              Approving from the request is not wired yet: the plate in the email must first be a
-              vehicle registered in Directory. For now, register it and approve under{" "}
-              <b>Parking → Parking registration</b>, then send the reply here. The waitlist comes
-              with US-08. To ask for missing details, send the reply with the question.
-            </>
-          }
-        />
-      }
-    >
-      <Section label="Proposed spaces" title="Proposed spaces">
-        <p className="sr-note">Allocations start on a date and run month by month until someone cancels.</p>
-        <div className="sr-table-wrap">
-          <table className="sr-table">
-            <thead>
-              <tr>
-                <th>Vehicle</th>
-                <th>Plate</th>
-                <th>Space</th>
-                <th>Start</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>
-                  {type ?? <span className="sr-missing-text">Car or scooter?</span>}
-                  {e?.vehicle_model ? ` · ${e.vehicle_model}` : ""}
-                </td>
-                <td className="sr-num">
-                  {e?.plate ? (
-                    <>
-                      {e.plate.normalized}
-                      {!e.plate.verified && <span className="sr-flag sr-tone-amber">Unverified</span>}
-                    </>
-                  ) : (
-                    <span className="sr-missing-text">Missing</span>
-                  )}
-                </td>
-                <td>
-                  {candidates.length > 0 ? (
-                    <Select
-                      aria-label="Space"
-                      size="small"
-                      value={spaceId}
-                      onChange={setSpaceId}
-                      style={{ minWidth: 150 }}
-                      options={candidates.map((c) => ({
-                        value: c.space_id,
-                        label: `${c.zone_name} · ${c.number}`,
-                      }))}
-                    />
-                  ) : (
-                    <span className="sr-missing-text">{check ? "None free" : "Not checked yet"}</span>
-                  )}
-                </td>
-                <td>{start ?? <span className="sr-missing-text">Missing</span>}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p className="sr-note sr-mt">The monthly fee is on the payment notice (US-20), worked out from the rate card.</p>
-      </Section>
-
-      <Section label="Parking cards" title="Parking cards">
-        <p className="sr-note">One card per vehicle, from stock, handed out at the front desk.</p>
-        <dl className="sr-facts">
-          <dt>{type ?? "Vehicle"} cards needed</dt>
-          <dd>
-            1 ·{" "}
-            <span className={cardsOk ? "sr-ok-text" : "sr-missing-text"}>
-              {stock ? `${stock.in_stock} in stock${stock.next_code ? `, next ${stock.next_code}` : ""}` : "…"}
-            </span>
-          </dd>
-        </dl>
-      </Section>
-
-      <Section label="Checks" title="Checks before approving">
-        <ul className="sr-checks-list">
-          <Check ok={detail.member_id !== null}>
-            {detail.member_id ? `Sender is a member of ${detail.company_name}` : "Sender is not a known member"}
-          </Check>
-          <Check ok={missing.length === 0}>
-            {missing.length === 0 ? "Every detail the request needs is here" : `Still missing: ${missing.join(", ")}`}
-          </Check>
-          <Check ok={free}>
-            {check
-              ? free
-                ? `${check.free_count} ${VEHICLE[check.vehicle_type].toLowerCase()} space(s) free from ${formatDate(check.start_date)}`
-                : "No space of this type is free"
-              : "Free spaces not checked yet"}
-          </Check>
-          <Check ok={cardsOk}>{cardsOk ? "Enough cards in stock" : "No card in stock"}</Check>
-          <Check ok={!e?.start_date_too_soon}>
-            {e?.start_date_too_soon ? "Start date too soon to register the card" : "Start date leaves time to register the card"}
-          </Check>
-        </ul>
-      </Section>
-
-      <AiReadPanel detail={detail} />
-    </Frame>
   );
 }
 

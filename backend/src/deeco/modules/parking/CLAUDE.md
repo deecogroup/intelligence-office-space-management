@@ -10,6 +10,10 @@ Owner: Thuy. Zones, spaces, allocations and cards (#28), card replacement (#65, 
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`.
+- Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
+  `create_allocation` takes `card_code` (the building's code: from stock, or added and
+  issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
+  what a request approved.
 
 ## Calls
 
