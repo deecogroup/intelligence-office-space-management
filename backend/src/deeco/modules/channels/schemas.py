@@ -140,6 +140,20 @@ class RequestListItem(BaseModel):
     summary_en: str | None = None
 
 
+class ReplyInput(BaseModel):
+    """US-17: the reply staff send. `idempotency_key` is made once per editor, so a double
+    click or a retry sends one email."""
+
+    body: str = Field(min_length=1, max_length=20000)
+    outcome: Literal["waiting_for_reply", "sent"] = "waiting_for_reply"
+    idempotency_key: str = Field(min_length=8, max_length=100)
+    draft_id: uuid.UUID | None = None
+
+
+class HandleManuallyInput(BaseModel):
+    note: str = Field(min_length=1, max_length=1000)
+
+
 class RequestCount(BaseModel):
     """How many requests have this status and type; `type` none: not labelled yet."""
 
@@ -160,6 +174,11 @@ class MessageRead(BaseModel):
     body_text: str
     has_text: bool
     attachments: list[Attachment]
+    # US-17, sent replies: the staff member who sent it, the AI draft it started from (none
+    # when written from scratch) and whether staff changed the draft before sending.
+    sent_by: str | None = None
+    reply_draft_id: uuid.UUID | None = None
+    edited_from_draft: bool | None = None
 
 
 class StatusChange(BaseModel):
@@ -184,6 +203,8 @@ class RequestRead(BaseModel):
     company_name: str | None = None
     created_at: datetime
     closed_at: datetime | None
+    # US-17: why staff closed it without a reply from the app.
+    handled_note: str | None = None
     messages: list[MessageRead]
     history: list[StatusChange]
     # US-03 labelling: the current label and details, every AI run (newest first) and every

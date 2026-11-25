@@ -21,6 +21,7 @@ from deeco.modules.channels.models import (
     ChannelPollState,
     InboundIgnored,
     LabelCorrection,
+    OutboundMessage,
     ReplyDraft,
     Request,
     RequestAiResult,
@@ -899,9 +900,10 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         member_id=request.member_id,
         company_id=request.company_id,
         company_name=company.name if company else None,
+        handled_note=request.handled_note,
         created_at=request.created_at,
         closed_at=request.closed_at,
-        messages=[MessageRead.model_validate(m) for m in messages],
+        messages=_messages_read(session, tenant_id, list(messages)),
         history=[StatusChange.model_validate(h) for h in history],
         type=request.type,
         type_source=request.type_source,
@@ -918,6 +920,37 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         details_missing=analysis.missing_required(extracted, request.type),
         stall=stall_guide.get_stall_guide(request.status),
     )
+
+
+def _messages_read(
+    session: Session, tenant_id: uuid.UUID, messages: list[RequestMessage]
+) -> list[MessageRead]:
+    """Messages with, for replies staff sent (US-17), the draft they started from and
+    whether staff changed it."""
+    outbound_ids = [m.outbound_message_id for m in messages if m.outbound_message_id]
+    drafts: dict[uuid.UUID, tuple[uuid.UUID, str | None]] = {}
+    if outbound_ids:
+        rows = session.execute(
+            select(OutboundMessage.id, ReplyDraft.id, ReplyDraft.body)
+            .join(
+                ReplyDraft,
+                (ReplyDraft.tenant_id == OutboundMessage.tenant_id)
+                & (ReplyDraft.id == OutboundMessage.reply_draft_id),
+            )
+            .where(OutboundMessage.tenant_id == tenant_id, OutboundMessage.id.in_(outbound_ids))
+        )
+        drafts = {outbound_id: (draft_id, body) for outbound_id, draft_id, body in rows}
+    read = []
+    for m in messages:
+        item = MessageRead.model_validate(m)
+        if m.outbound_message_id:
+            item.sent_by = m.sent_by
+            draft = drafts.get(m.outbound_message_id)
+            if draft:
+                item.reply_draft_id = draft[0]
+                item.edited_from_draft = (draft[1] or "").strip() != m.body_text.strip()
+        read.append(item)
+    return read
 
 
 def availability_pending(request_type: str | None, extracted: Extracted | None) -> str | None:

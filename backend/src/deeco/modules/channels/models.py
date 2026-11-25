@@ -347,7 +347,8 @@ class LabelCorrection(TenantRow, Base):
 DRAFT_LANGUAGES = ("vi", "en")
 # `reply`: written again after a customer reply changed the details (US-06, 0015).
 DRAFT_TRIGGERS = ("auto", "staff", "language_switch", "reply")
-DRAFT_STATUSES = ("current", "replaced", "failed")
+# `sent`: staff sent it (US-17), possibly edited; the sent text is on the message.
+DRAFT_STATUSES = ("current", "replaced", "failed", "sent")
 
 
 class ReplyDraft(TenantRow, Base):
@@ -469,6 +470,11 @@ class OutboundMessage(TenantRow, Base):
             ["channel_accounts.tenant_id", "channel_accounts.id"],
             ondelete="RESTRICT",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "reply_draft_id"],
+            ["reply_drafts.tenant_id", "reply_drafts.id"],
+            ondelete="RESTRICT",
+        ),
         CheckConstraint(_in("kind", OUTBOUND_KINDS), name="kind"),
         CheckConstraint(_in("status", OUTBOUND_STATUSES), name="status"),
         CheckConstraint("attempts >= 0", name="attempts"),
@@ -488,3 +494,5 @@ class OutboundMessage(TenantRow, Base):
     external_thread_id: Mapped[str | None] = mapped_column(Text)
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The AI draft a staff reply started from (US-17); empty when written from scratch.
+    reply_draft_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)

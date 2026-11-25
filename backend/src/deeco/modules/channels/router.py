@@ -1,5 +1,6 @@
 import json
 import uuid
+from collections.abc import Callable
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response
@@ -11,14 +12,19 @@ from deeco.modules.channels import (
     availability,
     drafting,
     labelling,
+    replying,
     resume,
     service,
     stall_guide,
 )
+from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
 from deeco.modules.channels.schemas import (
+    ChannelAccountRead,
     DraftLanguageInput,
+    HandleManuallyInput,
     RelabelInput,
+    ReplyInput,
     RequestCount,
     RequestListItem,
     RequestRead,
@@ -38,6 +44,18 @@ Search = Annotated[str | None, Query(max_length=100)]
 
 def _settings(request: Request) -> Settings:
     return request.app.state.settings
+
+
+def _mailboxes(request: Request) -> Callable[[ChannelAccountRead], ChannelAdapter | None]:
+    """How the API reaches a request's mailbox to send (US-17): the signed-in Gmail client
+    for the configured mailbox, none for any other. Tests set `app.state.mailboxes`."""
+    override = getattr(request.app.state, "mailboxes", None)
+    if override is not None:
+        return override
+    settings = _settings(request)
+    if not gmail_http.gmail_configured(settings):
+        return lambda account: None
+    return gmail_http.adapter_for(settings)
 
 
 @router.get("")
@@ -219,3 +237,39 @@ def resume_request(
     return resume.resume_request(
         session, tenant_id, request_id, actor=user.id, settings=_settings(request)
     )
+
+
+@router.post("/{request_id}/reply")
+def send_reply(
+    request_id: uuid.UUID,
+    data: ReplyInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """Send staff's reply (US-17): the AI draft as edited, or text written from scratch, to
+    the customer who wrote, in the same thread. The same `idempotency_key` sends once."""
+    return replying.send_staff_reply(
+        session,
+        tenant_id,
+        request_id,
+        body=data.body,
+        outcome=data.outcome,
+        idempotency_key=data.idempotency_key,
+        actor=user.id,
+        adapter_for=_mailboxes(request),
+        draft_id=data.draft_id,
+    )
+
+
+@router.post("/{request_id}/handle-manually")
+def handle_manually(
+    request_id: uuid.UUID,
+    data: HandleManuallyInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Close a request dealt with outside the app (US-17); the note is required."""
+    return replying.handle_manually(session, tenant_id, request_id, note=data.note, actor=user.id)

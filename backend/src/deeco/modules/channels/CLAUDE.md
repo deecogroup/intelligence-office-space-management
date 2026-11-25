@@ -94,6 +94,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. `AvailabilityChecked` (free count 0) is where the
   waitlist (US-08) starts. Spaces held for a waitlist offer (US-09) are Parking's to exclude.
+- Staff replies (US-17 #58, `replying.py`): `send_staff_reply` (`POST /requests/{id}/reply`)
+  sends the text staff wrote or edited to the sender of the latest customer email, in the same
+  thread, through `outbound.send_reply` (one email per idempotency key; the editor makes one
+  key). After a send the request moves to `waiting_for_reply` (default), `sent` (final), or
+  `needs_info` when the draft asked for details. The draft is marked `sent` and
+  `outbound_messages.reply_draft_id` links it (migration 0017); `MessageRead` shows `sent_by`
+  and `edited_from_draft`. A failed send changes nothing. The API gets the mailbox client from
+  `router._mailboxes` (Gmail when configured; tests set `app.state.mailboxes`).
+  `handle_manually` closes a request with a required note (`handled_note`).
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
