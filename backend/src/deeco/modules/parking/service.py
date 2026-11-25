@@ -91,7 +91,7 @@ def first_month_basis(start_date: date) -> MonthBasis:
 
 
 def last_month_basis(end_date: date) -> MonthBasis:
-    """Ending (cancelling) on or before the 15th bills half a month; after the 15th, a full month."""
+    """Ending on or before the 15th bills half a month; after the 15th, a full month."""
     return "half" if end_date.day <= HALF_MONTH_FROM_DAY else "full"
 
 
