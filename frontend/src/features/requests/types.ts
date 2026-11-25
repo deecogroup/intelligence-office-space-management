@@ -208,6 +208,11 @@ export type MessageRead = {
   subject: string | null;
   body_text: string;
   has_text: boolean;
+  /** US-17, replies sent from the app: who sent it, the AI draft it started from (null when
+   * written from scratch) and whether staff changed that draft. */
+  sent_by: string | null;
+  reply_draft_id: string | null;
+  edited_from_draft: boolean | null;
 };
 
 export type StatusChange = {
@@ -253,6 +258,8 @@ export type RequestDetail = {
   company_name: string | null;
   created_at: string;
   closed_at: string | null;
+  /** US-17: why staff closed it without a reply from the app. */
+  handled_note: string | null;
   messages: MessageRead[];
   history: StatusChange[];
   type: string | null;
@@ -338,8 +345,8 @@ export type ReplyDraft = {
   language_note: string | null;
   trigger: "auto" | "staff" | "language_switch" | "reply";
   instruction: string;
-  /** At most one draft is `current`; earlier ones are `replaced`. */
-  status: "current" | "replaced" | "failed";
+  /** At most one draft is `current`; earlier ones are `replaced`; `sent` went out (US-17). */
+  status: "current" | "replaced" | "failed" | "sent";
   subject: string | null;
   body: string | null;
   reason: string | null;

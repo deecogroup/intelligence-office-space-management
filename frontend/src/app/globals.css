@@ -217,6 +217,12 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-messages { display: flex; flex-direction: column; gap: 14px; margin: 0; padding: 0; list-style: none; }
 .sr-messages li { display: flex; flex-direction: column; gap: 2px; padding-left: 10px; border-left: 3px solid var(--ops-border); }
 .sr-messages li.sr-out { border-left-color: var(--ops-accent); }
+/* US-17 reply editor */
+.sr-editor { display: flex; flex-direction: column; gap: 6px; }
+.sr-editor .ant-input { font: inherit; line-height: 1.5; }
+.sr-outcome { margin: 10px 0 0; padding: 10px 12px; border: 1px solid var(--ops-border); background: var(--ops-bg); }
+.sr-outcome legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
+.sr-outcome .ant-radio-group { display: flex; flex-direction: column; gap: 6px; }
 .sr-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 600px) {
   .sr-detail { padding: 20px 16px 32px; }
