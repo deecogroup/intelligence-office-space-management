@@ -27,7 +27,6 @@ from deeco.modules.parking.service import create_allocation, tenant_today
 BEBEE = parking_seed.BEBEE_TENANT_ID
 HEADERS = {"X-Tenant-Id": str(BEBEE)}
 API = "/api/v1/parking"
-TODAY = tenant_today()
 
 
 def sid(key: str) -> str:
@@ -76,14 +75,14 @@ def add_vehicle(
 
 
 def change(client: TestClient, allocation: str, vehicle: str, **body):
-    payload = {"new_vehicle_id": vehicle, "effective_date": TODAY.isoformat(), **body}
+    payload = {"new_vehicle_id": vehicle, "effective_date": tenant_today().isoformat(), **body}
     return client.post(
         f"{API}/allocations/{allocation}/vehicle-change", json=payload, headers=HEADERS
     )
 
 
 def preview(client: TestClient, allocation: str, **params):
-    params.setdefault("effective_date", TODAY.isoformat())
+    params.setdefault("effective_date", tenant_today().isoformat())
     return client.get(
         f"{API}/allocations/{allocation}/vehicle-change", params=params, headers=HEADERS
     )
@@ -126,10 +125,10 @@ def test_same_allocation_continues_with_the_new_vehicle(seeded: TestClient) -> N
     )
     assert body["already_saved"] is False
     history = [(h["plate"], h["valid_from"], h["valid_to"]) for h in body["history"]]
-    yesterday = (TODAY - timedelta(days=1)).isoformat()
+    yesterday = (tenant_today() - timedelta(days=1)).isoformat()
     assert history == [
         (OLD_PLATE, "2026-05-01", yesterday),
-        ("59-K1 777.88", TODAY.isoformat(), None),
+        ("59-K1 777.88", tenant_today().isoformat(), None),
     ]
     assert get(seeded, f"allocations/{S1_01}/vehicles").json() == body["history"]
     # The list of parked vehicles shows the new one, once, on the same space.
@@ -278,7 +277,7 @@ def test_a_vehicle_on_another_active_allocation_is_refused(seeded: TestClient) -
             AllocationCreate(
                 vehicle_id=second,
                 space_id=sid("space:S2-01"),
-                start_date=TODAY + timedelta(days=5),
+                start_date=tenant_today() + timedelta(days=5),
                 issue_card=False,
             ),
             "staff",
@@ -320,7 +319,7 @@ def test_an_unverified_plate_needs_confirmation(seeded: TestClient) -> None:
 
 def test_a_past_effective_date_needs_confirmation(seeded: TestClient) -> None:
     new = add_vehicle(seeded)
-    past = (TODAY - timedelta(days=3)).isoformat()
+    past = (tenant_today() - timedelta(days=3)).isoformat()
     shown = preview(seeded, S1_01, new_vehicle_id=new, effective_date=past).json()
     assert shown["blocked_reason"] is None
     assert [w["code"] for w in shown["warnings"]] == ["past_date"]
@@ -346,7 +345,7 @@ def test_the_effective_date_is_required(seeded: TestClient) -> None:
 
 def test_a_future_effective_date_is_refused(seeded: TestClient) -> None:
     new = add_vehicle(seeded)
-    tomorrow = (TODAY + timedelta(days=1)).isoformat()
+    tomorrow = (tenant_today() + timedelta(days=1)).isoformat()
     response = change(seeded, S1_01, new, effective_date=tomorrow)
     assert response.status_code == 422
     assert "chưa tới" in response.json()["detail"]
@@ -401,7 +400,7 @@ def test_the_old_vehicle_keeps_its_days_on_the_old_space(seeded: TestClient) -> 
                 AllocationCreate(
                     vehicle_id=old,
                     space_id=sid("space:S2-01"),
-                    start_date=TODAY - timedelta(days=2),
+                    start_date=tenant_today() - timedelta(days=2),
                     confirm_short_notice=True,
                     issue_card=False,
                 ),
@@ -414,7 +413,7 @@ def test_the_old_vehicle_keeps_its_days_on_the_old_space(seeded: TestClient) -> 
             AllocationCreate(
                 vehicle_id=old,
                 space_id=sid("space:S2-01"),
-                start_date=TODAY + timedelta(days=2),
+                start_date=tenant_today() + timedelta(days=2),
                 issue_card=False,
             ),
             "staff",
@@ -427,13 +426,13 @@ def test_the_old_vehicle_keeps_its_days_on_the_old_space(seeded: TestClient) -> 
 
 def test_ending_after_a_change_closes_the_new_vehicles_period(seeded: TestClient) -> None:
     change(seeded, S1_01, add_vehicle(seeded))
-    end = (TODAY + timedelta(days=30)).isoformat()
+    end = (tenant_today() + timedelta(days=30)).isoformat()
     ended = seeded.post(f"{API}/allocations/{S1_01}/end", json={"end_date": end}, headers=HEADERS)
     assert ended.status_code == 200
     assert get(seeded, f"allocations/{S1_01}/vehicles").json()[-1]["valid_to"] == end
     too_early = seeded.post(
         f"{API}/allocations/{S1_01}/end",
-        json={"end_date": (TODAY - timedelta(days=1)).isoformat()},
+        json={"end_date": (tenant_today() - timedelta(days=1)).isoformat()},
         headers=HEADERS,
     )
     assert too_early.status_code == 422
@@ -457,7 +456,7 @@ def test_voiding_frees_every_plate_of_the_allocation(seeded: TestClient) -> None
             AllocationCreate(
                 vehicle_id=sid("vehicle:scooter-giang"),
                 space_id=sid("space:S1-01"),
-                start_date=TODAY,
+                start_date=tenant_today(),
                 confirm_short_notice=True,
                 issue_card=False,
             ),
@@ -477,14 +476,14 @@ def test_a_new_allocation_starts_its_history(seeded: TestClient) -> None:
             AllocationCreate(
                 vehicle_id=add_vehicle(seeded),
                 space_id=sid("space:S2-02"),
-                start_date=TODAY + timedelta(days=3),
+                start_date=tenant_today() + timedelta(days=3),
                 issue_card=False,
             ),
             "staff",
         )
     history = get(seeded, f"allocations/{created.allocation_id}/vehicles").json()
     assert [(h["plate"], h["valid_from"], h["valid_to"]) for h in history] == [
-        ("59-K1 777.88", (TODAY + timedelta(days=3)).isoformat(), None)
+        ("59-K1 777.88", (tenant_today() + timedelta(days=3)).isoformat(), None)
     ]
 
 
@@ -524,7 +523,7 @@ def test_confirmation_drafts_in_both_languages(seeded: TestClient) -> None:
     body = change(seeded, S1_01, add_vehicle(seeded)).json()
     vi, en = body["drafts"]  # Giang's company has no language: Vietnamese first
     assert (vi["language"], en["language"]) == ("vi", "en")
-    day = TODAY.strftime("%d/%m/%Y")
+    day = tenant_today().strftime("%d/%m/%Y")
     assert vi["subject"] == "Xác nhận đổi xe cho chỗ S1-01"
     for text in ("Đặng Hoàng Giang", day, "59-K1 777.88 (Honda Lead)", OLD_PLATE, "0004"):
         assert text in vi["body"]
@@ -549,7 +548,10 @@ def test_another_tenant_cannot_change_or_read_bebee_allocations(seeded: TestClie
     assert response.status_code == 404
     response = seeded.post(
         f"{API}/allocations/{S1_01}/vehicle-change",
-        json={"new_vehicle_id": sid("vehicle:scooter-giang"), "effective_date": TODAY.isoformat()},
+        json={
+            "new_vehicle_id": sid("vehicle:scooter-giang"),
+            "effective_date": tenant_today().isoformat(),
+        },
         headers=other,
     )
     assert response.status_code == 404

@@ -25,7 +25,6 @@ from deeco.modules.parking.service import create_allocation, tenant_today
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
 HEADERS = {"X-Tenant-Id": str(BEBEE)}
-TODAY = tenant_today()
 
 
 def sid(key: str) -> str:
@@ -57,7 +56,8 @@ def request_for(
 ) -> str:
     """A labelled Change vehicle request, as US-03 leaves it."""
     if start is None:
-        start = DateValue(text=f"{TODAY:%d/%m/%Y}", value=TODAY, source="text")
+        today = tenant_today()
+        start = DateValue(text=f"{today:%d/%m/%Y}", value=today, source="text")
     extracted = Extracted(
         vehicle_type=None,
         plate=plate(new_plate) if new_plate else None,
@@ -127,7 +127,7 @@ def test_proposes_the_new_plate_on_the_customers_space(seeded: TestClient) -> No
         "Honda Lead",
     )
     assert body["allocation_id"] == sid("allocation:s1-01")
-    assert body["effective_date"] == TODAY.isoformat()
+    assert body["effective_date"] == tenant_today().isoformat()
     assert body["permission"]["allowed"] is True
     review = body["review"]
     assert review["current_vehicle"]["plate"] == "59-B1 234.56"
@@ -192,7 +192,7 @@ def test_two_spaces_without_saying_which_needs_a_choice(seeded: TestClient) -> N
             AllocationCreate(
                 vehicle_id=second,
                 space_id=sid("space:S2-01"),
-                start_date=TODAY + timedelta(days=2),
+                start_date=tenant_today() + timedelta(days=2),
                 issue_card=False,
             ),
             "staff",
@@ -234,7 +234,7 @@ def test_an_ambiguous_date_is_left_to_staff(seeded: TestClient) -> None:
 def test_a_past_date_is_a_warning(seeded: TestClient) -> None:
     """Scenario 9."""
     add_vehicle(seeded)
-    past = TODAY - timedelta(days=4)
+    past = tenant_today() - timedelta(days=4)
     start = DateValue(text=f"{past:%d/%m/%Y}", value=past, source="text")
     body = propose(seeded, request_for(seeded, start=start)).json()
     assert codes(body) == ["confirm"]
