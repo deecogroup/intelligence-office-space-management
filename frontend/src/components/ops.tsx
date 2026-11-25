@@ -15,6 +15,8 @@ const CHIP = {
   inactive: { background: "#EEF3F6", color: "#3E4E5C" },
   info: { background: "#E4EEF1", color: "#2F6F84" },
   warn: { background: "#FBF0DC", color: "#7A4E00" },
+  danger: { background: "#FBE4E1", color: "#7A2018" },
+  new: { background: "#E3E9F7", color: "#26408A" },
 } as const;
 
 export function Chip({

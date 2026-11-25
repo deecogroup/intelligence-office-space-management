@@ -25,7 +25,8 @@ export type MemberListItem = Deactivatable & {
   company_id: string;
   company_name: string;
   full_name: string;
-  email: string;
+  /** Optional: members loaded from the monthly parking list (#26) have none until staff add it. */
+  email: string | null;
   phone: string | null;
   role: "administrator" | "member";
   job_title: string | null;
@@ -44,4 +45,53 @@ export type VehicleListItem = Deactivatable & {
   plate_verified: boolean;
   vehicle_type: VehicleType;
   brand_model: string | null;
+};
+
+/** What loading would do with a row's owner or vehicle (#26). */
+export type ImportAction = "new" | "existing";
+
+/** One data row of the monthly parking list, as read and checked. `row` is the Excel row. */
+export type ImportRow = {
+  row: number;
+  stt: string | null;
+  company: string | null;
+  card_code: string | null;
+  owner: string | null;
+  plate: string | null;
+  brand_model: string | null;
+  vehicle_type: VehicleType | null;
+  /** ISO dates (yyyy-mm-dd). */
+  start_date: string | null;
+  end_date: string | null;
+  fee_basis: "full" | "half" | null;
+  amount: number | null;
+  vat: number | null;
+  total: number | null;
+  note: string | null;
+  /** Null when the row has errors. */
+  member_action: ImportAction | null;
+  vehicle_action: ImportAction | null;
+  /** Errors stop the row's company from loading; warnings do not. */
+  errors: string[];
+  warnings: string[];
+};
+
+export type ImportCompany = {
+  name: string;
+  action: ImportAction;
+  rows: ImportRow[];
+  loaded: boolean;
+  /** Why loading failed, when the database refused it. */
+  errors: string[];
+};
+
+export type ImportReport = {
+  sheet: string | null;
+  /** First day of the list's month, ISO. */
+  month: string | null;
+  dry_run: boolean;
+  /** Problems with the file itself: nothing is checked further. */
+  errors: string[];
+  companies: ImportCompany[];
+  unassigned_rows: ImportRow[];
 };
