@@ -227,8 +227,11 @@ def test_a_correction_is_sent_only_after_approval(billing) -> None:
     assert message.to == ["ketoan@lotus.example"]
     assert message.subject.startswith("Thông báo phí đã điều chỉnh")
     assert f"thay thế thông báo {lotus['notice_number']}" in message.body
-    assert "Chênh lệch: -55,000 VND" in message.body
+    # Vietnamese writes thousands with dots, English with commas.
+    assert "Chênh lệch: -55.000 VND" in message.body
+    assert "Tổng cộng: 550.000 VND" in message.body
     assert "Difference: -55,000 VND" in message.body
+    assert "Total: 550,000 VND" in message.body
 
 
 # Scenario 4: the audit log has the approver and the old and new totals.
@@ -303,8 +306,12 @@ def test_the_reply_is_drafted_with_the_corrected_amount(billing) -> None:
     proposed = propose(client, lotus["id"]).json()
     vi, en = proposed["reply_drafts"]  # Lotus's language is not set: Vietnamese first
     assert (vi["language"], en["language"]) == ("vi", "en")
-    for text in (lotus["notice_number"], "605,000 VND", "550,000 VND", "-55,000 VND"):
-        assert text in vi["body"] and text in en["body"]
+    assert lotus["notice_number"] in vi["body"] and lotus["notice_number"] in en["body"]
+    # Vietnamese writes thousands with dots, English with commas.
+    for text in ("605.000 VND", "550.000 VND", "-55.000 VND"):
+        assert text in vi["body"]
+    for text in ("605,000 VND", "550,000 VND", "-55,000 VND"):
+        assert text in en["body"]
     assert "đang duyệt" in vi["body"] and "is approving" in en["body"]
     act_as(client, MINH)
     approved = approve(client, proposed["correction"]["id"]).json()

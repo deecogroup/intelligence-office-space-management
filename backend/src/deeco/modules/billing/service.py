@@ -547,6 +547,12 @@ def send_notice(
     return _notice_to_read(notice)
 
 
+def _vi_number(value: Decimal | int, *, signed: bool = False) -> str:
+    """Whole VND the Vietnamese way, with dots between thousands: 605.000, -55.000."""
+    text = f"{int(value):+,}" if signed else f"{int(value):,}"
+    return text.replace(",", ".")
+
+
 def _build_notice_email(
     detail: "NoticeDetail", replaces: "NoticeDetail | None" = None
 ) -> tuple[str, str]:
@@ -567,8 +573,8 @@ def _build_notice_email(
         diff = total_all - old_total
         correction_vi = (
             f"Thông báo này thay thế thông báo {replaces.notice_number}.\n"
-            f"Tổng cũ: {int(old_total):,} VND. Tổng mới: {int(total_all):,} VND. "
-            f"Chênh lệch: {int(diff):+,} VND.\n\n"
+            f"Tổng cũ: {_vi_number(old_total)} VND. Tổng mới: {_vi_number(total_all)} VND. "
+            f"Chênh lệch: {_vi_number(diff, signed=True)} VND.\n\n"
         )
         correction_en = (
             f"This notice replaces notice {replaces.notice_number}.\n"
@@ -582,11 +588,17 @@ def _build_notice_email(
         if line.line_type == "allocation":
             unit_label = "nguyên tháng" if line.billing_unit == "full_month" else "nửa tháng"
             vtype = "xe máy" if line.vehicle_type == "scooter" else "ô tô"
-            amt_vi = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
+            amt_vi = (
+                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
+                f" = {_vi_number(line.total)}"
+            )
             lines_vi.append(f"  {vtype} ({unit_label}): {amt_vi} VND")
         else:
             label_vi = line.description or "Phí thẻ"
-            amt_vi = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
+            amt_vi = (
+                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
+                f" = {_vi_number(line.total)}"
+            )
             lines_vi.append(f"  {label_vi}: {amt_vi} VND")
 
     body_vi = (
@@ -595,7 +607,7 @@ def _build_notice_email(
         + correction_vi
         + "Chi tiết:\n"
         + "\n".join(lines_vi)
-        + f"\n\nTổng cộng: {int(total_all):,} VND\n\n"
+        + f"\n\nTổng cộng: {_vi_number(total_all)} VND\n\n"
         "Vui lòng thanh toán trước ngày 15 của tháng tiếp theo.\n"
         "Nếu có thắc mắc, vui lòng phản hồi email này kèm số phiếu.\n"
     )
@@ -1022,8 +1034,9 @@ def _reply_drafts(
         body=(
             "Kính gửi quý khách,\n\n"
             f"Cảm ơn quý khách đã phản hồi. Chúng tôi đã kiểm tra lại thông báo "
-            f"{original.notice_number} và thấy có sai sót: số tiền là {old:,} VND, "
-            f"đúng ra phải là {new:,} VND (chênh lệch {diff:+,} VND).\n\n"
+            f"{original.notice_number} và thấy có sai sót: số tiền là {_vi_number(old)} VND, "
+            f"đúng ra phải là {_vi_number(new)} VND "
+            f"(chênh lệch {_vi_number(diff, signed=True)} VND).\n\n"
             f"{vi_state}\n\nTrân trọng,\nBan quản lý BeBee"
         ),
     )
