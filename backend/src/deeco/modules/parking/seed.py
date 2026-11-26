@@ -12,13 +12,15 @@ Per tenant:
 - Vehicle history (US-10): one row per allocation, two for S1-03.
 - 12 cards: 6 active, 1 locked, 1 lost, 4 in stock, each with its history (added, issued,
   locked or reported lost).
+- Scooter waitlist (US-08), since S1 is full: Bình (Acme) first with a plate, Mai (Orchid)
+  second without one yet.
 
 The command line also loads free spaces to work with (`seed(..., free_spaces=True)`):
 zone C2 with 10 car spaces and zone S2 with 15 scooter spaces, none allocated. Tests call
 `seed(session)` without them, so "C1-05 is the only free car space" and "S1 is full" hold.
 
 The Directory seed (companies, members, vehicles) is loaded first, since allocations and
-cards point at its rows. The waitlist entries come with US-08.
+cards point at its rows.
 """
 
 import uuid
@@ -30,12 +32,14 @@ from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.core.tenancy import set_tenant
 from deeco.modules.directory import seed as directory_seed
+from deeco.modules.directory.service import normalize_plate
 from deeco.modules.parking.models import (
     Allocation,
     AllocationVehicle,
     Card,
     CardEvent,
     Space,
+    WaitlistEntry,
     Zone,
 )
 from deeco.modules.parking.service import CARD_WARRANTY_MONTHS, _add_months
@@ -105,6 +109,13 @@ CARD_ENDINGS = {
     "locked": ("lock", "Registration ended", datetime(2026, 11, 1, 1, tzinfo=UTC)),
     "lost": ("mark_lost", "Reported lost by the owner", datetime(2026, 9, 15, 8, tzinfo=UTC)),
 }
+
+
+# Scooter waitlist: key, member, company, plate (None: not given yet), queued at.
+WAITLIST = [
+    ("binh-scooter", "binh", "acme", "{s}-F1 999.99", datetime(2026, 11, 10, 2, tzinfo=UTC)),
+    ("mai-scooter", "mai", "orchid", None, datetime(2026, 11, 18, 3, tzinfo=UTC)),
+]
 
 
 def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
@@ -228,6 +239,21 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
                     occurred_at=at,
                 )
             )
+    session.flush()
+
+    scooter_province = directory_seed.PROVINCES.get(tenant_id, directory_seed.OTHER_PROVINCES)[1]
+    for key, member, company, plate, queued_at in WAITLIST:
+        session.merge(
+            WaitlistEntry(
+                id=sid(f"waitlist:{key}"),
+                tenant_id=tenant_id,
+                member_id=sid(f"member:{member}"),
+                company_id=sid(f"company:{company}"),
+                vehicle_type="scooter",
+                plate=normalize_plate(plate.format(s=scooter_province)) if plate else None,
+                queued_at=queued_at,
+            )
+        )
     session.flush()
 
 

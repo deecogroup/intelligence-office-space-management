@@ -120,6 +120,19 @@ class AvailabilityChecked:
     free_count: int
 
 
+@dataclass(frozen=True)
+class WaitlistJoined:
+    """No space was free, so the request joined the waitlist, or found the customer already
+    on it (US-08 #49). Raised with the check that found no space. The customer gets "no
+    space, you are #N" and staff a notice (`waitlist.py`); both are sent once per request.
+    `outcome` is Parking's: `joined`, `already_waiting` or `same_request`."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    entry_id: uuid.UUID
+    outcome: str
+
+
 Event = (
     RequestCreated
     | RequestMessageAdded
@@ -130,6 +143,7 @@ Event = (
     | RequestRelabelled
     | RequestDetailsUpdated
     | AvailabilityChecked
+    | WaitlistJoined
 )
 Handler = Callable[[Event], None]
 

@@ -434,22 +434,41 @@ class VehicleChangeRead(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+WaitlistStatus = Literal[
+    "waiting", "offered", "allocated", "declined", "expired", "withdrawn", "removed"
+]
+# How `join_waitlist` (US-08) ended: a new entry, the customer's existing entry (already
+# waiting for that type and plate, from another request), or this request's own entry again.
+JoinOutcome = Literal["joined", "already_waiting", "same_request"]
+
+
 class WaitlistEntryRead(BaseModel):
     """A member's place in the waitlist for a vehicle type."""
 
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     member_id: uuid.UUID
-    vehicle_type: str
+    vehicle_type: VehicleType
     vehicle_id: uuid.UUID | None
+    # US-08: normalised, e.g. "59A11111"; None until the customer gives it.
+    plate: str | None = None
     company_id: uuid.UUID
     request_id: uuid.UUID | None
-    kind: str
+    kind: Literal["new", "swap"]
     swap_from_allocation_id: uuid.UUID | None
     queued_at: datetime
-    status: str
+    status: WaitlistStatus
     status_reason: str | None
     # Rank among 'waiting' and 'offered' entries of the same type; None for other statuses.
-    position: int | None
+    position: int | None = None
+
+
+class WaitlistJoin(BaseModel):
+    """US-08: the entry a new-space request is queued on, and how `join_waitlist` ended."""
+
+    entry: WaitlistEntryRead
+    outcome: JoinOutcome
 
 
 class SwapRequest(BaseModel):

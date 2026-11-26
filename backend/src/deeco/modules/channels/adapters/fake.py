@@ -1,6 +1,7 @@
 """In-memory mailbox with the same interface as the real adapters, for tests and local work."""
 
 import itertools
+import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
 
@@ -26,6 +27,9 @@ class FakeMailbox:
         # Set to make the next send fail: `SendError` (refused, not sent), or
         # `SendOutcomeUnknown` (sent, but the answer is lost, as after a timeout).
         self.fail_next: SendError | SendOutcomeUnknown | None = None
+        # Provider ids are unique, like Gmail's: a second mailbox (another demo run on the
+        # same database) must not reuse the first one's, or a reply looks already stored.
+        self._prefix = uuid.uuid4().hex[:8]
         self._ids = itertools.count(1)
 
     def deliver(self, account_external_id: str, message: ChannelMessage) -> None:
@@ -69,7 +73,7 @@ class FakeMailbox:
         failure, self.fail_next = self.fail_next, None
         if isinstance(failure, SendError):
             raise failure
-        n = next(self._ids)
+        n = f"{self._prefix}-{next(self._ids)}"
         sent = SentMessage(
             external_message_id=f"sent-{n}",
             external_thread_id=thread_id or f"sent-thread-{n}",

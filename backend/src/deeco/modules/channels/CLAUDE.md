@@ -13,7 +13,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
   `outbound_messages` (0016); `request_reminder_settings` and
-  `requests.waiting_on_staff_since` (0018).
+  `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0020).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns.
 - Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
@@ -93,8 +93,19 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   staff can check again (`POST /requests/{id}/availability`). Without a vehicle type no
   check runs: the draft asks for it with the other missing details (US-06) and
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
-  `parking.service.earliest_start_date`. `AvailabilityChecked` (free count 0) is where the
-  waitlist (US-08) starts. Spaces held for a waitlist offer (US-09) are Parking's to exclude.
+  `parking.service.earliest_start_date`. Spaces held for a waitlist offer (US-09) are
+  Parking's to exclude.
+- Waitlist (US-08 #49): with free count 0 the check calls `parking.service.join_waitlist`
+  in the same transaction and sets `requests.waitlist_entry_id` (also when the customer
+  was already waiting from another request). Skipped without a member, once a space was
+  approved, or when the entry has left the queue. `WaitlistJoined` then runs
+  `waitlist.notify`: the fixed "you are #N" email (`service.waitlist_email`) as a reply
+  in the request's thread, and an English staff notice (`send_new` to the parking
+  mailbox, like the reminders, until US-16 #57 replaces `_notify_staff`). One key per
+  request each (`waitlist-joined:`, `waitlist-staff:`), so a repeat never sends twice;
+  the status is left as it is. `waitlist.run_worker` retries failed sends for two days
+  (until #21). `RequestRead.waitlist` is the entry with its position. Approval (US-07)
+  takes a waiting request's entry off the queue (`allocated`).
 - Change vehicle (US-10 #51): `vehicle_change.propose` (`GET /requests/{id}/vehicle-change`)
   builds the proposal from the request's checked details, on request and never stored: new
   plate looked up in Directory (or the vehicle to create), the holder's space (staff choose

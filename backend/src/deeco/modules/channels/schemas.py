@@ -12,6 +12,7 @@ from deeco.modules.parking.schemas import (
     SpaceCandidate,
     VehicleChangePreview,
     VehicleSummary,
+    WaitlistEntryRead,
 )
 
 Direction = Literal["in", "out"]
@@ -265,6 +266,9 @@ class RequestRead(BaseModel):
     stall: "StallGuide | None" = None
     # US-07: allocations staff approved from this request (Approve allocation screen).
     allocations: list[ParkedVehicle] = Field(default_factory=list)
+    # US-08: the waitlist entry the request joined (or found the customer on), with the
+    # current place in the queue; `position` is empty once it has left the queue.
+    waitlist: WaitlistEntryRead | None = None
     # US-18: reminders sent in the current wait on staff; Overdue after the last one.
     overdue: bool = False
     reminder_count: int = 0

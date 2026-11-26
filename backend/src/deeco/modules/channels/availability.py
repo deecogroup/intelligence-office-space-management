@@ -12,7 +12,8 @@ ready (`parking.service.earliest_start_date`), and says so.
 
 The result is a snapshot: approval (US-07) checks again. Availability is decided in
 Parking's code only; the AI never states it. `AvailabilityChecked` is raised after commit;
-a count of 0 is where the waitlist (US-08) starts.
+a count of 0 puts the customer on the waitlist (US-08) in the same transaction, and
+`WaitlistJoined` follows.
 """
 
 import logging
@@ -32,7 +33,7 @@ from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import Request, RequestAvailabilityCheck
 from deeco.modules.channels.schemas import RequestRead
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import VehicleType
+from deeco.modules.parking.schemas import VehicleType, WaitlistJoin
 
 logger = logging.getLogger("deeco.channels.availability")
 
@@ -100,6 +101,8 @@ def check_request(
             "free_count": row.free_count,
         },
     )
+    # US-08: no space, so the customer joins the queue in the same transaction.
+    joined = _join_waitlist(session, request, extracted, actor) if row.free_count == 0 else None
     session.commit()
     logger.info(
         "availability checked request=%s vehicle_type=%s free=%s",
@@ -116,6 +119,15 @@ def check_request(
             free_count=row.free_count,
         )
     )
+    if joined is not None:
+        events.publish(
+            events.WaitlistJoined(
+                tenant_id=tenant_id,
+                request_id=request_id,
+                entry_id=joined.entry.id,
+                outcome=joined.outcome,
+            )
+        )
     return row
 
 
@@ -159,6 +171,54 @@ def register(engine: Engine) -> Callable[[], None]:
 
 
 # Helpers
+
+
+def _join_waitlist(
+    session: Session, request: Request, extracted: Extracted, actor: str
+) -> WaitlistJoin | None:
+    """Queue the customer for the vehicle type (US-08), or find them already queued, and
+    link the entry to the request. Skipped without a member, once a space was approved for
+    the request, and when the request's entry has left the queue (staff removed it, or it
+    was allocated): staff decide from there."""
+    tenant_id = request.tenant_id
+    if request.member_id is None:
+        return None
+    if request.waitlist_entry_id is not None:
+        current = parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
+        if current is not None and current.position is None:
+            return None
+    if parking.list_request_allocations(session, tenant_id, request.id):
+        return None
+    assert extracted.vehicle_type is not None
+    try:
+        with session.begin_nested():
+            joined = parking.join_waitlist(
+                session,
+                tenant_id,
+                member_id=request.member_id,
+                vehicle_type=VehicleType(extracted.vehicle_type),
+                plate=extracted.plate.normalized if extracted.plate else None,
+                request_id=request.id,
+                actor=actor,
+            )
+    except (BusinessRuleError, NotFoundError) as exc:
+        # A member or company deactivated since the sender was matched.
+        logger.warning("waitlist not joined request=%s reason=%s", request.id, exc)
+        return None
+    request.waitlist_entry_id = joined.entry.id
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="join_waitlist",
+        entity="request",
+        entity_id=request.id,
+        changes={
+            "entry_id": joined.entry.id,
+            "outcome": joined.outcome,
+            "position": joined.entry.position,
+        },
+    )
+    return joined
 
 
 def _cannot_check(request: Request, extracted: Extracted | None) -> str | None:

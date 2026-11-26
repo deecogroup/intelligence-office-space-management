@@ -994,6 +994,9 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         details_missing=analysis.missing_required(extracted, request.type),
         stall=stall_guide.get_stall_guide(request.status),
         allocations=parking.list_request_allocations(session, tenant_id, request.id),
+        waitlist=parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
+        if request.waitlist_entry_id
+        else None,
         overdue=is_overdue(request),
         reminder_count=request.reminder_count,
         last_reminder_at=request.last_reminder_at,

@@ -6,7 +6,15 @@ import threading
 
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
-from deeco.modules.channels import availability, drafting, labelling, poller, reminders, resume
+from deeco.modules.channels import (
+    availability,
+    drafting,
+    labelling,
+    poller,
+    reminders,
+    resume,
+    waitlist,
+)
 from deeco.modules.channels.adapters import gmail_http
 
 logger = logging.getLogger("deeco.worker")
@@ -26,9 +34,14 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
         availability.register(engine),
         resume.register(engine, settings),
     ]
+    # No free space (US-08): the customer's "you are #N" email and the staff notice go out
+    # through Gmail, so they need it configured; failed sends are retried on a thread.
+    if gmail_http.gmail_configured(settings):
+        unsubscribers.append(waitlist.register(engine, gmail_http.adapter_for(settings), settings))
     polling = _start_poller(engine, settings, stop)
     # Stale request reminders (US-18) on their own thread until the job queue (#21).
     reminding = _start_reminders(engine, settings, stop)
+    waitlist_retry = _start_waitlist_retry(engine, settings, stop)
     logger.info(
         "Worker started (app_env=%s, mailbox polling=%s, stale reminders=%s)",
         settings.app_env,
@@ -38,7 +51,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     try:
         stop.wait()
     finally:
-        for thread in (polling, reminding):
+        for thread in (polling, reminding, waitlist_retry):
             if thread is not None:
                 thread.join(timeout=settings.gmail_timeout_seconds + 5)
         for unsubscribe in unsubscribers:
@@ -77,6 +90,23 @@ def _start_reminders(engine, settings: Settings, stop: threading.Event) -> threa
         args=(engine, gmail_http.adapter_for(settings), settings),
         kwargs={"stop": stop},
         name="stale-reminders",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_waitlist_retry(
+    engine, settings: Settings, stop: threading.Event
+) -> threading.Thread | None:
+    """Send again the waitlist emails (US-08) that failed; the job queue (#21) replaces it."""
+    if not gmail_http.gmail_configured(settings):
+        return None
+    thread = threading.Thread(
+        target=waitlist.run_worker,
+        args=(engine, gmail_http.adapter_for(settings), settings),
+        kwargs={"stop": stop},
+        name="waitlist-retry",
         daemon=True,
     )
     thread.start()
