@@ -39,13 +39,13 @@ FR_EMAIL = (
 
 VI_DRAFT = (
     "Kính gửi Quý khách,\n\nChúng tôi đã nhận được yêu cầu số {{request_number}} đăng ký chỗ "
-    "{{vehicle_type}} cho xe biển số {{plate}} từ ngày {{start_date}}. Bộ phận quản lý bãi xe "
-    "sẽ kiểm tra và phản hồi sớm.\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
+    "{{vehicle_type}} cho xe biển số {{plate}} từ ngày {{start_date}}.\n\n{{free_spaces}}\n\n"
+    "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm.\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
 )
 EN_DRAFT = (
     "Dear customer,\n\nThank you for request {{request_number}}: a {{vehicle_type}} space for "
-    "plate {{plate}} from {{start_date}}. BeBee staff will check it and reply soon.\n\n"
-    "Kind regards,\nBeBee Parking"
+    "plate {{plate}} from {{start_date}}.\n\n{{free_spaces}}\n\nBeBee staff will check it and "
+    "reply soon.\n\nKind regards,\nBeBee Parking"
 )
 
 
@@ -662,9 +662,26 @@ def test_the_free_space_sentence_says_enough_or_not_per_type(found, language, st
     )
 
 
-def test_the_free_space_paragraph_goes_before_the_sign_off() -> None:
-    body = "Dear customer,\n\nThank you.\n\nKind regards,\nBeBee Parking"
-    assert replies.with_availability(body, "There is a free car space.", "en") == (
-        "Dear customer,\n\nThank you.\n\nThere is a free car space.\n\nKind regards,\nBeBee Parking"
-    )
-    assert replies.with_availability("Thank you.", "X.", "en") == "Thank you.\n\nX."
+def test_the_free_space_paragraph_comes_before_the_missing_details() -> None:
+    from pydantic import ValidationError
+
+    context = {
+        "placeholders": ["free_spaces", "missing_details"],
+        "required": replies.required_placeholders("ask_missing_details", free_spaces=True),
+    }
+    ok = "Thank you.\n\n{{free_spaces}}\n\nPlease send:\n{{missing_details}}"
+    assert replies.DraftOutput.model_validate({"body": ok}, context=context).body == ok
+    for body in (
+        "Thank you. Please send:\n{{missing_details}}\n\n{{free_spaces}}",
+        "Thank you.\n\n{{free_spaces}}\n\nPlease send:\n{{missing_details}}\n\n{{free_spaces}}",
+        "Thank you. Please send:\n{{missing_details}}",
+    ):
+        with pytest.raises(ValidationError):
+            replies.DraftOutput.model_validate({"body": body}, context=context)
+
+
+def test_the_task_tells_the_model_where_the_free_space_paragraph_goes() -> None:
+    assert replies.task_for("acknowledge", free_spaces=False) == replies.INSTRUCTIONS["acknowledge"]
+    task = replies.task_for("ask_missing_details", free_spaces=True)
+    assert task.endswith(replies.FREE_SPACES_TASK)
+    assert "{{free_spaces}}" in task and "before anything you ask for" in task

@@ -165,6 +165,8 @@ def _mock_draft(text: str) -> MockResponse:
     ask_vehicle = "car or a scooter" in text
     ask_details = "missing_details" in names
     follow_up = "still needs" in text
+    # US-05: code's free-space paragraph comes first, before anything the reply asks for.
+    free = "\n\n{{free_spaces}}\n\n" if "free_spaces" in names else " "
     if vietnamese:
         about = " cho xe biển số {{plate}}" if plate else ""
         if ask_details:
@@ -180,7 +182,7 @@ def _mock_draft(text: str) -> MockResponse:
             then = "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
         body = (
             "Kính gửi Quý khách,\n\n"
-            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}. {then}"
+            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}.{free}{then}"
             "\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
         )
     else:
@@ -198,7 +200,7 @@ def _mock_draft(text: str) -> MockResponse:
             then = "BeBee staff will check it and reply soon."
         body = (
             "Dear customer,\n\n"
-            f"Thank you, we have received your request{ref}{about}. {then}"
+            f"Thank you, we have received your request{ref}{about}.{free}{then}"
             "\n\nKind regards,\nBeBee Parking"
         )
     return tool_response("write_reply", {"body": body}, usage=MockUsage(len(text) // 4, 80))

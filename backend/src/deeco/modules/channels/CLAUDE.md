@@ -106,8 +106,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 - The draft tells the customer about free spaces (New space with a known type): drafting
   asks Parking itself (`availability.free_spaces`, reads only, so the order of the
   handlers does not matter), code writes `replies.availability_sentence` (enough or not per
-  type; the free count only when short; ends with "staff confirm") and
-  `replies.with_availability` puts it before the sign-off. The AI never states it.
+  type; the free count only when short; ends with "staff confirm") as `{{free_spaces}}`.
+  The model only places it (`replies.task_for`): right after confirming what was asked,
+  before any question; validation refuses it after `{{missing_details}}` or twice. The AI
+  never states it.
 - Waitlist (US-08 #49): with free count 0 the check calls `parking.service.join_waitlist`
   in the same transaction and sets `requests.waitlist_entry_id` (also when the customer
   was already waiting from another request). Skipped without a member, once a space was

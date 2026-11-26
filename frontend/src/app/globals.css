@@ -269,8 +269,6 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-bubble-meta { color: var(--ops-muted); font-size: 12px; }
 .sr-bubble-subject { font-weight: 500; }
 .sr-bubble-status { color: #1f5a33; font-size: 12px; font-weight: 600; }
-.sr-quote-toggle { align-self: flex-start; padding: 0 8px; border: 1px solid var(--ops-border); border-radius: 999px; background: transparent; color: var(--ops-muted); font: inherit; font-size: 12px; cursor: pointer; }
-.sr-quote-toggle:hover { color: var(--ops-navy); border-color: var(--ops-muted); }
 
 /* Actions under the conversation (SR-1044 in the mockup). */
 .sr-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
