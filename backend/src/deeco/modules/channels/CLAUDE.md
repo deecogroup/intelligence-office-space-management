@@ -13,7 +13,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
   `outbound_messages` (0016); `request_reminder_settings` and
-  `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0020).
+  `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023);
+  `staff_notification_recipients` and `staff_notifications` (0025).
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns.
 - Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
@@ -113,8 +114,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   was already waiting from another request). Skipped without a member, once a space was
   approved, or when the entry has left the queue. `WaitlistJoined` then runs
   `waitlist.notify`: the fixed "you are #N" email (`service.waitlist_email`) as a reply
-  in the request's thread, and an English staff notice (`send_new` to the parking
-  mailbox, like the reminders, until US-16 #57 replaces `_notify_staff`). One key per
+  in the request's thread, and an English staff notice (to the staff
+  recipient list through `notifications.notify`, US-16). One key per
   request each (`waitlist-joined:`, `waitlist-staff:`), so a repeat never sends twice;
   the status is left as it is. `waitlist.run_worker` retries failed sends for two days
   (until #21). `RequestRead.waitlist` is the entry with its position. Approval (US-07)
@@ -158,9 +159,24 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`GET/PUT /requests/reminder-settings`, `default` row, code defaults 4 h + 4 h, CONFIRM
   with BeBee), calendar time with a quiet period at night (`REMINDER_QUIET_*`). The send
   key is request + wait start + reminder number, so no repeat sends twice. Runs on a worker
-  thread (`run_worker`) until #21; `remind_tenant` is the per-tenant task. Mail goes to the
-  parking mailbox until US-16's staff recipient list exists. New staff action: call
-  `record_staff_action`.
+  thread (`run_worker`) until #21; `remind_tenant` is the per-tenant task. Mail goes to
+  `notifications.recipients_for` (US-16). New staff action: call `record_staff_action`.
+- Staff emails (US-16 #57, `notifications.py`): English, one per event, each a
+  `staff_notifications` row (key, subject, body, recipients, `outbound_messages` row) sent
+  through `outbound.send_new`. New request: after `RequestLabelled`, or `RequestNotLabelled`
+  ("Not labelled"); a request stalled on arrival (`no_text`, `unknown_sender`) at once,
+  naming the stall and reason. Key per request (`staff-new-request:`), so a fixed stall
+  sends nothing more. Follow-up: one line per customer message (`staff-follow-up:`); on a
+  labelled request the row `waiting` until `RequestDetailsUpdated(source="reply")` brings
+  `changed` (detail fields, worked out in `labelling.reread_reply`), "Customer replied"
+  when none changed or the request has no type. Number, type, company, status, summary
+  (customer's language plus `summary_en`) and link only; never the sender's address.
+  Recipients: `staff_notification_recipients` per tenant (`GET/PUT
+  /requests/staff-recipients`, Admin > Settings > Staff notifications), read at each send;
+  none active: the parking mailbox. `run_worker` (until #21) retries `pending` rows for two
+  days (5 attempts, then `failed`), sends "Customer replied" for a follow-up still
+  `waiting` after 5 minutes, and emails a request from the last hour that labelling never
+  finished. New event (offer ready, dispute): add it to `EVENT_TYPES` with its own key.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
