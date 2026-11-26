@@ -82,8 +82,11 @@ function ApproveAllocation({
   const [cardText, setCardText] = useState<string | null>(null);
   const [proposal, setProposal] = useState<ApprovalProposal | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Staff's own reply text, and the confirmation it was edited from; none until they type.
+  // Staff's own reply text, and the text it was edited from; none until they type.
   const [edit, setEdit] = useState<{ text: string; from: string } | null>(null);
+  // Which text fills the reply box; by default the confirmation once code can write it,
+  // and the AI draft until then.
+  const [source, setSource] = useState<"confirmation" | "draft" | null>(null);
   const [confirmSoon, setConfirmSoon] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -126,8 +129,16 @@ function ApproveAllocation({
   }, [load]);
 
   // The confirmation follows the choices until staff edit it.
-  const replyBody = proposal?.reply?.body ?? "";
+  const confirmationBody = proposal?.reply?.body ?? "";
+  const draftBody = proposal?.ai_draft?.body ?? "";
+  const using =
+    source ?? (confirmationBody || !draftBody ? "confirmation" : "draft");
+  const replyBody = using === "draft" ? draftBody : confirmationBody;
   const text = edit?.text ?? replyBody;
+  const pickText = (next: "confirmation" | "draft") => {
+    setSource(next);
+    setEdit(null);
+  };
 
   if (loadError && !proposal) {
     return (
@@ -156,7 +167,10 @@ function ApproveAllocation({
     (c) => c.key === "card" && c.level === "block",
   );
   const replyChanged =
-    edit !== null && replyBody !== "" && edit.from !== replyBody;
+    using === "confirmation" &&
+    edit !== null &&
+    replyBody !== "" &&
+    edit.from !== replyBody;
 
   const blockedReason = approved
     ? null
@@ -178,6 +192,7 @@ function ApproveAllocation({
       confirm_short_notice: confirmSoon,
       reply_body: text,
       idempotency_key: key.current,
+      draft_id: using === "draft" ? (p.ai_draft?.id ?? null) : null,
     };
     return tenantRequest<ApprovalResult>(
       tenantId,
@@ -482,9 +497,16 @@ function ApproveAllocation({
                 ? "The confirmation to send."
                 : "Sent when you approve. Space, date, card and fee basis are filled in by code; you can edit it first."}
             </p>
-            {p.reply ? (
+            {using === "draft" && p.ai_draft ? (
               <p className="sr-note">
-                To <b>{p.reply.to}</b> · {p.reply.subject} ·{" "}
+                AI draft · To <b>{p.reply?.to ?? p.sender}</b> ·{" "}
+                {p.ai_draft.language === "vi" ? "Vietnamese" : "English"}
+                {!p.reply &&
+                  ". The confirmation is written once a vehicle, a space and a card are chosen."}
+              </p>
+            ) : p.reply ? (
+              <p className="sr-note">
+                Confirmation · To <b>{p.reply.to}</b> · {p.reply.subject} ·{" "}
                 {p.reply.language === "vi" ? "Vietnamese" : "English"}
               </p>
             ) : (
@@ -493,12 +515,38 @@ function ApproveAllocation({
                 are chosen.
               </p>
             )}
+            {p.ai_draft && p.reply && !(approved && closed) && (
+              <p className="sr-note">
+                {using === "draft" ? (
+                  <button
+                    type="button"
+                    className="sr-link"
+                    onClick={() => pickText("confirmation")}
+                  >
+                    Use the confirmation (space, date and card) instead
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="sr-link"
+                    onClick={() => pickText("draft")}
+                  >
+                    Use the AI draft instead
+                  </button>
+                )}
+              </p>
+            )}
             <Input.TextArea
               aria-label="Reply text"
               value={text}
-              onChange={(e) =>
-                setEdit({ text: e.target.value, from: edit?.from ?? replyBody })
-              }
+              onChange={(e) => {
+                // Typing keeps the text it started from, even when a confirmation appears.
+                setSource(using);
+                setEdit({
+                  text: e.target.value,
+                  from: edit?.from ?? replyBody,
+                });
+              }}
               autoSize={{ minRows: 10, maxRows: 22 }}
               maxLength={20000}
               disabled={busy || (approved !== null && closed)}
