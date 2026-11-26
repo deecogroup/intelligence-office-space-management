@@ -32,6 +32,16 @@ class Settings(BaseSettings):
     # The staff app's address, for links in staff emails (https://parking.example.com).
     app_base_url: str | None = None
 
+    # Corrected payment notices (US-14). Only BeBee's accounting staff may approve one;
+    # until Platform has roles (CONFIRM(#55, Di)) they are listed by email, comma-separated,
+    # for example BILLING_ACCOUNTING_EMAILS=ketoan@bebee.example,an@bebee.example.
+    billing_accounting_emails: str = ""
+    # Whoever proposed a correction may also approve it (BeBee may turn this off later)...
+    billing_correction_self_approval: bool = True
+    # ...except when the total changes by this many VND or more (more or less): then a
+    # second accounting user approves.
+    billing_correction_second_approver_from: int = 2_000_000
+
     # The parking mailbox in Gmail (#41): OAuth for that one account, read and send only.
     # Client id and secret belong to the Google Cloud OAuth client; the refresh token comes
     # from `scripts/gmail_authorize.py` (the mailbox owner signs in once). Key Vault in

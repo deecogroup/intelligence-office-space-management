@@ -17,6 +17,7 @@ from deeco.core.tenancy import TenantIdDep
 from deeco.modules.billing import service
 from deeco.modules.billing.schemas import (
     ApproveNoticeRequest,
+    CorrectionRead,
     GenerateNoticesRequest,
     NoticeDetail,
     NoticeRead,
@@ -100,10 +101,18 @@ def list_notices(
     company_id: Annotated[uuid.UUID | None, Query()] = None,
     year: Annotated[int | None, Query()] = None,
     month: Annotated[int | None, Query()] = None,
+    notice_number: Annotated[str | None, Query(max_length=60)] = None,
 ):
-    """List notices with optional filters for status, company and billing period."""
+    """List notices with optional filters for status, company, billing period and the
+    notice number a customer quotes in a dispute."""
     return service.list_notices(
-        session, tenant_id, status=status, company_id=company_id, year=year, month=month
+        session,
+        tenant_id,
+        status=status,
+        company_id=company_id,
+        year=year,
+        month=month,
+        notice_number=notice_number,
     )
 
 
@@ -181,3 +190,63 @@ def recheck_notice(
     Returns outcome: 'correct', 'mismatch' or 'cannot_tell'. Used by US-13.
     """
     return service.recheck_notice(session, tenant_id, notice_id)
+
+
+# ---------------------------------------------------------------------------
+# Corrections (US-14)
+# ---------------------------------------------------------------------------
+
+
+def _policy(request: Request) -> service.CorrectionPolicy:
+    """Who may approve corrections, from the app settings."""
+    return service.CorrectionPolicy.from_settings(request.app.state.settings)
+
+
+@router.post("/notices/{notice_id}/corrections", response_model=CorrectionRead, status_code=201)
+def propose_correction(
+    notice_id: uuid.UUID,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Propose a corrected notice from a mismatch found by the recheck. Nothing is sent.
+
+    Refused when the recheck finds the notice correct; asking twice returns the proposal.
+    """
+    result = service.propose_correction(session, tenant_id, notice_id, user.id, _policy(request))
+    session.commit()
+    return result
+
+
+@router.get("/notices/{notice_id}/correction", response_model=CorrectionRead)
+def get_correction(
+    notice_id: uuid.UUID,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """The proposed or approved correction of a notice, with old and new totals and the
+    reply draft. 404 when the notice has none."""
+    return service.get_correction(session, tenant_id, notice_id, _policy(request))
+
+
+@router.post("/corrections/{correction_id}/approve", response_model=CorrectionRead)
+def approve_correction(
+    correction_id: uuid.UUID,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Accounting approves a corrected notice: it replaces the old one, which is kept.
+
+    Refused for staff who are not accounting, and for the proposer when a second approver
+    is required. The approved correction is then sent with the notice send route.
+    """
+    result = service.approve_correction(
+        session, tenant_id, correction_id, user.id, user.email, _policy(request)
+    )
+    session.commit()
+    return result

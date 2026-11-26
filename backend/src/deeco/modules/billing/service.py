@@ -4,16 +4,20 @@ import logging
 import uuid
 from calendar import monthrange
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.modules.billing.models import Notice, NoticeLine, RateCard
 from deeco.modules.billing.schemas import (
+    CorrectionRead,
     NoticeDetail,
     NoticeLineRead,
     NoticeRead,
@@ -21,6 +25,7 @@ from deeco.modules.billing.schemas import (
     RateCardUpsert,
     RecheckLineComparison,
     RecheckResult,
+    ReplyDraft,
 )
 
 FeeBasis = Literal["full", "half"]
@@ -184,7 +189,39 @@ def _notice_to_read(notice: Notice) -> NoticeRead:
         email_to=notice.email_to,
         corrects_notice_id=notice.corrects_notice_id,
         created_at=notice.created_at,
+        proposed_by=notice.proposed_by,
+        proposed_at=notice.proposed_at,
     )
+
+
+def _with_replacements(
+    session: Session, tenant_id: uuid.UUID, reads: list[NoticeRead]
+) -> list[NoticeRead]:
+    """Fill "Replaced by ..." on notices an approved correction replaced (US-14)."""
+    ids = [r.id for r in reads if r.status == "superseded"]
+    if not ids:
+        return reads
+    replacements = {
+        old_id: (new_id, number)
+        for new_id, number, old_id in session.execute(
+            select(Notice.id, Notice.notice_number, Notice.corrects_notice_id).where(
+                Notice.tenant_id == tenant_id,
+                Notice.corrects_notice_id.in_(ids),
+                Notice.status.not_in(("proposed", "superseded")),
+            )
+        )
+    }
+    return [
+        r.model_copy(
+            update={
+                "replaced_by_notice_id": replacements[r.id][0],
+                "replaced_by_notice_number": replacements[r.id][1],
+            }
+        )
+        if r.id in replacements
+        else r
+        for r in reads
+    ]
 
 
 def _line_to_read(line: NoticeLine) -> NoticeLineRead:
@@ -372,9 +409,13 @@ def list_notices(
     company_id: uuid.UUID | None = None,
     year: int | None = None,
     month: int | None = None,
+    notice_number: str | None = None,
 ) -> list[NoticeRead]:
-    """Return notices for the tenant, optionally filtered by status, company or period."""
+    """Return notices for the tenant, optionally filtered by status, company, period or
+    notice number (the number a customer quotes in a fee dispute)."""
     query = select(Notice).where(Notice.tenant_id == tenant_id)
+    if notice_number:
+        query = query.where(Notice.notice_number == notice_number.strip())
     if status:
         query = query.where(Notice.status == status)
     if company_id:
@@ -386,7 +427,8 @@ def list_notices(
     query = query.order_by(
         Notice.period_year.desc(), Notice.period_month.desc(), Notice.notice_number
     )
-    return [_notice_to_read(n) for n in session.scalars(query).all()]
+    reads = [_notice_to_read(n) for n in session.scalars(query).all()]
+    return _with_replacements(session, tenant_id, reads)
 
 
 def get_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> NoticeDetail:
@@ -397,8 +439,9 @@ def get_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> 
         .where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id)
         .order_by(NoticeLine.created_at)
     ).all()
+    (read,) = _with_replacements(session, tenant_id, [_notice_to_read(notice)])
     return NoticeDetail(
-        **_notice_to_read(notice).model_dump(),
+        **read.model_dump(),
         lines=[_line_to_read(line) for line in lines_rows],
         input_snapshot=notice.input_snapshot,
     )
@@ -458,6 +501,9 @@ def send_notice(
     from deeco.modules.channels.outbound import SendResult
 
     notice = _get_notice(session, tenant_id, notice_id)
+    if notice.status == "proposed":
+        # US-14: a corrected amount reaches the customer only after accounting approves it.
+        raise BusinessRuleError("Accounting has not approved this corrected notice yet.")
     if notice.status != "approved":
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
     if not notice.email_to or not notice.email_to.strip():
@@ -466,7 +512,13 @@ def send_notice(
         )
 
     detail = get_notice(session, tenant_id, notice_id)
-    subject, body = _build_notice_email(detail)
+    # A corrected notice also states what it replaces and the difference (US-14).
+    replaces = (
+        get_notice(session, tenant_id, notice.corrects_notice_id)
+        if notice.corrects_notice_id
+        else None
+    )
+    subject, body = _build_notice_email(detail, replaces=replaces)
 
     # Idempotency key: one send per notice, per approval timestamp.
     idempotency_key = f"notice:{notice_id}"
@@ -495,17 +547,40 @@ def send_notice(
     return _notice_to_read(notice)
 
 
-def _build_notice_email(detail: "NoticeDetail") -> tuple[str, str]:
+def _vi_number(value: Decimal | int, *, signed: bool = False) -> str:
+    """Whole VND the Vietnamese way, with dots between thousands: 605.000, -55.000."""
+    text = f"{int(value):+,}" if signed else f"{int(value):,}"
+    return text.replace(",", ".")
+
+
+def _build_notice_email(
+    detail: "NoticeDetail", replaces: "NoticeDetail | None" = None
+) -> tuple[str, str]:
     """Build the subject and plain-text body for a payment notice email.
 
     Returns (subject_vi, body_vi) — Vietnamese is the primary language.
-    English version is included below the Vietnamese block.
+    English version is included below the Vietnamese block. A corrected notice (US-14)
+    starts with the notice it replaces, the old and new totals and the difference.
     """
     month_vi = detail.period_month
     year = detail.period_year
     num = detail.notice_number or ""
 
     total_all = sum(line.total for line in detail.lines)
+    correction_vi = correction_en = ""
+    if replaces is not None:
+        old_total = _total(replaces)
+        diff = total_all - old_total
+        correction_vi = (
+            f"Thông báo này thay thế thông báo {replaces.notice_number}.\n"
+            f"Tổng cũ: {_vi_number(old_total)} VND. Tổng mới: {_vi_number(total_all)} VND. "
+            f"Chênh lệch: {_vi_number(diff, signed=True)} VND.\n\n"
+        )
+        correction_en = (
+            f"This notice replaces notice {replaces.notice_number}.\n"
+            f"Old total: {int(old_total):,} VND. New total: {int(total_all):,} VND. "
+            f"Difference: {int(diff):+,} VND.\n\n"
+        )
 
     # --- Vietnamese block ---
     lines_vi = []
@@ -513,17 +588,26 @@ def _build_notice_email(detail: "NoticeDetail") -> tuple[str, str]:
         if line.line_type == "allocation":
             unit_label = "nguyên tháng" if line.billing_unit == "full_month" else "nửa tháng"
             vtype = "xe máy" if line.vehicle_type == "scooter" else "ô tô"
-            amt_vi = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
+            amt_vi = (
+                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
+                f" = {_vi_number(line.total)}"
+            )
             lines_vi.append(f"  {vtype} ({unit_label}): {amt_vi} VND")
         else:
             label_vi = line.description or "Phí thẻ"
-            amt_vi = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
+            amt_vi = (
+                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
+                f" = {_vi_number(line.total)}"
+            )
             lines_vi.append(f"  {label_vi}: {amt_vi} VND")
 
     body_vi = (
         f"Thông báo thanh toán phí đậu xe tháng {month_vi:02d}/{year}\n"
         f"Số phiếu: {num}\n\n"
-        "Chi tiết:\n" + "\n".join(lines_vi) + f"\n\nTổng cộng: {int(total_all):,} VND\n\n"
+        + correction_vi
+        + "Chi tiết:\n"
+        + "\n".join(lines_vi)
+        + f"\n\nTổng cộng: {_vi_number(total_all)} VND\n\n"
         "Vui lòng thanh toán trước ngày 15 của tháng tiếp theo.\n"
         "Nếu có thắc mắc, vui lòng phản hồi email này kèm số phiếu.\n"
     )
@@ -544,12 +628,16 @@ def _build_notice_email(detail: "NoticeDetail") -> tuple[str, str]:
     body_en = (
         f"\n---\nParking fee notice for {month_vi:02d}/{year}\n"
         f"Notice number: {num}\n\n"
-        "Details:\n" + "\n".join(lines_en) + f"\n\nTotal: {int(total_all):,} VND\n\n"
+        + correction_en
+        + "Details:\n"
+        + "\n".join(lines_en)
+        + f"\n\nTotal: {int(total_all):,} VND\n\n"
         "Please settle by the 15th of the following month.\n"
         "Reply to this email quoting the notice number if you have questions.\n"
     )
 
-    subject = f"Thông báo phí đậu xe tháng {month_vi:02d}/{year} – {num}"
+    prefix = "Thông báo phí đã điều chỉnh" if replaces is not None else "Thông báo phí đậu xe"
+    subject = f"{prefix} tháng {month_vi:02d}/{year} – {num}"
     return subject, body_vi + body_en
 
 
@@ -636,3 +724,331 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
         lines=comparisons,
         differing_lines=differing,
     )
+
+
+# ---------------------------------------------------------------------------
+# Corrections (US-14)
+# ---------------------------------------------------------------------------
+#
+# Workflow:
+# 1. Staff open the Fee check of a disputed notice. When the recheck (US-13) finds a
+#    mismatch, `propose_correction` builds a new notice for the same company and month:
+#    every line of the old notice, with the recomputed amounts where the recheck differs.
+#    It is `proposed` and points at the old notice (`corrects_notice_id`). Nothing reaches
+#    the customer: a proposed notice cannot be sent.
+# 2. `approve_correction`: an accounting user approves it. In one transaction the old notice
+#    becomes `superseded` (kept, shown as "Replaced by ...") and the correction `approved`.
+#    A second approver is required when the proposer may not approve their own correction
+#    (setting off) or when the total changes by the limit or more. An audit entry records
+#    the approver and the old and new totals.
+# 3. The approved correction is sent like any notice (`send_notice`), with the difference.
+#    The dispute reply (`ReplyDraft`) is built in code from the same amounts; staff send it
+#    from the request (US-17) and may do so before approval, saying a correction is coming.
+# Decisions: docs/decisions/DC-55-us-14-correct-wrong-notice.md.
+
+
+@dataclass(frozen=True)
+class CorrectionPolicy:
+    """Who may approve a correction, from the settings (US-14)."""
+
+    # Lower-cased emails of BeBee's accounting staff; only they may approve.
+    accounting_emails: frozenset[str]
+    # Whether the person who proposed a correction may approve it below the limit.
+    self_approval: bool
+    # A total change of this many VND or more (more or less) always needs a second approver.
+    second_approver_from: Decimal
+
+    @classmethod
+    def from_settings(cls, settings) -> "CorrectionPolicy":
+        emails = {e.strip().lower() for e in settings.billing_accounting_emails.split(",")}
+        return cls(
+            accounting_emails=frozenset(e for e in emails if e),
+            self_approval=settings.billing_correction_self_approval,
+            second_approver_from=Decimal(settings.billing_correction_second_approver_from),
+        )
+
+    def needs_second_approver(self, difference: Decimal) -> bool:
+        return not self.self_approval or abs(difference) >= self.second_approver_from
+
+
+def _total(notice: NoticeDetail) -> Decimal:
+    """A notice's total with VAT: the sum of its line totals."""
+    return sum((line.total for line in notice.lines), Decimal(0))
+
+
+def _open_correction(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID):
+    """The correction of `notice_id` that is proposed or in force, newest first; or None."""
+    return session.scalar(
+        select(Notice)
+        .where(
+            Notice.tenant_id == tenant_id,
+            Notice.corrects_notice_id == notice_id,
+            Notice.status != "superseded",
+        )
+        .order_by(Notice.created_at.desc())
+        .limit(1)
+    )
+
+
+def propose_correction(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    actor: str,
+    policy: CorrectionPolicy,
+) -> CorrectionRead:
+    """Propose a corrected notice from the recheck of `notice_id` (workflow step 1).
+
+    Refused unless the recheck finds a mismatch. Proposing twice returns the open proposal.
+    Flushes; the caller commits.
+    """
+    old = session.scalar(
+        select(Notice)
+        .where(Notice.tenant_id == tenant_id, Notice.id == notice_id)
+        .with_for_update()
+    )
+    if old is None:
+        raise NotFoundError("Notice not found.")
+    if old.status in ("proposed", "superseded", "draft"):
+        raise BusinessRuleError(
+            f"Only a notice that was approved or sent can be corrected; this one is {old.status!r}."
+        )
+    # A second click (or another staff member) gets the proposal that already exists.
+    existing = _open_correction(session, tenant_id, old.id)
+    if existing is not None:
+        return get_correction(session, tenant_id, old.id, policy)
+
+    # Recompute the old notice (US-13); only a mismatch has something to correct.
+    recheck = recheck_notice(session, tenant_id, old.id)
+    if recheck.outcome == "cannot_tell":
+        raise BusinessRuleError(
+            f"The recheck cannot tell: {recheck.cannot_tell_reason} Ask accounting (US-15)."
+        )
+    if recheck.outcome != "mismatch":
+        raise BusinessRuleError("The recheck found the notice correct: nothing to correct.")
+
+    # The correction keeps the old notice's company, month, recipients and snapshot; its
+    # number is the old one with a correction suffix (BEE-2026-11-001-C1), so the monthly
+    # numbering keeps no gaps.
+    corrections_so_far = session.scalar(
+        select(func.count()).where(
+            Notice.tenant_id == tenant_id, Notice.corrects_notice_id == old.id
+        )
+    )
+    correction = Notice(
+        tenant_id=tenant_id,
+        company_id=old.company_id,
+        period_year=old.period_year,
+        period_month=old.period_month,
+        notice_number=f"{old.notice_number}-C{corrections_so_far + 1}",
+        status="proposed",
+        email_to=old.email_to,
+        corrects_notice_id=old.id,
+        input_snapshot=old.input_snapshot,
+        proposed_by=actor,
+        proposed_at=datetime.now(UTC),
+        created_by=actor,
+    )
+    session.add(correction)
+    session.flush()
+
+    # Every old line is copied; a line the recheck found wrong takes the recomputed amounts.
+    old_lines = {
+        line.id: line
+        for line in session.scalars(
+            select(NoticeLine).where(
+                NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == old.id
+            )
+        )
+    }
+    for compared in recheck.lines:
+        line = old_lines[compared.line_id]
+        session.add(
+            NoticeLine(
+                tenant_id=tenant_id,
+                notice_id=correction.id,
+                line_type=line.line_type,
+                vehicle_type=line.vehicle_type,
+                billing_unit=line.billing_unit,
+                description=line.description,
+                amount=compared.computed_amount,
+                vat_rate=line.vat_rate,
+                vat_amount=compared.computed_vat_amount,
+                total=compared.computed_total,
+                created_by=actor,
+            )
+        )
+    try:
+        session.flush()
+    except IntegrityError:
+        # Another proposal for the same notice won the race: show that one instead.
+        session.rollback()
+        if _open_correction(session, tenant_id, notice_id) is None:
+            raise
+        return get_correction(session, tenant_id, notice_id, policy)
+
+    result = get_correction(session, tenant_id, old.id, policy)
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="propose_correction",
+        entity="notice",
+        entity_id=correction.id,
+        changes={
+            "corrects_notice_id": old.id,
+            "old_total": str(result.old_total),
+            "new_total": str(result.new_total),
+        },
+    )
+    return result
+
+
+def get_correction(
+    session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID, policy: CorrectionPolicy
+) -> CorrectionRead:
+    """The open or approved correction of `notice_id`, with both totals and the reply."""
+    correction = _open_correction(session, tenant_id, notice_id)
+    if correction is None:
+        raise NotFoundError("This notice has no correction.")
+    new = get_notice(session, tenant_id, correction.id)
+    original = get_notice(session, tenant_id, notice_id)
+    old_total, new_total = _total(original), _total(new)
+    difference = new_total - old_total
+    return CorrectionRead(
+        correction=new,
+        original=NoticeRead(**original.model_dump(exclude={"lines", "input_snapshot"})),
+        old_total=old_total,
+        new_total=new_total,
+        difference=difference,
+        needs_second_approver=policy.needs_second_approver(difference),
+        reply_drafts=_reply_drafts(session, tenant_id, original, new, difference),
+    )
+
+
+def approve_correction(
+    session: Session,
+    tenant_id: uuid.UUID,
+    correction_id: uuid.UUID,
+    approver_id: str,
+    approver_email: str,
+    policy: CorrectionPolicy,
+) -> CorrectionRead:
+    """Accounting approves a proposed correction (workflow step 2). Flushes; the caller
+    commits, so superseding the old notice and approving the new one is one transaction."""
+    correction = session.scalar(
+        select(Notice)
+        .where(Notice.tenant_id == tenant_id, Notice.id == correction_id)
+        .with_for_update()
+    )
+    if correction is None or correction.corrects_notice_id is None:
+        raise NotFoundError("Correction not found.")
+    if correction.status != "proposed":
+        raise BusinessRuleError(f"This correction is already {correction.status!r}.")
+    # Only BeBee's accounting staff approve (until Platform has roles: the settings list).
+    if approver_email.strip().lower() not in policy.accounting_emails:
+        raise BusinessRuleError("Only accounting can approve a corrected notice.")
+
+    current = get_correction(session, tenant_id, correction.corrects_notice_id, policy)
+    if current.needs_second_approver and approver_id == correction.proposed_by:
+        raise BusinessRuleError(
+            "A second accounting user must approve this correction: you proposed it"
+            + (
+                f" and the total changes by {int(abs(current.difference)):,} VND."
+                if abs(current.difference) >= policy.second_approver_from
+                else "."
+            )
+        )
+
+    old = session.scalar(
+        select(Notice)
+        .where(Notice.tenant_id == tenant_id, Notice.id == correction.corrects_notice_id)
+        .with_for_update()
+    )
+    if old.status == "superseded":
+        raise BusinessRuleError("The notice was already replaced by another correction.")
+    # The old notice leaves "in force" first, so the one-notice-per-month index allows the
+    # correction to take its place.
+    old.status = "superseded"
+    session.flush()
+    correction.status = "approved"
+    correction.approved_by = approver_id
+    correction.approved_at = datetime.now(UTC)
+    session.flush()
+
+    audit.record(
+        tenant_id=tenant_id,
+        actor=approver_id,
+        action="approve_correction",
+        entity="notice",
+        entity_id=correction.id,
+        changes={
+            "approver": approver_id,
+            "replaces_notice_id": old.id,
+            "old_total": str(current.old_total),
+            "new_total": str(current.new_total),
+            "difference": str(current.difference),
+        },
+    )
+    return get_correction(session, tenant_id, old.id, policy)
+
+
+def _reply_drafts(
+    session: Session,
+    tenant_id: uuid.UUID,
+    original: NoticeDetail,
+    correction: NoticeDetail,
+    difference: Decimal,
+) -> list[ReplyDraft]:
+    """The dispute reply in Vietnamese and English, the company's language first.
+
+    Every amount comes from the saved notices, never from the AI. Before approval it says a
+    corrected notice is coming; after approval, that it was approved and is sent by email.
+    """
+    import deeco.modules.directory.service as directory
+
+    company = (
+        directory.get_company(session, tenant_id, original.company_id)
+        if original.company_id
+        else None
+    )
+    old, new = int(_total(original)), int(_total(correction))
+    diff = int(difference)
+    approved = correction.status != "proposed"
+    vi_state = (
+        f"Kế toán đã duyệt thông báo điều chỉnh {correction.notice_number}; "
+        "chúng tôi gửi thông báo này qua một email riêng."
+        if approved
+        else "Bộ phận kế toán đang duyệt thông báo điều chỉnh; "
+        "quý khách sẽ nhận được thông báo này qua email sau khi được duyệt."
+    )
+    en_state = (
+        f"Our accounting team approved the corrected notice {correction.notice_number}; "
+        "we are sending it to you in a separate email."
+        if approved
+        else "Our accounting team is approving a corrected notice; "
+        "you will receive it by email once it is approved."
+    )
+    vi = ReplyDraft(
+        language="vi",
+        subject=f"Điều chỉnh thông báo phí {original.notice_number}",
+        body=(
+            "Kính gửi quý khách,\n\n"
+            f"Cảm ơn quý khách đã phản hồi. Chúng tôi đã kiểm tra lại thông báo "
+            f"{original.notice_number} và thấy có sai sót: số tiền là {_vi_number(old)} VND, "
+            f"đúng ra phải là {_vi_number(new)} VND "
+            f"(chênh lệch {_vi_number(diff, signed=True)} VND).\n\n"
+            f"{vi_state}\n\nTrân trọng,\nBan quản lý BeBee"
+        ),
+    )
+    en = ReplyDraft(
+        language="en",
+        subject=f"Correction to payment notice {original.notice_number}",
+        body=(
+            "Dear customer,\n\n"
+            f"Thank you for telling us. We checked notice {original.notice_number} and "
+            f"found a mistake: it was {old:,} VND and should be {new:,} VND "
+            f"(a difference of {diff:+,} VND).\n\n"
+            f"{en_state}\n\nBest regards,\nBeBee Building Management"
+        ),
+    )
+    return [en, vi] if company and company.language == "en" else [vi, en]
