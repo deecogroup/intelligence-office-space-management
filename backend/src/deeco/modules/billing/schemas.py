@@ -80,6 +80,12 @@ class NoticeRead(BaseModel):
     email_to: str | None
     corrects_notice_id: uuid.UUID | None
     created_at: datetime
+    # US-14: who proposed a correction, and the notice that replaced this one ("Replaced
+    # by ..."), set once accounting approved that correction.
+    proposed_by: str | None = None
+    proposed_at: datetime | None = None
+    replaced_by_notice_id: uuid.UUID | None = None
+    replaced_by_notice_number: str | None = None
 
 
 class NoticeDetail(NoticeRead):
@@ -148,3 +154,31 @@ class RecheckResult(BaseModel):
     cannot_tell_reason: str | None = None
     lines: list[RecheckLineComparison] = []
     differing_lines: list[RecheckLineComparison] = []
+
+
+# ---------------------------------------------------------------------------
+# Corrections (US-14)
+# ---------------------------------------------------------------------------
+
+
+class ReplyDraft(BaseModel):
+    """The reply to the customer's dispute, built in code from the correction's amounts."""
+
+    language: str  # 'vi' | 'en'
+    subject: str
+    body: str
+
+
+class CorrectionRead(BaseModel):
+    """A corrected notice next to the notice it replaces, for the Fee check screen."""
+
+    correction: NoticeDetail
+    original: NoticeRead
+    # Whole-notice totals with VAT, and new minus old (negative is a credit).
+    old_total: Decimal
+    new_total: Decimal
+    difference: Decimal
+    # True when the person who proposed it may not approve it (second approver rule).
+    needs_second_approver: bool
+    # The dispute reply, the customer's language first.
+    reply_drafts: list[ReplyDraft]

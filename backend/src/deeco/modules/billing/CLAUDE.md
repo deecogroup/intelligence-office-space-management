@@ -1,15 +1,25 @@
 # Module: billing
 
-Owner: Ti. Payment notices (#33). No code yet: only `__init__.py` and this file.
+Owner: Ti. Payment notices (#33, US-20 #61), recheck (US-13 #54), corrections (US-14 #55).
 
 ## Owns
 
-- Payment notices and their amounts. Tables: none yet.
+- Tables: `billing_rate_cards`, `billing_notices`, `billing_notice_lines`,
+  `billing_one_off_fees` (migrations 0008, 0022, 0024).
+- Corrections (US-14): `propose_correction` copies a notice with the recheck's recomputed
+  amounts into a `proposed` notice that `corrects_notice_id` the old one; only accounting
+  (`BILLING_ACCOUNTING_EMAILS`) approves it with `approve_correction`, which marks the old
+  notice `superseded` (kept, "Replaced by ...") in the same transaction. A proposed notice
+  cannot be sent. Second approver: `BILLING_CORRECTION_SELF_APPROVAL` and
+  `BILLING_CORRECTION_SECOND_APPROVER_FROM` (2,000,000 VND). Only notices in force count for
+  "one notice per company and month". Decisions:
+  `docs/decisions/DC-55-us-14-correct-wrong-notice.md`.
 
 ## Calls
 
 - `parking.service` for allocations and `directory.service` for companies, through public
-  services and schemas only.
+  services and schemas only. `channels` for the tenant's mailbox and sending
+  (`get_tenant_channel_account`, `outbound.send_new`).
 
 ## Rules
 

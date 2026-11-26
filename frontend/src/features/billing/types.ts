@@ -1,0 +1,101 @@
+/** Billing API types (US-20 notices, US-13 recheck, US-14 corrections). Money comes as
+ * decimal strings from the API and is shown in whole VND. */
+
+export type NoticeStatus = "draft" | "proposed" | "approved" | "sent" | "failed" | "superseded";
+
+export type Notice = {
+  id: string;
+  company_id: string | null;
+  period_year: number;
+  period_month: number;
+  notice_number: string | null;
+  status: NoticeStatus;
+  approved_by: string | null;
+  approved_at: string | null;
+  sent_at: string | null;
+  failed_reason: string | null;
+  email_to: string | null;
+  corrects_notice_id: string | null;
+  created_at: string;
+  proposed_by: string | null;
+  proposed_at: string | null;
+  /** Set on a superseded notice: the approved correction that replaced it. */
+  replaced_by_notice_id: string | null;
+  replaced_by_notice_number: string | null;
+};
+
+export type NoticeLine = {
+  id: string;
+  line_type: "allocation" | "card_fee";
+  vehicle_type: "car" | "scooter" | null;
+  billing_unit: "full_month" | "half_month" | null;
+  description: string | null;
+  amount: string;
+  vat_rate: string;
+  vat_amount: string;
+  total: string;
+};
+
+export type NoticeDetail = Notice & { lines: NoticeLine[] };
+
+export type RecheckLine = {
+  line_id: string;
+  line_type: string;
+  vehicle_type: string | null;
+  billing_unit: string | null;
+  description: string | null;
+  stored_total: string;
+  computed_total: string;
+  matches: boolean;
+};
+
+export type Recheck = {
+  notice_id: string;
+  outcome: "correct" | "mismatch" | "cannot_tell";
+  cannot_tell_reason: string | null;
+  lines: RecheckLine[];
+};
+
+export type ReplyDraft = { language: "vi" | "en"; subject: string; body: string };
+
+export type Correction = {
+  correction: NoticeDetail;
+  original: Notice;
+  old_total: string;
+  new_total: string;
+  /** New minus old: negative is a credit for the customer. */
+  difference: string;
+  needs_second_approver: boolean;
+  /** The customer's language first. */
+  reply_drafts: ReplyDraft[];
+};
+
+export const NOTICE_STATUS_NAMES: Record<NoticeStatus, string> = {
+  draft: "Draft",
+  proposed: "Waiting for accounting",
+  approved: "Approved, not sent",
+  sent: "Sent",
+  failed: "Send failed",
+  superseded: "Replaced",
+};
+
+/** Whole VND with thousands separators, e.g. 550,000 VND; `signed` adds + or -. */
+export function formatVnd(amount: string | number, signed = false) {
+  const value = Math.round(Number(amount));
+  const text = Math.abs(value).toLocaleString("en-US");
+  const sign = value < 0 ? "-" : signed && value > 0 ? "+" : "";
+  return `${sign}${text} VND`;
+}
+
+/** "Scooter, full month" for a parking line; the description for a card fee. */
+export function lineLabel(line: {
+  line_type: string;
+  vehicle_type: string | null;
+  billing_unit: string | null;
+  description: string | null;
+}) {
+  if (line.line_type !== "allocation") return line.description ?? "Card fee";
+  const vehicle = line.vehicle_type === "car" ? "Car" : "Scooter";
+  const unit = line.billing_unit === "half_month" ? "half month" : "full month";
+  return `${vehicle}, ${unit}`;
+}
