@@ -139,6 +139,27 @@ def find_channel_account(
     return ChannelAccountRead.model_validate(account) if account else None
 
 
+def get_tenant_channel_account(
+    session: Session, tenant_id: uuid.UUID, channel: str = "email"
+) -> ChannelAccountRead | None:
+    """The tenant's active account on `channel` (its parking mailbox for email), or none.
+
+    A tenant has one endpoint per channel (#23), so this is the account other modules send
+    new messages from, for example the monthly payment notices (US-20).
+    """
+    account = session.scalar(
+        select(ChannelAccount)
+        .where(
+            ChannelAccount.tenant_id == tenant_id,
+            ChannelAccount.channel == channel,
+            ChannelAccount.status == "active",
+        )
+        .order_by(ChannelAccount.created_at)
+        .limit(1)
+    )
+    return ChannelAccountRead.model_validate(account) if account else None
+
+
 def list_active_channel_accounts(session: Session) -> list[ChannelAccountRead]:
     """Across tenants, for the poller (system role). The caller sets the tenant per account."""
     rows = session.scalars(

@@ -288,7 +288,10 @@ def generate_notices(
             continue
 
         notice_number = _next_notice_number(session, tenant_id, year, month)
-        email_to = companies[company_id].email
+        # The notice goes to all the company's active notice addresses (#23), stored as one
+        # comma-separated snapshot so later address changes do not rewrite it.
+        recipients = directory.get_notice_recipients(session, tenant_id, company_id)
+        email_to = ", ".join(recipients) or None
 
         notice = Notice(
             tenant_id=tenant_id,
@@ -457,7 +460,7 @@ def send_notice(
     notice = _get_notice(session, tenant_id, notice_id)
     if notice.status != "approved":
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
-    if not notice.email_to:
+    if not notice.email_to or not notice.email_to.strip():
         raise BusinessRuleError(
             "No email address on this notice. Approve with an email_to override."
         )
@@ -472,20 +475,22 @@ def send_notice(
         session,
         account,
         adapter,
-        to=[notice.email_to],
+        # email_to holds every recipient, comma-separated (see generate_notices).
+        to=[address.strip() for address in notice.email_to.split(",") if address.strip()],
         subject=subject,
         body=body,
         idempotency_key=idempotency_key,
         actor=actor,
     )
 
-    if result.outcome == "sent":
+    # outbound reports the delivery as a status; anything but "sent" is not delivered.
+    if result.status == "sent":
         notice.status = "sent"
         notice.sent_at = datetime.now(UTC)
         notice.failed_reason = None
     else:
         notice.status = "failed"
-        notice.failed_reason = result.error or "Unknown send error"
+        notice.failed_reason = f"Send status: {result.status}"
 
     return _notice_to_read(notice)
 

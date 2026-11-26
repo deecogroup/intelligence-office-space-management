@@ -1,17 +1,19 @@
 """Billing API: rate cards and payment notices (US-20, US-13, US-14).
 
-All routes require a logged-in staff user via StaffUserDep.
-Sending routes additionally need a configured Gmail mailbox (app.state).
+Like every other module, routes take the tenant from `TenantIdDep` (which also binds the
+session to it for row-level security) and the acting staff user from `StaffUserDep`.
+Sending also needs the tenant's mailbox and its adapter (the signed-in Gmail client).
 """
 
 import uuid
+from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Query, Request
 
 from deeco.core.database import SessionDep
-from deeco.core.tenancy import set_tenant
+from deeco.core.exceptions import BusinessRuleError
+from deeco.core.tenancy import TenantIdDep
 from deeco.modules.billing import service
 from deeco.modules.billing.schemas import (
     ApproveNoticeRequest,
@@ -22,7 +24,9 @@ from deeco.modules.billing.schemas import (
     RateCardUpsert,
     RecheckResult,
 )
-from deeco.modules.channels.adapters import gmail_http
+from deeco.modules.channels import service as channels_service
+from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
+from deeco.modules.channels.schemas import ChannelAccountRead
 from deeco.modules.platform.auth import StaffUserDep
 
 router = APIRouter(prefix="/billing", tags=["billing"])
@@ -33,25 +37,17 @@ router = APIRouter(prefix="/billing", tags=["billing"])
 # ---------------------------------------------------------------------------
 
 
-def _mailboxes(request: Request):
-    """Return the adapter-factory for the configured Gmail mailbox (same as channels)."""
+def _mailboxes(request: Request) -> Callable[[ChannelAccountRead], ChannelAdapter | None]:
+    """How the API reaches the tenant's mailbox to send, as Channels does (US-17): the
+    signed-in Gmail client for the configured mailbox, none otherwise. Tests set
+    `app.state.mailboxes`."""
     override = getattr(request.app.state, "mailboxes", None)
     if override is not None:
         return override
     settings = request.app.state.settings
+    if not gmail_http.gmail_configured(settings):
+        return lambda account: None
     return gmail_http.adapter_for(settings)
-
-
-def _session_for(
-    tenant: StaffUserDep,
-    session: SessionDep,
-) -> Session:
-    """Open the session in the staff user's tenant context."""
-    set_tenant(session, tenant.tenant_id)
-    return session
-
-
-BillingSessionDep = Annotated[Session, Depends(_session_for)]
 
 
 # ---------------------------------------------------------------------------
@@ -60,22 +56,17 @@ BillingSessionDep = Annotated[Session, Depends(_session_for)]
 
 
 @router.get("/rate-cards", response_model=list[RateCardRead])
-def list_rate_cards(
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
-):
+def list_rate_cards(tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep):
     """List all rate cards for the tenant."""
-    return service.list_rate_cards(session, tenant.tenant_id)
+    return service.list_rate_cards(session, tenant_id)
 
 
 @router.put("/rate-cards", response_model=RateCardRead, status_code=200)
 def upsert_rate_card(
-    data: RateCardUpsert,
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
+    data: RateCardUpsert, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
 ):
     """Create or update a rate card. Commits immediately."""
-    result = service.upsert_rate_card(session, tenant.tenant_id, data)
+    result = service.upsert_rate_card(session, tenant_id, data)
     session.commit()
     return result
 
@@ -87,16 +78,14 @@ def upsert_rate_card(
 
 @router.post("/notices/generate", response_model=list[NoticeRead], status_code=201)
 def generate_notices(
-    data: GenerateNoticesRequest,
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
+    data: GenerateNoticesRequest, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
 ):
     """Generate draft payment notices for all companies active in the given period.
 
     Idempotent: companies that already have a notice for the period are skipped.
     """
     result = service.generate_notices(
-        session, tenant.tenant_id, data.period_year, data.period_month, actor=tenant.user_id
+        session, tenant_id, data.period_year, data.period_month, actor=user.id
     )
     session.commit()
     return result
@@ -104,8 +93,9 @@ def generate_notices(
 
 @router.get("/notices", response_model=list[NoticeRead])
 def list_notices(
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
     status: Annotated[str | None, Query()] = None,
     company_id: Annotated[uuid.UUID | None, Query()] = None,
     year: Annotated[int | None, Query()] = None,
@@ -113,23 +103,16 @@ def list_notices(
 ):
     """List notices with optional filters for status, company and billing period."""
     return service.list_notices(
-        session,
-        tenant.tenant_id,
-        status=status,
-        company_id=company_id,
-        year=year,
-        month=month,
+        session, tenant_id, status=status, company_id=company_id, year=year, month=month
     )
 
 
 @router.get("/notices/{notice_id}", response_model=NoticeDetail)
 def get_notice(
-    notice_id: uuid.UUID,
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
+    notice_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
 ):
     """Return a notice with its full line detail."""
-    return service.get_notice(session, tenant.tenant_id, notice_id)
+    return service.get_notice(session, tenant_id, notice_id)
 
 
 # ---------------------------------------------------------------------------
@@ -141,19 +124,16 @@ def get_notice(
 def approve_notice(
     notice_id: uuid.UUID,
     data: ApproveNoticeRequest,
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
 ):
     """Approve a draft notice so it can be sent.
 
     Any staff member may approve. Optionally override the email address.
     """
     result = service.approve_notice(
-        session,
-        tenant.tenant_id,
-        notice_id,
-        approved_by=tenant.user_id,
-        email_to=data.email_to,
+        session, tenant_id, notice_id, approved_by=user.id, email_to=data.email_to
     )
     session.commit()
     return result
@@ -168,32 +148,20 @@ def approve_notice(
 def send_notice(
     notice_id: uuid.UUID,
     request: Request,
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
 ):
-    """Send an approved notice by email.
+    """Send an approved notice by email from the tenant's parking mailbox.
 
-    Requires a Gmail mailbox to be configured. Idempotent: a second call
-    returns the already-sent notice without sending again.
+    Idempotent: the outbound layer sends one email per notice even if this is called twice.
     """
-    # Resolve the channel account for this tenant's mailbox.
-    from deeco.modules.channels import service as channels_service
-
-    account = channels_service.get_channel_account_for_tenant(session, tenant.tenant_id)
-    adapter_factory = _mailboxes(request)
-    adapter = adapter_factory(account) if adapter_factory else None
+    account = channels_service.get_tenant_channel_account(session, tenant_id)
+    adapter = _mailboxes(request)(account) if account else None
     if adapter is None:
-        from deeco.core.exceptions import BusinessRuleError
-
         raise BusinessRuleError("No email mailbox configured. Set GMAIL_* environment variables.")
-
     result = service.send_notice(
-        session,
-        tenant.tenant_id,
-        notice_id,
-        account=account,
-        adapter=adapter,
-        actor=tenant.user_id,
+        session, tenant_id, notice_id, account=account, adapter=adapter, actor=user.id
     )
     session.commit()
     return result
@@ -206,13 +174,10 @@ def send_notice(
 
 @router.get("/notices/{notice_id}/recheck", response_model=RecheckResult)
 def recheck_notice(
-    notice_id: uuid.UUID,
-    tenant: StaffUserDep,
-    session: BillingSessionDep,
+    notice_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
 ):
     """Recheck a disputed notice by recomputing its lines from the stored snapshot.
 
-    Returns outcome: 'correct', 'mismatch' or 'cannot_tell'.
-    Used by US-13 (Recheck a disputed fee).
+    Returns outcome: 'correct', 'mismatch' or 'cannot_tell'. Used by US-13.
     """
-    return service.recheck_notice(session, tenant.tenant_id, notice_id)
+    return service.recheck_notice(session, tenant_id, notice_id)
