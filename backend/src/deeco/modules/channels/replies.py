@@ -99,19 +99,6 @@ def availability_sentence(
     return " ".join(lines)
 
 
-SIGN_OFFS = {"en": "Kind regards,", "vi": "Trân trọng,"}
-
-
-def with_availability(body: str, sentence: str, language: ReplyLanguage) -> str:
-    """The draft with code's free-space paragraph (US-05) before the sign-off, or at the
-    end when the sign-off is not found. Code adds it, not the model, so it is always there
-    and word for word."""
-    at = body.rfind(SIGN_OFFS[language])
-    if at == -1:
-        return f"{body.rstrip()}\n\n{sentence}"
-    return f"{body[:at].rstrip()}\n\n{sentence}\n\n{body[at:]}"
-
-
 def format_date(value: date) -> str:
     """dd/mm/yyyy in both languages, the way BeBee writes dates."""
     return value.strftime("%d/%m/%Y")
@@ -138,6 +125,8 @@ PLACEHOLDERS: dict[str, str] = {
     "notice_number": "the payment notice number",
     # US-06: made by code from the missing fields, one detail per line, in the reply language.
     "missing_details": "the list of details the customer still needs to send, one per line",
+    # US-05: made by code (`availability_sentence`), whether BeBee has free spaces.
+    "free_spaces": "whether BeBee has free spaces for the vehicles asked for, a paragraph",
     # Filled by the stories that decide them (US-07, US-13); listed here so the format is
     # fixed in one place.
     "amount": "an amount of money in VND, already formatted",
@@ -245,9 +234,27 @@ def instruction_for(
     return DEFAULT_INSTRUCTION
 
 
-def required_placeholders(instruction: str) -> list[str]:
+# Added to the task when code has a free-space paragraph (US-05): the customer reads
+# whether there is space first, then what is still needed.
+FREE_SPACES_TASK = (
+    "Put {{free_spaces}} on its own lines, exactly once, right after the sentence that "
+    "confirms what they asked for and before anything you ask for; it already says whether "
+    "a space is free, so do not say it again yourself."
+)
+
+
+def task_for(instruction: str, *, free_spaces: bool) -> str:
+    """The task text the model gets for an instruction key."""
+    text = INSTRUCTIONS[instruction]
+    return f"{text} {FREE_SPACES_TASK}" if free_spaces else text
+
+
+def required_placeholders(instruction: str, *, free_spaces: bool = False) -> list[str]:
     """Placeholders the reply must contain for the instruction to be met."""
-    return ["missing_details"] if instruction in ASK_INSTRUCTIONS else []
+    required = ["free_spaces"] if free_spaces else []
+    if instruction in ASK_INSTRUCTIONS:
+        required.append("missing_details")
+    return required
 
 
 class ReplyView(BaseModel):
@@ -310,6 +317,12 @@ class DraftOutput(BaseModel):
         if required - used:
             # A question must list exactly what is missing; code writes that list.
             raise ValueError(f"missing placeholders: {sorted(required - used)}")
+        order = [m for m in _PLACEHOLDER.findall(body) if m in ("free_spaces", "missing_details")]
+        if order.count("free_spaces") > 1:
+            raise ValueError("free_spaces more than once")
+        if "free_spaces" in order and "missing_details" in order[: order.index("free_spaces")]:
+            # The customer reads whether there is space before what is still needed.
+            raise ValueError("free_spaces after missing_details")
         rest = _PLACEHOLDER.sub("", body)
         if "{{" in rest or "}}" in rest:
             raise ValueError("broken placeholder")

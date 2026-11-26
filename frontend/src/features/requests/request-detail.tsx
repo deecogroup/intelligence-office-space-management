@@ -257,44 +257,15 @@ function Conversation({ detail }: { detail: RequestDetail }) {
 
 /**
  * A message's own text. A reply's quoted earlier emails ("On ... wrote:", `>` lines) are
- * hidden behind a toggle, as in Gmail: they are already in the conversation above.
+ * left out: they are already in the conversation above.
  */
 function MessageText({
   message,
 }: {
   message: RequestDetail["messages"][number];
 }) {
-  const [quoted, setQuoted] = useState(false);
   if (!message.has_text) return <p className="sr-faded">(No text)</p>;
-  if (message.body_new === null || quoted) {
-    return (
-      <>
-        <p>{message.body_text}</p>
-        {quoted && (
-          <button
-            type="button"
-            className="sr-quote-toggle"
-            onClick={() => setQuoted(false)}
-          >
-            Hide earlier text
-          </button>
-        )}
-      </>
-    );
-  }
-  return (
-    <>
-      <p>{message.body_new}</p>
-      <button
-        type="button"
-        className="sr-quote-toggle"
-        aria-label="Show the earlier text this message quotes"
-        onClick={() => setQuoted(true)}
-      >
-        ··· Show earlier text
-      </button>
-    </>
-  );
+  return <p>{message.body_new ?? message.body_text}</p>;
 }
 
 /** The current AI draft, read-only until staff press "Edit draft". */

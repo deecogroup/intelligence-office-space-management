@@ -119,16 +119,17 @@ def draft_request(
         instruction = replies.instruction_for(
             request.type, extracted, asked_before=_asked_before(session, request)
         )
-    extra = None
+    extra: dict[str, str] = {}
     if instruction in replies.ASK_INSTRUCTIONS:
-        extra = {"missing_details": replies.missing_details(missing, target)}
-    facts = replies.facts_for(request.request_number, extracted, target, extra)
-    free_spaces = None
+        extra["missing_details"] = replies.missing_details(missing, target)
     if request.type == availability.CHECKED_TYPE and analysis.requested_vehicles(extracted):
-        # US-05: code tells the customer whether there are enough free spaces per type.
+        # US-05: code tells the customer whether there are enough free spaces per type; the
+        # model only places the paragraph, before anything the draft asks for.
         assert extracted is not None
         found, start = availability.free_spaces(session, tenant_id, extracted)
-        free_spaces = replies.availability_sentence(found, start, target)
+        extra["free_spaces"] = replies.availability_sentence(found, start, target)
+    free_spaces = "free_spaces" in extra
+    facts = replies.facts_for(request.request_number, extracted, target, extra)
     view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
     request_type = request.type
     # No lock is held during the call.
@@ -139,9 +140,9 @@ def draft_request(
             view,
             facts=facts,
             language=target,
-            instruction=replies.INSTRUCTIONS[instruction],
+            instruction=replies.task_for(instruction, free_spaces=free_spaces),
             settings=settings,
-            required=replies.required_placeholders(instruction),
+            required=replies.required_placeholders(instruction, free_spaces=free_spaces),
             transport=transport,
             sleep=sleep,
         )
@@ -187,9 +188,7 @@ def draft_request(
         current.replaced_at = now
         session.flush()
     row.status = "current"
-    row.body = (
-        replies.with_availability(result.body, free_spaces, target) if free_spaces else result.body
-    )
+    row.body = result.body
     row.model = result.model
     session.add(row)
     session.flush()
