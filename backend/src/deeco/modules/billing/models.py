@@ -18,6 +18,7 @@ from sqlalchemy import (
     Numeric,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -33,8 +34,13 @@ BILLING_UNITS = ("full_month", "half_month")
 # Allowed values for the one_off_fee_type column.
 ONE_OFF_FEE_TYPES = ("lost_card",)
 
-# Allowed values for notice status (lifecycle: draft → approved → sent | failed).
-NOTICE_STATUSES = ("draft", "approved", "sent", "failed")
+# Allowed values for notice status. Monthly run: draft → approved → sent | failed.
+# Correction (US-14): proposed → approved → sent | failed, and the notice it corrects
+# becomes superseded (kept, never deleted).
+NOTICE_STATUSES = ("draft", "proposed", "approved", "sent", "failed", "superseded")
+
+# Statuses that are not the company's notice in force for the month (migration 0024).
+NOT_IN_FORCE = "status NOT IN ('proposed', 'superseded')"
 
 # Allowed values for notice line type.
 LINE_TYPES = ("allocation", "card_fee")
@@ -86,8 +92,9 @@ class Notice(TenantRow, Base):
     __tablename__ = "billing_notices"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_billing_notices_tenant_id_id"),
-        # One notice per company per billing period per tenant.
-        # Stored as a unique index (not a named constraint) for SQLite compatibility.
+        # One notice in force per company per billing period per tenant; a proposed
+        # correction and a superseded notice do not count (migration 0024). Stored as a
+        # unique index (not a named constraint) for SQLite compatibility.
         Index(
             "uq_billing_notices_tenant_company_period",
             "tenant_id",
@@ -95,6 +102,17 @@ class Notice(TenantRow, Base):
             "period_year",
             "period_month",
             unique=True,
+            postgresql_where=text(NOT_IN_FORCE),
+            sqlite_where=text(NOT_IN_FORCE),
+        ),
+        # At most one open (proposed) correction per notice (US-14).
+        Index(
+            "uq_billing_notices_open_correction",
+            "tenant_id",
+            "corrects_notice_id",
+            unique=True,
+            postgresql_where=text("status = 'proposed'"),
+            sqlite_where=text("status = 'proposed'"),
         ),
         # A corrected notice must point at a notice belonging to the same tenant.
         ForeignKeyConstraint(
@@ -134,6 +152,10 @@ class Notice(TenantRow, Base):
 
     # UUID of the earlier notice this one corrects; NULL if original.
     corrects_notice_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+
+    # Staff user id and time a correction was proposed (US-14); NULL for monthly notices.
+    proposed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # JSON snapshot of the rate card amounts used when the notice was generated.
     # Shape: {"rates": {"scooter_full_month": "250000.00", "car_full_month": "500000.00", ...}}

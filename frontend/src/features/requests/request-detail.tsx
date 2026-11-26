@@ -346,13 +346,9 @@ function ActionBar({
         </Button>
       )}
       {detail.type === "fee_dispute" && (
-        <Button
-          type="primary"
-          disabled
-          title="The fee check comes with US-13 to US-15."
-        >
-          Open fee check
-        </Button>
+        <Link href={`/requests/fee-check?request=${detail.id}`}>
+          <Button type="primary">Open fee check</Button>
+        </Link>
       )}
       {hasDraft && !composerOpen && (
         <Button className="sr-btn-s" onClick={() => onCompose("draft")}>
