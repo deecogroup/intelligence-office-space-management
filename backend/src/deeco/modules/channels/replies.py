@@ -208,6 +208,15 @@ def view_for(
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 _DIGIT = re.compile(r"\d")
+# The draft input shows this instead of each number in the summary (a word with a digit:
+# quantities, plates, dates), so the model has none to copy. A draft may not contain it.
+NUMBER_MARK = "[number]"
+_ANY_NUMBER = re.compile(r"\S*\d\S*")
+
+
+def hide_numbers(text: str) -> str:
+    """Replace every word with a digit by `NUMBER_MARK`."""
+    return _ANY_NUMBER.sub(NUMBER_MARK, text)
 
 
 class DraftOutput(BaseModel):
@@ -238,6 +247,8 @@ class DraftOutput(BaseModel):
         if _DIGIT.search(rest):
             # Numbers come from data only: plates, dates, amounts, notice numbers.
             raise ValueError("a number outside a placeholder")
+        if NUMBER_MARK in rest.lower():
+            raise ValueError("a hidden number copied into the reply")
         return body
 
 

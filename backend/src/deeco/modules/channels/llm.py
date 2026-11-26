@@ -465,7 +465,7 @@ def analyze_request(
 # draft_reply (US-04; later US-06, US-07, US-13)
 
 DRAFT_TASK = "draft_reply"
-DRAFT_PROMPT_VERSION = "draft_reply.v1"
+DRAFT_PROMPT_VERSION = "draft_reply.v2"
 
 DRAFT_TOOL = Tool(
     name="write_reply",
@@ -552,14 +552,16 @@ def draft_reply(
 
 def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str) -> str:
     """The user message for `draft_reply`. The summary is the AI's own line about customer
-    content, so it is escaped like customer text."""
+    content, so it is escaped like customer text. Its numbers are hidden: the model copied
+    quantities ("3 motorbike spaces") into replies, which validation refuses."""
     placeholders = "\n".join(
         f"{{{{{name}}}}}: {replies.PLACEHOLDERS[name]}" for name in view.placeholders
     )
     missing = ", ".join(view.missing_fields) or "none"
     request = (
         f"<request>\ntype: {view.request_type} ({replies.type_label(view.request_type)})\n"
-        f"summary: {_escape(view.summary_en or '')}\nmissing details: {missing}\n</request>"
+        f"summary: {_escape(replies.hide_numbers(view.summary_en or ''))}\n"
+        f"missing details: {missing}\n</request>"
     )
     return "\n\n".join(
         [
