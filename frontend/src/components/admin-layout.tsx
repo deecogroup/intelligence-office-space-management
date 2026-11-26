@@ -14,6 +14,7 @@ export const ADMIN_GROUPS = [
       { href: "/admin/members", label: "Members" },
       { href: "/admin/vehicles", label: "Vehicles" },
       { href: "/admin/import", label: "Import parking list" },
+      { href: "/admin/member-import", label: "Import members" },
     ],
   },
   {

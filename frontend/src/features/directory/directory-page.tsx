@@ -21,7 +21,10 @@ import { Chip, ListCard, SectionHeader } from "@/components/ops";
 import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { ApiError, errorMessage } from "@/lib/api";
+import { useRouter } from "next/navigation";
+import { CompanyDetail, MemberDetail } from "./detail-panels";
 import { ImportButton } from "./import-parking-list";
+import { MEMBER_IMPORT_HREF } from "./import-member-list";
 import type { CompanyListItem, MemberListItem, VehicleListItem } from "./types";
 
 type Kind = "companies" | "members" | "vehicles";
@@ -63,10 +66,10 @@ function useDirectoryList<T extends Row>(tenantId: string, kind: Kind, extraQuer
     void fetchRows();
   }, [fetchRows]);
 
-  function reload() {
+  const reload = useCallback(() => {
     setLoading(true);
     void fetchRows();
-  }
+  }, [fetchRows]);
 
   const toolbar = (
     <Space wrap>
@@ -93,6 +96,35 @@ function useDirectoryList<T extends Row>(tenantId: string, kind: Kind, extraQuer
     </Space>
   );
   return { rows, loading, reload, toolbar };
+}
+
+/** The row whose detail is open, and a counter bumped after every change so it reloads. */
+function useSelection(reload: () => void, initial: string | null = null) {
+  const [selected, setSelected] = useState<string | null>(initial);
+  const [version, setVersion] = useState(0);
+  const refresh = useCallback(() => {
+    reload();
+    setVersion((v) => v + 1);
+  }, [reload]);
+  const rowProps = (row: Row) => ({
+    onClick: (event: { target: EventTarget | null }) => {
+      // Clicks on the Actions menu do not open the detail.
+      if ((event.target as HTMLElement).closest("button, .ant-dropdown")) return;
+      setSelected(row.id);
+    },
+    className: row.id === selected ? "directory-row-selected" : "directory-row",
+  });
+  return { selected, setSelected, version, refresh, rowProps };
+}
+
+/** The list, with the selected row's detail beside it (master and detail). */
+function Split({ detail, children }: { detail: ReactNode; children: ReactNode }) {
+  return (
+    <div className={detail ? "directory-split directory-split-open" : "directory-split"}>
+      <div className="directory-split-list">{children}</div>
+      {detail}
+    </div>
+  );
 }
 
 function ActionsCell({
@@ -299,7 +331,9 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
     tenantId,
     "companies",
   );
-  const { deactivate, reactivate } = useRowActions(tenantId, "companies", reload);
+  const router = useRouter();
+  const { selected, setSelected, version, refresh, rowProps } = useSelection(reload);
+  const { deactivate, reactivate } = useRowActions(tenantId, "companies", refresh);
   const [editing, setEditing] = useState<CompanyListItem | "new" | null>(null);
 
   const columns: TableColumnsType<CompanyListItem> = [
@@ -341,16 +375,33 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
         extra={<ImportButton />}
         onAdd={() => setEditing("new")}
       />
-      <ListCard title={`${rows.length} companies`} toolbar={toolbar}>
-        <Table<CompanyListItem>
-          rowKey="id"
-          loading={loading}
-          dataSource={rows}
-          columns={columns}
-          scroll={{ x: 800 }}
-          pagination={{ pageSize: 50, hideOnSinglePage: true }}
-        />
-      </ListCard>
+      <Split
+        detail={
+          selected && (
+            <CompanyDetail
+              key={selected}
+              tenantId={tenantId}
+              companyId={selected}
+              version={version}
+              onClose={() => setSelected(null)}
+              onEdit={() => setEditing(rows.find((r) => r.id === selected) ?? null)}
+              onOpenMember={(id) => router.push(`/admin/members?member=${id}`)}
+            />
+          )
+        }
+      >
+        <ListCard title={`${rows.length} companies`} toolbar={toolbar}>
+          <Table<CompanyListItem>
+            rowKey="id"
+            loading={loading}
+            dataSource={rows}
+            columns={columns}
+            onRow={rowProps}
+            scroll={{ x: 800 }}
+            pagination={{ pageSize: 50, hideOnSinglePage: true }}
+          />
+        </ListCard>
+      </Split>
       <EditModal<CompanyForm>
         title={current ? `Edit company · ${current.name}` : "Add company"}
         open={editing !== null}
@@ -361,7 +412,7 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
           await (current
             ? tenantRequest(tenantId, `/v1/directory/companies/${current.id}`, "PATCH", body)
             : tenantRequest(tenantId, "/v1/directory/companies", "POST", body));
-          reload();
+          refresh();
         }}
       >
         <Form.Item
@@ -413,6 +464,11 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
 
 // Members
 
+function ImportMembersButton() {
+  const router = useRouter();
+  return <Button onClick={() => router.push(MEMBER_IMPORT_HREF)}>Import members with emails</Button>;
+}
+
 type MemberForm = Pick<
   MemberListItem,
   "company_id" | "full_name" | "email" | "phone" | "role" | "job_title" | "is_company_contact"
@@ -435,8 +491,15 @@ function MembersTab({ tenantId }: { tenantId: string }) {
     "members",
     companyId ? `company_id=${companyId}` : "",
   );
-  const { deactivate, reactivate } = useRowActions(tenantId, "members", reload);
+  const { selected, setSelected, version, refresh, rowProps } = useSelection(reload);
+  const { deactivate, reactivate } = useRowActions(tenantId, "members", refresh);
   const confirmedSend = useConfirmedSend();
+
+  // Opened from a company's detail: /admin/members?member=<id>.
+  useEffect(() => {
+    const member = new URLSearchParams(window.location.search).get("member");
+    if (member) setSelected(member);
+  }, [setSelected]);
   const [editing, setEditing] = useState<MemberListItem | "new" | null>(null);
   const companies = useCompanyOptions(tenantId);
 
@@ -484,35 +547,61 @@ function MembersTab({ tenantId }: { tenantId: string }) {
         title="Members"
         lead="People working at customer companies. Their email address is how the AI recognises who wrote in."
         addLabel="Add member"
-        extra={<ImportButton />}
+        extra={
+          <>
+            <ImportMembersButton />
+            <ImportButton />
+          </>
+        }
         onAdd={() => setEditing("new")}
       />
-      <ListCard
-        title={`${rows.length} members`}
-        toolbar={
-          <Space wrap>
-            <Select
-              aria-label="Filter by company"
-              allowClear
-              placeholder="All companies"
-              style={{ width: 220 }}
-              value={companyId}
-              onChange={setCompanyId}
-              options={companies}
+      <Split
+        detail={
+          selected && (
+            <MemberDetail
+              key={selected}
+              tenantId={tenantId}
+              memberId={selected}
+              version={version}
+              onClose={() => setSelected(null)}
+              onEdit={() => {
+                const row = rows.find((r) => r.id === selected);
+                if (row) setEditing(row);
+                else
+                  void tenantRequest<MemberListItem>(tenantId, `/v1/directory/members/${selected}`).then(setEditing);
+              }}
             />
-            {toolbar}
-          </Space>
+          )
         }
       >
-        <Table<MemberListItem>
-          rowKey="id"
-          loading={loading}
-          dataSource={rows}
-          columns={columns}
-          scroll={{ x: 900 }}
-          pagination={{ pageSize: 50, hideOnSinglePage: true }}
-        />
-      </ListCard>
+        <ListCard
+          title={`${rows.length} members`}
+          toolbar={
+            <Space wrap>
+              <Select
+                aria-label="Filter by company"
+                allowClear
+                placeholder="All companies"
+                style={{ width: 220 }}
+                value={companyId}
+                onChange={setCompanyId}
+                options={companies}
+              />
+              {toolbar}
+            </Space>
+          }
+        >
+          <Table<MemberListItem>
+            rowKey="id"
+            loading={loading}
+            dataSource={rows}
+            columns={columns}
+            onRow={rowProps}
+            scroll={{ x: 900 }}
+            pagination={{ pageSize: 50, hideOnSinglePage: true }}
+          />
+        </ListCard>
+      </Split>
       <EditModal<MemberForm>
         title={current ? `Edit member · ${current.full_name}` : "Add member"}
         open={editing !== null}
@@ -529,7 +618,7 @@ function MembersTab({ tenantId }: { tenantId: string }) {
               : tenantRequest(tenantId, "/v1/directory/members", "POST", body),
           );
           if (!saved) return false;
-          reload();
+          refresh();
         }}
       >
         <Form.Item

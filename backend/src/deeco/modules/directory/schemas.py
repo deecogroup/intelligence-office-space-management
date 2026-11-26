@@ -3,7 +3,15 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 
 class _Read(BaseModel):
@@ -206,6 +214,61 @@ class VehicleListItem(VehicleRead):
     company_name: str
 
 
+# Detail panels (US-19): a company with its notice addresses, a member with their identities.
+# Their members and vehicles come from the list endpoints, filtered by company or member.
+
+
+class CompanyEmailRead(_Read):
+    company_id: uuid.UUID
+    email: str
+    label: str | None
+    status: Literal["active", "removed"]
+    created_at: datetime
+    created_by: str
+
+
+class MemberIdentityRead(_Read):
+    member_id: uuid.UUID
+    channel: str
+    external_id: str
+    display_name: str | None
+    status: Literal["active", "removed"]
+    verified_at: datetime | None
+    verified_by: str | None
+
+
+class CompanyProfile(CompanyListItem):
+    # Active first, then removed ones, so staff see what was there before.
+    emails: list[CompanyEmailRead]
+
+
+class MemberProfile(MemberListItem):
+    identities: list[MemberIdentityRead]
+
+
+# email, zalo, slack...: lower-case letters, digits and underscores, trimmed first.
+Channel = Annotated[
+    str,
+    BeforeValidator(lambda v: v.strip().lower() if isinstance(v, str) else v),
+    StringConstraints(pattern=r"^[a-z][a-z0-9_]{1,29}$"),
+]
+
+
+class CompanyEmailCreate(_Write):
+    email: EmailStr
+    label: Text | None = None
+
+
+class MemberIdentityCreate(_Write):
+    channel: Channel
+    external_id: Text
+    display_name: Text | None = None
+
+
+class Remove(_Write):
+    reason: Text
+
+
 # Monthly parking list import (#26)
 
 ImportAction = Literal["new", "existing"]
@@ -256,3 +319,34 @@ class ImportReport(BaseModel):
     companies: list[ImportCompany] = Field(default_factory=list)
     # Rows with no company name, which belong to no company.
     unassigned_rows: list[ImportRow] = Field(default_factory=list)
+
+
+# Member list import (#60): the first load of members with their emails.
+
+MemberImportAction = Literal["new", "fill_email", "existing"]
+
+
+class MemberImportRow(BaseModel):
+    """One data row of the member list, as read and checked. `row` is the Excel row number."""
+
+    row: int
+    company: str | None
+    full_name: str | None
+    email: str | None
+    phone: str | None
+    role: Literal["administrator", "member"] | None
+    # What loading does: None when the row has errors.
+    company_action: ImportAction | None = None
+    member_action: MemberImportAction | None = None
+    loaded: bool = False
+    # Errors keep the row out; the other rows still load. Warnings do not stop it.
+    errors: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class MemberImportReport(BaseModel):
+    sheet: str | None
+    dry_run: bool
+    # Problems with the file itself (no header, missing columns): nothing loads.
+    errors: list[str] = Field(default_factory=list)
+    rows: list[MemberImportRow] = Field(default_factory=list)
