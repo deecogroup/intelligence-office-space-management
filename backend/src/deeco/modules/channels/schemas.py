@@ -256,6 +256,9 @@ class RequestRead(BaseModel):
     # US-05: the latest free-space check (New space requests only), and what the check
     # waits for when it cannot run yet (`vehicle_type`).
     availability: "AvailabilityCheckRead | None" = None
+    # The latest check for each vehicle type the request asks for, in the email's order
+    # ("3 motorbikes and 2 cars" has two). `availability` is the newest of them.
+    availability_checks: list["AvailabilityCheckRead"] = Field(default_factory=list)
     availability_pending: Literal["vehicle_type"] | None = None
     # US-06: the template details the type needs, in template order, and those still
     # missing (the checklist on the request, and what the question asks for).
@@ -380,6 +383,9 @@ class AvailabilityCheckRead(BaseModel):
     candidates: list[SpaceCandidate]
     checked_at: datetime
     created_by: str
+    # How many vehicles of this type the request asks for (several in one email), from the
+    # request's details; None on a check read on its own.
+    requested_count: int | None = None
 
 
 # US-07: approve an allocation from a New space request

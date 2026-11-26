@@ -626,3 +626,45 @@ def test_draft_output_rejects_the_hidden_number_mark() -> None:
             {"body": "Dear customer, we noted your [number] motorbike spaces."},
             context={"placeholders": [], "required": []},
         )
+
+
+@pytest.mark.parametrize(
+    ("found", "language", "start", "text"),
+    [
+        ([("car", 1, 4)], "en", date(2026, 12, 15), "There is a free car space from 15/12/2026."),
+        ([("car", 1, 0)], "en", None, "There is no free car space at the moment."),
+        (
+            [("scooter", 3, 5), ("car", 2, 1)],
+            "en",
+            None,
+            "There are free spaces for the 3 scooters. For cars, there is 1 free space at the "
+            "moment, not the 2 you asked for.",
+        ),
+        ([("car", 2, 0)], "en", None, "There are no free car spaces at the moment."),
+        (
+            [("scooter", 3, 5), ("car", 2, 1)],
+            "vi",
+            date(2026, 12, 15),
+            "Hiện bãi xe còn đủ chỗ trống cho 3 xe máy từ ngày 15/12/2026. Với ô tô, hiện bãi "
+            "xe chỉ còn 1 chỗ trống, chưa đủ 2 chỗ Quý khách cần.",
+        ),
+        ([("car", 1, 0)], "vi", None, "Hiện bãi xe không còn chỗ trống cho ô tô."),
+    ],
+)
+def test_the_free_space_sentence_says_enough_or_not_per_type(found, language, start, text):
+    sentence = replies.availability_sentence(found, start, language)
+    assert sentence.startswith(text + " ")
+    # Never a promise: staff confirm.
+    assert sentence.endswith(
+        "Ban quản lý sẽ xác nhận chỗ đậu khi duyệt yêu cầu."
+        if language == "vi"
+        else "BeBee staff confirm the spaces when they approve the request."
+    )
+
+
+def test_the_free_space_paragraph_goes_before_the_sign_off() -> None:
+    body = "Dear customer,\n\nThank you.\n\nKind regards,\nBeBee Parking"
+    assert replies.with_availability(body, "There is a free car space.", "en") == (
+        "Dear customer,\n\nThank you.\n\nThere is a free car space.\n\nKind regards,\nBeBee Parking"
+    )
+    assert replies.with_availability("Thank you.", "X.", "en") == "Thank you.\n\nX."

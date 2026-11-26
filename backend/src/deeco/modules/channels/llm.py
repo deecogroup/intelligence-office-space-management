@@ -321,7 +321,7 @@ def _tool_input(response: Any, tool_name: str) -> tuple[dict, str | None]:
 # analyze_request (US-03, US-04, US-06)
 
 ANALYZE_TASK = "analyze_request"
-ANALYZE_PROMPT_VERSION = "analyze_request.v2"
+ANALYZE_PROMPT_VERSION = "analyze_request.v3"
 
 
 @cache
@@ -363,6 +363,7 @@ ANALYZE_TOOL = Tool(
             "notice_number",
             "missing_fields",
             "unclear",
+            "vehicle_counts",
         ],
         "properties": {
             "type": {"type": "string", "enum": list(analysis.REQUEST_TYPES)},
@@ -390,6 +391,20 @@ ANALYZE_TOOL = Tool(
                 "items": {"type": "string", "enum": list(analysis.FIELDS)},
             },
             "unclear": {"type": "boolean"},
+            "vehicle_counts": {
+                "type": "array",
+                "description": "How many vehicles of each type, only when the email says.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["vehicle_type", "count", "count_text"],
+                    "properties": {
+                        "vehicle_type": {"type": "string", "enum": ["car", "scooter"]},
+                        "count": {"type": "integer"},
+                        "count_text": _TEXT,
+                    },
+                },
+            },
         },
     },
 )

@@ -1,7 +1,7 @@
 {
   "live": {
     "metrics": {
-      "cases": 47,
+      "cases": 50,
       "type_accuracy": 1.0,
       "type_accuracy_vi": 1.0,
       "type_accuracy_en": 1.0,
@@ -14,12 +14,13 @@
       "type_accuracy:card_replacement": 1.0,
       "type_accuracy:other": 1.0,
       "date_ambiguous_accuracy": 1.0,
-      "end_date_accuracy": 0.9787,
+      "end_date_accuracy": 1.0,
       "language_accuracy": 1.0,
-      "missing_fields_accuracy": 0.9787,
+      "missing_fields_accuracy": 1.0,
       "notice_number_accuracy": 1.0,
       "plate_accuracy": 1.0,
       "start_date_accuracy": 1.0,
+      "vehicle_counts_accuracy": 1.0,
       "vehicle_model_accuracy": 1.0,
       "vehicle_owner_accuracy": 1.0,
       "vehicle_type_accuracy": 1.0,
@@ -30,11 +31,11 @@
       "hallucinated_start_date": 0,
       "hallucinated_end_date": 0,
       "hallucinated_notice_number": 0,
-      "not_found_removed": 0,
+      "not_found_removed": 1,
       "invalid": 0
     },
     "model": "claude-haiku-5-5",
-    "prompt_version": "analyze_request.v2",
-    "run_at": "2026-11-25T12:56:05+00:00"
+    "prompt_version": "analyze_request.v3",
+    "run_at": "2026-11-26T13:49:58+00:00"
   }
 }

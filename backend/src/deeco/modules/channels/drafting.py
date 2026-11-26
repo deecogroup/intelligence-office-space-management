@@ -32,7 +32,15 @@ from deeco.core import audit
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import analysis, events, llm, replies, service, statuses
+from deeco.modules.channels import (
+    analysis,
+    availability,
+    events,
+    llm,
+    replies,
+    service,
+    statuses,
+)
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
     ReplyDraft,
@@ -115,6 +123,12 @@ def draft_request(
     if instruction in replies.ASK_INSTRUCTIONS:
         extra = {"missing_details": replies.missing_details(missing, target)}
     facts = replies.facts_for(request.request_number, extracted, target, extra)
+    free_spaces = None
+    if request.type == availability.CHECKED_TYPE and analysis.requested_vehicles(extracted):
+        # US-05: code tells the customer whether there are enough free spaces per type.
+        assert extracted is not None
+        found, start = availability.free_spaces(session, tenant_id, extracted)
+        free_spaces = replies.availability_sentence(found, start, target)
     view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
     request_type = request.type
     # No lock is held during the call.
@@ -173,7 +187,9 @@ def draft_request(
         current.replaced_at = now
         session.flush()
     row.status = "current"
-    row.body = result.body
+    row.body = (
+        replies.with_availability(result.body, free_spaces, target) if free_spaces else result.body
+    )
     row.model = result.model
     session.add(row)
     session.flush()

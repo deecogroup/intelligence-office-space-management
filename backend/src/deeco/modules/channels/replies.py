@@ -42,6 +42,74 @@ VEHICLE_NAMES: dict[str, dict[str, str]] = {
     "car": {"en": "car", "vi": "ô tô"},
     "scooter": {"en": "scooter", "vi": "xe máy"},
 }
+_VEHICLE_PLURAL_EN = {"car": "cars", "scooter": "scooters"}
+
+
+def availability_sentence(
+    found: list[tuple[str, int, int]], start: date | None, language: ReplyLanguage
+) -> str:
+    """Whether there are enough free spaces, per vehicle type: `found` is (vehicle type,
+    how many asked for, free count) from Parking. Says enough or not; the free count only
+    when it falls short. `start` is the date asked for (None: not given). Ends with the
+    note that staff confirm, so it never reads as a promise."""
+    when = f" từ ngày {format_date(start)}" if language == "vi" and start else ""
+    when_en = f" from {format_date(start)}" if start else ""
+    lines = []
+    for vehicle_type, wanted, free in found:
+        name = VEHICLE_NAMES[vehicle_type][language]
+        if language == "vi":
+            if free >= wanted:
+                lines.append(
+                    f"Hiện bãi xe còn chỗ trống cho {name}{when}."
+                    if wanted == 1
+                    else f"Hiện bãi xe còn đủ chỗ trống cho {wanted} {name}{when}."
+                )
+            elif free == 0:
+                lines.append(f"Hiện bãi xe không còn chỗ trống cho {name}.")
+            else:
+                lines.append(
+                    f"Với {name}, hiện bãi xe chỉ còn {free} chỗ trống, chưa đủ {wanted} chỗ "
+                    "Quý khách cần."
+                )
+        else:
+            plural = _VEHICLE_PLURAL_EN[vehicle_type]
+            if free >= wanted:
+                lines.append(
+                    f"There is a free {name} space{when_en}."
+                    if wanted == 1
+                    else f"There are free spaces for the {wanted} {plural}{when_en}."
+                )
+            elif free == 0:
+                lines.append(
+                    f"There is no free {name} space at the moment."
+                    if wanted == 1
+                    else f"There are no free {name} spaces at the moment."
+                )
+            else:
+                spaces = "space" if free == 1 else "spaces"
+                lines.append(
+                    f"For {plural}, there {'is' if free == 1 else 'are'} {free} free {spaces} at "
+                    f"the moment, not the {wanted} you asked for."
+                )
+    lines.append(
+        "Ban quản lý sẽ xác nhận chỗ đậu khi duyệt yêu cầu."
+        if language == "vi"
+        else "BeBee staff confirm the spaces when they approve the request."
+    )
+    return " ".join(lines)
+
+
+SIGN_OFFS = {"en": "Kind regards,", "vi": "Trân trọng,"}
+
+
+def with_availability(body: str, sentence: str, language: ReplyLanguage) -> str:
+    """The draft with code's free-space paragraph (US-05) before the sign-off, or at the
+    end when the sign-off is not found. Code adds it, not the model, so it is always there
+    and word for word."""
+    at = body.rfind(SIGN_OFFS[language])
+    if at == -1:
+        return f"{body.rstrip()}\n\n{sentence}"
+    return f"{body[:at].rstrip()}\n\n{sentence}\n\n{body[at:]}"
 
 
 def format_date(value: date) -> str:
@@ -138,7 +206,8 @@ INSTRUCTIONS: dict[str, str] = {
         "needs the details below to go on with the request and ask the customer to reply to "
         "this email with them. Put {{missing_details}} on its own lines, exactly once; it is "
         "the full list, so do not name the details again yourself. Ask for nothing else. Do "
-        "not say whether a space is free, and do not promise, approve or refuse anything."
+        "not say yourself whether a space is free, and do not promise, approve or refuse "
+        "anything."
     ),
     # US-06: the customer replied but some details are still missing. Shorter than the first.
     "ask_remaining_details": (

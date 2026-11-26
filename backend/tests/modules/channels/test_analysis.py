@@ -4,7 +4,12 @@ from datetime import date
 
 import pytest
 
-from deeco.modules.channels.analysis import AnalyzeOutput, check, parse_date_text
+from deeco.modules.channels.analysis import (
+    AnalyzeOutput,
+    check,
+    parse_date_text,
+    requested_vehicles,
+)
 
 TODAY = date(2026, 11, 24)
 
@@ -198,3 +203,64 @@ def test_fields_the_type_never_needs_are_not_missing() -> None:
 def test_dates_with_words_read_one_way(text: str, expected: date) -> None:
     parsed = parse_date_text(text, TODAY)
     assert parsed.value == expected and not parsed.ambiguous
+
+
+# Several vehicles in one request (US-05): counts per type, checked against the email
+
+MULTI = "I would like to book parking spaces for my company. It will be 3 motorbike and 2 cars."
+
+
+def counts(*items: tuple[str, int, str]) -> list[dict]:
+    return [{"vehicle_type": t, "count": n, "count_text": text} for t, n, text in items]
+
+
+def test_counts_per_type_are_kept_and_name_the_types() -> None:
+    result = check(
+        output(
+            type="new_space",
+            vehicle_counts=counts(("scooter", 3, "3 motorbike"), ("car", 2, "2 cars")),
+        ),
+        MULTI,
+        TODAY,
+    )
+    assert [(c.vehicle_type, c.count) for c in result.vehicle_counts] == [
+        ("scooter", 3),
+        ("car", 2),
+    ]
+    # Two types: no single vehicle type, yet the type is not asked for again.
+    assert result.vehicle_type is None
+    assert "vehicle_type" not in result.missing_fields
+    assert requested_vehicles(result) == [("scooter", 3), ("car", 2)]
+
+
+def test_a_count_in_words_is_grounded_like_any_text() -> None:
+    result = check(
+        output(type="new_space", vehicle_counts=counts(("car", 2, "hai ô tô"))),
+        "Công ty cần đăng ký chỗ cho hai ô tô.",
+        TODAY,
+    )
+    assert [(c.vehicle_type, c.count) for c in result.vehicle_counts] == [("car", 2)]
+    # One type: it is the vehicle type too.
+    assert result.vehicle_type == "car"
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        ("car", 5, "2 cars"),  # the digits say another number
+        ("car", 2, "two cars"),  # not in the email
+        ("car", 0, "2 cars"),  # not a count
+        ("car", 1, "xe 4 bánh"),  # four wheels, not four cars (a live answer)
+    ],
+)
+def test_a_count_the_email_does_not_give_is_dropped(item: tuple[str, int, str]) -> None:
+    email = MULTI + " Loại xe: xe 4 bánh."
+    result = check(output(type="new_space", vehicle_counts=counts(item)), email, TODAY)
+    assert result.vehicle_counts == []
+    assert "vehicle_counts" in result.not_found
+    assert "vehicle_type" in result.missing_fields
+
+
+def test_one_vehicle_of_the_stated_type_without_counts() -> None:
+    result = check(output(type="new_space", vehicle_type="car"), "A car space, please.", TODAY)
+    assert requested_vehicles(result) == [("car", 1)]

@@ -72,7 +72,12 @@ export const REVIEWS: Partial<Record<RequestType, string>> = {
 
 type Composer = null | "draft" | "scratch";
 
-export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }: Props) {
+export function RequestDetailPanel({
+  tenantId,
+  requestId,
+  onChanged,
+  onReview,
+}: Props) {
   const { message } = App.useApp();
   const [detail, setDetail] = useState<RequestDetail | null>(null);
   const [composer, setComposer] = useState<Composer>(null);
@@ -170,7 +175,11 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
       <details className="sr-more-request">
         <summary>More about this request: free space, type and history</summary>
         {detail.type === "new_space" && (
-          <AvailabilityPanel tenantId={tenantId} detail={detail} onChanged={changed} />
+          <AvailabilityPanel
+            tenantId={tenantId}
+            detail={detail}
+            onChanged={changed}
+          />
         )}
         {detail.type === "change_vehicle" && (
           <VehicleChangeCard tenantId={tenantId} requestId={detail.id} />
@@ -199,18 +208,33 @@ function Conversation({ detail }: { detail: RequestDetail }) {
     <section className="sr-panel" aria-label="Conversation">
       <div className="sr-panel-head">
         <h3>Conversation ({detail.messages.length})</h3>
-        <span className="sr-note">Customer on the left, BeBee on the right</span>
+        <span className="sr-note">
+          Customer on the left, BeBee on the right
+        </span>
       </div>
       <ol ref={box} className="sr-chat" aria-live="polite">
         {detail.messages.map((m) => {
           const out = m.direction === "out";
           return (
-            <li key={m.id} className={out ? "sr-bubble sr-bubble-out" : "sr-bubble sr-bubble-in"}>
+            <li
+              key={m.id}
+              className={
+                out ? "sr-bubble sr-bubble-out" : "sr-bubble sr-bubble-in"
+              }
+            >
               <span className="sr-bubble-meta">
-                <b>{out ? (m.sent_by ? `BeBee · ${m.sent_by}` : "BeBee") : (m.sender_name ?? m.sender_external_id)}</b>{" "}
+                <b>
+                  {out
+                    ? m.sent_by
+                      ? `BeBee · ${m.sent_by}`
+                      : "BeBee"
+                    : (m.sender_name ?? m.sender_external_id)}
+                </b>{" "}
                 · {formatDateTime(m.received_at)}
               </span>
-              {m.subject && <span className="sr-bubble-subject">{m.subject}</span>}
+              {m.subject && (
+                <span className="sr-bubble-subject">{m.subject}</span>
+              )}
               <MessageText message={m} />
               {out && (
                 <span className="sr-bubble-status">
@@ -235,7 +259,11 @@ function Conversation({ detail }: { detail: RequestDetail }) {
  * A message's own text. A reply's quoted earlier emails ("On ... wrote:", `>` lines) are
  * hidden behind a toggle, as in Gmail: they are already in the conversation above.
  */
-function MessageText({ message }: { message: RequestDetail["messages"][number] }) {
+function MessageText({
+  message,
+}: {
+  message: RequestDetail["messages"][number];
+}) {
   const [quoted, setQuoted] = useState(false);
   if (!message.has_text) return <p className="sr-faded">(No text)</p>;
   if (message.body_new === null || quoted) {
@@ -243,7 +271,11 @@ function MessageText({ message }: { message: RequestDetail["messages"][number] }
       <>
         <p>{message.body_text}</p>
         {quoted && (
-          <button type="button" className="sr-quote-toggle" onClick={() => setQuoted(false)}>
+          <button
+            type="button"
+            className="sr-quote-toggle"
+            onClick={() => setQuoted(false)}
+          >
             Hide earlier text
           </button>
         )}
@@ -274,7 +306,8 @@ function DraftPreview({ draft }: { draft: ReplyDraft }) {
           Draft reply <span className="sr-ai">· written by AI, you decide</span>
         </h3>
         <span className="sr-note">
-          {DRAFT_LANGUAGE_NAMES[draft.language]} · {formatDateTime(draft.created_at)}
+          {DRAFT_LANGUAGE_NAMES[draft.language]} ·{" "}
+          {formatDateTime(draft.created_at)}
         </span>
       </div>
       <div className="sr-draft">
@@ -313,7 +346,11 @@ function ActionBar({
         </Button>
       )}
       {detail.type === "fee_dispute" && (
-        <Button type="primary" disabled title="The fee check comes with US-13 to US-15.">
+        <Button
+          type="primary"
+          disabled
+          title="The fee check comes with US-13 to US-15."
+        >
           Open fee check
         </Button>
       )}
@@ -322,17 +359,25 @@ function ActionBar({
           Edit draft
         </Button>
       )}
-      {!composerOpen && <Button onClick={() => onCompose("scratch")}>Reply by hand</Button>}
+      {!composerOpen && (
+        <Button onClick={() => onCompose("scratch")}>Reply by hand</Button>
+      )}
       <Button disabled title="Forwarding a request is not built yet.">
         Forward
       </Button>
-      {!closed && <HandleManually tenantId={tenantId} detail={detail} onChanged={onChanged} />}
+      {!closed && (
+        <HandleManually
+          tenantId={tenantId}
+          detail={detail}
+          onChanged={onChanged}
+        />
+      )}
       <p className="sr-note sr-actionnote">
         {closed ? (
           <>
             {STATUS_NAMES[detail.status] ?? detail.status}
-            {detail.closed_at ? ` on ${formatDateTime(detail.closed_at)}` : ""}. A new customer
-            message reopens it.
+            {detail.closed_at ? ` on ${formatDateTime(detail.closed_at)}` : ""}.
+            A new customer message reopens it.
             {detail.handled_note && (
               <>
                 {" "}
@@ -635,6 +680,13 @@ export function AvailabilityPanel({
   const { message } = App.useApp();
   const [busy, setBusy] = useState(false);
   const check = detail.availability;
+  // One line per requested vehicle type ("3 scooters and 2 cars" has two).
+  const perType =
+    detail.availability_checks?.length > 0
+      ? detail.availability_checks
+      : check
+        ? [check]
+        : [];
   const canCheck =
     detail.availability_pending === null && detail.status_group !== "closed";
 
@@ -679,28 +731,46 @@ export function AvailabilityPanel({
         <p className="sr-note">Not checked yet.</p>
       ) : (
         <>
-          <p>
-            <span
-              className={`sr-chip ${check.free_count > 0 ? "sr-tone-green" : "sr-tone-red"}`}
-            >
-              {check.free_count > 0 ? `Free: ${check.free_count}` : "None free"}
-            </span>{" "}
-            {check.vehicle_type === "car" ? "Car" : "Scooter"} spaces from{" "}
-            {formatDate(check.start_date)}
-            {check.start_date_source === "earliest" && (
-              <span className="sr-flag sr-tone-amber">
-                No start date read: earliest card date used
-              </span>
-            )}
-          </p>
-          {check.candidates.length > 0 && (
-            <p className="sr-mt">
-              Candidates:{" "}
-              {check.candidates
-                .map((c) => `${c.zone_name} · ${c.number}`)
-                .join(", ")}
-            </p>
-          )}
+          {perType.map((c) => {
+            const wanted = c.requested_count ?? 1;
+            const tone =
+              c.free_count >= wanted
+                ? "sr-tone-green"
+                : c.free_count > 0
+                  ? "sr-tone-amber"
+                  : "sr-tone-red";
+            return (
+              <div key={c.id} className="sr-mb">
+                <p>
+                  <span className={`sr-chip ${tone}`}>
+                    {c.free_count > 0 ? `Free: ${c.free_count}` : "None free"}
+                  </span>{" "}
+                  {c.vehicle_type === "car" ? "Car" : "Scooter"} spaces from{" "}
+                  {formatDate(c.start_date)}
+                  {wanted > 1 && (
+                    <>
+                      {" "}
+                      · asked for {wanted}
+                      {c.free_count < wanted && " (not enough)"}
+                    </>
+                  )}
+                  {c.start_date_source === "earliest" && (
+                    <span className="sr-flag sr-tone-amber">
+                      No start date read: earliest card date used
+                    </span>
+                  )}
+                </p>
+                {c.candidates.length > 0 && (
+                  <p className="sr-mt">
+                    Candidates:{" "}
+                    {c.candidates
+                      .map((x) => `${x.zone_name} · ${x.number}`)
+                      .join(", ")}
+                  </p>
+                )}
+              </div>
+            );
+          })}
           <p className="sr-note sr-mt">
             Checked {formatDateTime(check.checked_at)}{" "}
             {AVAILABILITY_TRIGGER_NAMES[check.trigger]}. A snapshot: approval

@@ -110,9 +110,18 @@ def validate_case(case: dict) -> list[str]:
         problems.append(f"unknown language {case['language']}")
     expected = case["expected"]
     keys = {"type", *NULLABLE, "date_ambiguous", "language", "missing_fields"}
-    if set(expected) != keys:
-        problems.append(f"expected keys must be {sorted(keys)}")
+    # Optional: how many vehicles per type (analyze_request.v3), scored where a case says.
+    if set(expected) - {"vehicle_counts"} != keys:
+        problems.append(f"expected keys must be {sorted(keys)} (and vehicle_counts)")
         return problems
+    for item in expected.get("vehicle_counts", []):
+        if (
+            set(item) != {"vehicle_type", "count", "text"}
+            or item["vehicle_type"] not in ("car", "scooter")
+            or not isinstance(item["count"], int)
+            or item["text"] not in case["body"]
+        ):
+            problems.append("vehicle_counts items need vehicle_type, count and text from the body")
     if expected["type"] not in REQUEST_TYPES:
         problems.append(f"unknown type {expected['type']}")
     if expected["vehicle_type"] not in (None, "car", "scooter"):
@@ -170,6 +179,10 @@ def mock_answer(case: dict) -> dict:
         "notice_number": expected["notice_number"],
         "missing_fields": expected["missing_fields"],
         "unclear": False,
+        "vehicle_counts": [
+            {"vehicle_type": c["vehicle_type"], "count": c["count"], "count_text": c["text"]}
+            for c in expected.get("vehicle_counts", [])
+        ],
     }
     if expected["date_ambiguous"]:
         token = next((t for t, v in _date_tokens(source, today) if v.ambiguous), None)
@@ -231,6 +244,7 @@ def predicted(analysis: RequestAnalysis) -> dict:
         ),
         "notice_number": x.notice_number,
         "missing_fields": sorted(x.missing_fields),
+        "vehicle_counts": sorted((c.vehicle_type, c.count) for c in x.vehicle_counts),
         "not_found": x.not_found,
     }
 
@@ -280,6 +294,8 @@ def _same(field: str, want: Any, got: Any) -> bool:
         return want.strip().casefold() == got.strip().casefold()
     if field == "missing_fields":
         return sorted(want) == sorted(got)
+    if field == "vehicle_counts":
+        return sorted((c["vehicle_type"], c["count"]) for c in want) == got
     return want == got
 
 
@@ -319,6 +335,11 @@ def score(cases: list[dict], results: list[dict]) -> dict:
                 wrong.append(field)
             if field in NULLABLE and expected[field] is None and got[field] is not None:
                 hallucinated[field] += 1
+        if "vehicle_counts" in expected:
+            same = _same("vehicle_counts", expected["vehicle_counts"], got["vehicle_counts"])
+            fields["vehicle_counts"].append(same)
+            if not same:
+                wrong.append("vehicle_counts")
         not_found += len(got["not_found"])
         if wrong:
             failures.append({"id": case["id"], "wrong": wrong})
