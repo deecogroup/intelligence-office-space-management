@@ -415,6 +415,16 @@ class ApprovalReply(BaseModel):
     body: str
 
 
+class ApprovalDraft(BaseModel):
+    """The request's current AI draft (US-04), offered in the reply box beside the
+    confirmation. Its values were filled in by code when it was drafted."""
+
+    id: uuid.UUID
+    language: Literal["vi", "en"]
+    subject: str | None
+    body: str
+
+
 class ApprovalProposal(BaseModel):
     """What the Approve allocation screen shows. Computed by code at the time of the call:
     spaces and cards are checked again on approval."""
@@ -446,6 +456,7 @@ class ApprovalProposal(BaseModel):
     card_source: Literal["stock", "staff"] | None
     checks: list[ApprovalCheck]
     reply: ApprovalReply | None
+    ai_draft: ApprovalDraft | None = None
     approved: list[ParkedVehicle]
 
 
@@ -462,6 +473,8 @@ class ApproveInput(BaseModel):
     confirm_short_notice: bool = False
     reply_body: str = Field(min_length=1, max_length=20000)
     idempotency_key: str = Field(min_length=8, max_length=100)
+    # The AI draft the reply started from, when staff used it: it is then marked sent.
+    draft_id: uuid.UUID | None = None
 
 
 class ApprovalResult(BaseModel):

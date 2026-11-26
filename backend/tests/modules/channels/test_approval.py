@@ -20,7 +20,7 @@ from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import service, statuses
 from deeco.modules.channels.adapters import SendError
 from deeco.modules.channels.adapters.fake import FakeMailbox
-from deeco.modules.channels.models import Request
+from deeco.modules.channels.models import ReplyDraft, Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.parking import seed as parking_seed
 from deeco.modules.parking.models import Allocation, Card
@@ -85,7 +85,7 @@ def make_request(client: TestClient):
             actor="system",
         )
 
-    def make(*, type_="new_space", extracted=None, language="en") -> str:
+    def make(*, type_="new_space", extracted=None, language="en", sender=SENDER) -> str:
         with Session(engine) as session:
             set_tenant(session, BEBEE)
             n = uuid.uuid4().hex[:8]
@@ -97,7 +97,7 @@ def make_request(client: TestClient):
                     external_message_id=f"msg-{n}",
                     external_thread_id=f"thread-{n}",
                     direction="in",
-                    sender_external_id=SENDER,
+                    sender_external_id=sender,
                     sender_name="Anh",
                     received_at=datetime.now(UTC),
                     subject="Parking space",
@@ -300,3 +300,74 @@ def test_only_new_space_requests_are_approved_here(client, make_request) -> None
     request_id = make_request(type_="fee_dispute")
     response = client.get(f"/api/v1/requests/{request_id}/approval", headers=HEADERS)
     assert response.status_code == 422
+
+
+DRAFT_BODY = (
+    "Dear customer,\n\nThank you, we have received request 1.\n\nKind regards,\nBeBee Parking"
+)
+
+
+def add_draft(client: TestClient, request_id: str) -> str:
+    """The request's current AI draft, as drafting (US-04) leaves it."""
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        message = session.scalar(
+            select(RequestMessage).where(RequestMessage.request_id == uuid.UUID(request_id))
+        )
+        draft = ReplyDraft(
+            tenant_id=BEBEE,
+            request_id=message.request_id,
+            message_id=message.id,
+            language="en",
+            trigger="auto",
+            instruction="acknowledge",
+            status="current",
+            subject="Re: Parking space",
+            body=DRAFT_BODY,
+            prompt_version="test",
+        )
+        session.add(draft)
+        session.commit()
+        return str(draft.id)
+
+
+def test_the_ai_draft_is_offered_beside_the_confirmation(client, make_request) -> None:
+    request_id = make_request(extracted=_extracted(plate="51A-000.00"))
+    assert proposal(client, request_id)["ai_draft"] is None
+    draft_id = add_draft(client, request_id)
+    body = proposal(client, request_id)
+    # No vehicle yet, so no confirmation: the AI draft is there for the reply box.
+    assert body["reply"] is None
+    assert body["ai_draft"] == {
+        "id": draft_id,
+        "language": "en",
+        "subject": "Re: Parking space",
+        "body": DRAFT_BODY,
+    }
+    picked = proposal(client, request_id, vehicle_id=EM_CAR)
+    assert picked["reply"] is not None and picked["ai_draft"]["id"] == draft_id
+
+
+def test_approving_with_the_ai_draft_marks_it_sent(client, make_request, mailbox) -> None:
+    request_id = make_request()
+    draft_id = add_draft(client, request_id)
+    body = proposal(client, request_id)
+    response = approve(client, request_id, body, reply_body=DRAFT_BODY, draft_id=draft_id)
+    assert response.status_code == 200, response.text
+    assert response.json()["sent"] is True
+    [(_, _, reply, _)] = mailbox.sent
+    assert reply.body == DRAFT_BODY
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        assert session.get(ReplyDraft, uuid.UUID(draft_id)).status == "sent"
+
+
+def test_sender_check_is_in_english(client, make_request) -> None:
+    # Binh is an Acme member, not an administrator: only administrators ask for a space.
+    request_id = make_request(sender="binh@acme.example")
+    [check] = [c for c in proposal(client, request_id)["checks"] if c["key"] == "sender"]
+    assert check == {
+        "key": "sender",
+        "level": "block",
+        "text": "Only a company administrator may ask for this.",
+    }

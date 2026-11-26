@@ -467,6 +467,13 @@ export type ApprovalProposal = {
     subject: string;
     body: string;
   } | null;
+  /** The request's current AI draft, offered in the reply box beside the confirmation. */
+  ai_draft: {
+    id: string;
+    language: "vi" | "en";
+    subject: string | null;
+    body: string;
+  } | null;
   approved: ParkedVehicle[];
 };
 

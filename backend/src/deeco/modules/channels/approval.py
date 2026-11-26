@@ -26,6 +26,7 @@ from deeco.modules.channels import replies, replying, service, statuses, templat
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.schemas import (
     ApprovalCheck,
+    ApprovalDraft,
     ApprovalProposal,
     ApprovalReply,
     ApprovalResult,
@@ -41,6 +42,36 @@ from deeco.modules.parking.schemas import AllocationCreate, SpaceCandidate, Vehi
 
 NEW_SPACE = "new_space"
 _VEHICLE = {"car": "car", "scooter": "scooter"}
+
+# Staff text for Directory's permission codes: its `reason` is written for the customer
+# (Vietnamese), and this screen is in English.
+_PERMISSION_TEXT = {
+    "member_not_active": "The sender is not an active member.",
+    "role_not_allowed": "Only a company administrator may ask for this.",
+    "vehicle_required": "Choose which vehicle the request is for.",
+    "vehicle_not_in_company": "This vehicle is not one of the member's company vehicles.",
+    "not_vehicle_owner": (
+        "A member may only ask for their own vehicle; a company administrator may ask for "
+        "any company vehicle."
+    ),
+}
+
+
+def _permission_text(code: str) -> str:
+    return _PERMISSION_TEXT.get(code, "The sender may not ask for this.")
+
+
+def _ai_draft(request: RequestRead) -> ApprovalDraft | None:
+    """The current AI draft with text, if any (none once it was sent or replaced)."""
+    draft = next((d for d in request.drafts if d.status == "current" and d.body), None)
+    if draft is None:
+        return None
+    return ApprovalDraft(
+        id=draft.id,
+        language="vi" if draft.language == "vi" else "en",
+        subject=draft.subject,
+        body=draft.body,
+    )
 
 
 def proposal(
@@ -169,6 +200,7 @@ def proposal(
         card_source=card_source,  # type: ignore[arg-type]
         checks=checks,
         reply=reply,
+        ai_draft=_ai_draft(request),
         approved=request.allocations,
     )
 
@@ -207,7 +239,7 @@ def approve(
             session, tenant_id, request.member_id, RequestType.NEW_SPACE, vehicle.id
         )
         if not permission.allowed:
-            raise BusinessRuleError(permission.reason or "The sender may not ask for this.")
+            raise BusinessRuleError(_permission_text(permission.code))
         allocation = parking.create_allocation(
             session,
             tenant_id,
@@ -262,6 +294,7 @@ def approve(
             idempotency_key=data.idempotency_key,
             actor=actor,
             adapter_for=adapter_for,
+            draft_id=data.draft_id,
         )
     except (BusinessRuleError, ConflictError) as exc:
         session.rollback()
@@ -352,6 +385,7 @@ def _approved(
             )
         ],
         reply=reply,
+        ai_draft=_ai_draft(request),
         approved=request.allocations,
     )
 
@@ -452,7 +486,7 @@ def _checks(
         if permission.allowed or permission.code == "vehicle_required":
             add("sender", "ok", f"Sender is allowed to request for {company}")
         else:
-            add("sender", "block", permission.reason or "The sender may not ask for this.")
+            add("sender", "block", _permission_text(permission.code))
 
     if vehicle is not None:
         add("vehicle", "ok", f"Vehicle {vehicle.plate} is registered to {company}")
