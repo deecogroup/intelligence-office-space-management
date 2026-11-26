@@ -226,6 +226,13 @@ export type Extracted = {
   not_found: string[];
   /** The start date leaves no full day to register the card: staff decide. */
   start_date_too_soon: boolean;
+  /**
+   * Details found but doubtful, checked by code: a plate outside the Vietnamese format, a brand
+   * not on the list, a date that reads both ways. The draft asks the customer to check them.
+   */
+  to_confirm?: string[];
+  /** Doubtful values the customer kept after being asked: not asked about again. */
+  confirm_asked?: Record<string, string>;
 };
 
 export type MessageRead = {
@@ -406,10 +413,14 @@ export const DRAFT_TRIGGER_NAMES: Record<ReplyDraft["trigger"], string> = {
   reply: "Drafted again after the customer replied",
 };
 
-/** US-06: drafts that ask the customer for details. Sending one puts the request in Needs info. */
+/**
+ * Drafts that wait for the customer's answer: they ask for missing details (US-06) or ask the
+ * customer to check details that look wrong. Sending one puts the request in Needs info.
+ */
 export const ASK_INSTRUCTIONS = [
   "ask_missing_details",
   "ask_remaining_details",
+  "ask_to_confirm_details",
   "ask_vehicle_type",
 ];
 

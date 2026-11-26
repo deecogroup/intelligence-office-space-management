@@ -557,9 +557,11 @@ def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str
         f"{{{{{name}}}}}: {replies.PLACEHOLDERS[name]}" for name in view.placeholders
     )
     missing = ", ".join(view.missing_fields) or "none"
+    check = f"\ndetails to check: {', '.join(view.to_confirm)}" if view.to_confirm else ""
     request = (
         f"<request>\ntype: {view.request_type} ({replies.type_label(view.request_type)})\n"
-        f"summary: {_escape(view.summary_en or '')}\nmissing details: {missing}\n</request>"
+        f"summary: {_escape(view.summary_en or '')}\nmissing details: {missing}{check}\n"
+        "</request>"
     )
     return "\n\n".join(
         [

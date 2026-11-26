@@ -85,7 +85,9 @@ class FakeParking:
             start_date=start_date,
             free_count=self.free,
             candidates=candidates,
-            checked_at=datetime.now(UTC),
+            # One microsecond per call: two checks never share a time, even on a clock
+            # with a coarse tick (Windows), so "the latest check" is always defined.
+            checked_at=datetime.now(UTC) + timedelta(microseconds=len(self.calls)),
         )
 
 

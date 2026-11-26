@@ -70,6 +70,9 @@ PLACEHOLDERS: dict[str, str] = {
     "notice_number": "the payment notice number",
     # US-06: made by code from the missing fields, one detail per line, in the reply language.
     "missing_details": "the list of details the customer still needs to send, one per line",
+    # Made by code from the doubtful details (`Extracted.to_confirm`): each with the value
+    # the customer wrote and why it needs checking, one per line, in the reply language.
+    "details_to_confirm": "the list of details the customer should check, one per line",
     # Filled by the stories that decide them (US-07, US-13); listed here so the format is
     # fixed in one place.
     "amount": "an amount of money in VND, already formatted",
@@ -125,6 +128,72 @@ def missing_details(fields: list[str], language: ReplyLanguage) -> str:
     return "\n".join(f"- {MISSING_DETAIL_NAMES[f][language]}" for f in fields)
 
 
+_MONTHS_EN = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)  # fmt: skip
+
+
+def _long_date(value: date, language: ReplyLanguage) -> str:
+    """A date nobody can read the other way round: 3 April 2026, ngày 3 tháng 4 năm 2026."""
+    if language == "vi":
+        return f"ngày {value.day} tháng {value.month} năm {value.year}"
+    return f"{value.day} {_MONTHS_EN[value.month - 1]} {value.year}"
+
+
+# One line per doubtful detail: the value as the customer wrote it, and what to check.
+_CONFIRM_LINES: dict[str, dict[str, str]] = {
+    "plate": {
+        "en": '- Licence plate "{value}": this does not look like a Vietnamese plate number. '
+        "Please check it.",
+        "vi": '- Biển số "{value}": không đúng định dạng biển số xe Việt Nam. '
+        "Quý khách vui lòng kiểm tra lại.",
+    },
+    "vehicle_model": {
+        "en": '- Brand and model "{value}": we do not recognise this brand. '
+        "Please check the spelling.",
+        "vi": '- Loại, nhãn hiệu xe "{value}": chúng tôi chưa nhận ra nhãn hiệu này. '
+        "Quý khách vui lòng kiểm tra lại cách viết.",
+    },
+    "start_date": {
+        "en": '- Start date "{value}": this can be read as {readings}. Please confirm the date.',
+        "vi": '- Ngày bắt đầu gửi xe "{value}": có thể hiểu là {readings}. '
+        "Quý khách vui lòng xác nhận lại.",
+    },
+    "end_date": {
+        "en": '- End date "{value}": this can be read as {readings}. Please confirm the date.',
+        "vi": '- Ngày kết thúc "{value}": có thể hiểu là {readings}. '
+        "Quý khách vui lòng xác nhận lại.",
+    },
+}
+
+
+def details_to_confirm(extracted: Extracted, language: ReplyLanguage) -> str:
+    """One line per doubtful detail (`Extracted.to_confirm`), with the value as the customer
+    wrote it and why it needs checking. Written by code; the model only places the list."""
+    lines = []
+    for field in extracted.to_confirm:
+        readings = ""
+        if field == "plate" and extracted.plate:
+            value = extracted.plate.text
+        elif field == "vehicle_model" and extracted.vehicle_model:
+            value = extracted.vehicle_model
+        elif field in ("start_date", "end_date") and getattr(extracted, field):
+            when = getattr(extracted, field)
+            value = when.text
+            joiner = " hoặc " if language == "vi" else " or "
+            readings = joiner.join(_long_date(d, language) for d in when.candidates)
+        else:
+            continue
+        template = _CONFIRM_LINES[field][language]
+        if field in ("start_date", "end_date") and not readings:
+            # Both readings unknown: ask to confirm the date without the "read as" part.
+            template = template.replace(" can be read as {readings}.", " is not clear.")
+            template = template.replace(" có thể hiểu là {readings}.", " chưa rõ.")
+        lines.append(template.format(value=value, readings=readings))
+    return "\n".join(lines)
+
+
 # What the reply should do. Keys are stored on the draft; the text is ours, not staff's.
 INSTRUCTIONS: dict[str, str] = {
     "acknowledge": (
@@ -148,6 +217,16 @@ INSTRUCTIONS: dict[str, str] = {
         "sentences besides the list. Ask for nothing else, and do not promise, approve or "
         "refuse anything."
     ),
+    # Nothing is missing but some details look wrong (plate format, unknown brand, a date
+    # that reads both ways): ask the customer to check them. Code wrote the list.
+    "ask_to_confirm_details": (
+        "Thank the customer and confirm in one sentence what they asked for. Say that some "
+        "details in their email need checking before BeBee can go on, and ask them to check "
+        "them and reply to this email. Put {{details_to_confirm}} on its own lines, exactly "
+        "once; it is the full list, so do not name or repeat the details yourself. Do not say "
+        "the customer made a mistake. Ask for nothing else, and do not promise, approve or "
+        "refuse anything."
+    ),
     # US-05 (#46), before US-06: kept so drafts written with it can be written again.
     "ask_vehicle_type": (
         "Thank the customer and confirm in one sentence what they asked for. Ask whether the "
@@ -160,9 +239,18 @@ DEFAULT_INSTRUCTION = "acknowledge"
 ASK_MISSING_DETAILS = "ask_missing_details"
 ASK_REMAINING_DETAILS = "ask_remaining_details"
 ASK_VEHICLE_TYPE = "ask_vehicle_type"
+ASK_TO_CONFIRM_DETAILS = "ask_to_confirm_details"
 # Instructions that ask the customer for details: the draft carries {{missing_details}},
 # and sending it puts the request in `needs_info` (US-06).
 ASK_INSTRUCTIONS = (ASK_MISSING_DETAILS, ASK_REMAINING_DETAILS)
+# Every draft that waits for the customer's answer once sent (`needs_info`).
+WAITS_FOR_CUSTOMER = (*ASK_INSTRUCTIONS, ASK_TO_CONFIRM_DETAILS, ASK_VEHICLE_TYPE)
+# Added to an ask for missing details when some details found also need checking.
+CONFIRM_TOO = (
+    " Also ask the customer, in one sentence, to check the details below, and put "
+    "{{details_to_confirm}} on its own lines after that sentence, exactly once; it is the "
+    "full list, so do not name or repeat those details yourself."
+)
 
 
 def instruction_for(
@@ -170,15 +258,37 @@ def instruction_for(
 ) -> str:
     """The instruction for an automatic draft. A request missing template details asks for
     all of them in one email (US-06); after the customer has been asked once, the shorter
-    follow-up. The free-space check (US-05) waits for the vehicle type meanwhile."""
+    follow-up. The free-space check (US-05) waits for the vehicle type meanwhile. With
+    nothing missing but details that look wrong, the customer is asked to check them."""
     if analysis.missing_required(extracted, request_type):
         return ASK_REMAINING_DETAILS if asked_before else ASK_MISSING_DETAILS
+    if extracted is not None and extracted.to_confirm:
+        return ASK_TO_CONFIRM_DETAILS
     return DEFAULT_INSTRUCTION
 
 
-def required_placeholders(instruction: str) -> list[str]:
+def confirms(instruction: str, extracted: Extracted | None) -> bool:
+    """Whether the draft lists the details to check: the confirm ask, or an ask for missing
+    details when some details found look wrong too."""
+    if extracted is None or not extracted.to_confirm:
+        return False
+    return instruction == ASK_TO_CONFIRM_DETAILS or instruction in ASK_INSTRUCTIONS
+
+
+def instruction_text(instruction: str, confirm: bool) -> str:
+    """The task the model gets; an ask for missing details also asks to check details."""
+    text = INSTRUCTIONS[instruction]
+    if confirm and instruction in ASK_INSTRUCTIONS:
+        text += CONFIRM_TOO
+    return text
+
+
+def required_placeholders(instruction: str, confirm: bool = False) -> list[str]:
     """Placeholders the reply must contain for the instruction to be met."""
-    return ["missing_details"] if instruction in ASK_INSTRUCTIONS else []
+    required = ["missing_details"] if instruction in ASK_INSTRUCTIONS else []
+    if confirm:
+        required.append("details_to_confirm")
+    return required
 
 
 class ReplyView(BaseModel):
@@ -187,6 +297,8 @@ class ReplyView(BaseModel):
     request_type: str
     summary_en: str | None
     missing_fields: list[str]
+    # Field names of the details to check (values stay in code).
+    to_confirm: list[str] = []
     # Placeholder names the model may use (values stay in code).
     placeholders: list[str]
 
@@ -199,6 +311,9 @@ def view_for(
         summary_en=summary_en,
         # Only what the type needs (US-06): the model is never told to ask for more.
         missing_fields=analysis.missing_required(extracted, request_type),
+        to_confirm=list(extracted.to_confirm)
+        if extracted is not None and "details_to_confirm" in facts
+        else [],
         placeholders=[p for p in PLACEHOLDERS if p in facts],
     )
 

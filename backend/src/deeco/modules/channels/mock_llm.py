@@ -164,6 +164,8 @@ def _mock_draft(text: str) -> MockResponse:
     plate = "plate" in names
     ask_vehicle = "car or a scooter" in text
     ask_details = "missing_details" in names
+    # The list of doubtful details, placed after the rest (both languages).
+    confirm = "details_to_confirm" in names
     follow_up = "still needs" in text
     if vietnamese:
         about = " cho xe biển số {{plate}}" if plate else ""
@@ -176,8 +178,15 @@ def _mock_draft(text: str) -> MockResponse:
                 about, ref = "", ""
         elif ask_vehicle:
             then = "Xin Quý khách cho biết chỗ đậu dành cho ô tô hay xe máy."
+        elif confirm:
+            then = "Một số thông tin cần được kiểm tra trước khi chúng tôi tiếp tục."
         else:
             then = "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
+        if confirm:
+            then += (
+                "\nXin Quý khách vui lòng kiểm tra các thông tin sau và phản hồi email này:"
+                "\n{{details_to_confirm}}"
+            )
         body = (
             "Kính gửi Quý khách,\n\n"
             f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}. {then}"
@@ -194,8 +203,14 @@ def _mock_draft(text: str) -> MockResponse:
                 about, ref = "", ""
         elif ask_vehicle:
             then = "Could you tell us whether the space is for a car or a scooter?"
+        elif confirm:
+            then = "Some details need checking before we go on."
         else:
             then = "BeBee staff will check it and reply soon."
+        if confirm:
+            then += (
+                "\nPlease check the details below and reply to this email:\n{{details_to_confirm}}"
+            )
         body = (
             "Dear customer,\n\n"
             f"Thank you, we have received your request{ref}{about}. {then}"

@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from deeco.modules.channels import vehicles
 from deeco.modules.directory import service as directory_service
 from deeco.modules.parking import service as parking_service
 
@@ -136,6 +137,13 @@ class Extracted(BaseModel):
     # The start date leaves no full day to register the card (tomorrow or earlier, from the
     # latest email): staff are warned and decide; the date is never moved by code.
     start_date_too_soon: bool = False
+    # Details found but doubtful, checked by code (never the AI), in template order: a plate
+    # outside the Vietnamese format, a brand not on `vehicles.py`'s list, a date that reads
+    # both ways. The draft asks the customer to check them (`replies.details_to_confirm`).
+    to_confirm: list[str] = Field(default_factory=list)
+    # Each doubtful value the customer has already been asked about, by field. A reply that
+    # keeps the value confirms it, so it is never asked about twice.
+    confirm_asked: dict[str, str] = Field(default_factory=dict)
 
 
 class RequestAnalysis(BaseModel):
@@ -229,7 +237,14 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
     again, against the day of the reply."""
     before, now = _values(previous), _values(latest)
     kept = {f: now[f] if _has_value(now[f]) else before[f] for f in FIELDS}
-    merged = latest.model_copy(update=kept)
+    # The values the customer was asked to check before (they saw the question in the reply
+    # they answer): asked once, never again for the same value.
+    asked = {**previous.confirm_asked}
+    for field in previous.to_confirm:
+        value = _confirm_value(previous, field)
+        if value is not None:
+            asked[field] = value
+    merged = latest.model_copy(update={**kept, "confirm_asked": asked})
     listed = {f for f in latest.missing_fields if f in FIELDS}
     return _finish(merged, request_type, today, listed)
 
@@ -258,8 +273,44 @@ def _finish(extracted: Extracted, request_type: str, today: date, listed: set[st
         update={
             "missing_fields": [f for f in FIELDS if f in missing],
             "start_date_too_soon": _too_soon(extracted.start_date, request_type, today),
+            "to_confirm": _to_confirm(extracted, request_type),
         }
     )
+
+
+# Fields whose value code can doubt, in template order.
+CONFIRM_FIELDS = ("plate", "vehicle_model", "start_date", "end_date")
+
+
+def _to_confirm(extracted: Extracted, request_type: str) -> list[str]:
+    """Doubtful details the type uses, minus values the customer already kept after being
+    asked. Code checks only: the plate format (Directory), the brand list, ambiguous dates."""
+    # Only details the request type uses: a plate in a fee dispute is not asked about.
+    used = set(REQUIRED_FIELDS.get(request_type, ()))
+    doubtful = []
+    if extracted.plate is not None and not extracted.plate.verified:
+        doubtful.append("plate")
+    if extracted.vehicle_model and not vehicles.brand_recognised(extracted.vehicle_model):
+        doubtful.append("vehicle_model")
+    for name in ("start_date", "end_date"):
+        value = getattr(extracted, name)
+        if value is not None and value.ambiguous:
+            doubtful.append(name)
+    return [
+        f
+        for f in doubtful
+        if f in used and extracted.confirm_asked.get(f) != _confirm_value(extracted, f)
+    ]
+
+
+def _confirm_value(extracted: Extracted, field: str) -> str | None:
+    """The value as compared between emails: normalised plate, folded brand, date text."""
+    if field == "plate":
+        return extracted.plate.normalized if extracted.plate else None
+    if field == "vehicle_model":
+        return _fold(extracted.vehicle_model) if extracted.vehicle_model else None
+    value = getattr(extracted, field)
+    return _fold(value.text) if value is not None else None
 
 
 def _too_soon(start_date: DateValue | None, request_type: str, today: date) -> bool:

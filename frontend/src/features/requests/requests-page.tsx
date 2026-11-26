@@ -27,6 +27,8 @@ import {
 
 /** The most rows one call returns (the API's limit). */
 const PAGE = 100;
+/** The reload icon spins at least this long, so a fast reload is still seen. */
+const MIN_SPIN_MS = 600;
 
 /**
  * Service requests (ui-guide.md): one list, filtered, newest customer message first, with
@@ -53,6 +55,9 @@ export function RequestsPage() {
   const [rows, setRows] = useState<RequestListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
+  // Bumped by the reload button, so the open request loads again too.
+  const [reloadToken, setReloadToken] = useState(0);
+  const [reloadedAt, setReloadedAt] = useState<Date | null>(null);
 
   // Search waits until typing pauses, so each key press is not a call.
   useEffect(() => {
@@ -116,9 +121,21 @@ export function RequestsPage() {
   const total = counts.reduce((n, c) => n + c.count, 0);
   const shown = shownCount(filter, counts);
 
+  // The list, the counts and the open request load again. A local reload takes a few
+  // milliseconds, so the icon spins for at least MIN_SPIN_MS and the list fades meanwhile;
+  // the count line then says when it was updated.
   const reload = () => {
+    if (reloading) return;
     setReloading(true);
-    void fetchData().finally(() => setReloading(false));
+    setReloadToken((n) => n + 1);
+    const started = Date.now();
+    void fetchData().finally(() => {
+      const rest = Math.max(0, MIN_SPIN_MS - (Date.now() - started));
+      setTimeout(() => {
+        setReloading(false);
+        setReloadedAt(new Date());
+      }, rest);
+    });
   };
 
   const reset = () => {
@@ -166,9 +183,10 @@ export function RequestsPage() {
             <button
               type="button"
               className="sr-reload"
-              aria-label="Reload the requests"
-              title="Reload the requests"
+              aria-label={reloading ? "Reloading the requests" : "Reload the requests"}
+              title={reloading ? "Reloading…" : "Reload the requests"}
               aria-busy={reloading}
+              disabled={reloading}
               onClick={reload}
             >
               <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -208,13 +226,19 @@ export function RequestsPage() {
           <div className="sr-count" role="status">
             {loading
               ? "Loading…"
-              : `${shown} of ${total} requests shown · newest customer message first${
-                  shown > rows.length ? ` · first ${rows.length} listed` : ""
-                }`}
+              : reloading
+                ? "Reloading…"
+                : `${shown} of ${total} requests shown · newest customer message first${
+                    shown > rows.length ? ` · first ${rows.length} listed` : ""
+                  }${
+                    reloadedAt
+                      ? ` · updated ${reloadedAt.toLocaleTimeString("en-GB")}`
+                      : ""
+                  }`}
           </div>
         </div>
 
-        <div className="sr-list">
+        <div className={reloading ? "sr-list sr-reloading" : "sr-list"} aria-busy={reloading}>
           {!loading && rows.length === 0
             ? empty
             : rows.map((row) => (
@@ -252,6 +276,7 @@ export function RequestsPage() {
             requestId={openId}
             onChanged={() => void fetchData()}
             onReview={() => select(openId, true, true)}
+            reloadToken={reloadToken}
           />
         ) : (
           !loading && empty

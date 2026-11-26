@@ -105,16 +105,24 @@ def draft_request(
         note = None
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None
     missing = analysis.missing_required(extracted, request.type)
-    if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not missing):
-        # Nothing left to ask (for example a language switch after the reply came): the
-        # instruction follows the details now.
+    doubtful = bool(extracted and extracted.to_confirm)
+    if (
+        instruction is None
+        or (instruction in replies.ASK_INSTRUCTIONS and not missing)
+        or (instruction == replies.ASK_TO_CONFIRM_DETAILS and (missing or not doubtful))
+    ):
+        # Nothing left to ask, or something else to ask now (for example a language switch
+        # after the reply came): the instruction follows the details.
         instruction = replies.instruction_for(
             request.type, extracted, asked_before=_asked_before(session, request)
         )
-    extra = None
+    confirm = replies.confirms(instruction, extracted)
+    extra: dict[str, str] = {}
     if instruction in replies.ASK_INSTRUCTIONS:
-        extra = {"missing_details": replies.missing_details(missing, target)}
-    facts = replies.facts_for(request.request_number, extracted, target, extra)
+        extra["missing_details"] = replies.missing_details(missing, target)
+    if confirm and extracted is not None:
+        extra["details_to_confirm"] = replies.details_to_confirm(extracted, target)
+    facts = replies.facts_for(request.request_number, extracted, target, extra or None)
     view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
     request_type = request.type
     # No lock is held during the call.
@@ -125,9 +133,9 @@ def draft_request(
             view,
             facts=facts,
             language=target,
-            instruction=replies.INSTRUCTIONS[instruction],
+            instruction=replies.instruction_text(instruction, confirm),
             settings=settings,
-            required=replies.required_placeholders(instruction),
+            required=replies.required_placeholders(instruction, confirm),
             transport=transport,
             sleep=sleep,
         )
@@ -265,7 +273,7 @@ def mark_details_requested(
     if request.status != statuses.AI_DRAFT_READY or current is None:
         session.rollback()
         raise BusinessRuleError("Only a request with a draft ready can wait for details.")
-    if current.instruction not in (*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE):
+    if current.instruction not in replies.WAITS_FOR_CUSTOMER:
         session.rollback()
         raise BusinessRuleError("The current draft does not ask the customer for details.")
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None

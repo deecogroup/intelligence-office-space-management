@@ -58,6 +58,8 @@ type Props = {
   onChanged: () => void;
   /** Open the review screen for this request. */
   onReview: () => void;
+  /** Bumped by the page's reload button: load the request again. */
+  reloadToken?: number;
 };
 
 type Changed = (next: RequestDetail) => void;
@@ -71,7 +73,13 @@ export const REVIEWS: Partial<Record<RequestType, string>> = {
 
 type Composer = null | "draft" | "scratch";
 
-export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }: Props) {
+export function RequestDetailPanel({
+  tenantId,
+  requestId,
+  onChanged,
+  onReview,
+  reloadToken = 0,
+}: Props) {
   const { message } = App.useApp();
   const [detail, setDetail] = useState<RequestDetail | null>(null);
   const [composer, setComposer] = useState<Composer>(null);
@@ -85,9 +93,11 @@ export function RequestDetailPanel({ tenantId, requestId, onChanged, onReview }:
   );
 
   // The page remounts this panel per request (`key`), so there is no old detail to clear.
+  // The page's reload button bumps `reloadToken`: the detail loads again in place, so a reply
+  // being written is kept.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reloadToken]);
 
   if (!detail) return <Spin />;
 
@@ -547,7 +557,12 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
             )}
           </dd>
           <dt>{FIELD_NAMES.vehicle_model}</dt>
-          <dd>{e.vehicle_model ?? notFound}</dd>
+          <dd>
+            {e.vehicle_model ?? notFound}
+            {e.vehicle_model && e.to_confirm?.includes("vehicle_model") && (
+              <span className="sr-flag sr-tone-amber">Brand not recognised</span>
+            )}
+          </dd>
           <dt>{FIELD_NAMES.vehicle_type}</dt>
           <dd>
             {e.vehicle_type === "car"
@@ -590,6 +605,15 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
             ))}
           </ul>
         </div>
+      )}
+      {e && (e.to_confirm?.length ?? 0) > 0 && (
+        <Alert
+          className="sr-mt"
+          type="warning"
+          showIcon
+          title="Ask the customer to check"
+          description={`${e.to_confirm!.map((f) => FIELD_NAMES[f] ?? f).join(", ")}: found in the email but they look wrong. The draft asks the customer to check them; each value is asked about once.`}
+        />
       )}
       {e?.start_date_too_soon && (
         <Alert
@@ -1027,7 +1051,7 @@ function ReplyEditor({
             {
               value: "waiting_for_reply",
               label: asks
-                ? `It asks for details: wait in Needs info${missingNames ? ` (${missingNames})` : ""}`
+                ? `It asks the customer: wait in Needs info${missingNames ? ` (${missingNames})` : ""}`
                 : "It expects an answer: wait for the customer's reply",
             },
             { value: "sent", label: "It is final: close the request as Sent" },

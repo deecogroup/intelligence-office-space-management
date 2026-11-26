@@ -86,6 +86,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   request (ingest), is read again, and `RequestDetailsUpdated(source="reply")` drafts again
   (trigger `reply`) and re-runs the free-space check. `RequestRead.details_required` and
   `details_missing` are the checklist on the request.
+- Details to confirm: `analysis._to_confirm` flags, by code only, details found but doubtful
+  for the type: a plate that fails Directory's format check, a brand not on
+  `vehicles.py`'s list (CONFIRM with BeBee), a date that reads both ways. They are
+  `Extracted.to_confirm`; `replies.details_to_confirm` writes the list (value and why, both
+  languages) as `{{details_to_confirm}}`. Nothing missing: instruction
+  `ask_to_confirm_details`; with missing details the ask also carries the list
+  (`replies.instruction_text`). Sending it waits in `needs_info` (`WAITS_FOR_CUSTOMER`). A
+  value the customer kept after being asked goes to `confirm_asked` (`analysis.merge`) and is
+  never asked about again.
 - Free-space check (US-05): `availability.py` runs after `RequestLabelled` (New space only)
   and `RequestDetailsUpdated` (a reply or relabel read the details again), calls
   `parking.service.check_availability` for the vehicle type from the start date, and stores
