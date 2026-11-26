@@ -9,28 +9,27 @@
 | Specs read | #51 (US-10), #28 Parking data model (owner Thuy), #23 Directory data model (owner Vy) |
 | Reviewers needed | Thuy for decisions 1 and 3 (her module and migration 0004), the team for 2 |
 
-## Tóm tắt (VI)
+## Summary
 
-Ba quyết định Ti chốt ngày 25/11/2026:
+Four decisions Ti took on 25 Nov 2026:
 
-1. **Thẻ khi `replace`:** sửa luật database từ "mỗi allocation chỉ 1 thẻ active hoặc locked"
-   thành "chỉ 1 thẻ active". Nhờ vậy thẻ cũ được khóa và giữ biển cũ đúng như spec. Lý do:
-   luật cũ chặn đúng cách mà spec #28 và #51 yêu cầu; đây là cách duy nhất giữ nguyên spec.
-   Thuy cần review.
-2. **Ngày hiệu lực ở tương lai:** version 1 không hỗ trợ. Chỉ cho đổi xe vào hôm nay hoặc
-   ngày đã qua (ngày đã qua cần staff xác nhận). Lý do: làm nhanh, ít lỗi; job chạy hằng
-   ngày để sau, khi BeBee thấy cần.
-3. **`move_card_to_vehicle` và `lock_card`:** Ti tự viết trong PR này, Thuy review. Lý do:
-   #28 đề xuất Thuy viết cùng US-07, nhưng ngày 25/11 chưa có trên branch nào, chờ thì
-   US-10 bị kẹt.
+1. **Card on `replace`:** the database rule changes from "one active or locked card per
+   allocation" to "one active card per allocation", so the old card is locked and keeps the
+   old plate as the specs say. Why: the old rule blocked exactly what #28 and #51 ask for;
+   this is the only option that keeps both specs. Thuy to review.
+2. **Future effective dates:** not supported in version 1. A change is recorded today or
+   for a past date (a past date needs staff confirmation). Why: quick and less error-prone;
+   a daily job can come later if BeBee needs it.
+3. **`move_card_to_vehicle` and `lock_card`:** Ti writes them in this PR and Thuy reviews.
+   Why: #28 suggested Thuy builds them with US-07, but on 25 Nov no branch had them, and
+   waiting would block US-10.
+4. **Follow Thuy's code:** reuse the existing functions, put the US-10 code in `service.py`
+   and `schemas.py` as the module's convention says, and change Thuy's code only where
+   US-10 needs it (listed in decision 4 below). Why: US-10 depends on her module; fewer
+   changes mean fewer conflicts and a quicker review.
 
-4. **Bám theo code của Thuy:** dùng lại các hàm có sẵn, code US-10 đặt trong `service.py`
-   và `schemas.py` theo đúng quy ước module, chỉ sửa code của Thuy ở những chỗ US-10 bắt
-   buộc (liệt kê ở mục 4 bên dưới). Lý do: US-10 phụ thuộc vào phần của Thuy; ít sửa thì ít
-   conflict và Thuy review nhanh.
-
-Các quyết định kỹ thuật bên dưới (mục 5 đến 17) do Claude đề xuất khi
-code, nằm trong khuôn khổ spec. Mỗi mục ghi rõ lý do để team review.
+Decisions 5 to 17 below were proposed by Claude while coding, within the specs. Each one
+gives its reason for the team to review.
 
 ## State of develop when this was written (25 Nov 2026, `318e09f`)
 
