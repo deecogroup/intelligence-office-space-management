@@ -238,6 +238,17 @@ def approve(
                 "card_code": allocation.card_code,
             },
         )
+        if request.waitlist is not None and request.waitlist.position is not None:
+            # US-08: the customer has a space now, so they leave the queue.
+            parking.leave_waitlist(
+                session,
+                tenant_id,
+                request.waitlist.id,
+                status="allocated",
+                reason=None,
+                actor=actor,
+                commit=False,
+            )
         service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
 

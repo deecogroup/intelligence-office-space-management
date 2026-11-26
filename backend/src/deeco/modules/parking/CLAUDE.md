@@ -1,13 +1,16 @@
 # Module: parking
 
-Owner: Thuy. Zones, spaces, allocations and cards (#28), card replacement (#65, US-23).
+Owner: Thuy. Zones, spaces, allocations and cards (#28), card replacement (#65, US-23),
+waitlist for a new space (#49, US-08, Vy).
 Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change-vehicle.md`.
 
 ## Owns
 
 - Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
   `parking_card_events`, `parking_card_replacements` (migration 0009),
-  `parking_allocation_vehicles` (0017, the vehicle history of an allocation).
+  `parking_allocation_vehicles` (0017, the vehicle history of an allocation),
+  `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
+  indexes in 0023).
 - Change vehicle (US-10): `change_vehicle` swaps the vehicle inside the same allocation from
   the effective date (never ends it and starts another), closes the current history row the
   day before and opens one for the new vehicle; the card is kept (`move_card_to_vehicle`) or
@@ -23,6 +26,19 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
   what a request approved.
+- Waitlist (US-08, US-11): one queue per vehicle type, shared by new-space (`kind = 'new'`)
+  and swap (`kind = 'swap'`, `join_swap_waitlist`) entries. The position is derived, never
+  stored (`_waitlist_read`): rank among `waiting` and `offered` entries by
+  `(queued_at, id)`, so others move up when one leaves. `join_waitlist` (US-08; flushes,
+  caller commits) never queues a new-space customer twice: one active `new` entry per
+  company + type + normalised plate, per member + type while the plate is unknown, and per
+  request (partial unique indexes on `kind = 'new'` back this). The plate column goes
+  beyond `parking-data-model.md`, which matched on the Directory vehicle only. It returns
+  `joined`, `already_waiting` or `same_request`; a later plate is filled in, and a request
+  that changes vehicle type withdraws its old entry. `get_waitlist_entry`,
+  `get_waitlist_position`, `list_waitlist` (US-21), `leave_waitlist` (`allocated`,
+  `withdrawn`, `removed`; a reason for the last two). Holds and offers come with US-09;
+  staff reordering (open with BeBee) would change `queued_at` with an audit entry.
 
 ## Calls
 

@@ -101,6 +101,9 @@ class Request(TenantRow, Base):
     last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     handled_note: Mapped[str | None] = mapped_column(Text)
+    # US-08: the Parking waitlist entry this request joined, or found when the customer
+    # was already waiting. A plain uuid; Parking owns the entry.
+    waitlist_entry_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class RequestMessage(TenantRow, Base):

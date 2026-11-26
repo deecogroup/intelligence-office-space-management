@@ -187,7 +187,9 @@ def test_join_waitlist_when_full(seeded: TestClient) -> None:
     assert entry["vehicle_type"] == "scooter"
     assert entry["swap_from_allocation_id"] == C1_01_ALLOC
     assert entry["status"] == "waiting"
-    assert entry["position"] == 1
+    # One queue per type for new spaces and swaps: the seed's two scooter customers (US-08)
+    # are ahead.
+    assert entry["position"] == 3
 
     # Existing allocation is unchanged.
     kept = body["kept_allocation"]

@@ -47,6 +47,7 @@ src/deeco/
 model-db-sync/            Alembic revisions and model registration
 tests/                    API tests and migration round-trip
 scripts/smoke-users.sh     Checks users on a running API
+scripts/usNN_demo.py       Manual checks of a user story (see each file's docstring)
 ```
 
 Routers handle HTTP; services contain business logic and queries. Modules call
@@ -72,6 +73,11 @@ database. To run API tests on PostgreSQL with a separate schema per test:
 ```bash
 uv run --locked python -c 'import os, subprocess; from deeco.core.config import Settings; raise SystemExit(subprocess.call(["pytest"], env={**os.environ, "TEST_DATABASE_URL": Settings().database_url}))'
 ```
+
+Waitlist demo (US-08): `uv run --locked python scripts/us08_demo.py --fresh`, then run it
+without options to send a scooter request when no space is free, and `--serve` to open it
+in the staff app on port 8008. It uses its own database (`<your database>_us08`), because
+the usual local data always has a free scooter space. Details in the script's docstring.
 
 Smoke test while the API is running: `sh scripts/smoke-users.sh`. The script
 creates a sample user in the local DB. There is no authentication/authorization

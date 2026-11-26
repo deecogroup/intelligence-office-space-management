@@ -24,7 +24,8 @@ from deeco.modules.channels.models import Request
 from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.parking import seed as parking_seed
 from deeco.modules.parking.models import Allocation, Card
-from deeco.modules.parking.service import tenant_today
+from deeco.modules.parking.schemas import VehicleType
+from deeco.modules.parking.service import join_waitlist, tenant_today
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"), reason="Parking needs PostgreSQL: set TEST_DATABASE_URL"
@@ -243,6 +244,35 @@ def test_failed_send_keeps_the_allocation_and_retry_sends_once(
     assert retry["allocation"]["allocation_id"] == result["allocation"]["allocation_id"]
     assert len(allocations(client, request_id)) == 1
     assert len(mailbox.sent) == 1
+
+
+def test_approving_a_waiting_customer_takes_them_off_the_queue(
+    client, make_request, mailbox
+) -> None:
+    """US-08: a request on the waitlist that staff approve leaves the queue (`allocated`),
+    so everyone behind it moves up."""
+    request_id = make_request()
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        request = session.get(Request, uuid.UUID(request_id))
+        assert request is not None and request.member_id is not None
+        joined = join_waitlist(
+            session,
+            BEBEE,
+            member_id=request.member_id,
+            vehicle_type=VehicleType.CAR,
+            plate="51A-999.01",
+            request_id=request.id,
+            actor="test",
+        )
+        request.waitlist_entry_id = joined.entry.id
+        session.commit()
+    assert proposal(client, request_id)  # the screen still opens for a waiting request
+
+    result = approve(client, request_id, proposal(client, request_id)).json()
+    assert result["sent"] is True
+    waiting = result["request"]["waitlist"]
+    assert (waiting["status"], waiting["position"]) == ("allocated", None)
 
 
 def test_short_notice_needs_confirmation(client, make_request, mailbox) -> None:

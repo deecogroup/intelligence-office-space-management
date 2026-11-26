@@ -31,6 +31,7 @@ TABLES = {
     "label_corrections",
     "reply_drafts",
     "request_availability_checks",
+    "parking_waitlist_entries",
 }
 
 

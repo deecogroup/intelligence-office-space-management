@@ -20,6 +20,7 @@ from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import CompanyRead
 from deeco.modules.parking.models import (
     CARD_STATUSES,
+    WAITLIST_ACTIVE,
     Allocation,
     AllocationVehicle,
     Card,
@@ -68,6 +69,7 @@ from deeco.modules.parking.schemas import (
     VehicleSummary,
     VehicleType,
     WaitlistEntryRead,
+    WaitlistJoin,
 )
 
 MAX_CANDIDATES = 10
@@ -2237,60 +2239,30 @@ def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> Confirmatio
 # ---------------------------------------------------------------------------
 
 
-def _waitlist_position(
-    session: Session, tenant_id: uuid.UUID, entry_id: uuid.UUID, vehicle_type: str
-) -> int | None:
-    """Rank of the entry among 'waiting' and 'offered' entries of the same type (1-based).
-
-    Returns None when the entry has any other status.
-    """
-    # Rank is derived from (queued_at, id) ordering among active entries.
-    result = session.execute(
-        select(func.count()).where(
-            WaitlistEntry.tenant_id == tenant_id,
-            WaitlistEntry.vehicle_type == vehicle_type,
-            WaitlistEntry.status.in_(("waiting", "offered")),
-            or_(
-                WaitlistEntry.queued_at
-                < select(WaitlistEntry.queued_at)
-                .where(WaitlistEntry.id == entry_id)
-                .scalar_subquery(),
-                and_(
-                    WaitlistEntry.queued_at
-                    == select(WaitlistEntry.queued_at)
-                    .where(WaitlistEntry.id == entry_id)
-                    .scalar_subquery(),
-                    WaitlistEntry.id
-                    < select(WaitlistEntry.id)
-                    .where(WaitlistEntry.id == entry_id)
-                    .scalar_subquery(),
-                ),
-            ),
-        )
-    ).scalar()
-    return int(result) + 1 if result is not None else None
-
-
 def _waitlist_read(
     session: Session, tenant_id: uuid.UUID, entry: WaitlistEntry
 ) -> WaitlistEntryRead:
-    position = None
-    if entry.status in ("waiting", "offered"):
-        position = _waitlist_position(session, tenant_id, entry.id, entry.vehicle_type)
-    return WaitlistEntryRead(
-        id=entry.id,
-        member_id=entry.member_id,
-        vehicle_type=entry.vehicle_type,
-        vehicle_id=entry.vehicle_id,
-        company_id=entry.company_id,
-        request_id=entry.request_id,
-        kind=entry.kind,
-        swap_from_allocation_id=entry.swap_from_allocation_id,
-        queued_at=entry.queued_at,
-        status=entry.status,
-        status_reason=entry.status_reason,
-        position=position,
+    """The entry with its place in the queue (rank among 'waiting' and 'offered' entries of
+    the same type by `(queued_at, id)`, from 1); None once it has left the queue."""
+    read = WaitlistEntryRead.model_validate(entry)
+    if entry.status not in WAITLIST_ACTIVE:
+        return read
+    ahead = session.scalar(
+        select(func.count()).select_from(
+            _queue(tenant_id, entry.vehicle_type)
+            .where(
+                or_(
+                    WaitlistEntry.queued_at < entry.queued_at,
+                    and_(
+                        WaitlistEntry.queued_at == entry.queued_at,
+                        WaitlistEntry.id < entry.id,
+                    ),
+                )
+            )
+            .subquery()
+        )
     )
+    return read.model_copy(update={"position": (ahead or 0) + 1})
 
 
 def _swap_draft(
@@ -2569,3 +2541,255 @@ def join_swap_waitlist(
         for lang in ("vi", "en")
     ]
     return SwapWaitlistResult(waitlist_entry=entry_read, kept_allocation=kept, drafts=drafts)
+
+
+# Waitlist for a new space (US-08 #49). The queue is shared with swap entries (US-11).
+
+# How an entry leaves the queue here. `allocated`: staff approved a space for its request.
+# Declined and expired come with offers (US-09).
+WAITLIST_LEAVE_STATUSES = ("allocated", "withdrawn", "removed")
+TYPE_CHANGED_REASON = "Yêu cầu đã đổi loại xe."
+
+
+def join_waitlist(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    member_id: uuid.UUID,
+    vehicle_type: VehicleType,
+    plate: str | None,
+    request_id: uuid.UUID | None,
+    actor: str,
+) -> WaitlistJoin:
+    """Put a customer in the queue for a vehicle type, or find them already there.
+
+    The same customer is never queued twice: an active entry of the same company, type and
+    plate (or of the same member and type while either plate is unknown) is returned as
+    `already_waiting`, and a plate that arrives later is filled in. The request's own entry
+    comes back as `same_request`; if the request changed its vehicle type, that entry is
+    withdrawn and the request joins the other queue. Flushes; the caller commits (the
+    free-space check joins in the same transaction as its result).
+    """
+    vehicle_type = VehicleType(vehicle_type)
+    plate = directory.normalize_plate(plate) if plate and plate.strip() else None
+    member = directory.get_member(session, tenant_id, member_id)
+    if member is None:
+        raise NotFoundError("Không tìm thấy chủ xe.")
+    if member.deactivated_at or member.company.deactivated_at:
+        raise BusinessRuleError("Chủ xe hoặc công ty đã ngưng dùng.")
+
+    if request_id is not None:
+        own = _active_entry(session, tenant_id, WaitlistEntry.request_id == request_id)
+        if own is not None and own.vehicle_type == vehicle_type.value:
+            if plate and own.plate is None:
+                _fill_plate(session, tenant_id, own, plate)
+                session.flush()
+            return WaitlistJoin(
+                entry=_waitlist_read(session, tenant_id, own), outcome="same_request"
+            )
+        if own is not None:
+            _leave(session, tenant_id, own, "withdrawn", TYPE_CHANGED_REASON, actor)
+
+    existing = _find_waiting(session, tenant_id, member.company_id, member_id, vehicle_type, plate)
+    if existing is None:
+        entry = WaitlistEntry(
+            tenant_id=tenant_id,
+            member_id=member_id,
+            company_id=member.company_id,
+            vehicle_type=vehicle_type.value,
+            request_id=request_id,
+            # The clock, not the transaction start, so two joins in one transaction keep
+            # their order.
+            queued_at=datetime.now(UTC),
+            created_by=actor,
+        )
+        if plate:
+            _fill_plate(session, tenant_id, entry, plate)
+        try:
+            with session.begin_nested():
+                session.add(entry)
+                session.flush()
+        except IntegrityError:
+            # The same customer joined from another request at the same moment.
+            existing = _find_waiting(
+                session, tenant_id, member.company_id, member_id, vehicle_type, plate
+            )
+            if existing is None:
+                raise
+        else:
+            audit.record(
+                tenant_id=tenant_id,
+                actor=actor,
+                action="join_waitlist",
+                entity="waitlist_entry",
+                entity_id=entry.id,
+                changes={
+                    "vehicle_type": entry.vehicle_type,
+                    "vehicle_id": entry.vehicle_id,
+                    "request_id": request_id,
+                },
+            )
+            return WaitlistJoin(entry=_waitlist_read(session, tenant_id, entry), outcome="joined")
+    if plate and existing.plate is None:
+        _fill_plate(session, tenant_id, existing, plate)
+        session.flush()
+    return WaitlistJoin(
+        entry=_waitlist_read(session, tenant_id, existing), outcome="already_waiting"
+    )
+
+
+def get_waitlist_entry(
+    session: Session, tenant_id: uuid.UUID, entry_id: uuid.UUID
+) -> WaitlistEntryRead | None:
+    """The entry with its current place in the queue (none once it has left the queue)."""
+    entry = session.scalar(
+        select(WaitlistEntry).where(
+            WaitlistEntry.tenant_id == tenant_id, WaitlistEntry.id == entry_id
+        )
+    )
+    return _waitlist_read(session, tenant_id, entry) if entry else None
+
+
+def get_waitlist_position(
+    session: Session, tenant_id: uuid.UUID, entry_id: uuid.UUID
+) -> int | None:
+    entry = get_waitlist_entry(session, tenant_id, entry_id)
+    return entry.position if entry else None
+
+
+def list_waitlist(
+    session: Session, tenant_id: uuid.UUID, vehicle_type: VehicleType
+) -> list[WaitlistEntryRead]:
+    """The queue for one vehicle type, first in line first."""
+    rows = session.scalars(
+        _queue(tenant_id, VehicleType(vehicle_type).value).order_by(
+            WaitlistEntry.queued_at, WaitlistEntry.id
+        )
+    )
+    return [
+        WaitlistEntryRead.model_validate(row).model_copy(update={"position": number})
+        for number, row in enumerate(rows, start=1)
+    ]
+
+
+def leave_waitlist(
+    session: Session,
+    tenant_id: uuid.UUID,
+    entry_id: uuid.UUID,
+    *,
+    status: str,
+    reason: str | None,
+    actor: str,
+    commit: bool = True,
+) -> WaitlistEntryRead:
+    """Take an entry out of the queue; everyone behind it moves up with no update.
+    `withdrawn` and `removed` need a reason. `commit=False` leaves the transaction to the
+    caller (approval of the entry's request)."""
+    if status not in WAITLIST_LEAVE_STATUSES:
+        raise BusinessRuleError("Trạng thái rời danh sách chờ không hợp lệ.")
+    reason = reason.strip() if reason else None
+    if status != "allocated" and not reason:
+        raise BusinessRuleError("Cần ghi lý do.")
+    entry = session.scalar(
+        select(WaitlistEntry)
+        .where(WaitlistEntry.tenant_id == tenant_id, WaitlistEntry.id == entry_id)
+        .with_for_update()
+    )
+    if entry is None:
+        raise NotFoundError("Không tìm thấy mục trong danh sách chờ.")
+    if entry.status not in WAITLIST_ACTIVE:
+        raise BusinessRuleError("Mục này đã rời danh sách chờ.")
+    _leave(session, tenant_id, entry, status, reason, actor)
+    if commit:
+        session.commit()
+    return _waitlist_read(session, tenant_id, entry)
+
+
+def _queue(tenant_id: uuid.UUID, vehicle_type: str):
+    return select(WaitlistEntry).where(
+        WaitlistEntry.tenant_id == tenant_id,
+        WaitlistEntry.vehicle_type == vehicle_type,
+        WaitlistEntry.status.in_(WAITLIST_ACTIVE),
+    )
+
+
+def _active_entry(session: Session, tenant_id: uuid.UUID, *conditions) -> WaitlistEntry | None:
+    """The first active new-space entry matching `conditions` (swap entries, US-11, keep
+    their own rule in `join_swap_waitlist`)."""
+    return session.scalar(
+        select(WaitlistEntry)
+        .where(
+            WaitlistEntry.tenant_id == tenant_id,
+            WaitlistEntry.kind == "new",
+            WaitlistEntry.status.in_(WAITLIST_ACTIVE),
+            *conditions,
+        )
+        .order_by(WaitlistEntry.queued_at, WaitlistEntry.id)
+        .limit(1)
+        .with_for_update()
+    )
+
+
+def _find_waiting(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    member_id: uuid.UUID,
+    vehicle_type: VehicleType,
+    plate: str | None,
+) -> WaitlistEntry | None:
+    """The customer's active entry for this type: same company and plate; or, when a plate
+    is unknown on either side, the same member."""
+    same_type = WaitlistEntry.vehicle_type == vehicle_type.value
+    if plate:
+        found = _active_entry(
+            session,
+            tenant_id,
+            same_type,
+            WaitlistEntry.company_id == company_id,
+            WaitlistEntry.plate == plate,
+        )
+        if found is not None:
+            return found
+        return _active_entry(
+            session,
+            tenant_id,
+            same_type,
+            WaitlistEntry.member_id == member_id,
+            WaitlistEntry.plate.is_(None),
+        )
+    return _active_entry(session, tenant_id, same_type, WaitlistEntry.member_id == member_id)
+
+
+def _fill_plate(session: Session, tenant_id: uuid.UUID, entry: WaitlistEntry, plate: str) -> None:
+    """Set the plate, and the vehicle when the member owns a Directory vehicle of that type
+    with this plate."""
+    entry.plate = plate
+    vehicle = directory.find_vehicle_by_plate(session, tenant_id, plate)
+    if (
+        vehicle is not None
+        and vehicle.member_id == entry.member_id
+        and vehicle.vehicle_type == entry.vehicle_type
+    ):
+        entry.vehicle_id = vehicle.id
+
+
+def _leave(
+    session: Session,
+    tenant_id: uuid.UUID,
+    entry: WaitlistEntry,
+    status: str,
+    reason: str | None,
+    actor: str,
+) -> None:
+    entry.status = status
+    entry.status_reason = reason
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="leave_waitlist",
+        entity="waitlist_entry",
+        entity_id=entry.id,
+        changes={"status": status},
+    )

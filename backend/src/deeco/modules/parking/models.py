@@ -37,6 +37,7 @@ SPACE_STATUSES = ("active", "disabled")
 CARD_STATUSES = ("in_stock", "active", "locked", "lost", "damaged", "retired")
 REPLACEMENT_REASONS = ("lost", "damaged", "chip_fault")
 WAITLIST_KINDS = ("new", "swap")
+# Waitlist (US-08, US-11): `waiting` and `offered` are in the queue; the rest have left it.
 WAITLIST_STATUSES = (
     "waiting",
     "offered",
@@ -46,6 +47,9 @@ WAITLIST_STATUSES = (
     "withdrawn",
     "removed",
 )
+WAITLIST_ACTIVE = ("waiting", "offered")
+# US-08: a new-space entry in the queue (swap entries, US-11, have their own rule).
+_ACTIVE_NEW = "kind = 'new' AND status IN ('waiting', 'offered')"
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -395,7 +399,13 @@ class WaitlistEntry(TenantRow, Base):
     space (via `swap_from_allocation_id`) until the new one is allocated (US-11).
 
     Position is derived (rank among 'waiting'/'offered' entries of the same type
-    ordered by queued_at, id) and never stored.
+    ordered by queued_at, id) and never stored, so when someone leaves the others move
+    up with no update.
+
+    US-08: a new-space customer is queued once: one active `new` entry per company, type
+    and plate; per member and type while the plate is not known; and per request. The
+    plate is kept as text (normalised like Directory's) because a new customer's plate is
+    usually not a Directory vehicle yet.
     """
 
     __tablename__ = "parking_waitlist_entries"
@@ -405,6 +415,12 @@ class WaitlistEntry(TenantRow, Base):
             ["tenant_id", "member_id"],
             ["directory_members.tenant_id", "directory_members.id"],
             name="fk_parking_waitlist_entries_member_directory_members",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "vehicle_id"],
+            ["directory_vehicles.tenant_id", "directory_vehicles.id"],
+            name="fk_parking_waitlist_entries_vehicle_directory_vehicles",
             ondelete="RESTRICT",
         ),
         ForeignKeyConstraint(
@@ -432,16 +448,47 @@ class WaitlistEntry(TenantRow, Base):
             " (status_reason IS NOT NULL AND trim(status_reason) <> '')",
             name="closed_needs_reason",
         ),
+        CheckConstraint("plate IS NULL OR (plate = trim(plate) AND plate <> '')", name="plate"),
         Index("ix_parking_waitlist_entries_member_id", "member_id"),
         Index("ix_parking_waitlist_entries_vehicle_type_queued_at", "vehicle_type", "queued_at"),
+        Index(
+            "uq_parking_waitlist_entries_company_plate_active",
+            "tenant_id",
+            "company_id",
+            "vehicle_type",
+            "plate",
+            unique=True,
+            postgresql_where=text(f"{_ACTIVE_NEW} AND plate IS NOT NULL"),
+            sqlite_where=text(f"{_ACTIVE_NEW} AND plate IS NOT NULL"),
+        ),
+        Index(
+            "uq_parking_waitlist_entries_member_no_plate_active",
+            "tenant_id",
+            "member_id",
+            "vehicle_type",
+            unique=True,
+            postgresql_where=text(f"{_ACTIVE_NEW} AND plate IS NULL"),
+            sqlite_where=text(f"{_ACTIVE_NEW} AND plate IS NULL"),
+        ),
+        Index(
+            "uq_parking_waitlist_entries_request_active",
+            "tenant_id",
+            "request_id",
+            unique=True,
+            postgresql_where=text(f"{_ACTIVE_NEW} AND request_id IS NOT NULL"),
+            sqlite_where=text(f"{_ACTIVE_NEW} AND request_id IS NOT NULL"),
+        ),
     )
 
     # Who is waiting.
     member_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     # The vehicle type they want.
     vehicle_type: Mapped[str] = mapped_column(Text)
-    # The vehicle they will park (null when not known yet).
+    # The vehicle they will park (null when not known yet); US-08 links the member's
+    # Directory vehicle with the entry's plate when there is one.
     vehicle_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # US-08: normalised plate (Directory's `normalize_plate`); null until the customer gives it.
+    plate: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Copied from the member at creation.
     company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     # The request that created this entry (null for admin-added entries).
