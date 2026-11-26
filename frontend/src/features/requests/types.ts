@@ -189,6 +189,7 @@ export const FIELD_NAMES: Record<string, string> = {
   start_date: "Start date",
   end_date: "End date",
   notice_number: "Notice number",
+  vehicle_counts: "Number of vehicles",
 };
 
 export const REASON_NAMES: Record<string, string> = {
@@ -309,6 +310,8 @@ export type RequestDetail = {
   drafts: ReplyDraft[];
   /** US-05: the latest free-space check (New space requests only). */
   availability: AvailabilityCheck | null;
+  /** The latest check per requested vehicle type, in the email's order. */
+  availability_checks: AvailabilityCheck[];
   /** What the check waits for before it can run. */
   availability_pending: "vehicle_type" | null;
   /** US-06: the template details the type needs, and those still missing. */
@@ -357,6 +360,8 @@ export type AvailabilityCheck = {
   candidates: SpaceCandidate[];
   checked_at: string;
   created_by: string;
+  /** How many of this type the request asks for (several vehicles in one email). */
+  requested_count: number | null;
 };
 
 export const AVAILABILITY_TRIGGER_NAMES: Record<

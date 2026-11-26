@@ -72,6 +72,19 @@ REGISTRATION_TYPES = ("new_space", "change_vehicle")
 
 SUMMARY_MAX = 300
 SUMMARY_EN_MAX = 200
+# How many vehicles of one type a request may ask for; more is read as not a count.
+MAX_VEHICLE_COUNT = 50
+
+
+class VehicleCountOutput(BaseModel):
+    """One entry of the model's `vehicle_counts`: how many vehicles of a type, and the words
+    of the email that say so ("3 motorbike", "hai ô tô")."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    vehicle_type: VehicleType
+    count: int
+    count_text: str
 
 
 class AnalyzeOutput(BaseModel):
@@ -96,6 +109,16 @@ class AnalyzeOutput(BaseModel):
     notice_number: str | None
     missing_fields: list[str] = Field(default_factory=list)
     unclear: bool = False
+    # analyze_request.v3: how many vehicles per type, when the email says. Empty for v1, v2.
+    vehicle_counts: list[VehicleCountOutput] = Field(default_factory=list)
+
+
+class VehicleCount(BaseModel):
+    """How many vehicles of a type the customer asks for, checked against the email."""
+
+    vehicle_type: VehicleType
+    count: int
+    text: str
 
 
 class PlateValue(BaseModel):
@@ -136,6 +159,23 @@ class Extracted(BaseModel):
     # The start date leaves no full day to register the card (tomorrow or earlier, from the
     # latest email): staff are warned and decide; the date is never moved by code.
     start_date_too_soon: bool = False
+    # Several vehicles in one request ("3 motorbikes and 2 cars"): one entry per type, in
+    # the order of the email. Empty when the email gives no number: one vehicle of
+    # `vehicle_type`. With entries, the vehicle type is known even when `vehicle_type` is
+    # null (more than one type).
+    vehicle_counts: list[VehicleCount] = Field(default_factory=list)
+
+
+def requested_vehicles(extracted: Extracted | None) -> list[tuple[str, int]]:
+    """(vehicle type, how many) the request asks for: the counts from the email, or one
+    vehicle of the stated type. Empty when the type is not known yet."""
+    if extracted is None:
+        return []
+    if extracted.vehicle_counts:
+        return [(c.vehicle_type, c.count) for c in extracted.vehicle_counts]
+    if extracted.vehicle_type:
+        return [(extracted.vehicle_type, 1)]
+    return []
 
 
 class RequestAnalysis(BaseModel):
@@ -196,8 +236,15 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
         "end_date", output.end_date_text, output.relative_end_date, source_text, today, not_found
     )
 
+    vehicle_counts = _vehicle_counts(output.vehicle_counts, source_text, not_found)
+    vehicle_type = output.vehicle_type
+    if vehicle_type is None and len({c.vehicle_type for c in vehicle_counts}) == 1:
+        # "2 cars" names the type even if the model left `vehicle_type` empty.
+        vehicle_type = vehicle_counts[0].vehicle_type
+
     extracted = Extracted(
-        vehicle_type=output.vehicle_type,
+        vehicle_type=vehicle_type,
+        vehicle_counts=vehicle_counts,
         vehicle_owner=vehicle_owner,
         vehicle_model=vehicle_model,
         plate=plate,
@@ -228,7 +275,11 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
     it (the customer corrects it). Missing fields and the notice warning are worked out
     again, against the day of the reply."""
     before, now = _values(previous), _values(latest)
-    kept = {f: now[f] if _has_value(now[f]) else before[f] for f in FIELDS}
+    kept: dict[str, object] = {f: now[f] if _has_value(now[f]) else before[f] for f in FIELDS}
+    kept["vehicle_counts"] = latest.vehicle_counts or previous.vehicle_counts
+    if latest.vehicle_counts and not _has_value(now["vehicle_type"]):
+        # New counts replace the earlier type: "2 cars and 1 scooter" after "a car".
+        kept["vehicle_type"] = latest.vehicle_type
     merged = latest.model_copy(update=kept)
     listed = {f for f in latest.missing_fields if f in FIELDS}
     return _finish(merged, request_type, today, listed)
@@ -251,6 +302,9 @@ def _finish(extracted: Extracted, request_type: str, today: date, listed: set[st
     also lists fields the type never needs (the vehicle owner on a cancellation), so those
     are dropped."""
     found = _values(extracted)
+    if extracted.vehicle_counts:
+        # The counts name the types, also when there are several (no single `vehicle_type`).
+        found["vehicle_type"] = extracted.vehicle_counts[0].vehicle_type
     required = set(REQUIRED_FIELDS[request_type])
     missing = (listed & required) | required
     missing = {f for f in missing if not _has_value(found[f])}
@@ -291,6 +345,32 @@ def _has_value(value: object) -> bool:
         # An ambiguous date still needs staff, but it is not missing from the email.
         return value.value is not None or value.ambiguous
     return value is not None
+
+
+def _vehicle_counts(
+    outputs: list[VehicleCountOutput], source_text: str, not_found: list[str]
+) -> list[VehicleCount]:
+    """The counts the email really gives: the words must be in it, a number written in
+    digits must be the count, and one entry per type (the first). Anything else is dropped
+    and `vehicle_counts` noted as not found."""
+    counts: list[VehicleCount] = []
+    dropped = False
+    for output in outputs:
+        text = " ".join(output.count_text.split())
+        digits = re.findall(r"\d+", text)
+        if (
+            not text
+            or not _text_in(text, source_text)
+            or not 1 <= output.count <= MAX_VEHICLE_COUNT
+            or (digits and [int(d) for d in digits] != [output.count])
+            or any(c.vehicle_type == output.vehicle_type for c in counts)
+        ):
+            dropped = True
+            continue
+        counts.append(VehicleCount(vehicle_type=output.vehicle_type, count=output.count, text=text))
+    if dropped:
+        not_found.append("vehicle_counts")
+    return counts
 
 
 def _grounded_text(

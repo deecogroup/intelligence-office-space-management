@@ -415,7 +415,8 @@ def test_the_reply_with_the_plate_moves_on_to_the_availability_check(
     assert read.status == statuses.AI_DRAFT_READY
     draft = current_draft(read)
     assert (draft.trigger, draft.instruction) == ("reply", "acknowledge")
-    assert len(parking.calls) == checks_before + 1
+    # The stored check, and the new draft's own look at free spaces.
+    assert len(parking.calls) == checks_before + 2
     assert read.availability is not None and read.availability.trigger == "details_updated"
 
 

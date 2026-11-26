@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import events, service, statuses
+from deeco.modules.channels import analysis, events, service, statuses
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import Request, RequestAvailabilityCheck
 from deeco.modules.channels.schemas import RequestRead
@@ -50,10 +50,11 @@ def check_request(
     actor: str = SYSTEM_ACTOR,
     today: date | None = None,
 ) -> RequestAvailabilityCheck | None:
-    """Check for a free space and store the result. Returns the new row, or None when the
-    request is not a New space request, is closed, or has no vehicle type yet (the check
-    waits for it). A staff check raises `BusinessRuleError` instead of skipping. Commits,
-    then publishes `AvailabilityChecked`."""
+    """Check for a free space and store the result: one row per vehicle type the request
+    asks for (several when the email asks for, say, scooters and cars). Returns the first
+    new row, or None when the request is not a New space request, is closed, or has no
+    vehicle type yet (the check waits for it). A staff check raises `BusinessRuleError`
+    instead of skipping. Commits, then publishes `AvailabilityChecked` per row."""
     request = session.scalar(
         select(Request)
         .where(Request.tenant_id == tenant_id, Request.id == request_id)
@@ -68,57 +69,70 @@ def check_request(
         if trigger == "staff":
             raise BusinessRuleError(problem)
         return None
-    assert extracted is not None and extracted.vehicle_type is not None
+    assert extracted is not None
+    wanted = analysis.requested_vehicles(extracted)
+    assert wanted
 
     start_date, source = _start_date(extracted, today or parking.tenant_today())
-    result = parking.check_availability(
-        session, tenant_id, VehicleType(extracted.vehicle_type), start_date
-    )
-    row = RequestAvailabilityCheck(
-        tenant_id=tenant_id,
-        request_id=request_id,
-        trigger=trigger,
-        vehicle_type=result.vehicle_type.value,
-        start_date=result.start_date,
-        start_date_source=source,
-        free_count=result.free_count,
-        candidates=[c.model_dump(mode="json") for c in result.candidates],
-        checked_at=result.checked_at,
-        created_by=actor,
-    )
-    session.add(row)
-    session.flush()
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="check_availability",
-        entity="request",
-        entity_id=request_id,
-        changes={
-            "check_id": row.id,
-            "vehicle_type": row.vehicle_type,
-            "start_date": row.start_date.isoformat(),
-            "free_count": row.free_count,
-        },
-    )
-    # US-08: no space, so the customer joins the queue in the same transaction.
-    joined = _join_waitlist(session, request, extracted, actor) if row.free_count == 0 else None
-    session.commit()
-    logger.info(
-        "availability checked request=%s vehicle_type=%s free=%s",
-        request_id,
-        row.vehicle_type,
-        row.free_count,
-    )
-    events.publish(
-        events.AvailabilityChecked(
+    rows: list[RequestAvailabilityCheck] = []
+    for vehicle_type, count in wanted:
+        result = parking.check_availability(
+            session, tenant_id, VehicleType(vehicle_type), start_date
+        )
+        row = RequestAvailabilityCheck(
             tenant_id=tenant_id,
             request_id=request_id,
-            check_id=row.id,
-            vehicle_type=row.vehicle_type,
-            free_count=row.free_count,
+            trigger=trigger,
+            vehicle_type=result.vehicle_type.value,
+            start_date=result.start_date,
+            start_date_source=source,
+            free_count=result.free_count,
+            candidates=[c.model_dump(mode="json") for c in result.candidates],
+            checked_at=result.checked_at,
+            created_by=actor,
         )
+        session.add(row)
+        session.flush()
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="check_availability",
+            entity="request",
+            entity_id=request_id,
+            changes={
+                "check_id": row.id,
+                "vehicle_type": row.vehicle_type,
+                "requested_count": count,
+                "start_date": row.start_date.isoformat(),
+                "free_count": row.free_count,
+            },
+        )
+        rows.append(row)
+    # US-08: no space, so the customer joins the queue in the same transaction. The queue
+    # holds one vehicle per entry: a request for several vehicles is left to staff.
+    single = len(wanted) == 1 and wanted[0][1] == 1
+    joined = (
+        _join_waitlist(session, request, extracted, actor)
+        if single and rows[0].free_count == 0
+        else None
     )
+    session.commit()
+    for row in rows:
+        logger.info(
+            "availability checked request=%s vehicle_type=%s free=%s",
+            request_id,
+            row.vehicle_type,
+            row.free_count,
+        )
+        events.publish(
+            events.AvailabilityChecked(
+                tenant_id=tenant_id,
+                request_id=request_id,
+                check_id=row.id,
+                vehicle_type=row.vehicle_type,
+                free_count=row.free_count,
+            )
+        )
     if joined is not None:
         events.publish(
             events.WaitlistJoined(
@@ -128,7 +142,7 @@ def check_request(
                 outcome=joined.outcome,
             )
         )
-    return row
+    return rows[0]
 
 
 def check_again(
@@ -189,14 +203,14 @@ def _join_waitlist(
             return None
     if parking.list_request_allocations(session, tenant_id, request.id):
         return None
-    assert extracted.vehicle_type is not None
+    [(vehicle_type, _)] = analysis.requested_vehicles(extracted)
     try:
         with session.begin_nested():
             joined = parking.join_waitlist(
                 session,
                 tenant_id,
                 member_id=request.member_id,
-                vehicle_type=VehicleType(extracted.vehicle_type),
+                vehicle_type=VehicleType(vehicle_type),
                 plate=extracted.plate.normalized if extracted.plate else None,
                 request_id=request.id,
                 actor=actor,
@@ -229,6 +243,26 @@ def _cannot_check(request: Request, extracted: Extracted | None) -> str | None:
     if service.availability_pending(request.type, extracted) is not None:
         return "The vehicle type is missing: ask the customer for it first."
     return None
+
+
+def free_spaces(
+    session: Session, tenant_id: uuid.UUID, extracted: Extracted, today: date | None = None
+) -> tuple[list[tuple[str, int, int]], date | None]:
+    """For the draft: (vehicle type, how many asked for, free count) per requested type, and
+    the start date asked for (None when none could be read). Reads only, nothing stored: the
+    draft is written when the request is labelled, before or after the stored check."""
+    start, source = _start_date(extracted, today or parking.tenant_today())
+    found = [
+        (
+            vehicle_type,
+            count,
+            parking.check_availability(
+                session, tenant_id, VehicleType(vehicle_type), start
+            ).free_count,
+        )
+        for vehicle_type, count in analysis.requested_vehicles(extracted)
+    ]
+    return found, start if source == "requested" else None
 
 
 def _start_date(extracted: Extracted, today: date) -> tuple[date, str]:

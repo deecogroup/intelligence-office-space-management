@@ -161,7 +161,8 @@ def test_free_car_spaces_are_recorded_with_candidates(
     wired.items += [analysed(), {"body": ACK}]
     request_id = ingest(session, account, first_message("free", CAR_EMAIL))
 
-    assert fake.calls == [(VehicleType.CAR, date(2026, 12, 15))]
+    # The stored check, and the draft's own look (it tells the customer, US-05).
+    assert fake.calls == [(VehicleType.CAR, date(2026, 12, 15))] * 2
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.availability is not None
     assert read.availability_pending is None
@@ -243,7 +244,8 @@ def test_the_check_runs_when_the_customer_gives_the_vehicle_type(
         ),
     )
 
-    assert fake.calls == [(VehicleType.CAR, date(2026, 12, 15))]
+    # The stored check, and the draft's own look (it tells the customer, US-05).
+    assert fake.calls == [(VehicleType.CAR, date(2026, 12, 15))] * 2
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.availability_pending is None
     assert read.availability is not None
@@ -335,3 +337,57 @@ def test_staff_check_without_a_vehicle_type_is_refused(
     request_id = ingest(session, account, first_message("refused", NO_TYPE_EMAIL))
     with pytest.raises(BusinessRuleError, match="vehicle type"):
         availability.check_again(session, account.tenant_id, request_id, actor="staff-1")
+
+
+# Several vehicles in one request
+
+MULTI_EMAIL = (
+    "Hello, for our company we would like 3 motorbike and 2 cars from 15/12/2026. "
+    "The first is a Toyota Vios, plate 51A-123.45, owner Jane Doe."
+)
+
+
+class FakeParkingByType(FakeParking):
+    def __init__(self, free: dict[VehicleType, int]) -> None:
+        super().__init__(0)
+        self.by_type = free
+
+    def __call__(self, session, tenant_id, vehicle_type, start_date, **kw) -> Availability:
+        self.free = self.by_type[vehicle_type]
+        return super().__call__(session, tenant_id, vehicle_type, start_date, **kw)
+
+
+def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
+    session: Session, account, wired, checked, monkeypatch
+) -> None:
+    fake = FakeParkingByType({VehicleType.SCOOTER: 3, VehicleType.CAR: 1})
+    monkeypatch.setattr(availability.parking, "check_availability", fake)
+    wired.items += [
+        analysed(
+            vehicle_type=None,
+            vehicle_counts=[
+                {"vehicle_type": "scooter", "count": 3, "count_text": "3 motorbike"},
+                {"vehicle_type": "car", "count": 2, "count_text": "2 cars"},
+            ],
+        ),
+        {"body": ACK},
+    ]
+    request_id = ingest(session, account, first_message("multi", MULTI_EMAIL))
+
+    stored = checks(session, request_id)
+    assert sorted((c.vehicle_type, c.free_count) for c in stored) == [("car", 1), ("scooter", 3)]
+    assert sorted(e.vehicle_type for e in checked) == ["car", "scooter"]
+    read = service.get_request(session, account.tenant_id, request_id)
+    assert read.availability_pending is None
+    assert [
+        (c.vehicle_type, c.requested_count, c.free_count) for c in read.availability_checks
+    ] == [("scooter", 3, 3), ("car", 2, 1)]
+    # Code writes the free-space paragraph before the sign-off; the AI never states it.
+    [draft] = [d for d in read.drafts if d.status == "current"]
+    assert draft.body is not None
+    assert (
+        "There are free spaces for the 3 scooters from 15/12/2026. For cars, there is 1 free "
+        "space at the moment, not the 2 you asked for. BeBee staff confirm the spaces when "
+        "they approve the request.\n\nKind regards,"
+    ) in draft.body
+    assert "free" not in draft_call(wired).split("Task:")[0]

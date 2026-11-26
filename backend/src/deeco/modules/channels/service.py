@@ -949,15 +949,17 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         .where(ReplyDraft.tenant_id == tenant_id, ReplyDraft.request_id == request_id)
         .order_by(ReplyDraft.created_at.desc(), ReplyDraft.id)
     )
-    availability = session.scalar(
-        select(RequestAvailabilityCheck)
-        .where(
-            RequestAvailabilityCheck.tenant_id == tenant_id,
-            RequestAvailabilityCheck.request_id == request_id,
+    checks = list(
+        session.scalars(
+            select(RequestAvailabilityCheck)
+            .where(
+                RequestAvailabilityCheck.tenant_id == tenant_id,
+                RequestAvailabilityCheck.request_id == request_id,
+            )
+            .order_by(RequestAvailabilityCheck.checked_at.desc(), RequestAvailabilityCheck.id)
         )
-        .order_by(RequestAvailabilityCheck.checked_at.desc(), RequestAvailabilityCheck.id)
-        .limit(1)
     )
+    availability = checks[0] if checks else None
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None
     company = (
         directory_service.get_company(session, tenant_id, request.company_id)
@@ -989,6 +991,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         corrections=[LabelCorrectionRead.model_validate(c) for c in corrections],
         drafts=[ReplyDraftRead.model_validate(d) for d in drafts],
         availability=AvailabilityCheckRead.model_validate(availability) if availability else None,
+        availability_checks=_checks_per_type(checks, extracted),
         availability_pending=availability_pending(request.type, extracted),  # type: ignore[arg-type]
         details_required=list(analysis.REQUIRED_FIELDS.get(request.type or "", ())),
         details_missing=analysis.missing_required(extracted, request.type),
@@ -1039,12 +1042,30 @@ def _messages_read(
 
 def availability_pending(request_type: str | None, extracted: Extracted | None) -> str | None:
     """What a New space request still needs before the free-space check (US-05) can run:
-    `vehicle_type`, or None. Free spaces are counted per vehicle type."""
+    `vehicle_type`, or None. Free spaces are counted per vehicle type; the counts of a
+    request for several vehicles name the types."""
     if request_type != "new_space":
         return None
-    if extracted is None or extracted.vehicle_type is None:
+    if not analysis.requested_vehicles(extracted):
         return "vehicle_type"
     return None
+
+
+def _checks_per_type(
+    checks: list[RequestAvailabilityCheck], extracted: Extracted | None
+) -> list[AvailabilityCheckRead]:
+    """The newest check of each requested vehicle type (`checks` newest first), with how
+    many the request asks for."""
+    latest: dict[str, RequestAvailabilityCheck] = {}
+    for check in checks:
+        latest.setdefault(check.vehicle_type, check)
+    return [
+        AvailabilityCheckRead.model_validate(latest[vehicle_type]).model_copy(
+            update={"requested_count": count}
+        )
+        for vehicle_type, count in analysis.requested_vehicles(extracted)
+        if vehicle_type in latest
+    ]
 
 
 def _utc(value: datetime) -> datetime:

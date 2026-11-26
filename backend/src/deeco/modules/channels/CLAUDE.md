@@ -95,6 +95,19 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. Spaces held for a waitlist offer (US-09) are
   Parking's to exclude.
+- Several vehicles in one email ("3 motorbikes and 2 cars"): `analyze_request.v3` returns
+  `vehicle_counts` (type, count, the words), grounded by `analysis._vehicle_counts` (words in
+  the email, digits equal to the count, one per type) into `Extracted.vehicle_counts`.
+  `analysis.requested_vehicles` is (type, count) per type, or one of `vehicle_type`; with
+  counts the type is not missing even when `vehicle_type` is null. The check stores one row
+  per type; `RequestRead.availability_checks` is the newest per type with
+  `requested_count`. The waitlist (US-08) is joined only for one vehicle; several are left
+  to staff. Approval (US-07) is still one vehicle at a time.
+- The draft tells the customer about free spaces (New space with a known type): drafting
+  asks Parking itself (`availability.free_spaces`, reads only, so the order of the
+  handlers does not matter), code writes `replies.availability_sentence` (enough or not per
+  type; the free count only when short; ends with "staff confirm") and
+  `replies.with_availability` puts it before the sign-off. The AI never states it.
 - Waitlist (US-08 #49): with free count 0 the check calls `parking.service.join_waitlist`
   in the same transaction and sets `requests.waitlist_entry_id` (also when the customer
   was already waiting from another request). Skipped without a member, once a space was
