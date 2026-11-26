@@ -23,7 +23,13 @@ import {
 import { tenantRequest } from "@/features/dev-tenant";
 import { VehicleChangeCard } from "@/features/parking/vehicle-change";
 import { errorMessage } from "@/lib/api";
-import { OverdueChip, StatusChip, TypeChip } from "./chips";
+import {
+  AI_PENDING_TEXT,
+  AiCheckingChip,
+  OverdueChip,
+  StatusChip,
+  TypeChip,
+} from "./chips";
 import {
   ASK_INSTRUCTIONS,
   AVAILABILITY_TRIGGER_NAMES,
@@ -72,6 +78,9 @@ export const REVIEWS: Partial<Record<RequestType, string>> = {
 
 type Composer = null | "draft" | "scratch";
 
+/** How often an open request is checked again while the AI works on it. */
+const AI_POLL_MS = 5000;
+
 export function RequestDetailPanel({
   tenantId,
   requestId,
@@ -94,6 +103,20 @@ export function RequestDetailPanel({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // While the AI works on the request, check back until it is done, then refresh the queue.
+  const pending = detail?.ai_pending ?? null;
+  const wasPending = useRef(false);
+  useEffect(() => {
+    if (!pending) {
+      if (wasPending.current) onChanged();
+      wasPending.current = false;
+      return;
+    }
+    wasPending.current = true;
+    const timer = setTimeout(() => void load(), AI_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [pending, detail, load, onChanged]);
 
   if (!detail) return <Spin />;
 
@@ -123,6 +146,7 @@ export function RequestDetailPanel({
             <OverdueChip />
           </span>
         )}
+        {detail.ai_pending && <AiCheckingChip pending={detail.ai_pending} />}
         <span className="sr-lab">Type</span>
         <TypeChip type={detail.type} />
         {detail.type_source === "staff" && (
@@ -140,6 +164,15 @@ export function RequestDetailPanel({
           : detail.sender_external_id}
       </p>
 
+      {detail.ai_pending && (
+        <div className="sr-ai-busy" role="status">
+          <Spin size="small" />
+          <span>
+            <b>The AI is checking this request.</b>{" "}
+            {AI_PENDING_TEXT[detail.ai_pending]} This page updates by itself.
+          </span>
+        </div>
+      )}
       {detail.stall && (
         <StallPanel tenantId={tenantId} detail={detail} onChanged={changed} />
       )}
