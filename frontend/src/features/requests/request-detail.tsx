@@ -534,12 +534,13 @@ function DateText({ date }: { date: DateValue | null }) {
   );
 }
 
-/** Facts the AI read, after the code checks: values not in the email were removed. */
+/**
+ * Facts the AI read, after the code checks: values not in the email were removed. Starts
+ * collapsed to the summary in the customer's language; "Show all" opens the full box.
+ */
 export function AiReadPanel({ detail }: { detail: RequestDetail }) {
-  const e = detail.extracted;
-  const missing = new Set(detail.details_missing);
-  const notFound = <span className="sr-note">Not found</span>;
-  if (!detail.type && !e) {
+  const [open, setOpen] = useState(false);
+  if (!detail.type && !detail.extracted) {
     return (
       <Panel label="What the AI read" title="What the AI read">
         <p className="sr-note">
@@ -558,7 +559,35 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
           What the AI read <span className="sr-ai">· checked by code</span>
         </>
       }
+      extra={
+        <Button
+          type="link"
+          size="small"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        >
+          {open ? "Show less" : "Show all"}
+        </Button>
+      }
     >
+      {open ? (
+        <AiReadDetails detail={detail} />
+      ) : (
+        <p className="sr-summary">
+          {detail.summary ?? detail.summary_en ?? "No summary."}
+        </p>
+      )}
+    </Panel>
+  );
+}
+
+/** The full "What the AI read" box: summaries, facts, checklist and warnings. */
+function AiReadDetails({ detail }: { detail: RequestDetail }) {
+  const e = detail.extracted;
+  const missing = new Set(detail.details_missing);
+  const notFound = <span className="sr-note">Not found</span>;
+  return (
+    <>
       {detail.summary_en && <p className="sr-summary">{detail.summary_en}</p>}
       {detail.summary && detail.summary !== detail.summary_en && (
         <p className="sr-note">{detail.summary}</p>
@@ -663,7 +692,7 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
           {e.not_found.map((f) => FIELD_NAMES[f] ?? f).join(", ")}.
         </p>
       )}
-    </Panel>
+    </>
   );
 }
 
@@ -1261,7 +1290,7 @@ export function HandleManually({
         onChanged(next);
         setOpen(false);
         setNote("");
-        message.success("Closed as handled manually.");
+        message.success("Request closed: handled manually.");
       })
       .catch((error) =>
         message.error(errorMessage(error, "Could not close the request.")),
@@ -1271,10 +1300,10 @@ export function HandleManually({
 
   return (
     <>
-      <Button onClick={() => setOpen(true)}>Handle manually</Button>
+      <Button onClick={() => setOpen(true)}>Close request</Button>
       <Modal
         open={open}
-        title="Close as handled manually"
+        title="Close request"
         okText="Close request"
         onOk={save}
         confirmLoading={saving}

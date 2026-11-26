@@ -102,7 +102,7 @@ The kind of thing the customer is asking for, set by the AI when it labels the r
 | Status | Why this stopped | What to do |
 | --- | --- | --- |
 | Unknown sender | Sender not recognised, email not on any company | Check the person works for a member company; add the email under Admin; or Forward or Close |
-| No text | Email has no readable text (image only) | Read the image, reply by hand or ask for text, then Handled manually |
+| No text | Email has no readable text (image only) | Read the image, reply by hand or ask for text, then Close request |
 | Not labelled | Email has no BeBee label in the mailbox | Apply the label in Gmail; the request starts within a minute |
 | Not authorised | Sender is not allowed to request for the company | Ask the company admin to confirm, then tick "Can request" under Admin |
 
