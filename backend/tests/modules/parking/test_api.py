@@ -81,7 +81,7 @@ def test_filters_by_period(seeded: TestClient) -> None:
     ]
     counts = get(seeded, "companies", on_date="2026-11-01", to_date="2026-11-30").json()
     assert {r["company_id"]: r["vehicle_count"] for r in counts} == {str(ACME): 4, str(LOTUS): 2}
-    # A single day: S1-03 starts 1 Nov, so it counts on 1 Nov.
+    # A single day: S1-03 (from 1 Oct, new vehicle from 1 Nov) counts on 1 Nov.
     one_day = get(seeded, "vehicles", on_date="2026-11-01", to_date="2026-11-01").json()
     assert "S1-03" in {r["space_number"] for r in one_day}
     reversed_period = get(seeded, "vehicles", on_date="2026-11-30", to_date="2026-11-01")

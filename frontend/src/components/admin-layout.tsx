@@ -13,6 +13,7 @@ export const ADMIN_GROUPS = [
       { href: "/admin/companies", label: "Customer companies" },
       { href: "/admin/members", label: "Members" },
       { href: "/admin/vehicles", label: "Vehicles" },
+      { href: "/admin/import", label: "Import parking list" },
     ],
   },
   {

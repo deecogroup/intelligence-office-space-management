@@ -412,7 +412,7 @@ function ReplacementDone({
 
 const LANGUAGE_NAMES = { vi: "Tiếng Việt", en: "English" } as const;
 
-function DraftTabs({ drafts }: { drafts: ConfirmationDraft[] }) {
+export function DraftTabs({ drafts }: { drafts: ConfirmationDraft[] }) {
   const [texts, setTexts] = useState(() => Object.fromEntries(drafts.map((d) => [d.language, d.body])));
   const { message } = App.useApp();
   const items = useMemo(

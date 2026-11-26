@@ -539,9 +539,12 @@ def test_audit_refuses_to_run_without_a_tenant(session: Session) -> None:
 # Constraints
 
 
-def test_member_needs_company_and_email(db: Session) -> None:
+def test_member_needs_a_company_but_not_an_email(db: Session) -> None:
     refused(db, Member(tenant_id=BEBEE, full_name="X", email="x@x.example"))
-    refused(db, Member(tenant_id=BEBEE, full_name="X", company_id=sid("company:acme")))
+    # The email became optional on 25 Nov 2026 (#26): the parking list has no email column.
+    db.add(Member(tenant_id=BEBEE, full_name="X", company_id=sid("company:acme")))
+    db.flush()
+    db.rollback()
 
 
 def test_vehicle_needs_a_member_and_has_no_company(db: Session) -> None:

@@ -4,8 +4,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from deeco.modules.channels.analysis import Extracted, RequestType
-from deeco.modules.parking.schemas import MonthBasis, ParkedVehicle, SpaceCandidate
+from deeco.modules.channels.analysis import Extracted, PlateValue, RequestType
+from deeco.modules.directory.schemas import PermissionResult
+from deeco.modules.parking.schemas import (
+    MonthBasis,
+    ParkedVehicle,
+    SpaceCandidate,
+    VehicleChangePreview,
+    VehicleSummary,
+)
 
 Direction = Literal["in", "out"]
 
@@ -460,3 +467,65 @@ class ApprovalResult(BaseModel):
     allocation: ParkedVehicle
     sent: bool
     send_error: str | None = None
+
+
+# Change vehicle (US-10)
+
+ProposalStepCode = Literal[
+    "unknown_sender",
+    "plate_missing",
+    "plate_unverified",
+    "create_vehicle",
+    "not_authorised",
+    "no_allocation",
+    "choose_allocation",
+    "effective_date_missing",
+    "effective_date_ambiguous",
+    "effective_date_suggested",
+    "blocked",
+    "confirm",
+]
+
+
+class ProposalStep(BaseModel):
+    """Something staff do or check before approving, in the order they come."""
+
+    code: ProposalStepCode
+    message: str
+
+
+class NewVehicleSuggestion(BaseModel):
+    """The vehicle to create in Directory when the new plate is not there yet: same owner
+    as the space. Staff create it (with `plate_confirmed` for an unverified plate)."""
+
+    member_id: uuid.UUID
+    plate: str
+    plate_verified: bool
+    brand_model: str | None
+    vehicle_type: Literal["car", "scooter"] | None
+
+
+class VehicleChangeProposal(BaseModel):
+    """What the AI's reading of a Change vehicle email proposes (US-10). Built by code from
+    the request's checked details, Directory and Parking; it never changes data. Staff
+    approve it with `POST /parking/allocations/{allocation_id}/vehicle-change`."""
+
+    request_id: uuid.UUID
+    # The new plate as the email gives it, checked by Directory's format check.
+    plate: PlateValue | None
+    brand_model: str | None
+    # The effective date (the email's start date), only when code read it without doubt.
+    effective_date: date | None
+    effective_date_text: str | None
+    effective_date_candidates: list[date]
+    new_vehicle: VehicleSummary | None
+    vehicle_to_create: NewVehicleSuggestion | None
+    permission: PermissionResult | None
+    # The holder's current and future spaces; staff choose when there are several.
+    allocations: list[ParkedVehicle]
+    allocation_id: uuid.UUID | None
+    # Parking's review for the chosen space and date: card, stock, why it is refused.
+    review: VehicleChangePreview | None
+    # What is left before approving; empty when staff can approve as proposed.
+    steps: list[ProposalStep]
+    ready: bool

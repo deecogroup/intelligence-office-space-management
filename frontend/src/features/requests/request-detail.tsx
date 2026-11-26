@@ -21,6 +21,7 @@ import {
   useState,
 } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
+import { VehicleChangeCard } from "@/features/parking/vehicle-change";
 import { errorMessage } from "@/lib/api";
 import { OverdueChip, StatusChip, TypeChip } from "./chips";
 import {
@@ -180,6 +181,9 @@ export function RequestDetailPanel({
         <summary>More about this request: free space, type and history</summary>
         {detail.type === "new_space" && (
           <AvailabilityPanel tenantId={tenantId} detail={detail} onChanged={changed} />
+        )}
+        {detail.type === "change_vehicle" && (
+          <VehicleChangeCard tenantId={tenantId} requestId={detail.id} />
         )}
         <RelabelPanel tenantId={tenantId} detail={detail} onChanged={changed} />
         <HistoryPanel detail={detail} />

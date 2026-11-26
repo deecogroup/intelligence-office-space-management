@@ -114,6 +114,7 @@ export const CARD_ACTIONS: Record<string, string> = {
   retire: "Retired",
   return_to_stock: "Returned to stock",
   replace: "Replaced",
+  move_vehicle: "Moved to the new vehicle",
 };
 
 export function formatDateTime(value: string) {

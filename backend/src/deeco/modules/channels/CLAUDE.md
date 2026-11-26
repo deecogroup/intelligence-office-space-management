@@ -104,6 +104,12 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. `AvailabilityChecked` (free count 0) is where the
   waitlist (US-08) starts. Spaces held for a waitlist offer (US-09) are Parking's to exclude.
+- Change vehicle (US-10 #51): `vehicle_change.propose` (`GET /requests/{id}/vehicle-change`)
+  builds the proposal from the request's checked details, on request and never stored: new
+  plate looked up in Directory (or the vehicle to create), the holder's space (staff choose
+  with `allocation_id` when there are several), `check_permission`, and Parking's
+  `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
+  `change_vehicle`; the request status is not changed there (sending, US-17, does it).
 - Staff replies (US-17 #58, `replying.py`): `send_staff_reply` (`POST /requests/{id}/reply`)
   sends the text staff wrote or edited to the sender of the latest customer email, in the same
   thread, through `outbound.send_reply` (one email per idempotency key; the editor makes one
