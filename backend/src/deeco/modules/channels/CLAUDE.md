@@ -177,6 +177,14 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `SendRateLimited` or `SendOutcomeUnknown`. `adapters/gmail.build_reply_raw` builds the
   UTF-8 MIME message (NFC, quoted-printable, thread headers). The signed-in Gmail HTTP
   client (`GmailApi`) is not built yet; `FakeMailbox` implements sending for tests.
+- Catch-up (`catch_up.py`, until #21): only the worker has the AI handlers, so an event
+  raised in the API (a sender matched from the Directory, "Ask the AI again") reached no
+  handler and the request waited in `new`. Each `channel_poll_interval_seconds` the worker
+  labels matched `new` requests with no type, and checks and drafts labelled `new` ones
+  with no draft at all, once they have not moved for `GRACE` (2 min); at most `BATCH` per
+  tenant, none older than `MAX_AGE`. A failed label or draft is a stall or a failed row and
+  is never picked again. `service.ai_pending` (`reading`, `drafting`) on `RequestRead` and
+  `RequestListItem` is the "AI checking" chip and row; the staff app checks back meanwhile.
 - Prompts are versioned files in `prompts/`; a change to one is a new version
   (`analyze_request.v2.md`) and `ANALYZE_PROMPT_VERSION` (or `DRAFT_PROMPT_VERSION`).
 - `MOCK_LLM=1` uses the rule-based `mock_llm.MockTransport`; tests use `FixedTransport`.

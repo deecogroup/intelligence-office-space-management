@@ -123,6 +123,11 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-tone-grey { background: #e8ecef; color: #3e4e5c; }
 /* US-18: outlined, so it never reads as a status chip. */
 .sr-overdue { background: transparent; color: #a1261b; border: 1.5px solid currentColor; text-transform: uppercase; letter-spacing: 0.03em; font-size: 11px; }
+.sr-ai-checking { display: inline-flex; align-items: center; gap: 5px; background: #e8f1f8; color: #1f5d85; border: 1px solid #b9d3e6; }
+.sr-ai-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: sr-ai-pulse 1.2s ease-in-out infinite; }
+@keyframes sr-ai-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .sr-ai-dot { animation: none; } }
+.sr-ai-busy { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; padding: 10px 12px; background: #e8f1f8; border: 1px solid #b9d3e6; border-radius: 4px; color: #1f3a4d; }
 .sr-type { display: inline-flex; align-items: center; gap: 5px; padding: 1px 10px 1px 7px; border: 1px solid var(--ops-navy); border-radius: 999px; background: #fff; color: var(--ops-navy); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .sr-type svg { flex: none; }
 .sr-type-none { border-style: dashed; border-color: #8a98a5; color: var(--ops-muted); }
