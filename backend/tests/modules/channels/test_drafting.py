@@ -121,7 +121,7 @@ def test_vietnamese_email_gets_a_vietnamese_draft(
     [draft] = read.drafts
     assert (draft.language, draft.detected_language, draft.language_note) == ("vi", "vi", None)
     assert (draft.status, draft.trigger, draft.instruction) == ("current", "auto", "acknowledge")
-    assert draft.prompt_version == "draft_reply.v1"
+    assert draft.prompt_version == "draft_reply.v2"
     assert draft.subject == "Re: Đăng ký"
     # Values are filled in by code from data, Vietnamese names for the vehicle type.
     assert "yêu cầu số 1 đăng ký chỗ xe máy cho xe biển số 59X1-123.45 từ ngày 15/12/2026" in (
@@ -602,4 +602,27 @@ def test_draft_reply_refuses_other_languages() -> None:
             instruction="x",
             settings=SETTINGS,
             transport=FixedTransport(),
+        )
+
+
+def test_the_draft_input_hides_the_summary_numbers() -> None:
+    # The model copied "3 motorbike spaces" from the summary, which validation refuses.
+    view = replies.ReplyView(
+        request_type="new_space",
+        summary_en="Customer wants 3 motorbike spaces and 2 car spaces (plate 51B1-129.97).",
+        missing_fields=["plate"],
+        placeholders=["request_number"],
+    )
+    prompt = llm.build_draft_input(view, "en", "Thank the customer.")
+    assert "summary: Customer wants [number] motorbike spaces and [number] car spaces" in prompt
+    assert "51B1" not in prompt and " 3 " not in prompt
+
+
+def test_draft_output_rejects_the_hidden_number_mark() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        replies.DraftOutput.model_validate(
+            {"body": "Dear customer, we noted your [number] motorbike spaces."},
+            context={"placeholders": [], "required": []},
         )
