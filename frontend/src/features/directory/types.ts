@@ -95,3 +95,63 @@ export type ImportReport = {
   companies: ImportCompany[];
   unassigned_rows: ImportRow[];
 };
+
+/** A company's notice address. For sending only: it never matches a sender. */
+export type CompanyEmail = {
+  id: string;
+  company_id: string;
+  email: string;
+  label: string | null;
+  status: "active" | "removed";
+  created_at: string;
+  created_by: string;
+  deactivated_at: string | null;
+  deactivated_reason: string | null;
+};
+
+/** Another account a member writes from (a second email, Zalo…), linked by staff. */
+export type MemberIdentity = {
+  id: string;
+  member_id: string;
+  channel: string;
+  external_id: string;
+  display_name: string | null;
+  status: "active" | "removed";
+  verified_at: string | null;
+  verified_by: string | null;
+  deactivated_at: string | null;
+  deactivated_reason: string | null;
+};
+
+/** The company detail panel: active notice addresses first, removed ones after. */
+export type CompanyProfile = CompanyListItem & { emails: CompanyEmail[] };
+
+/** The member detail panel: active identities first, removed ones after. */
+export type MemberProfile = MemberListItem & { identities: MemberIdentity[] };
+
+/** What loading does with a row of the member list (#60). */
+export type MemberImportAction = "new" | "fill_email" | "existing";
+
+export type MemberImportRow = {
+  row: number;
+  company: string | null;
+  full_name: string | null;
+  email: string | null;
+  phone: string | null;
+  role: "administrator" | "member" | null;
+  /** Null when the row has errors. */
+  company_action: ImportAction | null;
+  member_action: MemberImportAction | null;
+  loaded: boolean;
+  /** Errors keep the row out; the other rows still load. Warnings do not stop it. */
+  errors: string[];
+  warnings: string[];
+};
+
+export type MemberImportReport = {
+  sheet: string | null;
+  dry_run: boolean;
+  /** Problems with the file itself: nothing loads. */
+  errors: string[];
+  rows: MemberImportRow[];
+};

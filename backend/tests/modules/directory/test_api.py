@@ -63,7 +63,7 @@ def test_company_crud(seeded: TestClient) -> None:
 def test_company_with_active_members_cannot_be_deactivated(seeded: TestClient) -> None:
     response = call(seeded, "POST", f"companies/{sid('company:acme')}/deactivate", {"reason": "x"})
     assert response.status_code == 422
-    assert "5 thành viên" in response.json()["detail"]
+    assert "5 active member(s)" in response.json()["detail"]
 
 
 def test_member_crud(seeded: TestClient) -> None:
@@ -136,7 +136,7 @@ def test_vehicle_crud_and_plate_rules(seeded: TestClient) -> None:
     # An unusual plate needs confirming, and is then kept unverified.
     odd = {**body, "plate": "NG-001"}
     refused = call(seeded, "POST", "vehicles", odd)
-    assert refused.status_code == 422 and "định dạng" in refused.json()["detail"]
+    assert refused.status_code == 422 and "Vietnamese format" in refused.json()["detail"]
     confirmed = call(seeded, "POST", "vehicles", {**odd, "plate_confirmed": True}).json()
     assert confirmed["plate_verified"] is False
 
@@ -157,7 +157,7 @@ def test_allocated_vehicle_rules(seeded: TestClient) -> None:
     assert call(seeded, "PATCH", path, {"member_id": sid("member:binh")}).status_code == 422
     assert call(seeded, "PATCH", path, {"brand_model": "Toyota Vios G"}).status_code == 200
     blocked = call(seeded, "POST", f"{path}/deactivate", {"reason": "x"})
-    assert blocked.status_code == 422 and "chỗ đậu" in blocked.json()["detail"]
+    assert blocked.status_code == 422 and "parking space" in blocked.json()["detail"]
     # Chi's allocation ended on 31 Oct, so the car can be deactivated.
     free = call(seeded, "POST", f"vehicles/{sid('vehicle:car-chi')}/deactivate", {"reason": "x"})
     assert free.status_code == 200

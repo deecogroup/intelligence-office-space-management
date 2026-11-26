@@ -5,19 +5,27 @@ from fastapi import APIRouter, File, Query, UploadFile, status
 
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import STAFF_ACTOR, TenantIdDep
-from deeco.modules.directory import parking_list, service
+from deeco.modules.directory import member_list, parking_list, service
 from deeco.modules.directory.schemas import (
     CompanyCreate,
+    CompanyEmailCreate,
+    CompanyEmailRead,
     CompanyListItem,
+    CompanyProfile,
     CompanyRead,
     CompanyUpdate,
     Deactivate,
     ImportReport,
     MemberCreate,
     MemberDeactivate,
+    MemberIdentityCreate,
+    MemberIdentityRead,
+    MemberImportReport,
     MemberListItem,
+    MemberProfile,
     MemberRead,
     MemberUpdate,
+    Remove,
     VehicleCreate,
     VehicleListItem,
     VehicleRead,
@@ -42,6 +50,33 @@ def list_companies(
 ) -> list[CompanyListItem]:
     return service.list_companies(
         session, tenant_id, search=search, include_inactive=include_inactive
+    )
+
+
+@router.get("/companies/{company_id}")
+def get_company(
+    company_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> CompanyProfile:
+    return service.get_company_profile(session, tenant_id, company_id)
+
+
+@router.post("/companies/{company_id}/emails", status_code=status.HTTP_201_CREATED)
+def add_company_email(
+    company_id: uuid.UUID, data: CompanyEmailCreate, tenant_id: TenantIdDep, session: SessionDep
+) -> CompanyEmailRead:
+    return service.add_company_email(session, tenant_id, company_id, data, STAFF_ACTOR)
+
+
+@router.post("/companies/{company_id}/emails/{email_id}/remove")
+def remove_company_email(
+    company_id: uuid.UUID,
+    email_id: uuid.UUID,
+    data: Remove,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+) -> CompanyEmailRead:
+    return service.remove_company_email(
+        session, tenant_id, company_id, email_id, data.reason, STAFF_ACTOR
     )
 
 
@@ -84,6 +119,31 @@ def list_members(
 ) -> list[MemberListItem]:
     return service.list_members(
         session, tenant_id, company_id=company_id, search=search, include_inactive=include_inactive
+    )
+
+
+@router.get("/members/{member_id}")
+def get_member(member_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> MemberProfile:
+    return service.get_member_profile(session, tenant_id, member_id)
+
+
+@router.post("/members/{member_id}/identities", status_code=status.HTTP_201_CREATED)
+def add_identity(
+    member_id: uuid.UUID, data: MemberIdentityCreate, tenant_id: TenantIdDep, session: SessionDep
+) -> MemberIdentityRead:
+    return service.add_identity(session, tenant_id, member_id, data, STAFF_ACTOR)
+
+
+@router.post("/members/{member_id}/identities/{identity_id}/remove")
+def remove_identity(
+    member_id: uuid.UUID,
+    identity_id: uuid.UUID,
+    data: Remove,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+) -> MemberIdentityRead:
+    return service.remove_identity(
+        session, tenant_id, member_id, identity_id, data.reason, STAFF_ACTOR
     )
 
 
@@ -193,5 +253,20 @@ def import_parking_list(
     # One byte over the limit is enough for the importer to refuse the file.
     content = file.file.read(parking_list.MAX_BYTES + 1)
     return parking_list.import_parking_list(
+        session, tenant_id, content, dry_run=dry_run, actor=STAFF_ACTOR
+    )
+
+
+@router.post("/import/member-list")
+def import_member_list(
+    file: Annotated[UploadFile, File(description="The member list (.xlsx)")],
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    dry_run: bool = True,
+) -> MemberImportReport:
+    """Check the list and report per row; with `dry_run=false`, also load every row without
+    an error. A dry run is the default, so nothing is saved by mistake."""
+    content = file.file.read(member_list.MAX_BYTES + 1)
+    return member_list.import_member_list(
         session, tenant_id, content, dry_run=dry_run, actor=STAFF_ACTOR
     )

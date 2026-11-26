@@ -380,3 +380,27 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .import-result:last-child { border-bottom: 0; }
 .import-result > span:not(:last-child) { color: #3e4e5c; font-size: 13px; }
 @media (max-width: 600px) { .import-facts, .import-result { grid-template-columns: 1fr; } }
+
+/* Directory detail panels (#60): master and detail, the panel beside the list. */
+.directory-split { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.directory-split-list { flex: 1 1 560px; min-width: 0; }
+.directory-detail { flex: 0 1 400px; min-width: 300px; position: sticky; top: 16px; }
+.directory-detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.directory-detail-body { padding: 4px 16px 16px; }
+.directory-detail-section { padding-top: 14px; margin-top: 14px; border-top: 1px solid #eef1f4; }
+.directory-detail-section h3 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.directory-hint { margin: 0 0 8px; font-size: 12px; }
+.directory-facts { display: grid; gap: 6px; margin: 12px 0 0; font-size: 14px; }
+.directory-facts > div { display: grid; grid-template-columns: 120px 1fr; gap: 12px; }
+.directory-facts dt { color: var(--ops-muted); }
+.directory-facts dd { margin: 0; overflow-wrap: anywhere; }
+.directory-rows { margin: 0; padding: 0; list-style: none; }
+.directory-rows li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid #f2f4f6; font-size: 14px; }
+.directory-rows li:last-child { border-bottom: 0; }
+.directory-row-removed { opacity: 0.6; }
+.directory-removed { display: block; font-size: 12px; }
+.directory-link.ant-btn { height: auto; padding: 0; font-weight: 600; }
+.directory-inline-form { margin-top: 10px; padding: 12px; background: var(--ops-bg); }
+.list-card .ant-table-wrapper .ant-table-tbody > tr.directory-row { cursor: pointer; }
+.list-card .ant-table-wrapper .ant-table-tbody > tr.directory-row-selected { cursor: pointer; }
+.list-card .ant-table-wrapper .ant-table-tbody > tr.directory-row-selected > td { background: #eef4fb; }

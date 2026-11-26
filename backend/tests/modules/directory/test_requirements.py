@@ -20,8 +20,10 @@ from deeco.modules.directory.audit import Action, Actor, audit
 from deeco.modules.directory.models import Company, CompanyEmail, Member, MemberIdentity, Vehicle
 from deeco.modules.directory.schemas import (
     CompanyCreate,
+    CompanyEmailCreate,
     CompanyUpdate,
     MemberCreate,
+    MemberIdentityCreate,
     MemberUpdate,
     RequestType,
     VehicleCreate,
@@ -397,7 +399,7 @@ def test_confirmation_is_not_needed_with_another_administrator(db: Session) -> N
 
 
 def test_confirmation_does_not_override_the_vehicle_rule(db: Session) -> None:
-    with pytest.raises(BusinessRuleError, match="xe đang hoạt động"):
+    with pytest.raises(BusinessRuleError, match="active vehicle"):
         service.deactivate_member(
             db, BEBEE, sid("member:anh"), "Nghỉ", "staff", confirm_no_administrator=True
         )
@@ -494,6 +496,13 @@ def test_every_kind_of_write_is_audited(db: Session, audited: list[dict]) -> Non
     service.deactivate_company(db, BEBEE, company, "Chuyển", "staff")
     service.reactivate_company(db, BEBEE, company, "staff")
     service.reactivate_member(db, BEBEE, member, "staff")
+    email = service.add_company_email(
+        db, BEBEE, company, CompanyEmailCreate(email="kt@x.example.com"), "staff"
+    ).id
+    service.remove_company_email(db, BEBEE, company, email, "Sai", "staff")
+    data = MemberIdentityCreate(channel="zalo", external_id="0909")
+    identity = service.add_identity(db, BEBEE, member, data, "staff").id
+    service.remove_identity(db, BEBEE, member, identity, "Đổi số", "staff")
     # The reactivated member is the company's only administrator again.
     move = MemberUpdate(company_id=sid("company:lotus"), confirm_no_administrator=True)
     service.update_member(db, BEBEE, member, move, "system")

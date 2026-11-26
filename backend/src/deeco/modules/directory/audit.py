@@ -37,6 +37,10 @@ class Action(StrEnum):
     VEHICLE_TRANSFERRED = "directory.vehicle.transferred"
     VEHICLE_DEACTIVATED = "directory.vehicle.deactivated"
     VEHICLE_REACTIVATED = "directory.vehicle.reactivated"
+    COMPANY_EMAIL_ADDED = "directory.company_email.added"
+    COMPANY_EMAIL_REMOVED = "directory.company_email.removed"
+    MEMBER_IDENTITY_ADDED = "directory.member_identity.added"
+    MEMBER_IDENTITY_REMOVED = "directory.member_identity.removed"
 
 
 @dataclass(frozen=True)
