@@ -158,18 +158,13 @@ def test_label_corrections_export_is_json_lines(client: TestClient, add_member) 
     assert (case["source"], case["expected"]["type"]) == ("staff_correction", "new_space")
 
 
-def test_staff_actions_need_a_signed_in_user(tmp_path) -> None:
-    from alembic import command
-    from alembic.config import Config
-
+def test_staff_actions_need_a_signed_in_user(migrated_database_url: str) -> None:
     from deeco.core.config import Settings
     from deeco.main import create_app
 
-    url = f"sqlite:///{tmp_path / 'auth.db'}"
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = url
-    command.upgrade(config, "head")
-    app = create_app(Settings(_env_file=None, app_env="production", database_url=url))
+    app = create_app(
+        Settings(_env_file=None, app_env="production", database_url=migrated_database_url)
+    )
     with TestClient(app) as anonymous:
         headers = {"X-Tenant-Id": str(uuid.uuid4())}
         response = anonymous.post(

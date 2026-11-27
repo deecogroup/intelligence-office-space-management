@@ -237,5 +237,7 @@ uv run --locked python -c 'import os, subprocess; from deeco.core.config import 
 
 Each API test creates its own UUID-named schema and drops exactly that schema
 afterwards. Never point TEST_DATABASE_URL at production; use a local or test database.
-The migration round-trip still runs separately on a temporary SQLite database. GitHub
+The migration round-trip uses the same database: its own schema on PostgreSQL, or a
+temporary SQLite file without TEST_DATABASE_URL. Migrations must run on both, so use
+`op.batch_alter_table` to change an existing column. GitHub
 Actions also runs the API suite on Postgres 16.
