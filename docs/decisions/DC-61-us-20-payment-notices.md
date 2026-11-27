@@ -78,3 +78,13 @@
 4. Send a failed notice again.
 5. Edit lines before approval (with audit).
 6. Whole-VND amounts and the full input snapshot on each notice.
+
+## Questions to ask
+
+| # | Ask | Question | Until answered |
+|---|---|---|---|
+| 1 | BeBee | When a rate is missing (for example the car rate), should the whole notice be held until it is set (the mock), or sent without that line (today's code)? | The UI warns; the backend still leaves the line out. |
+| 2 | BeBee | What is the parking mailbox's daily sending limit (the mock shows "Gmail can send 380 more emails today")? | Batch sending stays disabled. |
+| 3 | BeBee (accounting) | May staff edit the lines of a draft notice before approval, and who may do it? | "Edit lines" stays disabled. |
+| 4 | BeBee (accounting) | How is VAT rounded to whole VND: per line or on the total, and half up? | Today's calculation is kept. |
+| 5 | BeBee | What is the car rate (full and half month)? | Car lines cannot be priced. |
