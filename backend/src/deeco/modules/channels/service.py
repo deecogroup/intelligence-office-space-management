@@ -38,6 +38,7 @@ from deeco.modules.channels.models import (
     RequestStatusHistory,
 )
 from deeco.modules.channels.schemas import (
+    AiPending,
     AiResultRead,
     AvailabilityCheckRead,
     ChannelAccountRead,
@@ -779,6 +780,7 @@ def list_requests(
         .limit(limit)
     ).all()
     firsts = _first_messages(session, tenant_id, [row[0].id for row in rows])
+    drafted = _with_drafts(session, tenant_id, [row[0].id for row in rows])
     companies = directory_service.get_companies(
         session, tenant_id, {row[0].company_id for row in rows if row[0].company_id}
     )
@@ -810,9 +812,36 @@ def list_requests(
                 overdue=is_overdue(request),
                 reminder_count=request.reminder_count,
                 waiting_on_staff_since=request.waiting_on_staff_since,
+                ai_pending=ai_pending(request, has_draft=request.id in drafted),
             )
         )
     return items
+
+
+def ai_pending(request: Request, *, has_draft: bool) -> AiPending | None:
+    """What the AI is still doing on a request with a known sender in `new`: reading it
+    (no type yet) or writing the draft (labelled, no draft yet, not even a failed one).
+    None once it is done or stopped; a stall explains itself."""
+    if request.status != statuses.NEW or request.member_id is None:
+        return None
+    if request.type is None:
+        return "reading"
+    return None if has_draft else "drafting"
+
+
+def _with_drafts(
+    session: Session, tenant_id: uuid.UUID, request_ids: list[uuid.UUID]
+) -> set[uuid.UUID]:
+    """The requests among these that have any draft."""
+    if not request_ids:
+        return set()
+    return set(
+        session.scalars(
+            select(ReplyDraft.request_id)
+            .where(ReplyDraft.tenant_id == tenant_id, ReplyDraft.request_id.in_(request_ids))
+            .distinct()
+        )
+    )
 
 
 def count_requests(
@@ -965,10 +994,12 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         .where(LabelCorrection.tenant_id == tenant_id, LabelCorrection.request_id == request_id)
         .order_by(LabelCorrection.created_at, LabelCorrection.id)
     )
-    drafts = session.scalars(
-        select(ReplyDraft)
-        .where(ReplyDraft.tenant_id == tenant_id, ReplyDraft.request_id == request_id)
-        .order_by(ReplyDraft.created_at.desc(), ReplyDraft.id)
+    drafts = list(
+        session.scalars(
+            select(ReplyDraft)
+            .where(ReplyDraft.tenant_id == tenant_id, ReplyDraft.request_id == request_id)
+            .order_by(ReplyDraft.created_at.desc(), ReplyDraft.id)
+        )
     )
     checks = list(
         session.scalars(
@@ -1025,6 +1056,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         reminder_count=request.reminder_count,
         last_reminder_at=request.last_reminder_at,
         waiting_on_staff_since=request.waiting_on_staff_since,
+        ai_pending=ai_pending(request, has_draft=bool(drafts)),
     )
 
 

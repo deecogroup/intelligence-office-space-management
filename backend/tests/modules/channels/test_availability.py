@@ -36,8 +36,8 @@ NO_TYPE_EMAIL = (
 )
 
 ACK = (
-    "Dear customer,\n\nThank you for request {{request_number}}. BeBee staff will check it "
-    "and reply soon.\n\nKind regards,\nBeBee Parking"
+    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\nBeBee "
+    "staff will check it and reply soon.\n\nKind regards,\nBeBee Parking"
 )
 # US-06: the question carries the list code writes of what is missing.
 ASK = (
@@ -173,10 +173,11 @@ def test_free_car_spaces_are_recorded_with_candidates(
     assert [c.number for c in result.candidates] == ["01", "02"]
     assert result.checked_at is not None
     assert [(e.request_id, e.free_count) for e in checked] == [(request_id, 2)]
-    # The draft only acknowledges: the AI never states availability.
+    # The draft only acknowledges: the AI places code's paragraph but never sees it.
     [draft] = read.drafts
     assert draft.instruction == "acknowledge"
-    assert "free" not in draft_call(wired).lower().split("task:")[1]
+    assert "There is a free car space" in (draft.body or "")
+    assert "There is a free" not in draft_call(wired)
 
 
 def test_full_scooter_zone_records_none_free(session: Session, account, wired, checked) -> None:
@@ -382,12 +383,12 @@ def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
     assert [
         (c.vehicle_type, c.requested_count, c.free_count) for c in read.availability_checks
     ] == [("scooter", 3, 3), ("car", 2, 1)]
-    # Code writes the free-space paragraph before the sign-off; the AI never states it.
+    # Code writes the free-space paragraph; the AI only places it, right after the thanks.
     [draft] = [d for d in read.drafts if d.status == "current"]
     assert draft.body is not None
     assert (
-        "There are free spaces for the 3 scooters from 15/12/2026. For cars, there is 1 free "
-        "space at the moment, not the 2 you asked for. BeBee staff confirm the spaces when "
-        "they approve the request.\n\nKind regards,"
+        ".\n\nThere are free spaces for the 3 scooters from 15/12/2026. For cars, there is 1 "
+        "free space at the moment, not the 2 you asked for. BeBee staff confirm the spaces when "
+        "they approve the request.\n\nBeBee staff will check it"
     ) in draft.body
-    assert "free" not in draft_call(wired).split("Task:")[0]
+    assert "scooters" not in draft_call(wired) and "1 free" not in draft_call(wired)

@@ -4,7 +4,7 @@ import { App } from "antd";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
-import { OverdueChip, StatusChip, TypeChip } from "./chips";
+import { AiCheckingChip, OverdueChip, StatusChip, TypeChip } from "./chips";
 import {
   ALL_FILTER,
   QueueFilters,
@@ -27,6 +27,8 @@ import {
 
 /** The most rows one call returns (the API's limit). */
 const PAGE = 100;
+/** How often the queue is checked again while the AI works on a shown request. */
+const QUEUE_AI_POLL_MS = 10000;
 
 /**
  * Service requests (ui-guide.md): one list, filtered, newest customer message first, with
@@ -98,6 +100,14 @@ export function RequestsPage() {
   useEffect(() => {
     void fetchData();
   }, [fetchData]);
+
+  // While the AI works on a shown request, check the list again until it is done.
+  const aiBusy = rows.some((r) => r.ai_pending);
+  useEffect(() => {
+    if (!aiBusy) return;
+    const timer = setInterval(() => void fetchData(), QUEUE_AI_POLL_MS);
+    return () => clearInterval(timer);
+  }, [aiBusy, fetchData]);
 
   const select = (id: string | null, push = false, review = false) => {
     const next = new URLSearchParams(params.toString());
@@ -232,6 +242,7 @@ export function RequestsPage() {
                   <span className="sr-row-c">
                     <StatusChip status={row.status} />
                     {row.overdue && <OverdueChip />}
+                    {row.ai_pending && <AiCheckingChip pending={row.ai_pending} />}
                     <TypeChip type={row.type} />
                     {row.message_count > 1 && <span className="sr-note">{row.message_count} messages</span>}
                   </span>

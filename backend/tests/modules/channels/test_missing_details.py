@@ -45,16 +45,16 @@ NO_PLATE_EMAIL = (
 TWO_MISSING_EMAIL = "Hello, please register a car space for my Toyota Vios from 15/12/2026."
 
 ASK = (
-    "Dear customer,\n\nThank you for request {{request_number}}. To go on, please reply to "
-    "this email with:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
+    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\nTo go "
+    "on, please reply to this email with:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 FOLLOW_UP = (
-    "Dear customer,\n\nThank you for the details. BeBee still needs:\n{{missing_details}}"
-    "\n\nKind regards,\nBeBee Parking"
+    "Dear customer,\n\nThank you for the details.\n\n{{free_spaces}}\n\nBeBee still needs:\n"
+    "{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 ACK = (
-    "Dear customer,\n\nThank you for request {{request_number}}. BeBee staff will check it "
-    "and reply soon.\n\nKind regards,\nBeBee Parking"
+    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\nBeBee "
+    "staff will check it and reply soon.\n\nKind regards,\nBeBee Parking"
 )
 
 
@@ -347,7 +347,8 @@ def test_a_vietnamese_question_lists_the_details_in_vietnamese(
 ) -> None:
     body = "Đăng ký chỗ ô tô từ ngày 15/12/2026."
     vi_ask = (
-        "Kính gửi Quý khách,\n\nXin Quý khách vui lòng phản hồi với thông tin sau:\n"
+        "Kính gửi Quý khách,\n\n{{free_spaces}}\n\nXin Quý khách vui lòng phản hồi với thông tin "
+        "sau:\n"
         "{{missing_details}}\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
     )
     wired.items += [
@@ -462,7 +463,8 @@ def test_a_language_switch_after_the_reply_does_not_ask_again(
     service.ingest(session, account, reply_to(first, 1, "Plate 51A-123.45, Toyota Vios."))
 
     vi_ack = (
-        "Kính gửi Quý khách,\n\nBộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
+        "Kính gửi Quý khách,\n\n{{free_spaces}}\n\nBộ phận quản lý bãi xe sẽ kiểm tra và phản "
+        "hồi sớm."
         "\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
     )
     wired.items += [{"body": vi_ack}]

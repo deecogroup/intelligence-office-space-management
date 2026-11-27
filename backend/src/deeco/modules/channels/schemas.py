@@ -123,6 +123,10 @@ class IngestResult(BaseModel):
     reopened: bool = False
 
 
+# What the AI is still doing on a request: reading it (labelling) or writing the draft.
+AiPending = Literal["reading", "drafting"]
+
+
 class RequestListItem(BaseModel):
     id: uuid.UUID
     request_number: int
@@ -150,6 +154,8 @@ class RequestListItem(BaseModel):
     overdue: bool = False
     reminder_count: int = 0
     waiting_on_staff_since: datetime | None = None
+    # The AI is still working on it (`service.ai_pending`): "AI checking" on the queue.
+    ai_pending: AiPending | None = None
 
 
 class ReplyInput(BaseModel):
@@ -313,6 +319,8 @@ class RequestRead(BaseModel):
     reminder_count: int = 0
     last_reminder_at: datetime | None = None
     waiting_on_staff_since: datetime | None = None
+    # The AI is still working on it (`service.ai_pending`); the page checks back meanwhile.
+    ai_pending: AiPending | None = None
 
 
 class StallAction(BaseModel):

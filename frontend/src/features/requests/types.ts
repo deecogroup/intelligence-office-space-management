@@ -27,7 +27,12 @@ export type RequestListItem = {
   /** US-18: the last reminder went out and no staff action since. */
   overdue: boolean;
   reminder_count: number;
+  /** The AI is still working on it: "AI checking" on the queue. */
+  ai_pending: AiPending | null;
 };
+
+/** What the AI is still doing on a request: reading it (labelling) or writing the draft. */
+export type AiPending = "reading" | "drafting";
 
 /** How many requests have this status and type (`type` null: no type yet). */
 export type RequestCount = {
@@ -305,6 +310,8 @@ export type RequestDetail = {
   reminder_count: number;
   last_reminder_at: string | null;
   waiting_on_staff_since: string | null;
+  /** The AI is still working on it; the page checks back meanwhile. */
+  ai_pending: AiPending | null;
   ai_results: AiResult[];
   corrections: LabelCorrection[];
   drafts: ReplyDraft[];

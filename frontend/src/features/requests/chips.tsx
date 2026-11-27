@@ -1,4 +1,4 @@
-import { STATUS_NAMES, STATUS_TONES, typeName } from "./types";
+import { type AiPending, STATUS_NAMES, STATUS_TONES, typeName } from "./types";
 
 /**
  * Status and request type never look alike (ui-guide.md, principle 7): status is a filled
@@ -27,6 +27,21 @@ export function TypeChip({ type }: { type: string | null }) {
 export function OverdueChip() {
   return <span className="sr-chip sr-overdue">Overdue</span>;
 }
+
+/** The AI is still reading the request or writing its draft. */
+export function AiCheckingChip({ pending }: { pending: AiPending }) {
+  return (
+    <span className="sr-chip sr-ai-checking" title={AI_PENDING_TEXT[pending]}>
+      <span className="sr-ai-dot" aria-hidden />
+      AI checking
+    </span>
+  );
+}
+
+export const AI_PENDING_TEXT: Record<AiPending, string> = {
+  reading: "The AI is reading the email: type, details and summary.",
+  drafting: "The AI is checking free spaces and writing the draft reply.",
+};
 
 function TagIcon() {
   return (

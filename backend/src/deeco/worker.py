@@ -8,6 +8,7 @@ from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.modules.channels import (
     availability,
+    catch_up,
     drafting,
     labelling,
     notifications,
@@ -47,6 +48,15 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     reminding = _start_reminders(engine, settings, stop)
     waitlist_retry = _start_waitlist_retry(engine, settings, stop)
     staff_retry = _start_staff_notification_retry(engine, settings, stop)
+    # AI steps whose event was raised in the API, where nothing listens (#21 replaces it).
+    catching_up = threading.Thread(
+        target=catch_up.run_worker,
+        args=(engine, settings),
+        kwargs={"stop": stop},
+        name="ai-catch-up",
+        daemon=True,
+    )
+    catching_up.start()
     logger.info(
         "Worker started (app_env=%s, mailbox polling=%s, stale reminders=%s)",
         settings.app_env,
@@ -56,7 +66,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     try:
         stop.wait()
     finally:
-        for thread in (polling, reminding, waitlist_retry, staff_retry):
+        for thread in (polling, reminding, waitlist_retry, staff_retry, catching_up):
             if thread is not None:
                 thread.join(timeout=settings.gmail_timeout_seconds + 5)
         for unsubscribe in unsubscribers:
