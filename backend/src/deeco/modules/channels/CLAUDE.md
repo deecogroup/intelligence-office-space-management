@@ -38,7 +38,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (labelling, AI draft) runs until `service.match_sender` (staff, `POST
   /requests/{id}/match-sender`) or `service.match_senders` (Directory changes) finds the member
   and raises `SenderMatched`; labelling listens to it like `RequestCreated`, so the flow
-  continues from status `new`.
+  continues from status `new`. `match_senders_on_directory_changes` (registered in the API
+  lifespan, #60) runs `match_senders` after each Directory commit that may have made a
+  sender known (`directory.service.on_sender_known`), so staff need not press "Check the
+  sender again".
 - Stall guide (#38): `stall_guide.STALLS` is the fixed registry for the four stall statuses
   (`no_text`, `unknown_sender`, `not_labelled`, `not_authorised`): staff guide, a line per
   `status_reason`, buttons (existing endpoints) and the events that resolve it. It is
