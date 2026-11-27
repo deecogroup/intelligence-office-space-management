@@ -57,3 +57,12 @@
 4. Accounting's manual outcome: "Mismatch" starts the US-14 correction, "Notice correct"
    leads to a reply.
 5. A reminder to accounting when the dispute stays without action for the stale time (US-18).
+
+## Questions to ask
+
+| # | Ask | Question | Until answered |
+|---|---|---|---|
+| 1 | BeBee | The holding reply promises an answer "within two working days" (the mock). Is that the right time? | Kept, marked `CONFIRM(#56, BeBee)`. |
+| 2 | BeBee | After how long without action should accounting get a reminder: the same stale time as other requests (US-18)? | Not built yet. |
+| 3 | Bao (channels) | The assignment ("assigned to accounting") is a new field on requests, in the channels module. Do you agree, and where should the "Assigned to accounting" filter go? | Not built yet. |
+| 4 | Di (platform) | Accounting is still a configured list of emails (DC-55 decision 1). Is that enough for assigning and notifying, until there are roles? | The configured list is used. |
