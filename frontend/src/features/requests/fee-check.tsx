@@ -200,6 +200,8 @@ function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string
               onSend={send}
             />
           )}
+
+          {notice && recheck?.outcome === "cannot_tell" && <EscalateCard notice={notice} />}
         </div>
 
         <div className="ap-side">
@@ -311,7 +313,7 @@ function CorrectionCard({
             <span className="sr-note">
               {recheck.outcome === "correct"
                 ? "The notice is correct: nothing to correct."
-                : "The recheck cannot tell: ask accounting (US-15)."}
+                : "The recheck cannot tell: ask accounting below."}
             </span>
           )}
         </div>
@@ -362,6 +364,103 @@ function CorrectionCard({
           </div>
         </>
       )}
+    </section>
+  );
+}
+
+/* US-15 (#56): a dispute the recheck cannot settle goes to accounting.
+ *
+ * Workflow on this card:
+ * 1. The recheck says "Cannot tell" (for example, no snapshot was saved with the notice).
+ * 2. Staff send the customer a holding reply (no amount, no judgment, a date for the answer)
+ *    and assign the request to accounting, who get an email with the notice number, the
+ *    claim and the recheck result.
+ * 3. Accounting set the outcome by hand: "Mismatch" continues to the correction (US-14),
+ *    "Notice correct" to a reply. They can hand the request back to staff with a note.
+ * The assignment, the email to accounting and the manual outcome come with US-15's backend;
+ * until then the buttons are disabled and say why (ui-guide principle 6), and the holding
+ * reply below can be copied into the reply on the request.
+ * Decisions: docs/decisions/DC-56-us-15-escalate-dispute.md. */
+
+/** The holding reply, the same in both languages: no amount and no judgment on the notice. */
+function holdingReply(notice: Notice) {
+  const month = new Date(Date.UTC(notice.period_year, notice.period_month - 1, 1));
+  const en = month.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+  const number = notice.notice_number ? ` ${notice.notice_number}` : "";
+  // CONFIRM(#56, BeBee): "two working days" is the mock's answer time.
+  return [
+    {
+      language: "en",
+      label: "English",
+      body: `Hello, thank you for telling us. We are checking the ${en} notice${number} with our accounting team and will answer within two working days.`,
+    },
+    {
+      language: "vi",
+      label: "Tiếng Việt",
+      body: `Xin chào, cảm ơn quý khách đã báo cho chúng tôi. Chúng tôi đang cùng bộ phận kế toán kiểm tra phiếu thông báo phí tháng ${notice.period_month}/${notice.period_year}${number} và sẽ trả lời trong vòng hai ngày làm việc.`,
+    },
+  ];
+}
+
+function EscalateCard({ notice }: { notice: Notice }) {
+  const { message } = App.useApp();
+  const drafts = holdingReply(notice);
+  const [language, setLanguage] = useState("en");
+  const draft = drafts.find((d) => d.language === language) ?? drafts[0];
+  const later = "Comes with US-15's backend.";
+  return (
+    <section className="ap-card" aria-label="Ask accounting">
+      <h2>Ask accounting</h2>
+      <p className="ap-hint">
+        The recheck cannot settle this dispute. Send a holding reply: no answer yet, a date for the
+        answer. Accounting then set the outcome.
+      </p>
+      <dl className="ap-dl">
+        <dt>Assigned to</dt>
+        <dd>Not assigned yet</dd>
+        <dt>Accounting are told</dt>
+        <dd>Notice {notice.notice_number ?? "without a number"}, what the customer says, the recheck result</dd>
+      </dl>
+
+      <Segmented
+        className="sr-mt"
+        value={draft.language}
+        onChange={(value) => setLanguage(String(value))}
+        options={drafts.map((d) => ({ value: d.language, label: d.label }))}
+      />
+      <Input.TextArea aria-label="Holding reply" className="sr-mt" value={draft.body} readOnly autoSize />
+      <div className="ap-decide sr-mt">
+        <Button type="primary" disabled title={later}>
+          Send holding reply and ask accounting
+        </Button>
+        <Button
+          onClick={() =>
+            void navigator.clipboard
+              .writeText(draft.body)
+              .then(() => message.success("Holding reply copied."))
+              .catch(() => message.error("Could not copy. Select the text instead."))
+          }
+        >
+          Copy holding reply
+        </Button>
+      </div>
+
+      <h3 className="sr-mt">Accounting&apos;s outcome</h3>
+      <div className="ap-decide">
+        <Button disabled title={later}>
+          Mismatch: propose correction
+        </Button>
+        <Button disabled title={later}>
+          Notice correct
+        </Button>
+        <Button disabled title={later}>
+          Hand back to staff
+        </Button>
+      </div>
+      <p className="sr-note sr-mt">
+        Assigning to accounting, their email and the outcome buttons come with US-15&apos;s backend.
+        For now copy the holding reply into the reply on the request and tell accounting by email.
+      </p>
     </section>
   );
 }
