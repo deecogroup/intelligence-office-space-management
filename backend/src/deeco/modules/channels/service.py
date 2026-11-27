@@ -5,15 +5,17 @@ The poller and other modules call these; they never query Channels tables.
 """
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 
 from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import (
     analysis,
     events,
@@ -553,6 +555,22 @@ def match_senders(
     for event in raised:
         events.publish(event)
     return [event.request_id for event in raised]
+
+
+def match_senders_on_directory_changes() -> Callable[[], None]:
+    """Re-check waiting requests whenever Directory may have made a sender known (a member
+    created or given an email, an address added, a member reactivated). Registered
+    in the API, where Directory is changed. A matched request is labelled by the worker's
+    catch-up pass (`catch_up.py`). Returns a function that unsubscribes."""
+
+    def on_known(
+        bind: Engine | Connection, tenant_id: uuid.UUID, channel: str, external_id: str, actor: str
+    ) -> None:
+        with Session(bind) as session:
+            set_tenant(session, tenant_id)
+            match_senders(session, tenant_id, channel, external_id, actor)
+
+    return directory_service.on_sender_known(on_known)
 
 
 def _rematch(session: Session, request: Request, actor: str) -> events.SenderMatched | None:
