@@ -104,3 +104,10 @@ routes, bilingual drafts and 8 tests. Checked against the story:
 - Offering the freed space to its queue (US-09).
 - Reading the new type from an Adjust space email automatically: the AI reads `vehicle_type`
   and the panel preselects it; staff can change it.
+
+## Questions to ask
+
+| # | Ask | Question | Until answered |
+|---|---|---|---|
+| 1 | BeBee | When a space changes type (car to scooter or back), can the customer keep their card, or is a new card always needed? | A new card by default; staff can choose to keep it (`card_action`). |
+| 2 | Vy (US-09) | The freed space of a swap goes to its queue: which function should the swap call to start the offer? | The space is simply free; no offer is started. |
