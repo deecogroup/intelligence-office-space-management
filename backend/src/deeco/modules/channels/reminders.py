@@ -93,6 +93,11 @@ class QuietHours:
         return local >= self.start or local < self.end
 
 
+def reminder_key(request_id: uuid.UUID, since: datetime, number: int) -> str:
+    """One send per request, wait and reminder number."""
+    return f"stale-reminder:{request_id}:{since.isoformat()}:{number}"
+
+
 @dataclass(frozen=True)
 class ReminderSent:
     request_id: uuid.UUID
@@ -265,7 +270,7 @@ def _remind(
         return None
     number = request.reminder_count + 1
     since = _utc(request.waiting_on_staff_since)
-    key = f"stale-reminder:{request.id}:{since.isoformat()}:{number}"
+    key = reminder_key(request.id, since, number)
     subject, body = _email(request, number, since, quiet, app_base_url)
     to = notifications.recipients_for(session, account.tenant_id, account)
     # Commits the claim before sending; a repeat with the same key never sends again.

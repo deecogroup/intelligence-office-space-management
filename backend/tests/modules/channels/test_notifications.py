@@ -19,11 +19,11 @@ from sqlalchemy.orm import Session
 
 from deeco.core.config import Settings
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import labelling, notifications, reminders, service
+from deeco.modules.channels import labelling, notifications, outbound, reminders, service, waitlist
 from deeco.modules.channels.adapters import SendError
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.mock_llm import FixedTransport
-from deeco.modules.channels.models import StaffNotification
+from deeco.modules.channels.models import OutboundMessage, StaffNotification
 from deeco.modules.channels.schemas import ChannelMessage, StaffRecipientInput
 
 from .conftest import CUSTOMER, MAILBOX, T0
@@ -468,3 +468,68 @@ def test_the_changed_fields_read_as_one_list(session: Session, account) -> None:
         session, request, ("vehicle_owner", "vehicle_model", "start_date"), None
     )
     assert subject.endswith("customer changed the vehicle owner, vehicle model and start date")
+
+
+# Replies to staff emails
+
+
+def reply_in(thread: str, body: str = "On it.", sender: str = "colleague@bebee.example"):
+    n = next(_n)
+    return ChannelMessage(
+        channel="email",
+        external_message_id=f"sn-reply-{n}",
+        external_thread_id=thread,
+        direction="in",
+        sender_external_id=sender,
+        received_at=T0 + timedelta(minutes=n),
+        subject="Re: New request",
+        body_text=body,
+        is_reply=True,
+    )
+
+
+def test_a_reply_to_a_staff_email_is_not_a_new_request(
+    session: Session, account, wired, mailbox
+) -> None:
+    wired.items.append(analysed())
+    ingest(session, account, email())
+    [(_, _, notice, sent)] = [s for s in mailbox.sent if s[1] == "new"]
+    before = len(service.list_requests(session, account.tenant_id))
+
+    result = service.ingest(session, account, reply_in(sent.external_thread_id))
+
+    assert result.outcome == "ignored"
+    assert len(service.list_requests(session, account.tenant_id)) == before
+    assert len(staff_emails(mailbox)) == 1  # and no staff email about it
+
+
+def test_a_customer_reply_to_a_customer_notice_still_becomes_a_request(
+    session: Session, account, mailbox
+) -> None:
+    # A monthly payment notice (US-20) is sent the same way, with its own key.
+    sent = outbound.send_new(
+        session,
+        account,
+        mailbox,
+        to=[CUSTOMER],
+        subject="Thông báo phí gửi xe tháng 12",
+        body="…",
+        idempotency_key="billing-notice:test-1",
+        actor="system",
+    )
+    thread = session.get(OutboundMessage, sent.outbound_id).external_thread_id
+    result = service.ingest(session, account, reply_in(thread, "Phí này sai.", sender=CUSTOMER))
+    assert result.outcome == "created"
+
+
+def test_every_staff_email_key_is_known_to_ingest() -> None:
+    some = uuid.uuid4()
+    keys = [
+        notifications.new_request_key(some),
+        notifications.follow_up_key(some),
+        waitlist.staff_key(some),
+        reminders.reminder_key(some, T0, 1),
+    ]
+    for key in keys:
+        assert key.startswith(service.STAFF_EMAIL_KEYS), key
+    assert not waitlist.customer_key(some).startswith(service.STAFF_EMAIL_KEYS)

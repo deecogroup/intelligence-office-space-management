@@ -179,6 +179,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   days (5 attempts, then `failed`), sends "Customer replied" for a follow-up still
   `waiting` after 5 minutes, and emails a request from the last hour that labelling never
   finished. New event (offer ready, dispute): add it to `EVENT_TYPES` with its own key.
+  A reply in a staff email's thread (staff answering a notification) is ignored at ingest
+  (`reply_to_staff_email`): the thread's `outbound_messages` row has a key in
+  `service.STAFF_EMAIL_KEYS`. Customer notices (US-20) use other keys, so a reply to one is
+  still a request. A new kind of staff email: add its key prefix there.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
