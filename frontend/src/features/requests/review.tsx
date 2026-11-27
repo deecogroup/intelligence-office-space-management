@@ -303,7 +303,12 @@ function ReviewChange(props: ScreenProps) {
           {!detail.company_id || !allocations?.length ? (
             allocationPicker("Which allocation?")
           ) : (
-            <CancelSpacePanel tenantId={tenantId} allocations={allocations} askedEnd={e?.end_date?.value ?? null} />
+            <CancelSpacePanel
+              tenantId={tenantId}
+              companyId={detail.company_id}
+              allocations={allocations}
+              askedEnd={e?.end_date?.value ?? null}
+            />
           )}
         </Section>
       )}

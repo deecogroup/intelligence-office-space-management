@@ -3,6 +3,7 @@
 Owner: Thuy. Zones, spaces, allocations and cards (#28), card replacement (#65, US-23),
 waitlist for a new space (#49, US-08, Vy).
 Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change-vehicle.md`.
+Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel-space.md`.
 
 ## Owns
 
@@ -21,7 +22,12 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
-- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`.
+- Cancel a space (US-12): `preview_cancel` and `cancel_allocation` (company check, a reason
+  for a past last day, `end_reason='cancelled'`, bilingual `cancel_draft`) share `_end_on`
+  with `end_allocation`. The final month is half when the last day is on or before the 15th
+  (same as billing). `process_due_endings` (daily job, `jobs.py`, started by `worker.py`)
+  locks the card the day after the last day and returns the freed spaces for US-09.
+- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `jobs.py`.
 - Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists

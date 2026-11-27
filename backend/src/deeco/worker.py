@@ -3,6 +3,9 @@
 import logging
 import signal
 import threading
+import uuid
+
+from sqlalchemy.orm import Session
 
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
@@ -16,7 +19,9 @@ from deeco.modules.channels import (
     resume,
     waitlist,
 )
+from deeco.modules.channels import service as channel_service
 from deeco.modules.channels.adapters import gmail_http
+from deeco.modules.parking import jobs as parking_jobs
 
 logger = logging.getLogger("deeco.worker")
 
@@ -43,6 +48,15 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     # Stale request reminders (US-18) on their own thread until the job queue (#21).
     reminding = _start_reminders(engine, settings, stop)
     waitlist_retry = _start_waitlist_retry(engine, settings, stop)
+    # Ended allocations (US-12): lock the card the day after the last day of use.
+    ending = threading.Thread(
+        target=parking_jobs.run_worker,
+        args=(engine, lambda: _mailbox_tenants(engine)),
+        kwargs={"stop": stop},
+        name="ended-allocations",
+        daemon=True,
+    )
+    ending.start()
     # AI steps whose event was raised in the API, where nothing listens (#21 replaces it).
     catching_up = threading.Thread(
         target=catch_up.run_worker,
@@ -61,7 +75,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     try:
         stop.wait()
     finally:
-        for thread in (polling, reminding, waitlist_retry, catching_up):
+        for thread in (polling, reminding, waitlist_retry, catching_up, ending):
             if thread is not None:
                 thread.join(timeout=settings.gmail_timeout_seconds + 5)
         for unsubscribe in unsubscribers:
@@ -69,6 +83,12 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
         engine.dispose()
     logger.info("Worker stopping")
     return 0
+
+
+def _mailbox_tenants(engine) -> set[uuid.UUID]:
+    """The tenants with an active mailbox, until #20's `list_active_tenants`."""
+    with Session(engine) as session:
+        return {a.tenant_id for a in channel_service.list_active_channel_accounts(session)}
 
 
 def _start_poller(engine, settings: Settings, stop: threading.Event) -> threading.Thread | None:

@@ -246,7 +246,12 @@ def test_card_id_needs_issue_card(seeded: TestClient) -> None:
 
 @pytest.mark.parametrize(
     ("start", "end", "first", "last"),
-    [(14, None, "full", None), (15, 14, "half", "half"), (1, 15, "full", "full")],
+    [
+        (14, None, "full", None),
+        (15, 14, "half", "half"),
+        (1, 15, "full", "half"),
+        (1, 16, "full", "full"),
+    ],
 )
 def test_fee_basis_follows_the_15th(
     seeded: TestClient, start: int, end: int | None, first: str, last: str | None

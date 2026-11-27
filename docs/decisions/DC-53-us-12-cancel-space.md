@@ -4,7 +4,8 @@
 |---|---|
 | Story | US-12 Cancel a space, issue #53 (deecogroup/poc-intelligence-office-space-management) |
 | Owner | Ti Le (`quocti2003`) |
-| Written | Fri 27 Nov 2026, UI first; the backend part is added to this log when it is built |
+| Written | Fri 27 Nov 2026: UI first (decisions 1, 2 and 5), then the backend (3, 4, 6 to 9) |
+| Reviewers needed | Thuy for decision 3 (a parking fee rule changes) and the new routes; the US-09 owner for decision 7 |
 | Branch | `feature/DC-53.cancel-space` (from `origin/develop` at `19ebd4e`) |
 | Read | #53 (no comments), #28 and #33 (data models), `frontend/ui-ux-design/ui-guide.md`, the "Change, adjust, cancel review (US-10 to US-12)" board of `ui-ux-template.html`, `modules/parking/` (`end_allocation`, `_process_ended`) |
 
@@ -37,36 +38,79 @@ backend commit later, one PR; nothing is pushed until Ti says so.
 - Decision: B. Staff can cancel from the request today; the backend phase adds what the
   route lacks (open points).
 
-### 3. The panel shows the effect before approval
+Superseded for the backend commit by decision 4: the panel now calls the cancel route.
 
-- Context: the story asks for "review screen with end date and effect on the next notice".
-- Decision: the panel shows when the space is free, the day the card is locked (the day after
-  the last day of use) and whether the final month is half or full. Before approval the
-  half or full basis is shown from the billing rule (marked `CONFIRM(#53)`); after approval
-  the panel shows the backend's own `last_month`. The backend phase adds a preview route so
-  the UI no longer applies the rule itself.
+### 3. A last day on the 15th is billed as half a month (parking changed to match billing)
 
-### 4. A past last day is blocked in the panel for now
+- Context: parking's `last_month_basis` billed an end on the 15th as a full month ("BeBee
+  rule, 23 Nov 2026: the 15th counts as after"). Billing's `fee_basis` bills it as half
+  ("confirmed with BeBee 26 Nov 2026"), and story #53 says the template's own example ends
+  on the 15th and is charged half a month. The review screen (parking) and the notice
+  (billing) could therefore disagree on the same allocation.
+- Options: (A) half a month, change parking; (B) full month, change billing and the story;
+  (C) leave both and ask BeBee.
+- Decision: A (Ti, 27 Nov 2026), the newer confirmation and the story. `last_month_basis`
+  now returns half for days 1 to 15; the two parking tests that fixed the old rule are
+  updated. The start rule does not change (a start on the 15th is half a month).
 
-- Context: the story says a past cancel date needs a staff reason; the end route takes none.
-- Options: (A) let it through without a reason; (B) show a reason field that is not saved;
-  (C) block it in the panel and say why.
-- Decision: C. A reason that is shown but not saved would mislead staff. Until the backend
-  records the reason, staff make a past cancel under Parking registration.
+### 4. A cancel route of its own, with a preview
 
-### 5. No date in the email: staff ask first
+- Context: the end route takes no reason and checks no company; the story needs both, plus
+  the effect before approval and a confirmation.
+- Decision: `GET /parking/allocations/{id}/cancel?end_date&company_id` (preview: final month
+  basis, card lock day, whether a reason is needed; nothing saved) and `POST .../cancel`
+  `{end_date, company_id, reason}`. The post ends the allocation with `end_reason='cancelled'`
+  through the same steps as the end route (`_end_on`, shared), writes an audit row `cancel`
+  with the reason, and returns the confirmation drafts. The plain end route is unchanged.
+- An allocation of another company than the request's is refused with a message for staff
+  ("belongs to another company"): that message is the staff alert of the story.
+- A past last day without a reason is refused; with one, the card is locked at once.
+
+### 5. No date in the email: the existing question
 
 - Context: "if the date is missing, it drafts a question".
-- Decision: the panel says the date is missing and the approve button stays disabled; staff
-  ask in the reply on the right. The AI's question draft comes with the backend phase.
+- Decision: nothing new. US-06 already lists `end_date` as required for `cancel_space`
+  (`channels/analysis.py`), so such a request goes to "needs info" with a question draft.
+  The panel says the date is missing and keeps the approve button disabled.
 
-## Open points for the backend phase
+### 6. The confirmation is built in code, the customer's language first
 
-1. A cancel route tied to the request: the reason for a past date, rejecting an allocation
-   of another company with a staff alert, and the request's status.
-2. A preview of the effect (final month basis and the next notice) so the UI shows the
-   backend's answer before approval.
-3. The confirmation draft with the last day in English and Vietnamese, and the question draft
-   when the date is missing.
-4. The daily job: lock the card the day after the last day and start the freed-space offer
-   (US-09).
+- Decision: `cancel_draft` builds it in English and Vietnamese from the saved allocation:
+  space, plate, last day, the card lock day, the final month basis and "return the card to
+  the management desk". The language order follows the member, then the company, as in
+  US-10. Staff check it and send it from the reply on the request.
+
+### 7. The daily job locks the card and returns the freed spaces; US-09 makes the offer
+
+- Context: "the freed space goes to the waitlist (US-09)", but offers (holds) are not built
+  and belong to US-09.
+- Options: (A) return the freed spaces for US-09 to use; (B) build a simple offer here.
+- Decision: A (Ti, 27 Nov 2026). `process_due_endings` runs the "allocation ended" handling
+  (the card is locked) once for every allocation whose last day is over and returns the
+  freed spaces; `parking/jobs.py` has a `TODO(US-09)` where the offer starts.
+- The card works through the last day: on the last day nothing happens, the next day the
+  job locks it ("locked at the end date, not at approval").
+
+### 8. The job runs hourly on a worker thread, over the tenants with a mailbox
+
+- Context: there is no job queue yet (#21) and no tenant list (#20). The stale reminders use
+  the active channel accounts as the tenant list.
+- Decision: the same. `worker.py` (the entry point, not a module) passes the tenants of the
+  active mailboxes to `parking.jobs.run_worker`, so parking does not import channels. Hourly,
+  so a card is locked within an hour after midnight; one failing tenant does not stop the
+  others. `SKIP LOCKED` keeps two workers from handling the same allocation.
+
+### 9. New staff messages are in English
+
+- Context: older parking messages are in Vietnamese; the staff app and the project files
+  are in English.
+- Decision: the new cancel messages are in English, as in US-14. The shared checks moved to
+  `_end_on` keep their old Vietnamese text, so the plain end route answers as before.
+
+## Still open
+
+1. The freed-space offer (US-09), at the `TODO(US-09)` in `parking/jobs.py`.
+2. Notice period and whether billing stops at month end: open with BeBee; until then the
+   template rule above (story #53, "Rules and edge cases").
+3. The request's status after the cancel follows the reply (US-17): staff send the
+   confirmation and close the request as for other types.

@@ -1,22 +1,29 @@
 "use client";
 
-import { Alert, App, Button, Input, Select, Typography } from "antd";
-import { useRef, useState } from "react";
+import { Alert, App, Button, Input, Select, Spin, Typography } from "antd";
+import { useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
-import { type ParkedVehicle, VEHICLE_TYPE_NAMES, type VehicleType, formatDate, localToday } from "./types";
+import { DraftTabs } from "./card-replacement";
+import {
+  type ConfirmationDraft,
+  type ParkedVehicle,
+  VEHICLE_TYPE_NAMES,
+  type VehicleType,
+  formatDate,
+} from "./types";
 
 /* Cancel a space (US-12, #53): the customer gives the last day of use.
  *
  * Workflow on this panel:
  * 1. Staff pick the allocation and check the last day of use (the AI's date when it read one;
  *    without one, staff ask the customer in the reply first).
- * 2. The panel shows the effect: the space is free after that day, the card is locked from
- *    the next day, and the final month is half (last day on or before the 15th) or full.
- * 3. "Approve cancel" ends the allocation through the parking API (`end_reason` cancelled).
- *    The backend calculates the final month; the result shows its answer.
- * A past last day needs a staff reason, and the bilingual confirmation draft and the
- * freed-space offer (US-09) come with US-12's backend; the panel says so.
+ * 2. The API previews the effect: the final month is half (last day on or before the 15th)
+ *    or full, and the card is locked from the next day. A past last day needs a reason.
+ * 3. "Approve cancel" ends the allocation (`end_reason` cancelled) for the request's company
+ *    only, and returns the confirmation in both languages for staff to send.
+ * The daily job locks the card the day after the last day. Offering the freed space to the
+ * queue comes with US-09.
  * Decisions: docs/decisions/DC-53-us-12-cancel-space.md. */
 
 type Allocation = {
@@ -29,20 +36,27 @@ type Allocation = {
   end_date: string | null;
 };
 
-const MONTH = { full: "a full month", half: "half a month" } as const;
+type CancelPreview = {
+  allocation: ParkedVehicle;
+  end_date: string;
+  last_month: "full" | "half";
+  card_locked_from: string;
+  reason_required: boolean;
+};
 
-/** The day after `value` ("2026-12-10" gives "2026-12-11"). */
-function nextDay(value: string) {
-  const [year, month, day] = value.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
-}
+type CancelRead = { allocation: ParkedVehicle; card_locked_from: string; drafts: ConfirmationDraft[] };
+
+const MONTH = { full: "a full month", half: "half a month" } as const;
 
 export function CancelSpacePanel({
   tenantId,
+  companyId,
   allocations,
   askedEnd,
 }: {
   tenantId: string;
+  /** The company of the request: another company's allocation is refused. */
+  companyId: string;
   /** The requesting company's current allocations. */
   allocations: Allocation[];
   /** The last day of use the AI read from the email, when it could. */
@@ -51,53 +65,75 @@ export function CancelSpacePanel({
   const { message, modal } = App.useApp();
   const [allocationId, setAllocationId] = useState(allocations[0]?.allocation_id);
   const [endDate, setEndDate] = useState(askedEnd ?? "");
+  const [reason, setReason] = useState("");
+  const [preview, setPreview] = useState<CancelPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [ended, setEnded] = useState<ParkedVehicle | null>(null);
+  const [done, setDone] = useState<CancelRead | null>(null);
   // Set synchronously, so a double click sends one request.
   const submitting = useRef(false);
 
+  // Step 2: the backend's preview for the chosen allocation and day.
+  useEffect(() => {
+    if (!allocationId || !endDate) return;
+    let live = true;
+    const query = new URLSearchParams({ end_date: endDate, company_id: companyId });
+    tenantRequest<CancelPreview>(tenantId, `/v1/parking/allocations/${allocationId}/cancel?${query}`)
+      .then((shown) => {
+        if (!live) return;
+        setPreview(shown);
+        setPreviewError(null);
+      })
+      .catch((e) => {
+        if (!live) return;
+        setPreview(null);
+        setPreviewError(errorMessage(e, "Could not check the cancel."));
+      });
+    return () => {
+      live = false;
+    };
+  }, [tenantId, companyId, allocationId, endDate]);
+
   if (allocations.length === 0) return null;
-  const chosen = allocations.find((a) => a.allocation_id === allocationId);
   const label = (a: Allocation) =>
     `${VEHICLE_TYPE_NAMES[a.vehicle_type]} · ${a.plate} · space ${a.zone_name}-${a.space_number}`;
 
-  if (ended) {
+  if (done) {
+    const ended = done.allocation;
     return (
-      <Alert
-        type="success"
-        showIcon
-        title={`Cancelled: ${ended.plate} on space ${ended.zone_name}-${ended.space_number} ends ${formatDate(ended.end_date!)}.`}
-        description={
-          <>
-            The final month is charged as {ended.last_month ? MONTH[ended.last_month] : "the rate cards say"}. The
-            card {ended.card_code ?? ""} is locked from {formatDate(nextDay(ended.end_date!))}. Tell the customer
-            in the reply and remind them to return the card to the front desk.
-          </>
-        }
-      />
+      <>
+        <Alert
+          type="success"
+          showIcon
+          title={`Cancelled: ${ended.plate} on space ${ended.zone_name}-${ended.space_number} ends ${formatDate(ended.end_date!)}.`}
+          description={`The final month is charged as ${ended.last_month ? MONTH[ended.last_month] : "the rate cards say"}. The card is locked from ${formatDate(done.card_locked_from)}. Check the confirmation below and send it in the reply.`}
+        />
+        <div className="sr-mt">
+          <DraftTabs drafts={done.drafts} />
+        </div>
+      </>
     );
   }
 
-  const past = endDate !== "" && endDate < localToday();
-  const beforeStart = chosen !== undefined && endDate !== "" && endDate < chosen.start_date;
-  // CONFIRM(#53): a preview route in US-12's backend will return this; the rule is the one
-  // in billing (last day on or before the 15th is half a month), and the approval shows
-  // the backend's own answer.
-  const finalMonth = endDate ? (Number(endDate.slice(8)) <= 15 ? "half" : "full") : null;
-  const blocked = !chosen
+  // The preview answers for the current choice only once it has arrived.
+  const current = preview && preview.allocation.allocation_id === allocationId && preview.end_date === endDate ? preview : null;
+  const needsReason = current?.reason_required ?? false;
+  const blocked = !allocationId
     ? "Pick the allocation."
     : !endDate
       ? "The email has no last day of use. Ask the customer in the reply first."
-      : beforeStart
-        ? `The last day cannot be before the start, ${formatDate(chosen.start_date)}.`
-        : past
-          ? "A past last day needs a staff reason; recording it comes with US-12's backend. Make it under Parking registration for now."
-          : null;
+      : previewError
+        ? previewError
+        : !current
+          ? "Checking…"
+          : needsReason && !reason.trim()
+            ? "The last day of use has passed. Give a reason."
+            : null;
 
   const approve = () =>
     modal.confirm({
-      title: `Cancel ${chosen!.plate} on space ${chosen!.zone_name}-${chosen!.space_number}?`,
-      content: `The last day of use is ${formatDate(endDate)}. The space is free after it and the card is locked from ${formatDate(nextDay(endDate))}.`,
+      title: `Cancel ${current!.allocation.plate} on space ${current!.allocation.zone_name}-${current!.allocation.space_number}?`,
+      content: `The last day of use is ${formatDate(endDate)}. The card is locked from ${formatDate(current!.card_locked_from)}.`,
       okText: "Approve cancel",
       cancelText: "Go back",
       onOk: async () => {
@@ -105,13 +141,10 @@ export function CancelSpacePanel({
         submitting.current = true;
         setBusy(true);
         try {
-          const done = await tenantRequest<ParkedVehicle>(
-            tenantId,
-            `/v1/parking/allocations/${chosen!.allocation_id}/end`,
-            "POST",
-            { end_date: endDate, end_reason: "cancelled" },
+          const body = { end_date: endDate, company_id: companyId, reason: needsReason ? reason.trim() : null };
+          setDone(
+            await tenantRequest<CancelRead>(tenantId, `/v1/parking/allocations/${allocationId}/cancel`, "POST", body),
           );
-          setEnded(done);
           message.success("The space is cancelled.");
         } catch (e) {
           message.error(errorMessage(e, "Could not cancel the space."));
@@ -122,6 +155,7 @@ export function CancelSpacePanel({
       },
     });
 
+  const chosen = allocations.find((a) => a.allocation_id === allocationId);
   return (
     <div>
       <dl className="sr-facts">
@@ -156,12 +190,27 @@ export function CancelSpacePanel({
             <Typography.Text type="danger">Not in the email</Typography.Text>
           )}
         </dd>
-        {endDate && !beforeStart && (
+        {current && (
           <>
             <dt>Effect</dt>
             <dd>
-              Free after {formatDate(endDate)} · card locked from {formatDate(nextDay(endDate))} · final month{" "}
-              {MONTH[finalMonth!]}
+              Free after {formatDate(current.end_date)} · card locked from {formatDate(current.card_locked_from)} · final
+              month {MONTH[current.last_month]}
+            </dd>
+          </>
+        )}
+        {needsReason && (
+          <>
+            <dt>Reason</dt>
+            <dd>
+              <Input
+                aria-label="Reason for a past last day"
+                size="small"
+                maxLength={300}
+                placeholder="Why the last day is in the past"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
             </dd>
           </>
         )}
@@ -175,7 +224,8 @@ export function CancelSpacePanel({
           title={`This allocation already ends ${formatDate(chosen.end_date)}; approving sets the new last day.`}
         />
       )}
-      {blocked && endDate && <Alert type="warning" showIcon className="sr-mt" title={blocked} />}
+      {endDate && !current && !previewError && <Spin size="small" />}
+      {previewError && <Alert type="warning" showIcon className="sr-mt" title={previewError} />}
 
       <div className="card-actions sr-mt">
         <Button type="primary" loading={busy} disabled={blocked !== null} title={blocked ?? undefined} onClick={approve}>
@@ -183,9 +233,9 @@ export function CancelSpacePanel({
         </Button>
       </div>
       <p className="sr-note sr-mt">
-        Last day on or before the 15th: half a month; after the 15th: a full month. The confirmation
-        draft in both languages and offering the freed space to the queue (US-09) come with US-12&apos;s
-        backend; write the reply on the right for now.
+        Last day on or before the 15th: half a month; after the 15th: a full month. The card works
+        through the last day and is locked the next day. Offering the freed space to the queue
+        comes with US-09.
       </p>
     </div>
   );

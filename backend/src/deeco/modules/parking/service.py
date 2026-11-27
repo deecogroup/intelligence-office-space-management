@@ -31,10 +31,13 @@ from deeco.modules.parking.models import (
     Zone,
 )
 from deeco.modules.parking.schemas import (
+    AllocationCancel,
     AllocationCreate,
     AllocationEnd,
     AllocationUpdate,
     Availability,
+    CancelPreview,
+    CancelRead,
     CardAction,
     CardBulkResult,
     CardDetail,
@@ -50,6 +53,7 @@ from deeco.modules.parking.schemas import (
     CompanyVehicles,
     ConfirmationDraft,
     FeeLine,
+    FreedSpace,
     Language,
     MonthBasis,
     ParkedVehicle,
@@ -99,8 +103,9 @@ def first_month_basis(start_date: date) -> MonthBasis:
 
 
 def last_month_basis(end_date: date) -> MonthBasis:
-    """Ending before the 15th bills half a month; from the 15th onwards, a full month."""
-    return "half" if end_date.day < HALF_MONTH_FROM_DAY else "full"
+    """Ending on or before the 15th bills half a month; after the 15th, a full month (BeBee,
+    26 Nov 2026, the same rule as billing: the template's example ends on the 15th, half)."""
+    return "half" if end_date.day <= HALF_MONTH_FROM_DAY else "full"
 
 
 def check_availability(
@@ -477,17 +482,7 @@ def end_allocation(
     (US-12) will run it the day after the end date.
     """
     allocation = _open_allocation(session, tenant_id, allocation_id)
-    if allocation.ended_processed_at is not None:
-        raise BusinessRuleError("Đăng ký này đã kết thúc.")
-    if data.end_date < allocation.start_date:
-        raise BusinessRuleError("Ngày kết thúc phải từ ngày bắt đầu trở đi.")
-    periods = _periods(session, tenant_id, allocation.id, lock=True)
-    _fit_periods(session, tenant_id, allocation, periods, allocation.start_date, data.end_date)
-    allocation.end_date = data.end_date
-    allocation.end_reason = data.end_reason
-    if data.end_date < tenant_today():
-        _process_ended(session, tenant_id, allocation, actor)
-    _flush_or_conflict(session)
+    _end_on(session, tenant_id, allocation, data.end_date, data.end_reason, actor)
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
@@ -498,6 +493,191 @@ def end_allocation(
     )
     session.commit()
     return _view(session, tenant_id, allocation.id)
+
+
+def _end_on(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    end_date: date,
+    end_reason: str,
+    actor: str,
+) -> None:
+    """Set the last day of use; shared by a plain end and a cancel (US-12). The caller
+    writes the audit row and commits."""
+    if allocation.ended_processed_at is not None:
+        raise BusinessRuleError("Đăng ký này đã kết thúc.")
+    if end_date < allocation.start_date:
+        raise BusinessRuleError("Ngày kết thúc phải từ ngày bắt đầu trở đi.")
+    periods = _periods(session, tenant_id, allocation.id, lock=True)
+    _fit_periods(session, tenant_id, allocation, periods, allocation.start_date, end_date)
+    allocation.end_date = end_date
+    allocation.end_reason = end_reason
+    if end_date < tenant_today():
+        _process_ended(session, tenant_id, allocation, actor)
+    _flush_or_conflict(session)
+
+
+# ---------------------------------------------------------------------------
+# Cancel a space (US-12, #53)
+# ---------------------------------------------------------------------------
+# Workflow:
+# 1. Staff open the cancel request and pick the allocation and the last day of use; the
+#    preview shows the final month's basis and the day the card is locked.
+# 2. `cancel_allocation` checks the allocation belongs to the request's company and that a
+#    past last day has a staff reason, then ends it (`end_reason='cancelled'`). The card
+#    keeps working through the last day of use.
+# 3. The daily job (`process_due_endings`) locks the card the day after the last day and
+#    returns the freed spaces for the waitlist offer (US-09). A past last day is handled
+#    at once by `_end_on`.
+# 4. The confirmation reply is built here in both languages; staff check and send it.
+# Decisions: docs/decisions/DC-53-us-12-cancel-space.md.
+
+
+def _check_cancel(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    end_date: date,
+    company_id: uuid.UUID | None,
+) -> Allocation:
+    allocation = _open_allocation(session, tenant_id, allocation_id)
+    if company_id is not None and allocation.company_id != company_id:
+        raise BusinessRuleError(
+            "This allocation belongs to another company. Check the request before cancelling."
+        )
+    if allocation.ended_processed_at is not None:
+        raise BusinessRuleError("This allocation has already ended.")
+    if end_date < allocation.start_date:
+        raise BusinessRuleError("The last day of use cannot be before the start date.")
+    return allocation
+
+
+def preview_cancel(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    end_date: date,
+    company_id: uuid.UUID | None = None,
+) -> CancelPreview:
+    """What approving the cancel would do; nothing is saved."""
+    allocation = _check_cancel(session, tenant_id, allocation_id, end_date, company_id)
+    view = _view(session, tenant_id, allocation.id)
+    session.rollback()  # Release the row lock taken by the check.
+    return CancelPreview(
+        allocation=view,
+        end_date=end_date,
+        last_month=last_month_basis(end_date),
+        card_locked_from=end_date + timedelta(days=1),
+        reason_required=end_date < tenant_today(),
+    )
+
+
+def cancel_allocation(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    data: AllocationCancel,
+    actor: str,
+) -> CancelRead:
+    """End the allocation on the customer's last day of use and draft the confirmation."""
+    allocation = _check_cancel(session, tenant_id, allocation_id, data.end_date, data.company_id)
+    if data.end_date < tenant_today() and not data.reason:
+        raise BusinessRuleError("The last day of use has passed. Give a reason to cancel.")
+    _end_on(session, tenant_id, allocation, data.end_date, "cancelled", actor)
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="cancel",
+        entity="allocation",
+        entity_id=allocation.id,
+        changes={"end_date": data.end_date, "reason": data.reason},
+    )
+    session.commit()
+    view = _view(session, tenant_id, allocation.id)
+    member = directory.get_members(session, tenant_id, [allocation.member_id])[allocation.member_id]
+    company = directory.get_companies(session, tenant_id, [allocation.company_id])[
+        allocation.company_id
+    ]
+    language: Language = next(
+        (lang for lang in (member.language, company.language) if lang in ("vi", "en")), "vi"
+    )
+    other: Language = "en" if language == "vi" else "vi"
+    return CancelRead(
+        allocation=view,
+        card_locked_from=data.end_date + timedelta(days=1),
+        drafts=[cancel_draft(view, member.full_name, lang) for lang in (language, other)],
+    )
+
+
+def cancel_draft(view: ParkedVehicle, member_name: str, language: Language) -> ConfirmationDraft:
+    """The cancel confirmation, built from the saved allocation; the AI sets no date or fee."""
+    last = view.end_date
+    assert last is not None  # A cancelled allocation always has its last day.
+    locked = last + timedelta(days=1)
+    card_en = f"card {view.card_code}" if view.card_code else "your parking card"
+    card_vi = f"thẻ {view.card_code}" if view.card_code else "thẻ xe"
+    if language == "vi":
+        month = "nửa tháng" if view.last_month == "half" else "trọn tháng"
+        body = (
+            f"Kính gửi anh/chị {member_name},\n\n"
+            f"Ban quản lý đã hủy chỗ đậu {view.space_number} ({view.zone_name}) của xe "
+            f"{view.plate}. Ngày sử dụng cuối cùng là {last:%d/%m/%Y}; {card_vi} dùng được đến "
+            f"hết ngày này và bị khóa từ ngày {locked:%d/%m/%Y}.\n\n"
+            f"Phí tháng cuối được tính {month}. Vui lòng trả thẻ tại quầy quản lý.\n\n"
+            "Trân trọng,\nBan quản lý BeBee"
+        )
+        return ConfirmationDraft(
+            language="vi", subject=f"Xác nhận hủy chỗ {view.space_number}", body=body
+        )
+    month = "half a month" if view.last_month == "half" else "a full month"
+    body = (
+        f"Dear {member_name},\n\n"
+        f"We have cancelled parking space {view.space_number} ({view.zone_name}) for vehicle "
+        f"{view.plate}. Your last day of use is {last.day} {_MONTHS_EN[last.month - 1]} "
+        f"{last.year}; {card_en} works until the end of that day and is locked from "
+        f"{locked.day} {_MONTHS_EN[locked.month - 1]} {locked.year}.\n\n"
+        f"The final month is charged as {month}. Please return the card to the management "
+        "desk.\n\nBest regards,\nBeBee Building Management"
+    )
+    return ConfirmationDraft(
+        language="en", subject=f"Cancellation confirmed for space {view.space_number}", body=body
+    )
+
+
+def process_due_endings(
+    session: Session, tenant_id: uuid.UUID, today: date | None = None
+) -> list[FreedSpace]:
+    """The daily job: run the "allocation ended" handling (card locked) for every allocation
+    whose last day of use is over, once each. Returns the freed spaces for the waitlist
+    offer (US-09, not built yet). Commits."""
+    today = today or tenant_today()
+    rows = session.execute(
+        select(Allocation, Zone.vehicle_type)
+        .join(Space, and_(Space.tenant_id == tenant_id, Space.id == Allocation.space_id))
+        .join(Zone, and_(Zone.tenant_id == tenant_id, Zone.id == Space.zone_id))
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.end_date < today,
+            Allocation.ended_processed_at.is_(None),
+            Allocation.voided_at.is_(None),
+        )
+        .order_by(Allocation.end_date, Allocation.id)
+        .with_for_update(of=Allocation, skip_locked=True)
+    ).all()
+    freed: list[FreedSpace] = []
+    for allocation, vehicle_type in rows:
+        _process_ended(session, tenant_id, allocation, "system")
+        freed.append(
+            FreedSpace(
+                allocation_id=allocation.id,
+                space_id=allocation.space_id,
+                vehicle_type=vehicle_type,
+                end_date=allocation.end_date,
+            )
+        )
+    session.commit()
+    return freed
 
 
 def void_allocation(
