@@ -84,7 +84,7 @@ MISSED_WITHIN = timedelta(hours=1)
 FIELD_NAMES = {
     "vehicle_owner": "vehicle owner",
     "plate": "plate",
-    "vehicle_model": "brand and model",
+    "vehicle_model": "vehicle model",
     "vehicle_type": "car or scooter",
     "start_date": "start date",
     "end_date": "end date",
@@ -105,9 +105,13 @@ def follow_up_key(message_id: uuid.UUID) -> str:
 # Recipients
 
 
-def list_recipients(session: Session, tenant_id: uuid.UUID) -> StaffRecipientsRead:
+def list_recipients(
+    session: Session, tenant_id: uuid.UUID, adapter_for: AdapterFor | None = None
+) -> StaffRecipientsRead:
+    """The list, and the mailbox that gets the emails while none is active (the one they
+    are sent from, when `adapter_for` says which mailbox has a client)."""
     rows = _recipient_rows(session, tenant_id)
-    mailbox = _mailbox(session, tenant_id)
+    mailbox = _mailbox(session, tenant_id, adapter_for)
     return StaffRecipientsRead(
         recipients=[StaffRecipientRead.model_validate(row) for row in rows],
         fallback=mailbox.external_id if mailbox else None,
@@ -115,7 +119,12 @@ def list_recipients(session: Session, tenant_id: uuid.UUID) -> StaffRecipientsRe
 
 
 def set_recipients(
-    session: Session, tenant_id: uuid.UUID, items: list[StaffRecipientInput], *, actor: str
+    session: Session,
+    tenant_id: uuid.UUID,
+    items: list[StaffRecipientInput],
+    *,
+    actor: str,
+    adapter_for: AdapterFor | None = None,
 ) -> StaffRecipientsRead:
     """Replace the list: addresses left out are removed. Commits."""
     wanted: dict[str, StaffRecipientInput] = {}
@@ -149,7 +158,7 @@ def set_recipients(
         },
     )
     session.commit()
-    return list_recipients(session, tenant_id)
+    return list_recipients(session, tenant_id, adapter_for)
 
 
 def recipients_for(
@@ -255,8 +264,7 @@ def _send(
     if row.status != "pending":
         session.rollback()
         return Notified(notification_id, row.status)
-    account = _mailbox(session, tenant_id)
-    adapter = adapter_for(account) if account else None
+    account, adapter = _sender(session, tenant_id, adapter_for)
     if account is None or adapter is None:
         session.rollback()
         logger.info("staff email not sent notification=%s reason=no_mailbox", notification_id)
@@ -314,9 +322,9 @@ def _row(
     return session.scalar(query)
 
 
-def _mailbox(session: Session, tenant_id: uuid.UUID) -> ChannelAccountRead | None:
-    """The tenant's parking mailbox: it sends the staff emails (one per tenant in v1)."""
-    row = session.scalar(
+def _mailboxes(session: Session, tenant_id: uuid.UUID) -> list[ChannelAccountRead]:
+    """The tenant's active email accounts, oldest first (one parking mailbox in v1)."""
+    rows = session.scalars(
         select(ChannelAccount)
         .where(
             ChannelAccount.tenant_id == tenant_id,
@@ -324,9 +332,28 @@ def _mailbox(session: Session, tenant_id: uuid.UUID) -> ChannelAccountRead | Non
             ChannelAccount.status == "active",
         )
         .order_by(ChannelAccount.created_at)
-        .limit(1)
     )
-    return ChannelAccountRead.model_validate(row) if row else None
+    return [ChannelAccountRead.model_validate(row) for row in rows]
+
+
+def _mailbox(
+    session: Session, tenant_id: uuid.UUID, adapter_for: AdapterFor | None = None
+) -> ChannelAccountRead | None:
+    """The mailbox the staff emails are sent from: the first one there is a client for (a
+    local database can also hold demo mailboxes nobody signed in to), else the first."""
+    accounts = _mailboxes(session, tenant_id)
+    if adapter_for is not None:
+        for account in accounts:
+            if adapter_for(account) is not None:
+                return account
+    return accounts[0] if accounts else None
+
+
+def _sender(
+    session: Session, tenant_id: uuid.UUID, adapter_for: AdapterFor
+) -> tuple[ChannelAccountRead | None, ChannelAdapter | None]:
+    account = _mailbox(session, tenant_id, adapter_for)
+    return account, adapter_for(account) if account else None
 
 
 # The events

@@ -429,3 +429,42 @@ def test_staff_recipients_api(client: TestClient) -> None:
     # Another tenant sees none of it.
     other = client.get(url, headers={"X-Tenant-Id": str(uuid.uuid4())}).json()
     assert other == {"recipients": [], "fallback": None}
+
+
+def test_staff_emails_go_out_from_the_mailbox_that_has_a_client(
+    session: Session, account, mailbox
+) -> None:
+    # A local database: the demo mailbox (`account`, older, nobody signed in) and the
+    # Gmail mailbox signed in later. Only the Gmail one has a client.
+    gmail = service.create_channel_account(
+        session,
+        account.tenant_id,
+        channel="email",
+        external_id="gmail-test@bebee.example",
+        display_name="Gmail test",
+        secret_ref=None,
+        actor="system",
+    )
+
+    def only_gmail(a):
+        return mailbox if a.id == gmail.id else None
+
+    request_id = ingest(session, account, email())
+    done = notifications.notify_new_request(
+        session, account.tenant_id, request_id, only_gmail, app_base_url=None
+    )
+    assert done is not None and done.status == "sent"
+    [notice] = staff_emails(mailbox)
+    # No list yet: the fallback is the mailbox that sends, not the demo one.
+    assert notice.to == ["gmail-test@bebee.example"]
+    listed = notifications.list_recipients(session, account.tenant_id, only_gmail)
+    assert listed.fallback == "gmail-test@bebee.example"
+
+
+def test_the_changed_fields_read_as_one_list(session: Session, account) -> None:
+    request_id = ingest(session, account, email())
+    request = notifications._request(session, account.tenant_id, request_id)
+    subject, _ = notifications.follow_up_email(
+        session, request, ("vehicle_owner", "vehicle_model", "start_date"), None
+    )
+    assert subject.endswith("customer changed the vehicle owner, vehicle model and start date")

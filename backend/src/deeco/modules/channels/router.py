@@ -159,18 +159,24 @@ def set_reminder_setting(
 
 @router.get("/staff-recipients")
 def list_staff_recipients(
-    tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+    request: Request, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
 ) -> StaffRecipientsRead:
     """US-16: who gets the staff emails; `fallback` gets them while none is active."""
-    return notifications.list_recipients(session, tenant_id)
+    return notifications.list_recipients(session, tenant_id, _mailboxes(request))
 
 
 @router.put("/staff-recipients")
 def set_staff_recipients(
-    data: StaffRecipientsInput, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+    request: Request,
+    data: StaffRecipientsInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
 ) -> StaffRecipientsRead:
     """Replace the list; the next staff email uses it."""
-    return notifications.set_recipients(session, tenant_id, data.recipients, actor=user.id)
+    return notifications.set_recipients(
+        session, tenant_id, data.recipients, actor=user.id, adapter_for=_mailboxes(request)
+    )
 
 
 @router.get("/stall-guide")
