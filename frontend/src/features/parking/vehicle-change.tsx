@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { Alert, App, Button, Card, Input, Modal, Radio, Select, Space, Spin, Table, Tag, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
@@ -119,7 +120,7 @@ const CARD_ACTION_LABELS: Record<CardAction, string> = {
 };
 
 function vehicleLine(v: { plate: string; brand_model: string | null; vehicle_type: VehicleType }) {
-  return [v.plate, v.brand_model, VEHICLE_TYPE_NAMES[v.vehicle_type]].filter(Boolean).join(" · ");
+  return [formatPlate(v.plate), v.brand_model, VEHICLE_TYPE_NAMES[v.vehicle_type]].filter(Boolean).join(" · ");
 }
 
 export function ChangeVehicleModal({
@@ -289,7 +290,7 @@ function ChangeForm({
         if (!confirmed) return;
         done = await send(true);
       }
-      message.success(`Space ${done.allocation.space_number} now has vehicle ${done.new_vehicle.plate}.`);
+      message.success(`Space ${done.allocation.space_number} now has vehicle ${formatPlate(done.new_vehicle.plate)}.`);
       onDone(done);
     } catch (error) {
       message.error(errorMessage(error, "Could not change the vehicle. Please try again."));
@@ -347,7 +348,7 @@ function ChangeForm({
         />
       ) : (
         <Button type="link" size="small" onClick={() => setAdding(true)}>
-          {prefill?.suggestion ? `Add vehicle ${prefill.suggestion.plate} to Directory` : "Add a new vehicle for this owner"}
+          {prefill?.suggestion ? `Add vehicle ${formatPlate(prefill.suggestion.plate)} to Directory` : "Add a new vehicle for this owner"}
         </Button>
       )}
 
@@ -536,7 +537,7 @@ function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
         pagination={false}
         dataSource={history}
         columns={[
-          { title: "Plate", dataIndex: "plate" },
+          { title: "Plate", dataIndex: "plate", render: (plate: string) => formatPlate(plate) },
           { title: "Make and model", dataIndex: "brand_model", render: (v: string | null) => v ?? "" },
           { title: "From", dataIndex: "valid_from", render: formatDate },
           { title: "To", dataIndex: "valid_to", render: (v: string | null) => (v ? formatDate(v) : "Now") },
@@ -548,9 +549,9 @@ function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
 
 function ChangeDone({ result, onClose }: { result: VehicleChangeResult; onClose: () => void }) {
   const card = result.kept_card
-    ? `${result.kept_card.code} kept, now on ${result.kept_card.plate}`
+    ? `${result.kept_card.code} kept, now on ${formatPlate(result.kept_card.plate)}`
     : result.new_card
-      ? `New card ${result.new_card.code}${result.locked_card ? `; old card ${result.locked_card.code} locked (keeps ${result.locked_card.plate})` : ""}`
+      ? `New card ${result.new_card.code}${result.locked_card ? `; old card ${result.locked_card.code} locked (keeps ${formatPlate(result.locked_card.plate)})` : ""}`
       : "No card";
   return (
     <>
@@ -561,7 +562,7 @@ function ChangeDone({ result, onClose }: { result: VehicleChangeResult; onClose:
         title={
           result.already_saved
             ? "This change was already saved. Nothing was changed again."
-            : `Space ${result.allocation.space_number} now has vehicle ${result.new_vehicle.plate}.`
+            : `Space ${result.allocation.space_number} now has vehicle ${formatPlate(result.new_vehicle.plate)}.`
         }
       />
       <dl className="card-facts replace-facts">
@@ -682,11 +683,11 @@ export function VehicleChangeCard({ tenantId, requestId }: { tenantId: string; r
                   onChange={setAllocationId}
                   options={proposal.allocations.map((a) => ({
                     value: a.allocation_id,
-                    label: `${a.space_number} (${a.zone_name}) · ${a.plate}`,
+                    label: `${a.space_number} (${a.zone_name}) · ${formatPlate(a.plate)}`,
                   }))}
                 />
               ) : chosen ? (
-                `${chosen.space_number} (${chosen.zone_name}) · now ${chosen.plate}`
+                `${chosen.space_number} (${chosen.zone_name}) · now ${formatPlate(chosen.plate)}`
               ) : (
                 "None"
               )}

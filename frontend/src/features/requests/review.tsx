@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { App, Button, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
@@ -202,7 +203,7 @@ function ReviewChange(props: ScreenProps) {
               checked={picked === a.allocation_id}
               onChange={() => setPicked(a.allocation_id)}
             />{" "}
-            {VEHICLE[a.vehicle_type]} · {a.plate}
+            {VEHICLE[a.vehicle_type]} · {formatPlate(a.plate)}
             {a.brand_model ? ` · ${a.brand_model}` : ""} · space {a.zone_name}-{a.space_number}
             {a.end_date ? ` · ends ${formatDate(a.end_date)}` : ""}
           </label>
