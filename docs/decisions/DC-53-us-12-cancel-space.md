@@ -114,3 +114,12 @@ Superseded for the backend commit by decision 4: the panel now calls the cancel 
    template rule above (story #53, "Rules and edge cases").
 3. The request's status after the cancel follows the reply (US-17): staff send the
    confirmation and close the request as for other types.
+
+## Questions to ask
+
+| # | Ask | Question | Until answered |
+|---|---|---|---|
+| 1 | Thuy (parking) | Do you agree with changing `last_month_basis` (a last day on the 15th is half a month, as in billing) and with the two new cancel routes? | Changed as in decision 3. |
+| 2 | BeBee | Is there a notice period for a cancel, and does billing stop on the last day or at the end of the month? | The template rule: half or full final month, no notice period. |
+| 3 | Vy (US-09) | Is the freed-space list from `process_due_endings` enough to start the offer, or do you need more fields? | `TODO(US-09)` in `parking/jobs.py`; no offer is started. |
+| 4 | Di (platform) | Until #20's tenant list, is it fine that the daily job runs over the tenants that have an active mailbox? | As in decision 8. |
