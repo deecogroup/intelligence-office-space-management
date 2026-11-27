@@ -64,6 +64,13 @@ EXTERNAL_REF_KEY = "external_ref"
 
 # Ignored without a request: mail sent by the mailbox itself outside any request thread.
 OWN_MAIL_WITHOUT_REQUEST = "own_mail_without_request"
+# Ignored: a reply in the thread of a staff email (US-16), for example staff answering a
+# notification. It is about a request that exists already, never a new one.
+REPLY_TO_STAFF_EMAIL = "reply_to_staff_email"
+# The idempotency keys of staff emails (`notifications`, `waitlist`, `reminders`). Customer
+# notices sent the same way (monthly notices, US-20) are not here: a reply to one is a
+# customer writing in, so it becomes a request.
+STAFF_EMAIL_KEYS = ("staff-new-request:", "staff-follow-up:", "waitlist-staff:", "stale-reminder:")
 
 
 # Customer language and automatic emails (US-04 #45)
@@ -241,6 +248,8 @@ def ingest(session: Session, account: ChannelAccountRead, message: ChannelMessag
     if owner is None and message.direction == "out":
         # Mail BeBee's own mailbox sent is stored only in a request's thread.
         return _ignore(session, account, message, OWN_MAIL_WITHOUT_REQUEST)
+    if owner is None and _in_staff_email_thread(session, account, message.external_thread_id):
+        return _ignore(session, account, message, REPLY_TO_STAFF_EMAIL)
 
     try:
         if owner is None:
@@ -259,6 +268,27 @@ def ingest(session: Session, account: ChannelAccountRead, message: ChannelMessag
     for event in raised:
         events.publish(event)
     return result
+
+
+def _in_staff_email_thread(
+    session: Session, account: ChannelAccountRead, external_thread_id: str | None
+) -> bool:
+    """Whether the thread started with a staff email this mailbox sent (US-16)."""
+    if not external_thread_id:
+        return False
+    return bool(
+        session.scalar(
+            select(
+                exists().where(
+                    OutboundMessage.tenant_id == account.tenant_id,
+                    OutboundMessage.channel_account_id == account.id,
+                    OutboundMessage.kind == "new",
+                    OutboundMessage.external_thread_id == external_thread_id,
+                    or_(*(OutboundMessage.idempotency_key.startswith(k) for k in STAFF_EMAIL_KEYS)),
+                )
+            )
+        )
+    )
 
 
 def _already_seen(session: Session, account_id: uuid.UUID, external_message_id: str) -> bool:

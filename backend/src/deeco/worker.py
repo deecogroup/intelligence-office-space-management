@@ -11,6 +11,7 @@ from deeco.modules.channels import (
     catch_up,
     drafting,
     labelling,
+    notifications,
     poller,
     reminders,
     resume,
@@ -37,12 +38,16 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     ]
     # No free space (US-08): the customer's "you are #N" email and the staff notice go out
     # through Gmail, so they need it configured; failed sends are retried on a thread.
+    # Staff emails (US-16) on new requests and follow-ups go out through Gmail as well.
     if gmail_http.gmail_configured(settings):
-        unsubscribers.append(waitlist.register(engine, gmail_http.adapter_for(settings), settings))
+        adapter_for = gmail_http.adapter_for(settings)
+        unsubscribers.append(waitlist.register(engine, adapter_for, settings))
+        unsubscribers.append(notifications.register(engine, adapter_for, settings))
     polling = _start_poller(engine, settings, stop)
     # Stale request reminders (US-18) on their own thread until the job queue (#21).
     reminding = _start_reminders(engine, settings, stop)
     waitlist_retry = _start_waitlist_retry(engine, settings, stop)
+    staff_retry = _start_staff_notification_retry(engine, settings, stop)
     # AI steps whose event was raised in the API, where nothing listens (#21 replaces it).
     catching_up = threading.Thread(
         target=catch_up.run_worker,
@@ -61,7 +66,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     try:
         stop.wait()
     finally:
-        for thread in (polling, reminding, waitlist_retry, catching_up):
+        for thread in (polling, reminding, waitlist_retry, staff_retry, catching_up):
             if thread is not None:
                 thread.join(timeout=settings.gmail_timeout_seconds + 5)
         for unsubscribe in unsubscribers:
@@ -117,6 +122,24 @@ def _start_waitlist_retry(
         args=(engine, gmail_http.adapter_for(settings), settings),
         kwargs={"stop": stop},
         name="waitlist-retry",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_staff_notification_retry(
+    engine, settings: Settings, stop: threading.Event
+) -> threading.Thread | None:
+    """Send again the staff emails (US-16) that did not go out; the job queue (#21)
+    replaces it."""
+    if not gmail_http.gmail_configured(settings):
+        return None
+    thread = threading.Thread(
+        target=notifications.run_worker,
+        args=(engine, gmail_http.adapter_for(settings), settings),
+        kwargs={"stop": stop},
+        name="staff-notification-retry",
         daemon=True,
     )
     thread.start()
