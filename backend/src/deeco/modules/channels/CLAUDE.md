@@ -123,7 +123,36 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   counts the type is not missing even when `vehicle_type` is null. The check stores one row
   per type; `RequestRead.availability_checks` is the newest per type with
   `requested_count`. The waitlist (US-08) is joined only for one vehicle; several are left
-  to staff. Approval (US-07) is still one vehicle at a time.
+  to staff.
+- Each vehicle's details (DC-41): `analyze_request.v4` returns `vehicles` (owner, plate,
+  model, type per vehicle) when the email gives several. `analysis._arrange` keeps one
+  vehicle in the single fields and lists two or more in `Extracted.vehicles` (single owner,
+  plate and model then empty), adding empty vehicles up to the counts (at most
+  `MAX_LISTED_VEHICLES`), each with its own `missing_fields`; a request field is missing
+  when any vehicle lacks it. `duplicate_plates`: a plate written for two vehicles. A reply
+  merges vehicle by vehicle in order. The draft's `{{missing_details}}` is
+  `replies.questions`: a line per vehicle ("Xe số 2: Số xe"), the duplicate plate, the
+  request's other gaps, and a start date to confirm; `analysis.needs_asking` decides the
+  ask.
+- Approve all (DC-41, `approval_all.py`): a request with `Extracted.vehicles` is approved
+  on one screen (`POST /requests/{id}/approval-all` reads with staff's choices per line;
+  `POST /requests/{id}/approve-all` approves). One start date; each line is
+  `approval.proposal(vehicle_index=...)`, with the spaces and cards other lines take kept
+  out of its defaults (`taken_spaces`, `taken_cards`, `parking.next_card_codes`). The lease
+  check counts every vehicle together. Approving creates every allocation in one
+  transaction (all or none, `approval._allocate`), then sends one confirmation
+  (`templates.allocations_confirmation`) and closes the request as Sent; lines already
+  approved are kept (retry after a failed send). A vehicle is approved when an allocation
+  from the request holds its plate. A plate written twice blocks.
+- A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
+  (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
+  `period`; the draft asks the customer to confirm it until an exact date comes.
+- Dates that read two ways (`03/04/2027`): a reading already past is dropped (`01/12/2026`
+  in late 2026 is 1 December). Still two readings: the draft asks which one, in words
+  (`analysis.ambiguous_start`, `replies.questions`), and approval is blocked
+  (`start_date_ambiguous`) until the customer answers or staff pick the date.
+- Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
+  the staff app shows a notice and the file names. Files are not downloaded or read.
 - The draft tells the customer about free spaces (New space with a known type): drafting
   asks Parking itself (`availability.free_spaces`, reads only, so the order of the
   handlers does not matter), code writes `replies.availability_sentence` (enough or not per

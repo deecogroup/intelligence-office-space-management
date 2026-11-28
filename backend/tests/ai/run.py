@@ -63,6 +63,8 @@ NULLABLE = (
     "notice_number",
 )
 
+VEHICLE_KEYS = ("vehicle_type", "vehicle_owner", "vehicle_model", "plate")
+
 # Proposed in #41, to agree with the product owner before Gate 3.
 THRESHOLDS = {
     "type_accuracy": 0.90,
@@ -110,10 +112,18 @@ def validate_case(case: dict) -> list[str]:
         problems.append(f"unknown language {case['language']}")
     expected = case["expected"]
     keys = {"type", *NULLABLE, "date_ambiguous", "language", "missing_fields"}
-    # Optional: how many vehicles per type (analyze_request.v3), scored where a case says.
-    if set(expected) - {"vehicle_counts"} != keys:
-        problems.append(f"expected keys must be {sorted(keys)} (and vehicle_counts)")
+    # Optional, scored where a case says: how many vehicles per type (analyze_request.v3)
+    # and each vehicle's details when there are several (v4).
+    if set(expected) - {"vehicle_counts", "vehicles"} != keys:
+        problems.append(f"expected keys must be {sorted(keys)} (and vehicle_counts, vehicles)")
         return problems
+    for item in expected.get("vehicles", []):
+        if set(item) != set(VEHICLE_KEYS) or item["vehicle_type"] not in (None, "car", "scooter"):
+            problems.append(f"vehicles items need {', '.join(VEHICLE_KEYS)}")
+        elif item["plate"] is not None and item["plate"] != directory_service.normalize_plate(
+            item["plate"]
+        ):
+            problems.append("vehicle plates must be normalised")
     for item in expected.get("vehicle_counts", []):
         if (
             set(item) != {"vehicle_type", "count", "text"}
@@ -183,6 +193,15 @@ def mock_answer(case: dict) -> dict:
             {"vehicle_type": c["vehicle_type"], "count": c["count"], "count_text": c["text"]}
             for c in expected.get("vehicle_counts", [])
         ],
+        "vehicles": [
+            {
+                "vehicle_type": v["vehicle_type"],
+                "vehicle_owner_text": v["vehicle_owner"],
+                "vehicle_model_text": v["vehicle_model"],
+                "plate_text": _verbatim_plate(v["plate"], source),
+            }
+            for v in expected.get("vehicles", [])
+        ],
     }
     if expected["date_ambiguous"]:
         token = next((t for t, v in _date_tokens(source, today) if v.ambiguous), None)
@@ -245,6 +264,15 @@ def predicted(analysis: RequestAnalysis) -> dict:
         "notice_number": x.notice_number,
         "missing_fields": sorted(x.missing_fields),
         "vehicle_counts": sorted((c.vehicle_type, c.count) for c in x.vehicle_counts),
+        "vehicles": [
+            {
+                "vehicle_type": v.vehicle_type,
+                "vehicle_owner": v.vehicle_owner,
+                "vehicle_model": v.vehicle_model,
+                "plate": v.plate.normalized if v.plate else None,
+            }
+            for v in x.vehicles
+        ],
         "not_found": x.not_found,
     }
 
@@ -335,11 +363,12 @@ def score(cases: list[dict], results: list[dict]) -> dict:
                 wrong.append(field)
             if field in NULLABLE and expected[field] is None and got[field] is not None:
                 hallucinated[field] += 1
-        if "vehicle_counts" in expected:
-            same = _same("vehicle_counts", expected["vehicle_counts"], got["vehicle_counts"])
-            fields["vehicle_counts"].append(same)
-            if not same:
-                wrong.append("vehicle_counts")
+        for field in ("vehicle_counts", "vehicles"):
+            if field in expected:
+                same = _same(field, expected[field], got[field])
+                fields[field].append(same)
+                if not same:
+                    wrong.append(field)
         not_found += len(got["not_found"])
         if wrong:
             failures.append({"id": case["id"], "wrong": wrong})

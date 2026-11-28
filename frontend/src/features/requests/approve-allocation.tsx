@@ -1,29 +1,26 @@
 "use client";
 
 import { formatPlate } from "@/lib/plate";
-import {
-  Alert,
-  App,
-  Button,
-  Checkbox,
-  Input,
-  Segmented,
-  Select,
-  Spin,
-} from "antd";
+import { Alert, App, Button, Checkbox, Input, Select, Spin } from "antd";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { ApiError, errorMessage } from "@/lib/api";
+import {
+  FIRST_MONTH,
+  MARKS,
+  NewVehicleBox,
+  RegisteredBox,
+  VEHICLE_NAMES,
+  newKey,
+} from "./approve-shared";
+import { ApproveAll } from "./approve-all";
 import { StatusChip } from "./chips";
 import {
-  type ApprovalCheck,
   type ApprovalProposal,
   type ApprovalResult,
   formatAge,
-  type NewVehicleSuggestion,
-  type RegisteredPlate,
   formatDate,
 } from "./types";
 
@@ -42,22 +39,6 @@ type Choices = {
   start_date?: string;
   card_code?: string;
 };
-
-const VEHICLE_NAMES = { car: "Car", scooter: "Scooter" } as const;
-const FIRST_MONTH = {
-  full: "Full month (starts before the 15th)",
-  half: "Half month (starts on or after the 15th)",
-} as const;
-const MARKS: Record<ApprovalCheck["level"], string> = {
-  ok: "✓",
-  block: "✗",
-  confirm: "!",
-  note: "i",
-};
-
-function newKey() {
-  return `approve-${crypto.randomUUID()}`;
-}
 
 export function ApproveAllocationPage() {
   const params = useSearchParams();
@@ -168,6 +149,10 @@ function ApproveAllocation({
   }
   if (!proposal) return <Spin />;
 
+  if (proposal.email_vehicles.length > 0) {
+    // Several vehicles: approve them together, with one confirmation.
+    return <ApproveAll tenantId={tenantId} requestId={requestId} />;
+  }
   const p = proposal;
   const approved = p.approved[0] ?? null;
   const closed = [
@@ -659,87 +644,5 @@ function ApproveAllocation({
         </aside>
       </div>
     </main>
-  );
-}
-
-/** The plate is new: the vehicle approving adds to the company in Admin, from the email. */
-function NewVehicleBox({
-  suggestion,
-  company,
-  vehicleType,
-  model,
-  onType,
-  onModel,
-}: {
-  suggestion: NewVehicleSuggestion;
-  company: string | null;
-  vehicleType: "car" | "scooter" | null;
-  model: string;
-  onType: (type: "car" | "scooter") => void;
-  onModel: (model: string) => void;
-}) {
-  return (
-    <div className="ap-newveh" role="group" aria-label="New vehicle">
-      <p className="ap-newveh-head">
-        <b>New vehicle: {formatPlate(suggestion.plate)}</b>
-        {!suggestion.plate_verified && (
-          <span className="sr-flag sr-tone-amber">
-            Not a Vietnamese plate format: check it
-          </span>
-        )}
-      </p>
-      <Segmented
-        aria-label="Car or scooter"
-        size="small"
-        value={vehicleType ?? undefined}
-        onChange={(v) => onType(v as "car" | "scooter")}
-        options={[
-          { label: VEHICLE_NAMES.car, value: "car" },
-          { label: VEHICLE_NAMES.scooter, value: "scooter" },
-        ]}
-      />
-      <Input
-        aria-label="Brand and model"
-        size="small"
-        className="ap-newveh-model"
-        placeholder="Brand and model"
-        value={model}
-        maxLength={200}
-        onChange={(e) => onModel(e.target.value)}
-      />
-      <span className="sr-note">
-        Approving adds it to {company ?? "the company"} in Admin, for the
-        sender.
-      </span>
-    </div>
-  );
-}
-
-/** The plate is already in Admin: whose vehicle it is, to compare with the email. */
-function RegisteredBox({ registered }: { registered: RegisteredPlate }) {
-  return (
-    <Alert
-      className="ap-under"
-      type={registered.same_company ? "info" : "warning"}
-      showIcon
-      title={
-        registered.same_company
-          ? `${formatPlate(registered.plate)} is already in Admin`
-          : `${formatPlate(registered.plate)} is already registered to another company`
-      }
-      description={
-        <dl className="ap-reg">
-          <dt>Owner</dt>
-          <dd>
-            {registered.member_name} · {registered.company_name}
-          </dd>
-          <dt>Vehicle</dt>
-          <dd>
-            {VEHICLE_NAMES[registered.vehicle_type]}
-            {registered.brand_model ? ` · ${registered.brand_model}` : ""}
-          </dd>
-        </dl>
-      }
-    />
   );
 }

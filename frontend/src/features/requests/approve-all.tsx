@@ -1,0 +1,626 @@
+"use client";
+
+import { Alert, App, Button, Checkbox, Input, Select, Spin } from "antd";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { tenantRequest } from "@/features/dev-tenant";
+import { ApiError, errorMessage } from "@/lib/api";
+import { formatPlate, normalizePlate } from "@/lib/plate";
+import {
+  FIRST_MONTH,
+  MARKS,
+  NewVehicleBox,
+  RegisteredBox,
+  VEHICLE_NAMES,
+  newKey,
+} from "./approve-shared";
+import { StatusChip } from "./chips";
+import {
+  type ApprovalAll,
+  type ApprovalAllResult,
+  type ApprovalCheck,
+  type ApprovalLine,
+  formatAge,
+  formatDate,
+} from "./types";
+
+/**
+ * Approve every vehicle of a request at once (DC-41). One start date; a vehicle, space and
+ * card per vehicle; one confirmation listing them all, so the customer gets one email.
+ * Code proposes each line like the one-vehicle screen; staff may change any of them.
+ */
+
+type LineChoice = {
+  vehicle_id?: string;
+  new_vehicle_type?: "car" | "scooter";
+  space_id?: string;
+  card_code?: string;
+};
+
+const CLOSED = [
+  "sent",
+  "handled_manually",
+  "closed_no_reply",
+  "forwarded",
+  "closed",
+];
+
+export function ApproveAll({
+  tenantId,
+  requestId,
+}: {
+  tenantId: string;
+  requestId: string;
+}) {
+  const { message, modal } = App.useApp();
+  const router = useRouter();
+  const [startDate, setStartDate] = useState<string | undefined>();
+  const [choices, setChoices] = useState<Record<number, LineChoice>>({});
+  const [cardText, setCardText] = useState<Record<number, string>>({});
+  const [models, setModels] = useState<Record<number, string>>({});
+  const [proposal, setProposal] = useState<ApprovalAll | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [edit, setEdit] = useState<{ text: string; from: string } | null>(null);
+  const [source, setSource] = useState<"confirmation" | "draft" | null>(null);
+  const [confirmSoon, setConfirmSoon] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const key = useRef(newKey());
+  const backHref = `/requests?request=${requestId}`;
+
+  const latestCall = useRef(0);
+  const load = useCallback(() => {
+    const call = ++latestCall.current;
+    const body = {
+      start_date: startDate ?? null,
+      lines: Object.entries(choices).map(([index, c]) => ({
+        index: Number(index),
+        vehicle_id: c.vehicle_id ?? null,
+        new_vehicle_type: c.new_vehicle_type ?? null,
+        space_id: c.space_id ?? null,
+        card_code: c.card_code ?? null,
+      })),
+    };
+    return tenantRequest<ApprovalAll>(
+      tenantId,
+      `/v1/requests/${requestId}/approval-all`,
+      "POST",
+      body,
+    )
+      .then((next) => {
+        if (call !== latestCall.current) return;
+        setProposal(next);
+        setLoadError(null);
+      })
+      .catch((error) => {
+        if (call === latestCall.current)
+          setLoadError(errorMessage(error, "Could not load the approval."));
+      });
+  }, [tenantId, requestId, startDate, choices]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  // Typed card codes wait until typing pauses, so each key press is not a call.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setChoices((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const [index, value] of Object.entries(cardText)) {
+          const code = value.trim() || undefined;
+          const i = Number(index);
+          if (next[i]?.card_code !== code) {
+            next[i] = { ...next[i], card_code: code };
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [cardText]);
+
+  const confirmationBody = proposal?.reply?.body ?? "";
+  const draftBody = proposal?.ai_draft?.body ?? "";
+  const using =
+    source ?? (confirmationBody || !draftBody ? "confirmation" : "draft");
+  const replyBody = using === "draft" ? draftBody : confirmationBody;
+  const text = edit?.text ?? replyBody;
+
+  if (loadError && !proposal) {
+    return (
+      <main className="ap-page">
+        <Alert type="error" showIcon title={loadError} />
+        <p className="sr-mt">
+          <Link href={backHref}>Back to the request</Link>
+        </p>
+      </main>
+    );
+  }
+  if (!proposal) return <Spin />;
+
+  const p = proposal;
+  const closed = CLOSED.includes(p.status);
+  const open = p.lines.filter((l) => l.already_approved === null);
+  const allApproved = open.length === 0;
+  const lineChecks = open.flatMap((l) => l.proposal.checks);
+  const blocks = [...p.checks, ...lineChecks].filter(
+    (c) => c.level === "block",
+  );
+  const needsConfirm = [...p.checks, ...lineChecks].some(
+    (c) => c.level === "confirm",
+  );
+  const replyChanged =
+    using === "confirmation" &&
+    edit !== null &&
+    replyBody !== "" &&
+    edit.from !== replyBody;
+  const blockedReason = allApproved
+    ? null
+    : blocks.length > 0
+      ? `Approve is off: ${blocks[0].text}`
+      : !text.trim()
+        ? "Approve is off: the reply is empty."
+        : needsConfirm && !confirmSoon
+          ? "Approve is off until you confirm the short-notice start date."
+          : null;
+
+  const setLine = (index: number, patch: LineChoice) =>
+    setChoices((c) => ({ ...c, [index]: { ...c[index], ...patch } }));
+
+  const submit = () => {
+    setBusy(true);
+    const lines = p.lines.map((l) => {
+      const done = l.already_approved;
+      if (done) {
+        return {
+          index: l.index,
+          vehicle_id: done.vehicle_id,
+          new_vehicle: null,
+          space_id: done.space_id,
+          card_code: done.card_code ?? "",
+        };
+      }
+      const q = l.proposal;
+      const adding = !q.vehicle && q.vehicle_to_create;
+      return {
+        index: l.index,
+        vehicle_id: q.vehicle?.id ?? null,
+        new_vehicle:
+          adding && q.vehicle_type
+            ? {
+                plate: q.vehicle_to_create!.plate,
+                vehicle_type: q.vehicle_type,
+                brand_model:
+                  (
+                    models[l.index] ??
+                    q.vehicle_to_create!.brand_model ??
+                    ""
+                  ).trim() || null,
+                plate_confirmed: true,
+              }
+            : null,
+        space_id: q.space_id,
+        card_code: q.card_code,
+      };
+    });
+    return tenantRequest<ApprovalAllResult>(
+      tenantId,
+      `/v1/requests/${requestId}/approve-all`,
+      "POST",
+      {
+        start_date: p.start_date,
+        lines,
+        confirm_short_notice: confirmSoon,
+        reply_body: text,
+        idempotency_key: key.current,
+        draft_id: using === "draft" ? (p.ai_draft?.id ?? null) : null,
+      },
+    )
+      .then((result) => {
+        if (result.sent) {
+          message.success(
+            `Approved ${result.allocations.length} vehicles. One confirmation was sent.`,
+          );
+          router.push(backHref);
+          return;
+        }
+        setSendError(result.send_error);
+        void load();
+      })
+      .catch((error) => {
+        message.error(
+          errorMessage(error, "Could not approve. Nothing was saved."),
+        );
+        if (error instanceof ApiError && error.status === 409) void load();
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const approve = () =>
+    modal.confirm({
+      title: allApproved
+        ? `Send the confirmation to ${p.reply?.to ?? p.sender}?`
+        : `Approve ${p.lines.length} vehicles?`,
+      content: allApproved
+        ? "Every vehicle is already approved. Only the reply is sent."
+        : `Each vehicle gets its space and card from ${formatDate(p.start_date)}, and one reply listing them all goes to ${p.reply?.to ?? p.sender}. All are approved together, or none. A sent email cannot be taken back.`,
+      okText: allApproved ? "Send reply" : "Approve all and send",
+      onOk: submit,
+    });
+
+  return (
+    <main className="ap-page">
+      <p className="ap-crumbs">
+        <Link href="/requests">Service requests</Link>{" "}
+        <span className="sr-note">/</span>{" "}
+        <Link href={backHref}>#{p.request_number}</Link>{" "}
+        <span className="sr-note">/</span> Approve all vehicles
+      </p>
+      <div className="ap-head">
+        <h1>Approve {p.lines.length} vehicles</h1>
+        <StatusChip status={p.status} />
+      </div>
+      <p className="ap-sub">
+        {p.company_name ?? "No company"} · {p.sender} · asked{" "}
+        {formatAge(p.asked_at)} for {p.lines.length} spaces
+        {p.start_date_source === "requested"
+          ? ` from ${formatDate(p.start_date)}`
+          : ""}
+        .
+      </p>
+
+      {allApproved && closed && (
+        <Alert
+          className="ap-banner"
+          type="success"
+          showIcon
+          title="Every vehicle is approved and the confirmation was sent."
+        />
+      )}
+      {p.approved.length > 0 && !closed && (sendError || allApproved) && (
+        <div role="alert" className="ap-banner ap-red">
+          <strong>Approved, but the reply was not sent.</strong>{" "}
+          {sendError ?? "The last send did not go through."} The spaces are
+          held. Send the reply again, or reply by hand from the request.
+        </div>
+      )}
+
+      <div className="ap-cols">
+        <div className="ap-main">
+          <section className="ap-card" aria-label="Start date">
+            <h2>Start date</h2>
+            <p className="ap-hint">
+              Every vehicle starts on this date and runs month by month until
+              someone cancels.
+            </p>
+            <div className="ap-card-row">
+              <input
+                aria-label="Start date"
+                type="date"
+                className="ap-date"
+                value={p.start_date}
+                disabled={allApproved}
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  setStartDate(e.target.value);
+                  // Free spaces depend on the date: propose them again.
+                  setChoices((c) =>
+                    Object.fromEntries(
+                      Object.entries(c).map(([i, v]) => [
+                        i,
+                        { ...v, space_id: undefined },
+                      ]),
+                    ),
+                  );
+                }}
+              />
+              <span className="sr-note">
+                {p.start_date_source === "requested"
+                  ? "From the email"
+                  : p.start_date_source === "earliest"
+                    ? "No clear date in the email: earliest possible"
+                    : "Changed here"}{" "}
+                · {FIRST_MONTH[p.first_month]}
+              </span>
+            </div>
+          </section>
+
+          <section className="ap-card" aria-label="Vehicles">
+            <h2>Vehicles</h2>
+            <p className="ap-hint">
+              One space and one card per vehicle. The next free spaces and cards
+              in stock are suggested ({p.cards_in_stock} cards in stock).
+            </p>
+            <div className="ap-table-wrap">
+              <table className="ap-table ap-all">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Vehicle</th>
+                    <th>Space</th>
+                    <th>Card</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {p.lines.map((l) => (
+                    <LineRow
+                      key={l.index}
+                      line={l}
+                      company={p.company_name}
+                      cardText={cardText[l.index]}
+                      model={models[l.index]}
+                      onChoose={(patch) => setLine(l.index, patch)}
+                      onCard={(value) =>
+                        setCardText((c) => ({ ...c, [l.index]: value }))
+                      }
+                      onModel={(value) =>
+                        setModels((m) => ({ ...m, [l.index]: value }))
+                      }
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="ap-card" aria-label="Checks before approving">
+            <h2>Checks before approving</h2>
+            <CheckList checks={p.checks} />
+            {needsConfirm && !allApproved && (
+              <Checkbox
+                className="sr-mt"
+                checked={confirmSoon}
+                onChange={(e) => setConfirmSoon(e.target.checked)}
+              >
+                Approve with this start date anyway
+              </Checkbox>
+            )}
+          </section>
+        </div>
+
+        <aside className="ap-side">
+          <section className="ap-card" aria-label="Reply to customer">
+            <h2>Reply to customer</h2>
+            <p className="ap-hint">
+              One email for all the vehicles. Spaces, cards, date and fee basis
+              are filled in by code; you can edit it first.
+            </p>
+            {p.reply ? (
+              <p className="sr-note">
+                {using === "draft" ? "AI draft" : "Confirmation"} · To{" "}
+                <b>{p.reply.to}</b> · {p.reply.subject} ·{" "}
+                {p.reply.language === "vi" ? "Vietnamese" : "English"}
+              </p>
+            ) : (
+              <p className="sr-note">
+                The confirmation is written once every vehicle has a vehicle, a
+                space and a card.
+              </p>
+            )}
+            {p.ai_draft && p.reply && !(allApproved && closed) && (
+              <p className="sr-note">
+                <button
+                  type="button"
+                  className="sr-link"
+                  onClick={() => {
+                    setSource(using === "draft" ? "confirmation" : "draft");
+                    setEdit(null);
+                  }}
+                >
+                  {using === "draft"
+                    ? "Use the confirmation instead"
+                    : "Use the AI draft instead"}
+                </button>
+              </p>
+            )}
+            <Input.TextArea
+              aria-label="Reply text"
+              value={text}
+              onChange={(e) => {
+                setSource(using);
+                setEdit({
+                  text: e.target.value,
+                  from: edit?.from ?? replyBody,
+                });
+              }}
+              autoSize={{ minRows: 10, maxRows: 24 }}
+              maxLength={20000}
+              disabled={busy || (allApproved && closed)}
+            />
+            {replyChanged && (
+              <p className="sr-note sr-mt">
+                Your choices changed since you edited the reply.{" "}
+                <button
+                  type="button"
+                  className="sr-link"
+                  onClick={() => setEdit(null)}
+                >
+                  Use the updated confirmation
+                </button>
+              </p>
+            )}
+          </section>
+
+          <section className="ap-card" aria-label="Decision">
+            <h2>Decision</h2>
+            {allApproved && closed ? (
+              <Link href={backHref}>Back to the request</Link>
+            ) : (
+              <div className="ap-decide">
+                <Button
+                  type="primary"
+                  size="large"
+                  loading={busy}
+                  disabled={!allApproved && blockedReason !== null}
+                  onClick={approve}
+                >
+                  {allApproved
+                    ? "Send reply"
+                    : `Approve ${p.lines.length} vehicles and send one reply`}
+                </Button>
+                <Link href={backHref} className="ap-center">
+                  Ask customer for more information (reply from the request)
+                </Link>
+                <Link href={backHref} className="ap-center">
+                  Back to the request
+                </Link>
+                <p className="sr-note">
+                  {allApproved
+                    ? "Already approved. Only the reply is left to send."
+                    : (blockedReason ??
+                      "Approving holds every space, issues the cards and sends the reply above.")}
+                </p>
+              </div>
+            )}
+          </section>
+        </aside>
+      </div>
+    </main>
+  );
+}
+
+function LineRow({
+  line,
+  company,
+  cardText,
+  model,
+  onChoose,
+  onCard,
+  onModel,
+}: {
+  line: ApprovalLine;
+  company: string | null;
+  cardText: string | undefined;
+  model: string | undefined;
+  onChoose: (patch: LineChoice) => void;
+  onCard: (value: string) => void;
+  onModel: (value: string) => void;
+}) {
+  const q = line.proposal;
+  const done = line.already_approved;
+  const email = [
+    line.plate_text ? formatPlate(normalizePlate(line.plate_text)) : "no plate",
+    line.vehicle_owner,
+    line.vehicle_model,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const checks = q.checks.filter((c) => c.level !== "ok");
+  return (
+    <tr>
+      <td>{line.index + 1}</td>
+      <td>
+        <span className="sr-note">The email says {email}</span>
+        {line.duplicate_plate && (
+          <span className="sr-flag sr-tone-amber">
+            Same plate as another vehicle
+          </span>
+        )}
+        {done ? (
+          <p>
+            ✓ Approved: {formatPlate(done.plate)} · {done.member_name}
+          </p>
+        ) : (
+          <>
+            <Select
+              aria-label={`Vehicle ${line.index + 1}`}
+              className="ap-select"
+              placeholder={
+                q.vehicle_to_create ? "New vehicle (below)" : "Pick the vehicle"
+              }
+              value={q.vehicle?.id}
+              onChange={(id) =>
+                onChoose({ vehicle_id: id, space_id: undefined })
+              }
+              options={q.vehicles.map((v) => ({
+                value: v.id,
+                disabled: v.has_space,
+                label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
+              }))}
+              notFoundContent="No vehicles for this company in Admin."
+            />
+            {!q.vehicle && q.vehicle_to_create && (
+              <NewVehicleBox
+                suggestion={q.vehicle_to_create}
+                company={company}
+                vehicleType={q.vehicle_type}
+                model={model ?? q.vehicle_to_create.brand_model ?? ""}
+                onType={(t) => onChoose({ new_vehicle_type: t })}
+                onModel={onModel}
+              />
+            )}
+            {q.plate_registered && !q.plate_registered.same_company && (
+              <RegisteredBox registered={q.plate_registered} />
+            )}
+          </>
+        )}
+        {!done && checks.length > 0 && <CheckList checks={checks} />}
+      </td>
+      <td>
+        {done ? (
+          <>
+            {done.space_number} · {done.zone_name}
+          </>
+        ) : (
+          <>
+            <Select
+              aria-label={`Space for vehicle ${line.index + 1}`}
+              className="ap-select-sm"
+              status={q.space_taken ? "error" : undefined}
+              placeholder={
+                q.vehicle_type ? "No free space" : "Pick the vehicle first"
+              }
+              value={q.space_id ?? undefined}
+              onChange={(id) => onChoose({ space_id: id })}
+              options={q.spaces.map((s) => ({
+                value: s.space_id,
+                label: `${s.number} · ${s.zone_name}`,
+              }))}
+              disabled={!q.vehicle_type}
+            />
+            <span className="sr-note ap-under">
+              {q.vehicle_type ? `${q.free_count} free from this date` : ""}
+            </span>
+          </>
+        )}
+      </td>
+      <td>
+        {done ? (
+          (done.card_code ?? "none")
+        ) : (
+          <Input
+            aria-label={`Card code for vehicle ${line.index + 1}`}
+            className="ap-card-code"
+            value={cardText ?? q.card_code ?? ""}
+            placeholder="Code on the card"
+            maxLength={40}
+            onChange={(e) => onCard(e.target.value)}
+          />
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function CheckList({ checks }: { checks: ApprovalCheck[] }) {
+  return (
+    <ul className="ap-checks">
+      {checks.map((c, i) => (
+        <li key={`${c.key}-${i}`} className={`ap-check-${c.level}`}>
+          <span aria-hidden>{MARKS[c.level]}</span> {c.text}
+          <span className="sr-visually-hidden">
+            {c.level === "ok"
+              ? " (passed)"
+              : c.level === "block"
+                ? " (blocks approval)"
+                : ""}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}

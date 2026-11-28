@@ -1,0 +1,329 @@
+"""Approve every vehicle of a request at once (DC-41).
+
+A request for several vehicles (`Extracted.vehicles`) is approved on one screen: one start
+date, a vehicle, space and card per vehicle, and one confirmation email that lists them all,
+so the customer is not sent an email per vehicle. Each vehicle's line is worked out like the
+one-vehicle screen (`approval.proposal` with `vehicle_index`), with the spaces and cards the
+other lines take kept out of its defaults. Approving saves every allocation in one
+transaction (all or none), then sends the one reply and closes the request as Sent.
+"""
+
+import uuid
+from collections import Counter
+from collections.abc import Callable
+from datetime import date
+
+from sqlalchemy.orm import Session
+
+from deeco.core.exceptions import BusinessRuleError, ConflictError
+from deeco.modules.channels import approval, replies, replying, service, statuses, templates
+from deeco.modules.channels.adapters import ChannelAdapter
+from deeco.modules.channels.schemas import (
+    ApprovalAll,
+    ApprovalAllChoices,
+    ApprovalAllResult,
+    ApprovalCheck,
+    ApprovalLine,
+    ApprovalReply,
+    ApproveAllInput,
+    ChannelAccountRead,
+    RequestRead,
+)
+from deeco.modules.directory import service as directory
+from deeco.modules.parking import service as parking
+from deeco.modules.parking.schemas import VehicleType
+
+# Checks about the whole approval, shown once above the lines.
+_SHARED = ("sender", "start_date", "start_date_ambiguous", "details")
+
+
+def proposal_all(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    choices: ApprovalAllChoices,
+) -> ApprovalAll:
+    """The approve-all screen with staff's choices so far. Reads only."""
+    request = approval._new_space_request(session, tenant_id, request_id)
+    listed = approval._email_vehicles(request)
+    if not listed:
+        raise BusinessRuleError("This request is for one vehicle. Use Review and approve.")
+    latest = approval._latest_customer_message(request)
+    earliest = parking.earliest_start_date(parking.tenant_today())
+    by_index = {c.index: c for c in choices.lines}
+    if any(i >= len(listed) for i in by_index):
+        raise BusinessRuleError("A line names a vehicle the request does not have.")
+
+    # Staff's own picks are kept out of every other line's defaults.
+    picked_spaces = {c.index: c.space_id for c in choices.lines if c.space_id}
+    picked_cards = {
+        c.index: c.card_code.strip().upper()
+        for c in choices.lines
+        if c.card_code and c.card_code.strip()
+    }
+    taken_spaces: set[uuid.UUID] = set()
+    taken_cards: set[str] = set()
+    lines: list[ApprovalLine] = []
+    for vehicle in listed:
+        choice = by_index.get(vehicle.index)
+        line = approval.proposal(
+            session,
+            tenant_id,
+            request_id,
+            vehicle_index=vehicle.index,
+            vehicle_id=choice.vehicle_id if choice else None,
+            space_id=choice.space_id if choice else None,
+            start_date=choices.start_date,
+            card_code=choice.card_code if choice else None,
+            new_vehicle_type=VehicleType(choice.new_vehicle_type)
+            if choice and choice.new_vehicle_type
+            else None,
+            taken_spaces=frozenset(
+                taken_spaces | {s for i, s in picked_spaces.items() if i != vehicle.index}
+            ),
+            taken_cards=frozenset(
+                taken_cards | {c for i, c in picked_cards.items() if i != vehicle.index}
+            ),
+        )
+        done = approval._allocation_for(request, vehicle)
+        if done is None:
+            if line.space_id:
+                taken_spaces.add(line.space_id)
+            if line.card_code:
+                taken_cards.add(line.card_code)
+        lines.append(
+            ApprovalLine(
+                index=vehicle.index,
+                vehicle_owner=vehicle.vehicle_owner,
+                vehicle_model=vehicle.vehicle_model,
+                plate_text=vehicle.plate_text,
+                duplicate_plate=vehicle.duplicate_plate,
+                already_approved=done,
+                proposal=line,
+            )
+        )
+
+    open_lines = [line for line in lines if line.already_approved is None]
+    first = (open_lines or lines)[0].proposal
+    start, start_source = first.start_date, first.start_date_source
+    checks = [c for c in first.checks if c.key in _SHARED]
+    checks += _lease_checks(session, tenant_id, request, open_lines, start)
+    for line in lines:
+        line.proposal.checks = [
+            c for c in line.proposal.checks if c.key not in (*_SHARED, "space_limit")
+        ]
+
+    reply = None
+    spaces = _confirmed(lines)
+    if latest is not None and spaces is not None:
+        email = templates.allocations_confirmation(
+            request.language or "en",
+            subject=latest.subject,
+            request_number=request.request_number,
+            spaces=spaces,
+            start_date=start,
+            first_month=parking.first_month_basis(start),
+        )
+        reply = ApprovalReply(
+            language=email.language,
+            to=latest.sender_external_id,
+            subject=email.subject,
+            body=email.body,
+        )
+    return ApprovalAll(
+        request_id=request.id,
+        request_number=request.request_number,
+        status=request.status,
+        company_name=request.company_name,
+        sender=latest.sender_external_id if latest else request.sender_external_id,
+        asked_at=latest.received_at if latest else request.created_at,
+        start_date=start,
+        start_date_source=start_source,
+        earliest_start_date=earliest,
+        first_month=parking.first_month_basis(start),
+        cards_in_stock=first.cards_in_stock,
+        lines=lines,
+        checks=checks,
+        reply=reply,
+        ai_draft=approval._ai_draft(request),
+        approved=request.allocations,
+    )
+
+
+def approve_all(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    data: ApproveAllInput,
+    *,
+    actor: str,
+    actor_name: str,
+    adapter_for: Callable[[ChannelAccountRead], ChannelAdapter | None],
+) -> ApprovalAllResult:
+    """Allocate every line's space and card in one transaction, then send the one
+    confirmation. Nothing is saved if any line is refused. Approving again after a failed
+    send keeps the saved allocations and only sends the reply. Commits."""
+    request = approval._new_space_request(session, tenant_id, request_id)
+    listed = approval._email_vehicles(request)
+    if not listed:
+        raise BusinessRuleError("This request is for one vehicle. Use Review and approve.")
+    if request.status_group == statuses.GROUP_CLOSED:
+        raise BusinessRuleError("This request is closed. A new customer message reopens it.")
+    if request.stall is not None:
+        raise BusinessRuleError("This request is stopped. Follow the guide on the request first.")
+    if request.member_id is None or request.company_id is None:
+        raise BusinessRuleError("The sender is not matched to a member company.")
+    indexes = [line.index for line in data.lines]
+    if len(set(indexes)) != len(indexes) or any(i >= len(listed) for i in indexes):
+        raise BusinessRuleError("Each vehicle of the request is approved once.")
+    for line in data.lines:
+        if listed[line.index].duplicate_plate:
+            raise BusinessRuleError(
+                f"Vehicle {line.index + 1}'s plate is written for another vehicle too. Ask the "
+                "customer which plate is right first."
+            )
+    for name, values in (
+        ("space", [str(line.space_id) for line in data.lines]),
+        ("card", [line.card_code.strip().upper() for line in data.lines]),
+    ):
+        twice = [v for v, n in Counter(values).items() if n > 1]
+        if twice:
+            raise BusinessRuleError(f"Each vehicle needs its own {name}.")
+
+    allocations = []
+    created_any = False
+    try:
+        for line in data.lines:
+            allocation, created = approval._allocate(
+                session,
+                tenant_id,
+                request,
+                vehicle_id=line.vehicle_id,
+                new_vehicle=line.new_vehicle,
+                space_id=line.space_id,
+                start_date=data.start_date,
+                card_code=line.card_code,
+                confirm_short_notice=data.confirm_short_notice,
+                actor=actor,
+                actor_name=actor_name,
+            )
+            allocations.append(allocation)
+            created_any = created_any or created
+    except BusinessRuleError as exc:
+        session.rollback()
+        raise BusinessRuleError(f"Nothing was approved. {exc}") from exc
+    if created_any:
+        approval._leave_waitlist(session, tenant_id, request, actor)
+        service.mark_staff_action(session, tenant_id, request.id)
+        session.commit()
+
+    held = {directory.normalize_plate(a.plate) for a in [*request.allocations, *allocations]}
+    waiting = [
+        v
+        for v in listed
+        if v.index not in indexes
+        and (v.plate_text is None or directory.normalize_plate(v.plate_text) not in held)
+    ]
+    try:
+        read = replying.send_staff_reply(
+            session,
+            tenant_id,
+            request.id,
+            body=data.reply_body,
+            # Vehicles left out stay with staff; with all approved the request is Sent.
+            outcome="needs_review" if waiting else "sent",
+            idempotency_key=data.idempotency_key,
+            actor=actor,
+            adapter_for=adapter_for,
+            draft_id=data.draft_id,
+        )
+    except (BusinessRuleError, ConflictError) as exc:
+        session.rollback()
+        return ApprovalAllResult(
+            request=service.get_request(session, tenant_id, request.id),
+            allocations=allocations,
+            sent=False,
+            send_error=str(exc),
+        )
+    return ApprovalAllResult(request=read, allocations=allocations, sent=True)
+
+
+def _lease_checks(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: RequestRead,
+    lines: list[ApprovalLine],
+    start: date,
+) -> list[ApprovalCheck]:
+    """The lease limit for all the vehicles approved together, per type: each line alone
+    could fit while together they do not."""
+    if request.company_id is None:
+        return []
+    company = request.company_name or "the company"
+    wanted = Counter(line.proposal.vehicle_type for line in lines if line.proposal.vehicle_type)
+    checks = []
+    for vehicle_type, count in wanted.items():
+        use = parking.company_space_use(session, tenant_id, request.company_id, vehicle_type, start)
+        if use is None:
+            continue
+        name = approval._VEHICLE[vehicle_type]
+        lease = f"{use.used} of {use.limit} {name} spaces its lease allows"
+        if use.room < count:
+            checks.append(
+                ApprovalCheck(
+                    key="space_limit",
+                    level="block",
+                    text=f"{company} uses {lease} on {replies.format_date(use.day)}, so only "
+                    f"{use.room} more fit, not {count}. Approve fewer {name}s, tell the "
+                    "customer, or ask BeBee to change the lease limit in Admin.",
+                )
+            )
+        else:
+            checks.append(
+                ApprovalCheck(
+                    key="space_limit",
+                    level="ok",
+                    text=f"{company} uses {lease}: {count} more fit",
+                )
+            )
+    return checks
+
+
+def _confirmed(lines: list[ApprovalLine]) -> list[templates.ConfirmedSpace] | None:
+    """Every vehicle with its space and card, for the one confirmation; None while any line
+    still lacks one."""
+    out = []
+    for line in lines:
+        p = line.proposal
+        done = line.already_approved
+        if done is not None:
+            if not done.card_code:
+                return None
+            out.append(
+                templates.ConfirmedSpace(
+                    vehicle_type=done.vehicle_type,
+                    plate=done.plate,
+                    space=done.space_number,
+                    zone=done.zone_name,
+                    card_code=done.card_code,
+                )
+            )
+            continue
+        plate = (
+            p.vehicle.plate
+            if p.vehicle
+            else (p.vehicle_to_create.plate if p.vehicle_to_create else None)
+        )
+        space = next((s for s in p.spaces if s.space_id == p.space_id), None)
+        if not (plate and p.vehicle_type and space and p.card_code):
+            return None
+        out.append(
+            templates.ConfirmedSpace(
+                vehicle_type=p.vehicle_type,
+                plate=plate,
+                space=space.number,
+                zone=space.zone_name,
+                card_code=p.card_code,
+            )
+        )
+    return out
