@@ -233,3 +233,27 @@ def test_nothing_is_sent_once_the_entry_has_left_the_queue(
     )
     assert len(mailbox.sent) == before
     assert parking.list_waitlist(session, account.tenant_id, VehicleType.SCOOTER) == []
+
+
+def test_a_company_at_its_lease_limit_is_not_queued(
+    session: Session, account, wired, mailbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No free space would help: the lease is full, so the customer is told that instead
+    of joining the queue (staff talk to the company)."""
+    from datetime import date
+
+    from deeco.modules.parking.schemas import SpaceUse
+
+    full = SpaceUse(limit=1, used=1, day=date(2026, 12, 1))
+    monkeypatch.setattr(parking, "company_space_use", lambda *a, **k: full)
+    wired.items += [scooter(), {"body": ACK}]
+    request_id = ingest(session, account, email())
+
+    read = service.get_request(session, account.tenant_id, request_id)
+    assert read.availability is not None and read.availability.free_count == 0
+    assert read.waitlist is None
+    assert sent(mailbox, "reply") == [] and sent(mailbox, "new") == []
+    [check] = read.availability_checks
+    assert (check.space_limit, check.space_used) == (1, 1)
+    [draft] = [d for d in read.drafts if d.status == "current"]
+    assert "Your company's lease allows 1 scooter space and 1 is in use" in (draft.body or "")

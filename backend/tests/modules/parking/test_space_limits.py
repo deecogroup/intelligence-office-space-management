@@ -275,3 +275,29 @@ def test_api_refuses_with_the_reason(client: TestClient) -> None:
     assert refused.status_code == 422
     assert "3/3" in refused.json()["detail"]
     assert "code" not in refused.json()  # a block, not a confirmation
+
+
+# Reading the lease use (free-space check, draft, approval screen)
+
+
+def test_space_use_matches_what_approval_refuses(db: Session) -> None:
+    acme = sid("company:acme")
+    use = service.company_space_use(db, BEBEE, acme, "car", START)
+    assert (use.limit, use.used, use.room) == (3, 2, 1)
+    allocate(db, sid("vehicle:car-em"), "C1-05")
+    full = service.company_space_use(db, BEBEE, acme, "car", START)
+    assert (full.used, full.room) == (3, 0)
+    # The same count blocks the next approval.
+    with pytest.raises(BusinessRuleError, match="3/3"):
+        allocate(db, new_vehicle(db, "giang"), "C2-01")
+
+
+def test_space_use_counts_a_space_starting_later(db: Session) -> None:
+    # Lotus: Dung's car starts 1 Jan 2027, so it counts from today too.
+    use = service.company_space_use(db, BEBEE, sid("company:lotus"), "car", START)
+    assert (use.limit, use.used) == (2, 1)
+    assert use.day == date(2027, 1, 1)
+
+
+def test_space_use_without_a_limit_is_none(db: Session) -> None:
+    assert service.company_space_use(db, BEBEE, sid("company:orchid"), "car", START) is None

@@ -24,6 +24,9 @@ from deeco.modules.billing.schemas import (
     RateCardRead,
     RateCardUpsert,
     RecheckResult,
+    SendQuota,
+    SendReadyRequest,
+    SendReadyResult,
 )
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
@@ -49,6 +52,19 @@ def _mailboxes(request: Request) -> Callable[[ChannelAccountRead], ChannelAdapte
     if not gmail_http.gmail_configured(settings):
         return lambda account: None
     return gmail_http.adapter_for(settings)
+
+
+def _sender(request: Request, session, tenant_id: uuid.UUID):
+    """The tenant's mailbox and its adapter, or a 422 saying none is configured."""
+    account = channels_service.get_tenant_channel_account(session, tenant_id)
+    adapter = _mailboxes(request)(account) if account else None
+    if adapter is None:
+        raise BusinessRuleError("No email mailbox configured. Set GMAIL_* environment variables.")
+    return account, adapter
+
+
+def _daily_limit(request: Request) -> int:
+    return request.app.state.settings.billing_daily_send_limit
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +132,38 @@ def list_notices(
     )
 
 
+@router.get("/notices/send-quota", response_model=SendQuota)
+def send_quota(request: Request, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep):
+    """How many more notices may be sent in the next 24 hours (the "can send N more" count)."""
+    return service.send_quota(session, tenant_id, _daily_limit(request))
+
+
+@router.post("/notices/send-ready", response_model=SendReadyResult)
+def send_ready(
+    data: SendReadyRequest,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Approve and send all ready notices of a period, within the daily limit (US-20).
+
+    Held notices (a missing rate) and notices without an email address are left out and
+    counted. Each notice is committed as it is sent.
+    """
+    account, adapter = _sender(request, session, tenant_id)
+    return service.send_ready(
+        session,
+        tenant_id,
+        data.period_year,
+        data.period_month,
+        account=account,
+        adapter=adapter,
+        actor=user.id,
+        daily_limit=_daily_limit(request),
+    )
+
+
 @router.get("/notices/{notice_id}", response_model=NoticeDetail)
 def get_notice(
     notice_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
@@ -161,14 +209,12 @@ def send_notice(
     session: SessionDep,
     user: StaffUserDep,
 ):
-    """Send an approved notice by email from the tenant's parking mailbox.
+    """Send an approved notice by email from the tenant's parking mailbox, or send a
+    failed one again.
 
     Idempotent: the outbound layer sends one email per notice even if this is called twice.
     """
-    account = channels_service.get_tenant_channel_account(session, tenant_id)
-    adapter = _mailboxes(request)(account) if account else None
-    if adapter is None:
-        raise BusinessRuleError("No email mailbox configured. Set GMAIL_* environment variables.")
+    account, adapter = _sender(request, session, tenant_id)
     result = service.send_notice(
         session, tenant_id, notice_id, account=account, adapter=adapter, actor=user.id
     )

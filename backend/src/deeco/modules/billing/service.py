@@ -5,7 +5,7 @@ import uuid
 from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
@@ -26,6 +26,8 @@ from deeco.modules.billing.schemas import (
     RecheckLineComparison,
     RecheckResult,
     ReplyDraft,
+    SendQuota,
+    SendReadyResult,
 )
 
 FeeBasis = Literal["full", "half"]
@@ -73,17 +75,20 @@ def calculate_line(
         vat_rate: VAT fraction, default 0.10 for 10%.
 
     Returns:
-        A three-tuple of Decimal values rounded to 2 decimal places:
+        A three-tuple of Decimal values in whole VND:
         - amount:     the original base charge, unchanged.
-        - vat_amount: amount * vat_rate, rounded half-up to 2 decimal places.
+        - vat_amount: amount * vat_rate, rounded half-up to a whole đồng, per line.
         - total:      amount + vat_amount.
+
+    VAT is rounded on each line, never on the notice total, so the total is always the
+    sum of the lines the customer sees (Ti, 28 Nov 2026; DC-61 decision 12).
 
     Example (full-month scooter from BeBee template):
         >>> calculate_line(Decimal("250000"))
-        (Decimal('250000'), Decimal('25000.00'), Decimal('275000.00'))
+        (Decimal('250000'), Decimal('25000'), Decimal('275000'))
     """
-    # Round VAT to 2 decimal places using standard half-up rounding.
-    vat_amount = (amount * vat_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    # VND has no smaller unit: round VAT to a whole đồng, half up.
+    vat_amount = (amount * vat_rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
     # Total is the exact sum; no additional rounding needed.
     total = amount + vat_amount
@@ -191,7 +196,59 @@ def _notice_to_read(notice: Notice) -> NoticeRead:
         created_at=notice.created_at,
         proposed_by=notice.proposed_by,
         proposed_at=notice.proposed_at,
+        missing_rates=list((notice.input_snapshot or {}).get("missing_rates") or []),
     )
+
+
+def _with_summary(
+    session: Session, tenant_id: uuid.UUID, reads: list[NoticeRead]
+) -> list[NoticeRead]:
+    """Fill the company name, line count and total with VAT (US-20 list view), in two
+    queries for the whole list."""
+    if not reads:
+        return reads
+    import deeco.modules.directory.service as directory
+
+    sums = {
+        notice_id: (count, total)
+        for notice_id, count, total in session.execute(
+            select(NoticeLine.notice_id, func.count(), func.sum(NoticeLine.total))
+            .where(
+                NoticeLine.tenant_id == tenant_id,
+                NoticeLine.notice_id.in_([r.id for r in reads]),
+            )
+            .group_by(NoticeLine.notice_id)
+        )
+    }
+    companies = directory.get_companies(
+        session, tenant_id, {r.company_id for r in reads if r.company_id}
+    )
+    out = []
+    for r in reads:
+        count, total = sums.get(r.id, (0, None))
+        company = companies.get(r.company_id) if r.company_id else None
+        out.append(
+            r.model_copy(
+                update={
+                    "company_name": company.name if company else None,
+                    "line_count": count,
+                    "total": Decimal(total or 0),
+                }
+            )
+        )
+    return out
+
+
+def _reads(session: Session, tenant_id: uuid.UUID, notices: list[Notice]) -> list[NoticeRead]:
+    """Notices as the API returns them: "Replaced by ...", company, line count, total."""
+    reads = [_notice_to_read(n) for n in notices]
+    return _with_summary(session, tenant_id, _with_replacements(session, tenant_id, reads))
+
+
+def _rate_label(key: str) -> str:
+    """'car_full_month' -> 'car, full month', for staff messages."""
+    vehicle_type, _, unit = key.partition("_")
+    return f"{vehicle_type}, {unit.replace('_', ' ')}"
 
 
 def _with_replacements(
@@ -261,7 +318,13 @@ def generate_notices(
 ) -> list[NoticeRead]:
     """Generate draft payment notices for all companies with activity in year/month.
 
-    Idempotent: a company whose notice already exists for this period is skipped.
+    One notice per company and period: a company whose notice is approved, sent or
+    corrected is skipped. A draft's lines are made again from today's allocations, card
+    fees and rates (same notice and number), so fixing the source data or setting a missing
+    rate and generating again corrects or completes it; a draft is returned only when its
+    lines or snapshot changed. Lines are never edited by hand (DC-61 decision 13).
+    A line whose rate card is missing is not made; the notice records the rate in
+    `input_snapshot["missing_rates"]` and is held (approve refuses it).
     Same-month allocations (start and end both in the period) are flagged with a
     warning and excluded from automatic calculation; staff review them manually.
 
@@ -304,7 +367,7 @@ def generate_notices(
 
     companies = directory.get_companies(session, tenant_id, all_company_ids)
 
-    created: list[NoticeRead] = []
+    created: list[Notice] = []
     for company_id in sorted(all_company_ids, key=lambda c: companies[c].name.lower()):
         # Skip companies that already have a notice for this period.
         existing = session.scalar(
@@ -316,6 +379,39 @@ def generate_notices(
             )
         )
         if existing:
+            if existing.status == "draft":
+                # Not approved yet (US-20): make the lines again from today's allocations,
+                # card fees and rates. This is how a draft is corrected (staff fix the
+                # source data, never a line) and how a held notice is completed.
+                old_lines = session.scalars(
+                    select(NoticeLine).where(
+                        NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == existing.id
+                    )
+                ).all()
+                missing_before = (existing.input_snapshot or {}).get("missing_rates")
+                before = (_line_keys(old_lines), missing_before)
+                for line in old_lines:
+                    session.delete(line)
+                session.flush()
+                missing = _add_lines(
+                    session,
+                    tenant_id,
+                    existing,
+                    billing_month,
+                    rates,
+                    by_company.get(company_id, []),
+                    card_fees_by_company.get(company_id, []),
+                )
+                existing.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
+                session.flush()
+                new_lines = session.scalars(
+                    select(NoticeLine).where(
+                        NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == existing.id
+                    )
+                ).all()
+                if (_line_keys(new_lines), missing) != before:
+                    created.append(existing)  # Returned only when something changed.
+                continue
             log.info(
                 "Skipping notice generation for company %s %d-%02d: already exists.",
                 company_id,
@@ -342,58 +438,97 @@ def generate_notices(
         )
         session.add(notice)
         session.flush()  # Assign notice.id before adding lines.
+        missing = _add_lines(
+            session,
+            tenant_id,
+            notice,
+            billing_month,
+            rates,
+            by_company.get(company_id, []),
+            card_fees_by_company.get(company_id, []),
+        )
+        notice.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
+        created.append(notice)
 
-        # --- Allocation lines ---
-        for v in by_company.get(company_id, []):
-            basis = fee_basis(billing_month, v.start_date, v.end_date)
-            billing_unit = "full_month" if basis == "full" else "half_month"
+    session.flush()
+    return _reads(session, tenant_id, created)
 
-            rate_key = (v.vehicle_type, billing_unit)
-            if rate_key not in rates:
-                # Rate not configured yet (e.g. car rate pending BeBee confirmation).
-                log.warning(
-                    "No rate card for %s / %s — skipping line for allocation %s.",
-                    v.vehicle_type,
-                    billing_unit,
-                    v.allocation_id,
-                )
-                continue
 
-            amt, vat_amt, total = calculate_line(rates[rate_key])
-            session.add(
-                NoticeLine(
-                    tenant_id=tenant_id,
-                    notice_id=notice.id,
-                    line_type="allocation",
-                    vehicle_type=v.vehicle_type,
-                    billing_unit=billing_unit,
-                    amount=amt,
-                    vat_rate=_VAT_RATE,
-                    vat_amount=vat_amt,
-                    total=total,
-                )
+def _line_keys(lines) -> list[tuple]:
+    """What a notice charges, to tell whether making its lines again changed anything."""
+    return sorted(
+        (
+            line.line_type,
+            line.vehicle_type or "",
+            line.billing_unit or "",
+            line.description or "",
+            Decimal(line.amount),
+            Decimal(line.total),
+        )
+        for line in lines
+    )
+
+
+def _add_lines(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice: Notice,
+    billing_month: date,
+    rates: dict[tuple[str, str], Decimal],
+    vehicles: list,
+    card_fees: list,
+) -> list[str]:
+    """Add a notice's allocation and card fee lines; return the rate cards that were
+    missing ("car_full_month"), whose lines were not made."""
+    missing: set[str] = set()
+    for v in vehicles:
+        basis = fee_basis(billing_month, v.start_date, v.end_date)
+        billing_unit = "full_month" if basis == "full" else "half_month"
+
+        rate_key = (v.vehicle_type, billing_unit)
+        if rate_key not in rates:
+            # Rate not configured yet (e.g. car rate pending BeBee confirmation): the
+            # notice is held until it is set.
+            log.warning(
+                "No rate card for %s / %s: notice %s is held.",
+                v.vehicle_type,
+                billing_unit,
+                notice.notice_number,
             )
+            missing.add(f"{v.vehicle_type}_{billing_unit}")
+            continue
 
-        # --- Card fee lines ---
-        for cf in card_fees_by_company.get(company_id, []):
-            amt, vat_amt, total = calculate_line(cf.fee_amount)
-            desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
-            session.add(
-                NoticeLine(
-                    tenant_id=tenant_id,
-                    notice_id=notice.id,
-                    line_type="card_fee",
-                    description=desc,
-                    amount=amt,
-                    vat_rate=_VAT_RATE,
-                    vat_amount=vat_amt,
-                    total=total,
-                )
+        amt, vat_amt, total = calculate_line(rates[rate_key])
+        session.add(
+            NoticeLine(
+                tenant_id=tenant_id,
+                notice_id=notice.id,
+                line_type="allocation",
+                vehicle_type=v.vehicle_type,
+                billing_unit=billing_unit,
+                amount=amt,
+                vat_rate=_VAT_RATE,
+                vat_amount=vat_amt,
+                total=total,
             )
+        )
 
-        created.append(_notice_to_read(notice))
-
-    return created
+    for cf in card_fees:
+        amt, vat_amt, total = calculate_line(cf.fee_amount)
+        desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
+        session.add(
+            NoticeLine(
+                tenant_id=tenant_id,
+                notice_id=notice.id,
+                line_type="card_fee",
+                description=desc,
+                amount=amt,
+                vat_rate=_VAT_RATE,
+                vat_amount=vat_amt,
+                total=total,
+            )
+        )
+    return sorted(missing)
 
 
 # ---------------------------------------------------------------------------
@@ -427,8 +562,7 @@ def list_notices(
     query = query.order_by(
         Notice.period_year.desc(), Notice.period_month.desc(), Notice.notice_number
     )
-    reads = [_notice_to_read(n) for n in session.scalars(query).all()]
-    return _with_replacements(session, tenant_id, reads)
+    return _reads(session, tenant_id, list(session.scalars(query).all()))
 
 
 def get_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> NoticeDetail:
@@ -439,7 +573,7 @@ def get_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> 
         .where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id)
         .order_by(NoticeLine.created_at)
     ).all()
-    (read,) = _with_replacements(session, tenant_id, [_notice_to_read(notice)])
+    (read,) = _reads(session, tenant_id, [notice])
     return NoticeDetail(
         **read.model_dump(),
         lines=[_line_to_read(line) for line in lines_rows],
@@ -469,12 +603,21 @@ def approve_notice(
         raise BusinessRuleError(
             f"Notice is already {notice.status!r}; only drafts can be approved."
         )
+    missing = (notice.input_snapshot or {}).get("missing_rates") or []
+    if missing:
+        # US-20: a notice with a line that has no rate is held, never sent short.
+        raise BusinessRuleError(
+            "This notice is held: there is no rate for "
+            + "; ".join(_rate_label(k) for k in missing)
+            + ". Set the rate card, then make the month's notices again."
+        )
     notice.status = "approved"
     notice.approved_by = approved_by
     notice.approved_at = datetime.now(UTC)
     if email_to:
         notice.email_to = email_to
-    return _notice_to_read(notice)
+    (read,) = _reads(session, tenant_id, [notice])
+    return read
 
 
 # ---------------------------------------------------------------------------
@@ -492,7 +635,9 @@ def send_notice(
 ) -> NoticeRead:
     """Send an approved notice by email via the channels outbound layer.
 
-    The notice must be in 'approved' status and must have an email_to address.
+    The notice must be 'approved', or 'failed' to send it again (US-20), and must have an
+    email_to address. Sending again uses the same idempotency key: the outbound layer
+    retries the failed message, and never sends one that went out twice.
     Uses channels.outbound.send_new with an idempotency key so a duplicate call
     never sends twice. Sets status to 'sent' or 'failed' and commits.
     """
@@ -504,7 +649,7 @@ def send_notice(
     if notice.status == "proposed":
         # US-14: a corrected amount reaches the customer only after accounting approves it.
         raise BusinessRuleError("Accounting has not approved this corrected notice yet.")
-    if notice.status != "approved":
+    if notice.status not in ("approved", "failed"):
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
     if not notice.email_to or not notice.email_to.strip():
         raise BusinessRuleError(
@@ -544,7 +689,120 @@ def send_notice(
         notice.status = "failed"
         notice.failed_reason = f"Send status: {result.status}"
 
-    return _notice_to_read(notice)
+    (read,) = _reads(session, tenant_id, [notice])
+    return read
+
+
+# ---------------------------------------------------------------------------
+# Batch send (US-20): "Approve and send all ready"
+# ---------------------------------------------------------------------------
+
+# Gmail counts its sending limit over a rolling day.
+SEND_WINDOW = timedelta(hours=24)
+_RATE_LIMITED = "Send status: rate_limited"
+
+
+def send_quota(
+    session: Session, tenant_id: uuid.UUID, limit: int, now: datetime | None = None
+) -> SendQuota:
+    """How many more notices may be sent: `limit` minus the notices sent in the last 24
+    hours. The limit is billing's share of the mailbox (`BILLING_DAILY_SEND_LIMIT`); other
+    mail from the mailbox is not counted, and Gmail refusing stops a batch anyway."""
+    since = (now or datetime.now(UTC)) - SEND_WINDOW
+    sent = (
+        session.scalar(
+            select(func.count()).where(Notice.tenant_id == tenant_id, Notice.sent_at >= since)
+        )
+        or 0
+    )
+    return SendQuota(limit=limit, sent_last_24h=sent, remaining=max(limit - sent, 0))
+
+
+def send_ready(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    *,
+    account,
+    adapter,
+    actor: str,
+    daily_limit: int,
+) -> SendReadyResult:
+    """Approve and send every ready notice of a period, within the daily limit.
+
+    Ready: a draft that is not held and has an email address, or an approved or failed
+    notice with one. In notice number order; each draft is approved by `actor` just before
+    it is sent. Commits after each notice (the email is already out), so a batch that stops
+    half way keeps what was sent; the rest is sent by the next batch. Stops at the daily
+    limit or when Gmail refuses more mail.
+    """
+    candidates = session.scalars(
+        select(Notice)
+        .where(
+            Notice.tenant_id == tenant_id,
+            Notice.period_year == year,
+            Notice.period_month == month,
+            Notice.status.in_(("draft", "approved", "failed")),
+        )
+        .order_by(Notice.notice_number)
+    ).all()
+    held = no_email = 0
+    ready: list[uuid.UUID] = []
+    for notice in candidates:
+        if notice.status == "draft" and (notice.input_snapshot or {}).get("missing_rates"):
+            held += 1
+        elif not (notice.email_to or "").strip():
+            no_email += 1
+        else:
+            ready.append(notice.id)
+
+    remaining = send_quota(session, tenant_id, daily_limit).remaining
+    sent: list[NoticeRead] = []
+    failed: list[NoticeRead] = []
+    stopped: str | None = None
+    for notice_id in ready:
+        if remaining <= 0:
+            stopped = (
+                f"The daily limit of {daily_limit} notices is reached; "
+                "the other ready notices are sent by the next batch."
+            )
+            break
+        # Locked, so two batches at once never approve or send the same notice twice.
+        notice = session.scalar(
+            select(Notice)
+            .where(Notice.tenant_id == tenant_id, Notice.id == notice_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if notice is None or notice.status not in ("draft", "approved", "failed"):
+            continue  # Another batch handled it meanwhile.
+        if notice.status == "draft":
+            approve_notice(session, tenant_id, notice_id, approved_by=actor)
+        read = send_notice(
+            session, tenant_id, notice_id, account=account, adapter=adapter, actor=actor
+        )
+        session.commit()
+        if read.status == "sent":
+            sent.append(read)
+            remaining -= 1
+            continue
+        failed.append(read)
+        if read.failed_reason == _RATE_LIMITED:
+            stopped = (
+                "Gmail refused more emails for now (its sending limit); "
+                "the other ready notices are sent by the next batch."
+            )
+            break
+    return SendReadyResult(
+        sent=sent,
+        failed=failed,
+        no_email=no_email,
+        held=held,
+        left_over=len(ready) - len(sent) - len(failed),
+        stopped_reason=stopped,
+        quota=send_quota(session, tenant_id, daily_limit),
+    )
 
 
 def _vi_number(value: Decimal | int, *, signed: bool = False) -> str:
