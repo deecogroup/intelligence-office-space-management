@@ -6,6 +6,10 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import {
   type Correction,
+  ESCALATION_STATUS_NAMES,
+  type Escalation,
+  type EscalationOutcome,
+  type HoldingReply,
   type Notice,
   NOTICE_STATUS_NAMES,
   type Recheck,
@@ -14,8 +18,8 @@ import {
 } from "@/features/billing/types";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { ApiError, errorMessage } from "@/lib/api";
-import { StatusChip } from "./chips";
-import type { RequestDetail } from "./types";
+import { AccountingChip, StatusChip } from "./chips";
+import { type RequestDetail, formatDateTime } from "./types";
 
 /**
  * Fee check (US-13 recheck, US-14 correction; ui-guide.md "Fee dispute" and the "Fee
@@ -48,9 +52,20 @@ type Loaded = {
   notice: Notice | null;
   recheck: Recheck | null;
   correction: Correction | null;
+  // US-15: the notice's latest escalation to accounting, and the holding reply.
+  escalation: Escalation | null;
+  holding: HoldingReply | null;
 };
 
-/** Loads the request, then the notice it quotes, that notice's recheck and any correction. */
+/** 404 means "none yet": null. */
+const orNull = <T,>(promise: Promise<T>) =>
+  promise.catch((error) => {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  });
+
+/** Loads the request, then the notice it quotes, that notice's recheck and any correction,
+ * and for a recheck that cannot tell, the escalation and the holding reply. */
 async function fetchFeeCheck(tenantId: string, requestId: string): Promise<Loaded> {
   const request = await tenantRequest<RequestDetail>(tenantId, `/v1/requests/${requestId}`);
   const number = request.extracted?.notice_number;
@@ -61,17 +76,23 @@ async function fetchFeeCheck(tenantId: string, requestId: string): Promise<Loade
       )
     : [];
   const notice = notices[0] ?? null;
-  if (!notice) return { request, notice: null, recheck: null, correction: null };
-  const recheck = await tenantRequest<Recheck>(tenantId, `/v1/billing/notices/${notice.id}/recheck`);
-  // 404 means the notice has no correction yet.
-  const correction = await tenantRequest<Correction>(
-    tenantId,
-    `/v1/billing/notices/${notice.id}/correction`,
-  ).catch((error) => {
-    if (error instanceof ApiError && error.status === 404) return null;
-    throw error;
-  });
-  return { request, notice, recheck, correction };
+  if (!notice) {
+    return { request, notice: null, recheck: null, correction: null, escalation: null, holding: null };
+  }
+  const base = `/v1/billing/notices/${notice.id}`;
+  const [recheck, correction, escalation] = await Promise.all([
+    tenantRequest<Recheck>(tenantId, `${base}/recheck`),
+    orNull(tenantRequest<Correction>(tenantId, `${base}/correction`)),
+    orNull(tenantRequest<Escalation>(tenantId, `${base}/escalation`)),
+  ]);
+  const holding =
+    recheck.outcome === "cannot_tell"
+      ? await tenantRequest<HoldingReply>(
+          tenantId,
+          `${base}/holding-reply?${new URLSearchParams({ request_id: requestId })}`,
+        )
+      : null;
+  return { request, notice, recheck, correction, escalation, holding };
 }
 
 function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string }) {
@@ -79,6 +100,8 @@ function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string
   const [data, setData] = useState<Loaded | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // US-15: one key per screen, so a double click or a retry sends one holding reply.
+  const [escalateKey] = useState(() => `escalate-${crypto.randomUUID()}`);
   const backHref = `/requests?request=${requestId}`;
 
   // State is only set once the data has arrived (as on the approve screen).
@@ -109,7 +132,7 @@ function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string
   }
   if (!data) return <Spin />;
 
-  const { request, notice, recheck, correction } = data;
+  const { request, notice, recheck, correction, escalation, holding } = data;
 
   // Runs one action, shows the server's reason when it is refused, then reloads.
   const run = (action: () => Promise<unknown>, done: string) => {
@@ -153,6 +176,37 @@ function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string
         ),
     });
 
+  const escalate = (reply: string) =>
+    modal.confirm({
+      title: "Send the holding reply and ask accounting?",
+      content: `The customer gets: "${reply}" Then the request is assigned to accounting and they are emailed. A sent email cannot be taken back.`,
+      okText: "Send and ask accounting",
+      onOk: () =>
+        run(
+          () =>
+            tenantRequest(tenantId, `/v1/billing/notices/${notice!.id}/escalation`, "POST", {
+              request_id: requestId,
+              idempotency_key: escalateKey,
+            }),
+          "Holding reply sent. The request is with accounting.",
+        ),
+    });
+
+  const OUTCOME_DONE: Record<EscalationOutcome, string> = {
+    mismatch: "Marked as a mismatch. The request is back with staff to propose a correction.",
+    notice_correct: "Marked as correct. The request is back with staff to reply.",
+    handed_back: "Handed back to staff.",
+  };
+  const setOutcome = (e: Escalation, outcome: EscalationOutcome, note: string) =>
+    run(
+      () =>
+        tenantRequest(tenantId, `/v1/billing/escalations/${e.id}/outcome`, "POST", {
+          outcome,
+          note: note.trim() || null,
+        }),
+      OUTCOME_DONE[outcome],
+    );
+
   const said =
     request.summary_en ?? request.summary ?? request.messages[0]?.body_text ?? "No text.";
 
@@ -166,6 +220,7 @@ function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string
       <div className="ap-head">
         <h1>Fee check</h1>
         <StatusChip status={request.status} />
+        {request.assigned_group === "accounting" && <AccountingChip />}
       </div>
       <p className="ap-sub">
         {request.company_name ?? "No company"} · {request.sender_external_id}
@@ -198,6 +253,17 @@ function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string
               onPropose={propose}
               onApprove={approve}
               onSend={send}
+            />
+          )}
+
+          {notice && (recheck?.outcome === "cannot_tell" || escalation) && (
+            <EscalateCard
+              notice={notice}
+              holding={holding}
+              escalation={escalation}
+              busy={busy}
+              onEscalate={escalate}
+              onOutcome={setOutcome}
             />
           )}
         </div>
@@ -311,7 +377,7 @@ function CorrectionCard({
             <span className="sr-note">
               {recheck.outcome === "correct"
                 ? "The notice is correct: nothing to correct."
-                : "The recheck cannot tell: ask accounting (US-15)."}
+                : "The recheck cannot tell: ask accounting below."}
             </span>
           )}
         </div>
@@ -360,6 +426,162 @@ function CorrectionCard({
               <span className="sr-note">{correction.correction.failed_reason}</span>
             )}
           </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/* US-15 (#56): a dispute the recheck cannot settle goes to accounting.
+ *
+ * Workflow on this card:
+ * 1. The recheck says "Cannot tell" (for example, no snapshot was saved with the notice).
+ * 2. "Send holding reply and ask accounting" sends the customer the holding reply (built by
+ *    the backend: no amount, no judgment, an answer within two working days), assigns the
+ *    request to accounting and emails them the notice number, the claim and the recheck
+ *    result, in one step. A retry sends nothing twice (one key per screen).
+ * 3. Accounting set the outcome by hand: "Mismatch" (staff propose a corrected notice),
+ *    "Notice correct" (staff reply), or "Hand back to staff" with a note. Each one hands the
+ *    request back to staff with a note. Only accounting may set it; the backend refuses
+ *    anyone else and the reason is shown.
+ * Decisions: docs/decisions/DC-56-us-15-escalate-dispute.md. */
+
+const LANGUAGE_LABELS: Record<string, string> = { en: "English", vi: "Tiếng Việt" };
+
+function EscalateCard({
+  notice,
+  holding,
+  escalation,
+  busy,
+  onEscalate,
+  onOutcome,
+}: {
+  notice: Notice;
+  holding: HoldingReply | null;
+  escalation: Escalation | null;
+  busy: boolean;
+  onEscalate: (reply: string) => void;
+  onOutcome: (escalation: Escalation, outcome: EscalationOutcome, note: string) => void;
+}) {
+  const { message } = App.useApp();
+  const drafts = holding?.reply_drafts ?? [];
+  const [language, setLanguage] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const draft = drafts.find((d) => d.language === language) ?? drafts[0];
+  const open = escalation?.status === "open";
+  const done = escalation && !open;
+  const noAccounting = holding !== null && !holding.accounting_configured;
+
+  return (
+    <section className="ap-card" aria-label="Ask accounting">
+      <h2>Ask accounting</h2>
+      <p className="ap-hint">
+        The recheck cannot settle this dispute. Send a holding reply: no answer yet, a date for the
+        answer. Accounting then set the outcome.
+      </p>
+      <dl className="ap-dl">
+        <dt>Assigned to</dt>
+        <dd>
+          {open
+            ? `Accounting, since ${formatDateTime(escalation.created_at)}`
+            : done
+              ? "Staff (accounting handed it back)"
+              : "Not assigned yet"}
+        </dd>
+        <dt>Accounting are told</dt>
+        <dd>
+          Notice {notice.notice_number ?? "without a number"}, what the customer says, the recheck
+          result
+        </dd>
+        {escalation && (
+          <>
+            <dt>Outcome</dt>
+            <dd>
+              {ESCALATION_STATUS_NAMES[escalation.status]}
+              {escalation.resolved_by ? ` · by ${escalation.resolved_by}` : ""}
+              {escalation.outcome_note ? ` · "${escalation.outcome_note}"` : ""}
+            </dd>
+          </>
+        )}
+      </dl>
+
+      {!escalation && draft && (
+        <>
+          <Segmented
+            className="sr-mt"
+            value={draft.language}
+            onChange={(value) => setLanguage(String(value))}
+            options={drafts.map((d) => ({
+              value: d.language,
+              label: LANGUAGE_LABELS[d.language] ?? d.language,
+            }))}
+          />
+          <Input.TextArea
+            aria-label="Holding reply"
+            className="sr-mt"
+            value={draft.body}
+            readOnly
+            autoSize
+          />
+          <div className="ap-decide sr-mt">
+            <Button
+              type="primary"
+              loading={busy}
+              disabled={busy || noAccounting}
+              title={noAccounting ? "No accounting email is set up." : undefined}
+              onClick={() => onEscalate(draft.body)}
+            >
+              Send holding reply and ask accounting
+            </Button>
+            <Button
+              onClick={() =>
+                void navigator.clipboard
+                  .writeText(draft.body)
+                  .then(() => message.success("Holding reply copied."))
+                  .catch(() => message.error("Could not copy. Select the text instead."))
+              }
+            >
+              Copy holding reply
+            </Button>
+          </div>
+          <p className="sr-note sr-mt">
+            {noAccounting
+              ? "No accounting email is set up (BILLING_ACCOUNTING_EMAILS), so accounting cannot be asked yet."
+              : `The reply is sent in ${LANGUAGE_LABELS[drafts[0].language] ?? drafts[0].language}, the customer's language.`}
+          </p>
+        </>
+      )}
+
+      {open && (
+        <>
+          <h3 className="sr-mt">Accounting&apos;s outcome</h3>
+          <Input.TextArea
+            aria-label="Note for staff"
+            placeholder="Note for staff (required to hand back)"
+            maxLength={1000}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            autoSize={{ minRows: 2 }}
+          />
+          <div className="ap-decide sr-mt">
+            <Button loading={busy} onClick={() => onOutcome(escalation, "mismatch", note)}>
+              Mismatch: propose correction
+            </Button>
+            <Button loading={busy} onClick={() => onOutcome(escalation, "notice_correct", note)}>
+              Notice correct
+            </Button>
+            <Button
+              loading={busy}
+              disabled={!note.trim()}
+              title={!note.trim() ? "Write a note for staff first." : undefined}
+              onClick={() => onOutcome(escalation, "handed_back", note)}
+            >
+              Hand back to staff
+            </Button>
+          </div>
+          <p className="sr-note sr-mt">
+            Only accounting set the outcome. Each one sends the request back to staff with the note.
+          </p>
         </>
       )}
     </section>

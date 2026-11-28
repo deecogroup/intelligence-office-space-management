@@ -440,6 +440,14 @@ def test_ending_after_a_change_closes_the_new_vehicles_period(seeded: TestClient
 
 
 def test_voiding_frees_every_plate_of_the_allocation(seeded: TestClient) -> None:
+    # Nobody waits for a scooter, so the voided space is not held for the queue (US-09).
+    for key in ("binh-scooter", "mai-scooter"):
+        removed = seeded.post(
+            f"{API}/waitlist/{sid(f'waitlist:{key}')}/remove",
+            json={"reason": "Not needed in this test"},
+            headers=HEADERS,
+        )
+        assert removed.status_code == 200, removed.text
     new = add_vehicle(seeded)
     change(seeded, S1_01, new)
     voided = seeded.post(

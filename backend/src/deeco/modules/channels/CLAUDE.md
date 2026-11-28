@@ -14,7 +14,17 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
   `outbound_messages` (0016); `request_reminder_settings` and
   `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023);
-  `staff_notification_recipients` and `staff_notifications` (0025).
+  `staff_notification_recipients` and `staff_notifications` (0025);
+  `requests.assigned_group`, `assigned_at`, `handback_note` (0026).
+- Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
+  reply (US-17, one email per key), sets `assigned_group` (`accounting` only), keeps the
+  request with staff (`needs_review`, so the US-18 clock runs) and emails the group
+  (notification event `assigned`, recipients fixed on the row, key `assigned:`).
+  `hand_back` (flush-only) clears it, writes `handback_note` and restarts the staff clock.
+  Billing calls both for fee disputes; the group's addresses are
+  `assignment.group_recipients(settings)` (`BILLING_ACCOUNTING_EMAILS`). While assigned,
+  reminders go to the group. Queue filter `assigned=accounting|none`; counts carry
+  `assigned_group`. `requests.assigned_to` (a staff user, 0006) is still unused.
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns.
 - Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
@@ -99,6 +109,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. Spaces held for a waitlist offer (US-09) are
   Parking's to exclude.
+- Lease limit (DC-46): a company may hold only the spaces its lease allows per type
+  (`car_space_limit`, `scooter_space_limit` in Directory). `parking.company_space_use` is
+  that limit and the most the company holds from the start date, counted as Parking counts
+  it when it refuses an allocation. The draft says the lease is full (or how many more fit)
+  instead of offering the building's free spaces; a company with no room is not put on the
+  waitlist; the approval screen blocks with a `space_limit` check; `AvailabilityCheckRead`
+  carries `space_limit` and `space_used`, worked out when the request is read.
 - Several vehicles in one email ("3 motorbikes and 2 cars"): `analyze_request.v3` returns
   `vehicle_counts` (type, count, the words), grounded by `analysis._vehicle_counts` (words in
   the email, digits equal to the count, one per type) into `Extracted.vehicle_counts`.
@@ -153,6 +170,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
   false); approving again sends only the reply. Once approved, the screen shows the saved
   allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
+  US-09 (#50): when Parking holds a space for the request's waitlist entry
+  (`parking.get_entry_hold`), the screen checks availability `for_entry_id` that entry,
+  proposes the held space and adds the "held" check. Approving it converts the hold in
+  `create_allocation`.
 - Stale reminders (US-18 #59, `reminders.py`): a request with staff (group `needs_staff`,
   stalls included) and no staff action for the set time gets a staff email; the same
   time after it a second and last one, and the request is Overdue (`reminder_count` 2,

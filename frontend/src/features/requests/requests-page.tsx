@@ -4,7 +4,7 @@ import { App } from "antd";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
-import { AiCheckingChip, OverdueChip, StatusChip, TypeChip } from "./chips";
+import { AccountingChip, AiCheckingChip, OverdueChip, StatusChip, TypeChip } from "./chips";
 import {
   ALL_FILTER,
   QueueFilters,
@@ -46,7 +46,12 @@ export function RequestsPage() {
   const [filter, setFilter] = useState<QueueFilter>(() => {
     const group = params.get("group") as StatusGroup | null;
     return group && group in GROUP_STATUSES
-      ? { types: new Set(TYPE_FILTERS), statuses: new Set(GROUP_STATUSES[group]), overdue: false }
+      ? {
+          types: new Set(TYPE_FILTERS),
+          statuses: new Set(GROUP_STATUSES[group]),
+          overdue: false,
+          accounting: false,
+        }
       : ALL_FILTER;
   });
   const [search, setSearch] = useState("");
@@ -68,6 +73,7 @@ export function RequestsPage() {
     if (!allTypes(filter)) filter.types.forEach((t) => q.append("type", t));
     if (query) q.set("q", query);
     if (filter.overdue) q.set("overdue", "true");
+    if (filter.accounting) q.set("assigned", "accounting");
     return `/v1/requests?${q}`;
   }, [filter, query]);
 
@@ -242,6 +248,7 @@ export function RequestsPage() {
                   <span className="sr-row-c">
                     <StatusChip status={row.status} />
                     {row.overdue && <OverdueChip />}
+                    {row.assigned_group === "accounting" && <AccountingChip />}
                     {row.ai_pending && <AiCheckingChip pending={row.ai_pending} />}
                     <TypeChip type={row.type} />
                     {row.message_count > 1 && <span className="sr-note">{row.message_count} messages</span>}

@@ -446,3 +446,6 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .usage-bar > div { height: 100%; background: var(--ops-accent); }
 
 .spaces-card a { color: #2a6478; font-weight: 600; }
+.waitlist-offer { margin: 4px 0 12px; padding: 12px 14px; background: #e4eef1; color: #1f5568; font-weight: 600; }
+.waitlist-actions { display: flex; flex-direction: column; gap: 10px; }
+.waitlist-actions .ops-note { margin: -4px 0 0; }

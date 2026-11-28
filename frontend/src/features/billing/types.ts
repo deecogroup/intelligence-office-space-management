@@ -22,6 +22,26 @@ export type Notice = {
   /** Set on a superseded notice: the approved correction that replaced it. */
   replaced_by_notice_id: string | null;
   replaced_by_notice_number: string | null;
+  /** US-20 list view, filled by the backend. */
+  company_name: string | null;
+  line_count: number;
+  total: string;
+  /** Rate cards missing when the lines were made ("car_full_month"): the notice is held. */
+  missing_rates: string[];
+};
+
+/** Billing's share of the mailbox's daily limit, counted over the last 24 hours. */
+export type SendQuota = { limit: number; sent_last_24h: number; remaining: number };
+
+/** What "Approve and send all ready" did. */
+export type SendReadyResult = {
+  sent: Notice[];
+  failed: Notice[];
+  no_email: number;
+  held: number;
+  left_over: number;
+  stopped_reason: string | null;
+  quota: SendQuota;
 };
 
 export type NoticeLine = {
@@ -68,6 +88,33 @@ export type Correction = {
   needs_second_approver: boolean;
   /** The customer's language first. */
   reply_drafts: ReplyDraft[];
+};
+
+/** US-15: accounting's outcome of a dispute sent to them; "open" until they set it. */
+export type EscalationStatus = "open" | "mismatch" | "notice_correct" | "handed_back";
+export type EscalationOutcome = Exclude<EscalationStatus, "open">;
+
+export type Escalation = {
+  id: string;
+  request_id: string;
+  notice_id: string;
+  status: EscalationStatus;
+  recheck_reason: string | null;
+  outcome_note: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_by: string;
+  created_at: string;
+};
+
+/** US-15: the holding reply in both languages, the request's language first. */
+export type HoldingReply = { reply_drafts: ReplyDraft[]; accounting_configured: boolean };
+
+export const ESCALATION_STATUS_NAMES: Record<EscalationStatus, string> = {
+  open: "Waiting for accounting",
+  mismatch: "Mismatch: propose a corrected notice",
+  notice_correct: "Notice correct: reply to the customer",
+  handed_back: "Handed back to staff",
 };
 
 export const NOTICE_STATUS_NAMES: Record<NoticeStatus, string> = {

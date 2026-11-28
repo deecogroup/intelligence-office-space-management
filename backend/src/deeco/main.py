@@ -11,7 +11,9 @@ from deeco.core.config import Settings
 from deeco.core.database import SessionDep, build_engine
 from deeco.core.exceptions import register_exception_handlers
 from deeco.modules.billing.router import router as billing_router
+from deeco.modules.channels import offers
 from deeco.modules.channels import service as channels_service
+from deeco.modules.channels.adapters import gmail_http
 from deeco.modules.channels.router import router as channels_router
 from deeco.modules.directory.router import router as directory_router
 from deeco.modules.parking.router import router as parking_router
@@ -28,9 +30,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = build_engine(settings.database_url)
         # A Directory change that makes a sender known continues their waiting requests.
         stop_matching = channels_service.match_senders_on_directory_changes()
+        # US-09: a staff action that holds or passes on a space emails the customer and
+        # staff from here (the worker does it for its daily pass).
+        stop_offers = (
+            offers.register(app.state.engine, gmail_http.adapter_for(settings), settings)
+            if gmail_http.gmail_configured(settings)
+            else (lambda: None)
+        )
         try:
             yield
         finally:
+            stop_offers()
             stop_matching()
             app.state.engine.dispose()
 

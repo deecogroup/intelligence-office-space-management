@@ -1,4 +1,5 @@
-"""Billing API: rate cards and payment notices (US-20, US-13, US-14).
+"""Billing API: rate cards, payment notices, recheck, corrections and escalation to
+accounting (US-20, US-13, US-14, US-15).
 
 Like every other module, routes take the tenant from `TenantIdDep` (which also binds the
 session to it for row-level security) and the acting staff user from `StaffUserDep`.
@@ -18,12 +19,19 @@ from deeco.modules.billing import service
 from deeco.modules.billing.schemas import (
     ApproveNoticeRequest,
     CorrectionRead,
+    EscalateInput,
+    EscalationOutcomeInput,
+    EscalationRead,
     GenerateNoticesRequest,
+    HoldingReplyRead,
     NoticeDetail,
     NoticeRead,
     RateCardRead,
     RateCardUpsert,
     RecheckResult,
+    SendQuota,
+    SendReadyRequest,
+    SendReadyResult,
 )
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
@@ -49,6 +57,19 @@ def _mailboxes(request: Request) -> Callable[[ChannelAccountRead], ChannelAdapte
     if not gmail_http.gmail_configured(settings):
         return lambda account: None
     return gmail_http.adapter_for(settings)
+
+
+def _sender(request: Request, session, tenant_id: uuid.UUID):
+    """The tenant's mailbox and its adapter, or a 422 saying none is configured."""
+    account = channels_service.get_tenant_channel_account(session, tenant_id)
+    adapter = _mailboxes(request)(account) if account else None
+    if adapter is None:
+        raise BusinessRuleError("No email mailbox configured. Set GMAIL_* environment variables.")
+    return account, adapter
+
+
+def _daily_limit(request: Request) -> int:
+    return request.app.state.settings.billing_daily_send_limit
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +137,38 @@ def list_notices(
     )
 
 
+@router.get("/notices/send-quota", response_model=SendQuota)
+def send_quota(request: Request, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep):
+    """How many more notices may be sent in the next 24 hours (the "can send N more" count)."""
+    return service.send_quota(session, tenant_id, _daily_limit(request))
+
+
+@router.post("/notices/send-ready", response_model=SendReadyResult)
+def send_ready(
+    data: SendReadyRequest,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Approve and send all ready notices of a period, within the daily limit (US-20).
+
+    Held notices (a missing rate) and notices without an email address are left out and
+    counted. Each notice is committed as it is sent.
+    """
+    account, adapter = _sender(request, session, tenant_id)
+    return service.send_ready(
+        session,
+        tenant_id,
+        data.period_year,
+        data.period_month,
+        account=account,
+        adapter=adapter,
+        actor=user.id,
+        daily_limit=_daily_limit(request),
+    )
+
+
 @router.get("/notices/{notice_id}", response_model=NoticeDetail)
 def get_notice(
     notice_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
@@ -161,14 +214,12 @@ def send_notice(
     session: SessionDep,
     user: StaffUserDep,
 ):
-    """Send an approved notice by email from the tenant's parking mailbox.
+    """Send an approved notice by email from the tenant's parking mailbox, or send a
+    failed one again.
 
     Idempotent: the outbound layer sends one email per notice even if this is called twice.
     """
-    account = channels_service.get_tenant_channel_account(session, tenant_id)
-    adapter = _mailboxes(request)(account) if account else None
-    if adapter is None:
-        raise BusinessRuleError("No email mailbox configured. Set GMAIL_* environment variables.")
+    account, adapter = _sender(request, session, tenant_id)
     result = service.send_notice(
         session, tenant_id, notice_id, account=account, adapter=adapter, actor=user.id
     )
@@ -250,3 +301,79 @@ def approve_correction(
     )
     session.commit()
     return result
+
+
+# ---------------------------------------------------------------------------
+# Escalation to accounting (US-15)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/notices/{notice_id}/holding-reply", response_model=HoldingReplyRead)
+def holding_reply(
+    notice_id: uuid.UUID,
+    request_id: uuid.UUID,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """The holding reply for the request disputing this notice, in both languages (the
+    request's language first), and whether accounting addresses are set up."""
+    return service.holding_reply_for(session, tenant_id, notice_id, request_id, _policy(request))
+
+
+@router.post("/notices/{notice_id}/escalation", response_model=EscalationRead, status_code=201)
+def escalate_dispute(
+    notice_id: uuid.UUID,
+    data: EscalateInput,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Send the holding reply, assign the request to accounting and email them.
+
+    Only when the recheck cannot tell. Asking again returns the open escalation and sends
+    nothing twice."""
+    return service.escalate_dispute(
+        session,
+        tenant_id,
+        notice_id,
+        request_id=data.request_id,
+        idempotency_key=data.idempotency_key,
+        actor=user.id,
+        policy=_policy(request),
+        adapter_for=_mailboxes(request),
+        app_base_url=request.app.state.settings.app_base_url,
+    )
+
+
+@router.get("/notices/{notice_id}/escalation", response_model=EscalationRead)
+def get_escalation(
+    notice_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+):
+    """The latest escalation of a notice. 404 when it was never sent to accounting."""
+    return service.get_escalation(session, tenant_id, notice_id)
+
+
+@router.post("/escalations/{escalation_id}/outcome", response_model=EscalationRead)
+def resolve_escalation(
+    escalation_id: uuid.UUID,
+    data: EscalationOutcomeInput,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Accounting's outcome: Mismatch, Notice correct, or Hand back (note required). The
+    request goes back to staff with a note. Refused for staff who are not accounting."""
+    return service.resolve_escalation(
+        session,
+        tenant_id,
+        escalation_id,
+        outcome=data.outcome,
+        note=data.note,
+        actor_id=user.id,
+        actor_email=user.email,
+        policy=_policy(request),
+    )

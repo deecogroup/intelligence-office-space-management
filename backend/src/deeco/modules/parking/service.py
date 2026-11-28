@@ -1,11 +1,14 @@
 """Public Parking functions. Other modules call these; they never query Parking tables."""
 
+import logging
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, event, exists, func, or_, select
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,13 +23,17 @@ from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import CompanyRead
 from deeco.modules.parking.models import (
     CARD_STATUSES,
+    DEFAULT_OFFER_HOLD_DAYS,
+    HOLD_ACTIVE,
     WAITLIST_ACTIVE,
     Allocation,
     AllocationVehicle,
     Card,
     CardEvent,
     CardReplacement,
+    ParkingSettings,
     Space,
+    SpaceHold,
     WaitlistEntry,
     Zone,
 )
@@ -53,13 +60,17 @@ from deeco.modules.parking.schemas import (
     Language,
     MonthBasis,
     ParkedVehicle,
+    ParkingSettingsRead,
+    ParkingSettingsUpdate,
     PastReplacement,
     ReplacementPreview,
     ReplacementReason,
     SpaceCandidate,
     SpaceCreate,
     SpaceHolder,
+    SpaceHoldRead,
     SpaceRead,
+    SpaceUse,
     StockCard,
     SwapPreview,
     SwapRequest,
@@ -84,6 +95,8 @@ MAX_CANDIDATES = 10
 CARD_WARRANTY_MONTHS = 6
 # "Today" is the tenant's local date; until tenants have a time zone setting, use BeBee's.
 TENANT_TIME_ZONE = ZoneInfo("Asia/Ho_Chi_Minh")
+
+logger = logging.getLogger("deeco.parking")
 
 
 # BeBee: a card is registered 1 day before the start date.
@@ -118,13 +131,15 @@ def check_availability(
     start_date: date,
     *,
     limit: int = MAX_CANDIDATES,
+    for_entry_id: uuid.UUID | None = None,
 ) -> Availability:
     """Count the spaces free for `vehicle_type` from `start_date` onwards.
 
     A space is free when it is active, sits in an active zone of that vehicle type and
     has no non-voided allocation on or after `start_date` (an allocation that starts
-    later also blocks it, decision 3). Holds on freed spaces (`space_holds`, US-09) will
-    also block a space once that table exists.
+    later also blocks it, decision 3). A space held for the waitlist (US-09) is not free
+    either, except for the entry it is held for (`for_entry_id`), so staff approving that
+    customer see it.
     """
     vehicle_type = VehicleType(vehicle_type)
     taken = exists().where(
@@ -132,6 +147,12 @@ def check_availability(
         Allocation.space_id == Space.id,
         Allocation.voided_at.is_(None),
         or_(Allocation.end_date.is_(None), Allocation.end_date >= start_date),
+    )
+    held = exists().where(
+        SpaceHold.tenant_id == Space.tenant_id,
+        SpaceHold.space_id == Space.id,
+        SpaceHold.status.in_(HOLD_ACTIVE),
+        *([SpaceHold.waitlist_entry_id != for_entry_id] if for_entry_id else []),
     )
     rows = session.execute(
         select(Space.id, Space.zone_id, Zone.name, Space.number)
@@ -142,6 +163,7 @@ def check_availability(
             Zone.status == "active",
             Zone.vehicle_type == vehicle_type.value,
             ~taken,
+            ~held,
         )
         .order_by(func.lower(Zone.name), func.length(Space.number), func.lower(Space.number))
     ).all()
@@ -273,7 +295,7 @@ def list_companies(
 
 # A tenant has hundreds of registrations; the usage and space pages show them all.
 _ALL = 100_000
-_SPACE_STATES = ("space", "held", "free", "booked", "disabled")
+_SPACE_STATES = ("space", "held", "offered", "free", "booked", "disabled")
 
 
 def list_zones(
@@ -288,10 +310,11 @@ def list_zones(
         .order_by(Zone.vehicle_type, func.lower(Zone.name))
     ).all()
     counts = {zone.id: dict.fromkeys(_SPACE_STATES, 0) for zone in zones}
+    offered = set(_active_holds_by_space(session, tenant_id))
     for space, zone, held, booked_from in _space_rows(session, tenant_id, day):
         count = counts[zone.id]
         count["space"] += 1
-        state = _space_state(space, zone, held, booked_from)
+        state = _space_state(space, zone, held, booked_from, space.id in offered)
         if state:
             count[state] += 1
     return [
@@ -304,6 +327,7 @@ def list_zones(
             held_count=counts[zone.id]["held"],
             free_count=counts[zone.id]["free"],
             booked_count=counts[zone.id]["booked"],
+            offered_count=counts[zone.id]["offered"],
             disabled_count=counts[zone.id]["disabled"],
         )
         for zone in zones
@@ -375,6 +399,8 @@ def add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor: 
         entity_id=space.id,
         changes={"zone_id": zone.id, "number": space.number},
     )
+    # US-09: a new space goes to the first in the queue before anyone else.
+    offer_space_to_queue(session, tenant_id, space.id, tenant_today(), actor)
     session.commit()
     return get_space(session, tenant_id, space.id)
 
@@ -401,6 +427,11 @@ def disable_space(
     )
     if blocking is not None:
         raise BusinessRuleError(_held_reason(session, tenant_id, space.number, blocking))
+    if _active_hold(session, tenant_id, SpaceHold.space_id == space.id) is not None:
+        raise BusinessRuleError(
+            f"Chỗ {space.number} đang được giữ cho khách trong danh sách chờ. Duyệt hoặc chuyển "
+            "lời mời cho người tiếp theo trước khi tạm ngưng chỗ."
+        )
     space.status = "disabled"
     space.disabled_reason = reason
     session.flush()
@@ -434,6 +465,7 @@ def enable_space(
         entity_id=space.id,
         changes={"status": "active"},
     )
+    offer_space_to_queue(session, tenant_id, space.id, tenant_today(), actor)
     session.commit()
     return get_space(session, tenant_id, space.id)
 
@@ -507,7 +539,9 @@ def _space_rows(session: Session, tenant_id: uuid.UUID, day: date, *conditions):
     ).all()
 
 
-def _space_state(space: Space, zone: Zone, held: bool, booked_from: date | None) -> str | None:
+def _space_state(
+    space: Space, zone: Zone, held: bool, booked_from: date | None, offered: bool = False
+) -> str | None:
     """How a space counts on the day; None for an active space in an inactive zone."""
     if held:
         return "held"
@@ -515,11 +549,14 @@ def _space_state(space: Space, zone: Zone, held: bool, booked_from: date | None)
         return "disabled"
     if booked_from is not None:
         return "booked"
+    if offered:
+        return "offered"
     return "free" if zone.status == "active" else None
 
 
 def _spaces(session: Session, tenant_id: uuid.UUID, day: date, *conditions) -> list[SpaceRead]:
     rows = _space_rows(session, tenant_id, day, *conditions)
+    offers = _active_holds_by_space(session, tenant_id)
     holders: dict[uuid.UUID, ParkedVehicle] = {}
     if any(held for _, _, held, _ in rows):
         holders = {
@@ -537,6 +574,7 @@ def _spaces(session: Session, tenant_id: uuid.UUID, day: date, *conditions) -> l
             disabled_reason=space.disabled_reason,
             holder=_holder(holders.get(space.id)),
             booked_from=None if space.id in holders else booked_from,
+            hold=offers.get(space.id),
         )
         for space, zone, _held, booked_from in rows
     ]
@@ -654,6 +692,9 @@ def create_allocation(
         )
     if space.status != "active" or zone.status != "active":
         raise BusinessRuleError(f"Chỗ {space.number} đang tạm ngưng sử dụng.")
+    hold = _active_hold(session, tenant_id, SpaceHold.space_id == space.id, lock=True)
+    if hold is not None and not _hold_for_request(session, tenant_id, hold, data.source_request_id):
+        raise BusinessRuleError(_held_for_queue(space.number, hold))
     if _overlaps(
         session, tenant_id, Allocation.space_id == space.id, data.start_date, data.end_date
     ):
@@ -706,6 +747,8 @@ def create_allocation(
         issue_card_code(session, tenant_id, allocation, data.card_code, actor)
     elif data.issue_card:
         take_card_from_stock(session, tenant_id, allocation, actor, card_id=data.card_id)
+    if hold is not None:
+        _convert_hold(session, tenant_id, hold, allocation.id, actor)
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
@@ -783,6 +826,12 @@ def update_allocation(
         ).one()
         if space_status != "active":
             raise BusinessRuleError(f"Chỗ {number} đang tạm ngưng sử dụng.")
+        hold = _active_hold(session, tenant_id, SpaceHold.space_id == allocation.space_id)
+        if hold is not None and (end is None or end >= hold.held_from):
+            raise BusinessRuleError(
+                f"Chỗ {number} đang được giữ cho khách trong danh sách chờ từ "
+                f"{hold.held_from:%d/%m/%Y}."
+            )
         _check_space_limit(
             session, tenant_id, company, vehicle_type, start, end, ignore=allocation.id
         )
@@ -873,6 +922,7 @@ def void_allocation(
         entity_id=allocation.id,
         changes={"voided_reason": reason},
     )
+    offer_space_to_queue(session, tenant_id, allocation.space_id, tenant_today(), actor)
     session.commit()
 
 
@@ -911,6 +961,66 @@ def _next_free_hint(
 _TYPE_NAMES = {"car": "ô tô", "scooter": "xe máy"}
 
 
+def company_space_use(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    vehicle_type: VehicleType | str,
+    start: date,
+    end: date | None = None,
+) -> SpaceUse | None:
+    """How many spaces of this type the company's lease allows and the most it holds on any
+    day from `start` (to `end`), counted as approval counts them. None: no limit set. Reads
+    only, for the free-space check and the approval screen; approval checks again."""
+    return _space_use(session, tenant_id, company_id, str(vehicle_type), start, end)
+
+
+def _space_use(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    vehicle_type: str,
+    start: date,
+    end: date | None,
+    *,
+    ignore: uuid.UUID | None = None,
+    lock: bool = False,
+) -> SpaceUse | None:
+    """What counts is the most spaces of this type the company holds on any one day of the
+    new period, from its allocations that are not voided. A space that ends before another
+    starts therefore never counts together with it. That number only rises on a day an
+    allocation starts, so it is enough to count on the new start date and on each later
+    start date. Each allocation counts against the company stored on it, the one it is
+    billed to, even if its member has moved since."""
+    limit = directory.get_space_limit(
+        session, tenant_id, company_id, VehicleType(vehicle_type), lock=lock
+    )
+    if limit is None:
+        return None
+    held = (
+        select(Allocation.start_date, Allocation.end_date)
+        .select_from(Allocation)
+        .join(Space, and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id))
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.company_id == company_id,
+            Allocation.voided_at.is_(None),
+            Zone.vehicle_type == vehicle_type,
+            or_(Allocation.end_date.is_(None), Allocation.end_date >= start),
+            *([Allocation.start_date <= end] if end is not None else []),
+            *([Allocation.id != ignore] if ignore is not None else []),
+        )
+    )
+    periods = session.execute(held).all()
+    used, busiest = 0, start
+    for day in sorted({start, *(s for s, _ in periods if s > start)}):
+        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
+        if count > used:
+            used, busiest = count, day
+    return SpaceUse(limit=limit, used=used, day=busiest)
+
+
 def _check_space_limit(
     session: Session,
     tenant_id: uuid.UUID,
@@ -923,45 +1033,17 @@ def _check_space_limit(
 ) -> None:
     """Refuse a space that would take the company past its lease limit for this vehicle type.
 
-    BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count.
-    What counts is the most spaces of this type the company holds on any one day of the new
-    period, from its allocations that are not voided. A space that ends before another starts
-    therefore never counts together with it. That number only rises on a day an allocation
-    starts, so it is enough to count on the new start date and on each later start date.
-    Each allocation counts against the company stored on it, the one it is billed to, even if
-    its member has moved since. Directory locks the company row, so two approvals for one
-    company are counted one after the other.
+    BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count
+    (`_space_use`). Directory locks the company row, so two approvals for one company are
+    counted one after the other.
     """
-    limit = directory.get_space_limit(session, tenant_id, company.id, vehicle_type, lock=True)
-    if limit is None:
-        return
-    held = (
-        select(Allocation.start_date, Allocation.end_date)
-        .select_from(Allocation)
-        .join(Space, and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id))
-        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
-        .where(
-            Allocation.tenant_id == tenant_id,
-            Allocation.company_id == company.id,
-            Allocation.voided_at.is_(None),
-            Zone.vehicle_type == vehicle_type,
-            or_(Allocation.end_date.is_(None), Allocation.end_date >= start),
-            *([Allocation.start_date <= end] if end is not None else []),
-            *([Allocation.id != ignore] if ignore is not None else []),
-        )
+    use = _space_use(
+        session, tenant_id, company.id, vehicle_type, start, end, ignore=ignore, lock=True
     )
-    periods = session.execute(held).all()
-    if len(periods) < limit:
-        return
-    used, busiest = 0, start
-    for day in sorted({start, *(s for s, _ in periods if s > start)}):
-        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
-        if count > used:
-            used, busiest = count, day
-    if used >= limit:
+    if use is not None and use.used >= use.limit:
         raise BusinessRuleError(
-            f"{company.name} đã dùng {used}/{limit} chỗ {_TYPE_NAMES[vehicle_type]} "
-            f"theo hợp đồng vào ngày {busiest:%d/%m/%Y}, nên không thể duyệt thêm."
+            f"{company.name} đã dùng {use.used}/{use.limit} chỗ {_TYPE_NAMES[vehicle_type]} "
+            f"theo hợp đồng vào ngày {use.day:%d/%m/%Y}, nên không thể duyệt thêm."
         )
 
 
@@ -1198,6 +1280,11 @@ def _process_ended(
         # The card keeps its last vehicle; staff decide later to retire it or return it.
         _change_card(session, card, "locked", actor, "Registration ended", "lock")
     allocation.ended_processed_at = datetime.now(UTC)
+    # US-09: the space is free from the day after the end; the first in the queue gets it.
+    if allocation.end_date is not None:
+        offer_space_to_queue(
+            session, tenant_id, allocation.space_id, allocation.end_date + timedelta(days=1), actor
+        )
 
 
 def _flush_or_conflict(session: Session) -> None:
@@ -2777,7 +2864,19 @@ def swap_allocation(
     data: SwapRequest,
     actor: str,
 ) -> SwapResult:
-    """Approve a space-type swap (workflow step 2a), in one transaction. Commits."""
+    """Approve a space-type swap: end the current allocation and start a new one.
+
+    The old allocation ends on `effective_date - 1 day` (end_reason='swapped');
+    the new one starts on `effective_date` on the chosen space of the new type.
+    Both are written in one transaction. Card handling follows `data.card_action`:
+    'keep' moves the existing card to the new allocation's vehicle;
+    'replace' locks the old card and issues a new one from stock.
+
+    The old space is offered to its queue when the old allocation's end is processed
+    (now, when it ended yesterday or earlier; otherwise by the daily pass). A new space held
+    for the waitlist (US-09) can only be taken by the swap entry it is held for; the swap
+    entry for this allocation and type leaves the queue as `allocated`.
+    """
     old_allocation = _open_allocation(session, tenant_id, allocation_id)
     if old_allocation.ended_processed_at is not None:
         raise BusinessRuleError("Đăng ký này đã kết thúc.")
@@ -2849,6 +2948,11 @@ def swap_allocation(
         )
     if space.status != "active" or zone.status != "active":
         raise BusinessRuleError(f"Chỗ {space.number} đang tạm ngưng sử dụng.")
+    hold = _active_hold(session, tenant_id, SpaceHold.space_id == space.id, lock=True)
+    if hold is not None:
+        held_for = session.get(WaitlistEntry, hold.waitlist_entry_id)
+        if held_for is None or held_for.swap_from_allocation_id != old_allocation.id:
+            raise BusinessRuleError(_held_for_queue(space.number, hold))
     if _overlaps(session, tenant_id, Allocation.space_id == space.id, data.effective_date, None):
         raise ConflictError(
             f"Chỗ {space.number} đã có đăng ký từ ngày {data.effective_date:%d/%m/%Y}."
@@ -2919,12 +3023,25 @@ def swap_allocation(
     # An end date already past runs the "allocation ended" handling now (US-12 card part).
     if end_old < today:
         _process_ended(session, tenant_id, old_allocation, actor)
-    # The swap the holder waited for has happened: their swap entry leaves the queue.
-    waiting = _open_swap_entry(session, tenant_id, old_allocation.id)
-    if waiting is not None:
-        _leave(session, tenant_id, waiting, "allocated", None, actor)
     _flush_or_conflict(session)
 
+    # A space held for this swap entry (US-09) becomes the new allocation, and the swap the
+    # holder waited for has happened: their entry for the new type leaves the queue.
+    if hold is not None:
+        _convert_hold(session, tenant_id, hold, new_allocation.id, actor)
+    swap_entry = session.scalar(
+        select(WaitlistEntry)
+        .where(
+            WaitlistEntry.tenant_id == tenant_id,
+            WaitlistEntry.kind == "swap",
+            WaitlistEntry.swap_from_allocation_id == old_allocation.id,
+            WaitlistEntry.vehicle_type == data.new_vehicle_type.value,
+            WaitlistEntry.status.in_(WAITLIST_ACTIVE),
+        )
+        .with_for_update()
+    )
+    if swap_entry is not None:
+        _leave(session, tenant_id, swap_entry, "allocated", None, actor)
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
@@ -3198,6 +3315,7 @@ def list_waitlist_rows(
                 .where(Allocation.tenant_id == tenant_id, Allocation.id.in_(swap_ids))
             )
         }
+    holds = {h.waitlist_entry_id: h for h in _active_holds_by_space(session, tenant_id).values()}
     rows = []
     for entry in entries:
         zone_name, space_number = kept.get(entry.swap_from_allocation_id, (None, None))
@@ -3210,6 +3328,7 @@ def list_waitlist_rows(
                 member_name=member.full_name if member else "",
                 swap_from_zone_name=zone_name,
                 swap_from_space_number=space_number,
+                hold=holds.get(entry.id),
             )
         )
     return rows
@@ -3336,3 +3455,464 @@ def _leave(
         entity_id=entry.id,
         changes={"status": status},
     )
+    # US-09: a customer who leaves the queue gives up the space held for them.
+    hold = _active_hold(session, tenant_id, SpaceHold.waitlist_entry_id == entry.id, lock=True)
+    if hold is not None:
+        _end_hold(session, tenant_id, hold, "released", _RELEASED[status], actor)
+        offer_space_to_queue(session, tenant_id, hold.space_id, hold.held_from, actor)
+
+
+# ---------------------------------------------------------------------------
+# Offer a freed space to the queue (US-09 #50)
+# ---------------------------------------------------------------------------
+
+# Why a hold was released when its customer left the queue another way.
+_RELEASED = {
+    "allocated": "Khách đã được duyệt một chỗ khác.",
+    "withdrawn": "Khách đã rút khỏi danh sách chờ.",
+    "removed": "Nhân viên đã đưa khách ra khỏi danh sách chờ.",
+    "declined": "Khách đã từ chối.",
+    "expired": "Hết hạn xác nhận.",
+}
+
+HoldListener = Callable[[Engine | Connection, uuid.UUID, uuid.UUID, str], None]
+_hold_listeners: list[HoldListener] = []
+_HOLD_EVENTS = "parking.hold_events"
+
+
+def on_hold_changed(listener: HoldListener) -> Callable[[], None]:
+    """Call `listener(bind, tenant_id, hold_id, status)` after each commit that offered a
+    space or changed a hold: `offered`, `confirmed`, `converted`, `declined`, `expired`,
+    `released`. It runs after the commit, so it uses its own session on `bind`. Channels
+    sends the "space held for you" and staff emails from it. Returns a function that
+    unsubscribes."""
+    _hold_listeners.append(listener)
+    return lambda: _hold_listeners.remove(listener)
+
+
+def _hold_changed(session: Session, hold: SpaceHold) -> None:
+    session.info.setdefault(_HOLD_EVENTS, []).append((hold.tenant_id, hold.id, hold.status))
+
+
+@event.listens_for(Session, "after_commit")
+def _publish_hold_events(session: Session) -> None:
+    changes = session.info.pop(_HOLD_EVENTS, [])
+    if not changes or not _hold_listeners:
+        return
+    bind = session.get_bind()
+    for tenant_id, hold_id, status in changes:
+        for listener in list(_hold_listeners):
+            try:
+                listener(bind, tenant_id, hold_id, status)
+            except Exception as exc:
+                # Ids and the error type only (PDPL); the hold itself is saved.
+                logger.warning(
+                    "hold listener failed tenant=%s hold=%s status=%s error=%s",
+                    tenant_id,
+                    hold_id,
+                    status,
+                    type(exc).__name__,
+                )
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_hold_events(session: Session) -> None:
+    session.info.pop(_HOLD_EVENTS, None)
+
+
+def get_settings(session: Session, tenant_id: uuid.UUID) -> ParkingSettingsRead:
+    return ParkingSettingsRead(offer_hold_days=_hold_days(session, tenant_id))
+
+
+def update_settings(
+    session: Session, tenant_id: uuid.UUID, data: ParkingSettingsUpdate, actor: str
+) -> ParkingSettingsRead:
+    """Change the tenant's Parking settings; holds already offered keep their deadline."""
+    row = session.scalar(
+        select(ParkingSettings).where(ParkingSettings.tenant_id == tenant_id).with_for_update()
+    )
+    if row is None:
+        row = ParkingSettings(tenant_id=tenant_id, created_by=actor)
+        session.add(row)
+    before = row.offer_hold_days
+    row.offer_hold_days = data.offer_hold_days
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="update",
+        entity="parking_settings",
+        entity_id=row.id,
+        changes={"offer_hold_days": {"from": before, "to": data.offer_hold_days}},
+    )
+    session.commit()
+    return get_settings(session, tenant_id)
+
+
+def offer_space_to_queue(
+    session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID, held_from: date, actor: str
+) -> SpaceHoldRead | None:
+    """Hold a freed space for the first `waiting` customer of its vehicle type (US-09).
+
+    Nothing happens when the space is not active, is already held, is not free from
+    `held_from` onwards, or nobody is waiting: the space is then simply free. The customer
+    has the tenant's `offer_hold_days` to confirm, to the end of the last day. Their entry
+    becomes `offered` and keeps its place. Flushes; the caller commits, and the "offered"
+    event goes out after the commit.
+    """
+    held_from = max(held_from, tenant_today())
+    row = session.execute(
+        select(Space, Zone)
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(Space.tenant_id == tenant_id, Space.id == space_id)
+        .with_for_update(of=Space)
+    ).first()
+    if row is None:
+        return None
+    space, zone = row
+    if space.status != "active" or zone.status != "active":
+        return None
+    if _active_hold(session, tenant_id, SpaceHold.space_id == space.id) is not None:
+        return None
+    if _overlaps(session, tenant_id, Allocation.space_id == space.id, held_from, None):
+        return None
+    entry = session.scalar(
+        select(WaitlistEntry)
+        .where(
+            WaitlistEntry.tenant_id == tenant_id,
+            WaitlistEntry.vehicle_type == zone.vehicle_type,
+            WaitlistEntry.status == "waiting",
+        )
+        .order_by(WaitlistEntry.queued_at, WaitlistEntry.id)
+        .limit(1)
+        .with_for_update()
+    )
+    if entry is None:
+        return None
+    hold = SpaceHold(
+        tenant_id=tenant_id,
+        space_id=space.id,
+        waitlist_entry_id=entry.id,
+        held_from=held_from,
+        expires_at=_offer_deadline(tenant_today(), _hold_days(session, tenant_id)),
+        status="offered",
+        created_by=actor,
+    )
+    entry.status = "offered"
+    session.add(hold)
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="offer_space",
+        entity="space_hold",
+        entity_id=hold.id,
+        changes={
+            "space_id": space.id,
+            "waitlist_entry_id": entry.id,
+            "held_from": held_from,
+            "expires_at": hold.expires_at,
+        },
+    )
+    _hold_changed(session, hold)
+    return _hold_read(session, tenant_id, hold)
+
+
+def offer_free_space(
+    session: Session, tenant_id: uuid.UUID, vehicle_type: VehicleType, actor: str
+) -> SpaceHoldRead:
+    """Staff offer a space that is free now to the first customer waiting for that type
+    (spaces freed before holds existed, or when staff want to restart an offer)."""
+    vehicle_type = VehicleType(vehicle_type)
+    type_name = _TYPE_NAMES[vehicle_type.value]
+    waiting = session.scalar(
+        select(
+            exists().where(
+                WaitlistEntry.tenant_id == tenant_id,
+                WaitlistEntry.vehicle_type == vehicle_type.value,
+                WaitlistEntry.status == "waiting",
+            )
+        )
+    )
+    if not waiting:
+        raise BusinessRuleError(f"Không có ai đang chờ chỗ {type_name}.")
+    free = check_availability(session, tenant_id, vehicle_type, tenant_today(), limit=_ALL)
+    for candidate in free.candidates:
+        hold = offer_space_to_queue(session, tenant_id, candidate.space_id, tenant_today(), actor)
+        if hold is not None:
+            session.commit()
+            return hold
+    raise BusinessRuleError(f"Không có chỗ {type_name} nào trống để mời.")
+
+
+def list_holds(
+    session: Session, tenant_id: uuid.UUID, *, active_only: bool = True
+) -> list[SpaceHoldRead]:
+    """Holds, newest first; only `offered` and `confirmed` ones by default."""
+    query = select(SpaceHold).where(SpaceHold.tenant_id == tenant_id)
+    if active_only:
+        query = query.where(SpaceHold.status.in_(HOLD_ACTIVE))
+    holds = session.scalars(query.order_by(SpaceHold.created_at.desc(), SpaceHold.id)).all()
+    return _hold_reads(session, tenant_id, holds)
+
+
+def get_hold(session: Session, tenant_id: uuid.UUID, hold_id: uuid.UUID) -> SpaceHoldRead:
+    hold = session.scalar(
+        select(SpaceHold).where(SpaceHold.tenant_id == tenant_id, SpaceHold.id == hold_id)
+    )
+    if hold is None:
+        raise NotFoundError("Không tìm thấy lời mời giữ chỗ.")
+    return _hold_read(session, tenant_id, hold)
+
+
+def get_entry_hold(
+    session: Session, tenant_id: uuid.UUID, entry_id: uuid.UUID
+) -> SpaceHoldRead | None:
+    """The space held for a waitlist entry now (`offered` or `confirmed`), if any."""
+    hold = _active_hold(session, tenant_id, SpaceHold.waitlist_entry_id == entry_id)
+    return _hold_read(session, tenant_id, hold) if hold else None
+
+
+def confirm_hold(
+    session: Session, tenant_id: uuid.UUID, hold_id: uuid.UUID, actor: str
+) -> SpaceHoldRead:
+    """The customer said yes (staff press "They accepted"): the hold no longer expires and
+    waits for staff to approve the allocation. Saying yes again changes nothing."""
+    hold = _locked_hold(session, tenant_id, hold_id)
+    if hold.status == "confirmed":
+        return _hold_read(session, tenant_id, hold)
+    if hold.status != "offered":
+        raise BusinessRuleError("Lời mời giữ chỗ này đã kết thúc.")
+    hold.status = "confirmed"
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="confirm_offer",
+        entity="space_hold",
+        entity_id=hold.id,
+        changes={"status": "confirmed"},
+    )
+    _hold_changed(session, hold)
+    session.commit()
+    return _hold_read(session, tenant_id, hold)
+
+
+def decline_hold(
+    session: Session, tenant_id: uuid.UUID, hold_id: uuid.UUID, reason: str, actor: str
+) -> SpaceHoldRead:
+    """The customer said no, or staff pass the space on ("Offer to next in line now"): the
+    hold and the entry are `declined` with the reason, and the space is offered to the next
+    in line, or becomes free when nobody waits."""
+    hold = _locked_hold(session, tenant_id, hold_id)
+    if hold.status not in HOLD_ACTIVE:
+        raise BusinessRuleError("Lời mời giữ chỗ này đã kết thúc.")
+    _end_hold(session, tenant_id, hold, "declined", reason, actor)
+    entry = session.scalar(
+        select(WaitlistEntry)
+        .where(WaitlistEntry.tenant_id == tenant_id, WaitlistEntry.id == hold.waitlist_entry_id)
+        .with_for_update()
+    )
+    if entry is not None and entry.status in WAITLIST_ACTIVE:
+        _leave(session, tenant_id, entry, "declined", reason, actor)
+    offer_space_to_queue(session, tenant_id, hold.space_id, hold.held_from, actor)
+    session.commit()
+    return _hold_read(session, tenant_id, hold)
+
+
+def expire_holds(session: Session, tenant_id: uuid.UUID, now: datetime | None = None) -> int:
+    """Daily pass: holds the customer did not confirm in time are `expired`, their entries
+    leave the queue as `expired` and each space goes to the next in line. A `confirmed`
+    hold waits for staff and never expires. Returns how many expired."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    holds = session.scalars(
+        select(SpaceHold)
+        .where(
+            SpaceHold.tenant_id == tenant_id,
+            SpaceHold.status == "offered",
+            SpaceHold.expires_at < now,
+        )
+        .order_by(SpaceHold.expires_at, SpaceHold.id)
+        .with_for_update()
+    ).all()
+    for hold in holds:
+        _end_hold(session, tenant_id, hold, "expired", None, SYSTEM)
+        entry = session.scalar(
+            select(WaitlistEntry)
+            .where(WaitlistEntry.tenant_id == tenant_id, WaitlistEntry.id == hold.waitlist_entry_id)
+            .with_for_update()
+        )
+        if entry is not None and entry.status in WAITLIST_ACTIVE:
+            _leave(session, tenant_id, entry, "expired", None, SYSTEM)
+        offer_space_to_queue(session, tenant_id, hold.space_id, hold.held_from, SYSTEM)
+    session.commit()
+    return len(holds)
+
+
+def process_ended_allocations(
+    session: Session, tenant_id: uuid.UUID, today: date | None = None
+) -> int:
+    """Daily pass (US-12 contract, until the job queue #21): allocations whose end date has
+    passed get the "allocation ended" handling once: the card is locked and the space is
+    offered to the queue from the day after the end. Returns how many were processed."""
+    today = today or tenant_today()
+    allocations = session.scalars(
+        select(Allocation)
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.voided_at.is_(None),
+            Allocation.ended_processed_at.is_(None),
+            Allocation.end_date < today,
+        )
+        .order_by(Allocation.end_date, Allocation.id)
+        .with_for_update()
+    ).all()
+    for allocation in allocations:
+        _process_ended(session, tenant_id, allocation, SYSTEM)
+    session.commit()
+    return len(allocations)
+
+
+SYSTEM = "system"
+
+
+def _hold_days(session: Session, tenant_id: uuid.UUID) -> int:
+    days = session.scalar(
+        select(ParkingSettings.offer_hold_days).where(ParkingSettings.tenant_id == tenant_id)
+    )
+    return days or DEFAULT_OFFER_HOLD_DAYS
+
+
+def _offer_deadline(offered_on: date, days: int) -> datetime:
+    """The end of the last day to confirm in the tenant's time zone, stored in UTC."""
+    last = datetime.combine(offered_on + timedelta(days=days), time.max, tzinfo=TENANT_TIME_ZONE)
+    return last.astimezone(UTC)
+
+
+def _aware(value: datetime) -> datetime:
+    """SQLite returns stored UTC times without their zone."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _active_hold(
+    session: Session, tenant_id: uuid.UUID, *conditions, lock: bool = False
+) -> SpaceHold | None:
+    query = select(SpaceHold).where(
+        SpaceHold.tenant_id == tenant_id, SpaceHold.status.in_(HOLD_ACTIVE), *conditions
+    )
+    return session.scalar(query.with_for_update() if lock else query)
+
+
+def _locked_hold(session: Session, tenant_id: uuid.UUID, hold_id: uuid.UUID) -> SpaceHold:
+    hold = session.scalar(
+        select(SpaceHold)
+        .where(SpaceHold.tenant_id == tenant_id, SpaceHold.id == hold_id)
+        .with_for_update()
+    )
+    if hold is None:
+        raise NotFoundError("Không tìm thấy lời mời giữ chỗ.")
+    return hold
+
+
+def _end_hold(
+    session: Session,
+    tenant_id: uuid.UUID,
+    hold: SpaceHold,
+    status: str,
+    reason: str | None,
+    actor: str,
+) -> None:
+    hold.status = status
+    hold.status_reason = reason
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action=f"{status}_offer",
+        entity="space_hold",
+        entity_id=hold.id,
+        changes={"status": status, **({"reason": reason} if reason else {})},
+    )
+    _hold_changed(session, hold)
+
+
+def _convert_hold(
+    session: Session, tenant_id: uuid.UUID, hold: SpaceHold, allocation_id: uuid.UUID, actor: str
+) -> None:
+    """Staff approved the held space for its customer: the hold becomes the allocation."""
+    hold.status = "converted"
+    hold.allocation_id = allocation_id
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="convert_offer",
+        entity="space_hold",
+        entity_id=hold.id,
+        changes={"status": "converted", "allocation_id": allocation_id},
+    )
+    _hold_changed(session, hold)
+
+
+def _hold_for_request(
+    session: Session, tenant_id: uuid.UUID, hold: SpaceHold, request_id: uuid.UUID | None
+) -> bool:
+    """Whether the allocation being approved is for the request the space is held for."""
+    if request_id is None:
+        return False
+    entry_request = session.scalar(
+        select(WaitlistEntry.request_id).where(
+            WaitlistEntry.tenant_id == tenant_id, WaitlistEntry.id == hold.waitlist_entry_id
+        )
+    )
+    return entry_request == request_id
+
+
+def _held_for_queue(number: str, hold: SpaceHold) -> str:
+    if hold.status == "confirmed":
+        return f"Chỗ {number} đang được giữ cho khách trong danh sách chờ đã đồng ý, chờ duyệt."
+    until = _aware(hold.expires_at).astimezone(TENANT_TIME_ZONE)
+    return f"Chỗ {number} đang được giữ cho người đầu danh sách chờ đến hết ngày {until:%d/%m/%Y}."
+
+
+def _active_holds_by_space(
+    session: Session, tenant_id: uuid.UUID
+) -> dict[uuid.UUID, SpaceHoldRead]:
+    holds = session.scalars(
+        select(SpaceHold).where(SpaceHold.tenant_id == tenant_id, SpaceHold.status.in_(HOLD_ACTIVE))
+    ).all()
+    return {h.space_id: h for h in _hold_reads(session, tenant_id, holds)}
+
+
+def _hold_read(session: Session, tenant_id: uuid.UUID, hold: SpaceHold) -> SpaceHoldRead:
+    return _hold_reads(session, tenant_id, [hold])[0]
+
+
+def _hold_reads(session: Session, tenant_id: uuid.UUID, holds) -> list[SpaceHoldRead]:
+    holds = list(holds)
+    if not holds:
+        return []
+    places = {
+        row[0]: row[1:]
+        for row in session.execute(
+            select(Space.id, Space.number, Zone.name, Zone.vehicle_type)
+            .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+            .where(Space.tenant_id == tenant_id, Space.id.in_({h.space_id for h in holds}))
+        )
+    }
+    return [
+        SpaceHoldRead(
+            id=h.id,
+            space_id=h.space_id,
+            space_number=places[h.space_id][0],
+            zone_name=places[h.space_id][1],
+            vehicle_type=places[h.space_id][2],
+            waitlist_entry_id=h.waitlist_entry_id,
+            held_from=h.held_from,
+            expires_at=_aware(h.expires_at),
+            status=h.status,
+            status_reason=h.status_reason,
+            allocation_id=h.allocation_id,
+        )
+        for h in holds
+    ]

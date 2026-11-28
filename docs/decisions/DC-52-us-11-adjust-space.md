@@ -81,6 +81,17 @@ routes, bilingual drafts and 8 tests. Checked against the story:
 - **Decision.** Not built here. The old allocation ends with `end_reason = 'swapped'` on the
   day before the effective date; US-09's "allocation ended" handling offers the space from
   the next day. A test checks the space is free for cars from the effective date.
+- **Update, 28 Nov 2026 (merge of develop after US-09, PR #68).** US-09's
+  `_process_ended` now calls `offer_space_to_queue`, so the old space is offered to its
+  queue when the old allocation's end is processed: at once when the last day has passed,
+  otherwise by the daily pass. A swap onto a space held for the waitlist is allowed only
+  for the swap entry it is held for; the hold becomes the new allocation
+  (`_convert_hold`), and that entry leaves the queue as `allocated`. In the merge, the
+  swap keeps US-11's order (card first, then the end handling, so a kept card is not
+  locked) and US-09's single "leave the queue" step for the new type.
+  US-09's test `test_the_swap_entry_takes_its_held_space_and_frees_the_old_one` now sends
+  the holder's scooter (`new_vehicle_id`) and `confirm_short_notice` for a swap from
+  today, as US-11 requires (decisions 1 and 3).
 
 ### 6. Withdraw from the queue
 
@@ -113,4 +124,4 @@ in the PR review or the next meeting. Question 2 is still open.
 | # | Ask | Question | Answer, or what the code does until answered |
 |---|---|---|---|
 | 1 | BeBee | When a space changes type (car to scooter or back), can the customer keep their card, or is a new card always needed? | Answered (Ti, 28 Nov 2026): a new card by default, and staff may choose to keep it (`card_action`). The code already does this. |
-| 2 | Vy (US-09) | The freed space of a swap goes to its queue: which function should the swap call to start the offer? | Still open. The space is simply free; no offer is started. |
+| 2 | Vy (US-09) | The freed space of a swap goes to its queue: which function should the swap call to start the offer? | Answered by US-09's code (PR #68): none. The end handling (`_process_ended`) offers the space; see decision 5. |

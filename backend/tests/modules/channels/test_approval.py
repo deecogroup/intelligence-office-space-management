@@ -25,7 +25,12 @@ from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.parking import seed as parking_seed
 from deeco.modules.parking.models import Allocation, Card
 from deeco.modules.parking.schemas import VehicleType
-from deeco.modules.parking.service import join_waitlist, tenant_today
+from deeco.modules.parking.service import (
+    get_hold,
+    join_waitlist,
+    offer_free_space,
+    tenant_today,
+)
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"), reason="Parking needs PostgreSQL: set TEST_DATABASE_URL"
@@ -276,6 +281,46 @@ def test_approving_a_waiting_customer_takes_them_off_the_queue(
     assert (waiting["status"], waiting["position"]) == ("allocated", None)
 
 
+def test_a_space_held_for_the_customer_is_proposed_and_converted(
+    client, make_request, mailbox
+) -> None:
+    """US-09: the space held for the request's waitlist entry is proposed to staff (it is not
+    free for anyone else), and approving it turns the hold into the allocation."""
+    request_id = make_request()
+    other_id = make_request()
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        request = session.get(Request, uuid.UUID(request_id))
+        joined = join_waitlist(
+            session,
+            BEBEE,
+            member_id=request.member_id,
+            vehicle_type=VehicleType.CAR,
+            plate="51A-999.01",
+            request_id=request.id,
+            actor="test",
+        )
+        request.waitlist_entry_id = joined.entry.id
+        session.commit()
+        hold = offer_free_space(session, BEBEE, VehicleType.CAR, "staff")
+    assert hold.space_id == uuid.UUID(C1_05)
+
+    body = proposal(client, request_id)
+    assert body["space_id"] == C1_05
+    held = next(c for c in body["checks"] if c["key"] == "held")
+    assert held["level"] == "ok"
+    assert held["text"].startswith("Space C1-05 is held for this customer from the waitlist")
+    # Nobody else is offered the held space.
+    assert proposal(client, other_id)["free_count"] == 0
+
+    result = approve(client, request_id, body).json()
+    assert result["sent"] is True
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        assert get_hold(session, BEBEE, hold.id).status == "converted"
+    assert result["request"]["waitlist"]["status"] == "allocated"
+
+
 def test_short_notice_needs_confirmation(client, make_request, mailbox) -> None:
     today = tenant_today()
     request_id = make_request(extracted=_extracted(start=today))
@@ -492,3 +537,25 @@ def test_sender_check_is_in_english(client, make_request) -> None:
         "level": "block",
         "text": "Only a company administrator may ask for this.",
     }
+
+
+def test_the_lease_limit_is_checked_before_approving(client, make_request, mailbox) -> None:
+    from deeco.modules.directory import service as directory
+    from deeco.modules.directory.schemas import CompanyUpdate
+
+    # Acme's lease allows 3 cars and it holds 2.
+    request_id = make_request()
+    body = proposal(client, request_id)
+    limit = next(c for c in body["checks"] if c["key"] == "space_limit")
+    assert limit["level"] == "ok" and "uses 2 of 3 car spaces" in limit["text"]
+
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        acme = parking_seed.seed_id(BEBEE, "company:acme")
+        directory.update_company(session, BEBEE, acme, CompanyUpdate(car_space_limit=2), "staff")
+    full = proposal(client, request_id)
+    limit = next(c for c in full["checks"] if c["key"] == "space_limit")
+    assert limit["level"] == "block" and "already uses 2 of 2 car spaces" in limit["text"]
+    # The request page says the lease is full, not only that the building has a space.
+    assert approve(client, request_id, full).status_code == 422
+    assert allocations(client, request_id) == []

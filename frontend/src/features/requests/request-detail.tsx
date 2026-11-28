@@ -26,6 +26,7 @@ import { VehicleChangeCard } from "@/features/parking/vehicle-change";
 import { errorMessage } from "@/lib/api";
 import {
   AI_PENDING_TEXT,
+  AccountingChip,
   AiCheckingChip,
   OverdueChip,
   StatusChip,
@@ -148,6 +149,17 @@ export function RequestDetailPanel({
           </span>
         )}
         {detail.ai_pending && <AiCheckingChip pending={detail.ai_pending} />}
+        {detail.assigned_group === "accounting" && (
+          <span
+            title={
+              detail.assigned_at
+                ? `Assigned to accounting ${formatDateTime(detail.assigned_at)}`
+                : "Assigned to accounting"
+            }
+          >
+            <AccountingChip />
+          </span>
+        )}
         <span className="sr-lab">Type</span>
         <TypeChip type={detail.type} />
         {detail.type_source === "staff" && (
@@ -176,6 +188,17 @@ export function RequestDetailPanel({
       )}
       {detail.stall && (
         <StallPanel tenantId={tenantId} detail={detail} onChanged={changed} />
+      )}
+      {detail.assigned_group === "accounting" && (
+        <div className="ap-banner ap-amber" role="status">
+          With accounting: the holding reply was sent and accounting were emailed. They set the
+          outcome on the <Link href={`/requests/fee-check?request=${detail.id}`}>Fee check</Link>.
+        </div>
+      )}
+      {!detail.assigned_group && detail.handback_note && (
+        <div className="ap-banner" role="status">
+          <b>Back from accounting.</b> {detail.handback_note}
+        </div>
       )}
       <ApprovedPanel detail={detail} />
 
@@ -790,6 +813,21 @@ export function AvailabilityPanel({
                     </span>
                   )}
                 </p>
+                {c.space_limit !== null && c.space_used !== null && (
+                  <p className="sr-mt">
+                    {c.space_used >= c.space_limit ? (
+                      <span className="sr-chip sr-tone-red">Lease full</span>
+                    ) : (
+                      <span className="sr-chip sr-tone-green">Lease OK</span>
+                    )}{" "}
+                    {detail.company_name ?? "The company"} uses {c.space_used}{" "}
+                    of {c.space_limit}{" "}
+                    {c.vehicle_type === "car" ? "car" : "scooter"} spaces its
+                    lease allows
+                    {c.space_used >= c.space_limit &&
+                      ": no space can be approved."}
+                  </p>
+                )}
                 {c.candidates.length > 0 && (
                   <p className="sr-mt">
                     Candidates:{" "}

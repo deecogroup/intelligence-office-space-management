@@ -29,7 +29,13 @@ export type RequestListItem = {
   reminder_count: number;
   /** The AI is still working on it: "AI checking" on the queue. */
   ai_pending: AiPending | null;
+  /** US-15: the group it is assigned to besides staff ("accounting"), and since when. */
+  assigned_group: AssignedGroup | null;
+  assigned_at: string | null;
 };
+
+/** US-15: a group a request can be assigned to besides staff. */
+export type AssignedGroup = "accounting";
 
 /** What the AI is still doing on a request: reading it (labelling) or writing the draft. */
 export type AiPending = "reading" | "drafting";
@@ -40,6 +46,8 @@ export type RequestCount = {
   type: string | null;
   /** US-18: Overdue requests are counted apart. */
   overdue: boolean;
+  /** US-15: and so are requests assigned to accounting. */
+  assigned_group: AssignedGroup | null;
   count: number;
 };
 
@@ -312,6 +320,11 @@ export type RequestDetail = {
   waiting_on_staff_since: string | null;
   /** The AI is still working on it; the page checks back meanwhile. */
   ai_pending: AiPending | null;
+  /** US-15: the group it is assigned to, since when, and the group's note when it handed
+   * the request back to staff. */
+  assigned_group: AssignedGroup | null;
+  assigned_at: string | null;
+  handback_note: string | null;
   ai_results: AiResult[];
   corrections: LabelCorrection[];
   drafts: ReplyDraft[];
@@ -369,6 +382,9 @@ export type AvailabilityCheck = {
   created_by: string;
   /** How many of this type the request asks for (several vehicles in one email). */
   requested_count: number | null;
+  /** The company's lease for this type: spaces allowed and held from the start date. */
+  space_limit: number | null;
+  space_used: number | null;
 };
 
 export const AVAILABILITY_TRIGGER_NAMES: Record<

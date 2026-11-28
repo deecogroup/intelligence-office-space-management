@@ -4,6 +4,8 @@ import logging
 import signal
 import threading
 
+from sqlalchemy.orm import Session
+
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.modules.channels import (
@@ -12,12 +14,15 @@ from deeco.modules.channels import (
     drafting,
     labelling,
     notifications,
+    offers,
     poller,
     reminders,
     resume,
     waitlist,
 )
+from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import gmail_http
+from deeco.modules.parking import daily as parking_daily
 
 logger = logging.getLogger("deeco.worker")
 
@@ -43,11 +48,16 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
         adapter_for = gmail_http.adapter_for(settings)
         unsubscribers.append(waitlist.register(engine, adapter_for, settings))
         unsubscribers.append(notifications.register(engine, adapter_for, settings))
+        # US-09: held spaces from the daily pass email the customer and staff.
+        unsubscribers.append(offers.register(engine, adapter_for, settings))
     polling = _start_poller(engine, settings, stop)
     # Stale request reminders (US-18) on their own thread until the job queue (#21).
     reminding = _start_reminders(engine, settings, stop)
     waitlist_retry = _start_waitlist_retry(engine, settings, stop)
     staff_retry = _start_staff_notification_retry(engine, settings, stop)
+    offer_retry = _start_offer_retry(engine, settings, stop)
+    # Ended allocations and expired waitlist holds (US-12 contract, US-09) until #21.
+    parking_pass = _start_parking_daily(engine, settings, stop)
     # AI steps whose event was raised in the API, where nothing listens (#21 replaces it).
     catching_up = threading.Thread(
         target=catch_up.run_worker,
@@ -66,7 +76,16 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     try:
         stop.wait()
     finally:
-        for thread in (polling, reminding, waitlist_retry, staff_retry, catching_up):
+        threads = (
+            polling,
+            reminding,
+            waitlist_retry,
+            staff_retry,
+            offer_retry,
+            parking_pass,
+            catching_up,
+        )
+        for thread in threads:
             if thread is not None:
                 thread.join(timeout=settings.gmail_timeout_seconds + 5)
         for unsubscribe in unsubscribers:
@@ -122,6 +141,43 @@ def _start_waitlist_retry(
         args=(engine, gmail_http.adapter_for(settings), settings),
         kwargs={"stop": stop},
         name="waitlist-retry",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_offer_retry(
+    engine, settings: Settings, stop: threading.Event
+) -> threading.Thread | None:
+    """Send the offer emails (US-09) still missing, including offers made in the API when it
+    has no mail client; the job queue (#21) replaces it."""
+    if not gmail_http.gmail_configured(settings):
+        return None
+    thread = threading.Thread(
+        target=offers.run_worker,
+        args=(engine, gmail_http.adapter_for(settings), settings),
+        kwargs={"stop": stop},
+        name="offer-emails",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_parking_daily(engine, settings: Settings, stop: threading.Event) -> threading.Thread:
+    """Parking's daily pass for every tenant with a mailbox (the tenants the worker serves
+    until Platform lists tenants); the job queue (#21) replaces the thread."""
+
+    def tenant_ids() -> set:
+        with Session(engine) as session:
+            return {a.tenant_id for a in channels_service.list_active_channel_accounts(session)}
+
+    thread = threading.Thread(
+        target=parking_daily.run_worker,
+        args=(engine, tenant_ids, settings),
+        kwargs={"stop": stop},
+        name="parking-daily",
         daemon=True,
     )
     thread.start()

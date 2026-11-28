@@ -40,7 +40,12 @@ from deeco.modules.channels.schemas import (
 from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import RequestType, VehicleCreate
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import AllocationCreate, SpaceCandidate, VehicleType
+from deeco.modules.parking.schemas import (
+    AllocationCreate,
+    SpaceCandidate,
+    SpaceUse,
+    VehicleType,
+)
 
 NEW_SPACE = "new_space"
 _VEHICLE = {"car": "car", "scooter": "scooter"}
@@ -131,26 +136,43 @@ def proposal(
     else:
         vehicle_type = extracted.vehicle_type if extracted else None
 
+    # US-09: a space held for this customer's waitlist entry is theirs to approve.
+    hold = None
+    if request.waitlist is not None and request.waitlist.position is not None:
+        hold = parking.get_entry_hold(session, tenant_id, request.waitlist.id)
+    entry_id = hold.waitlist_entry_id if hold else None
+
     spaces, free_count, chosen_space, space_taken = [], 0, None, False
     if vehicle_type is not None:
         found = parking.check_availability(
-            session, tenant_id, VehicleType(vehicle_type), start, limit=parking.MAX_CANDIDATES
+            session,
+            tenant_id,
+            VehicleType(vehicle_type),
+            start,
+            limit=parking.MAX_CANDIDATES,
+            for_entry_id=entry_id,
         )
         spaces, free_count = found.candidates, found.free_count
         if space_id is not None:
             chosen_space = next((c for c in spaces if c.space_id == space_id), None)
             if chosen_space is None and not _is_free(
-                session, tenant_id, vehicle_type, start, space_id
+                session, tenant_id, vehicle_type, start, space_id, entry_id
             ):
                 space_taken = True
         if chosen_space is None and not space_taken and spaces:
-            chosen_space = spaces[0]
+            held = hold.space_id if hold else None
+            chosen_space = next((c for c in spaces if c.space_id == held), spaces[0])
 
     stock = parking.card_stock(session, tenant_id)
     typed = (card_code or "").strip().upper() or None
     code = typed or stock.next_code
     card_source = "staff" if typed else ("stock" if code else None)
 
+    space_use = (
+        parking.company_space_use(session, tenant_id, request.company_id, vehicle_type, start)
+        if request.company_id and vehicle_type
+        else None
+    )
     checks = _checks(
         session,
         tenant_id,
@@ -160,6 +182,7 @@ def proposal(
         registered=registered,
         plate_text=plate_text,
         vehicle_type=vehicle_type,
+        space_use=space_use,
         start=start,
         earliest=earliest,
         free_count=free_count,
@@ -168,6 +191,20 @@ def proposal(
         code=code,
         stock=stock.in_stock,
     )
+    if hold is not None:
+        until = hold.expires_at.astimezone(parking.TENANT_TIME_ZONE)
+        checks.append(
+            ApprovalCheck(
+                key="held",
+                level="ok" if chosen_space and chosen_space.space_id == hold.space_id else "note",
+                text=f"Space {hold.space_number} is held for this customer from the waitlist "
+                + (
+                    "(they accepted)."
+                    if hold.status == "confirmed"
+                    else f"until the end of {until:%d/%m/%Y}."
+                ),
+            )
+        )
     reply = None
     plate = vehicle.plate if vehicle else (to_create.plate if to_create else None)
     if plate and vehicle_type and chosen_space and code and latest is not None:
@@ -521,11 +558,17 @@ def _match_plate(
 
 
 def _is_free(
-    session: Session, tenant_id: uuid.UUID, vehicle_type: str, start: date, space_id: uuid.UUID
+    session: Session,
+    tenant_id: uuid.UUID,
+    vehicle_type: str,
+    start: date,
+    space_id: uuid.UUID,
+    entry_id: uuid.UUID | None = None,
 ) -> bool:
-    """Whether a space beyond the first candidates shown is still free."""
+    """Whether a space beyond the first candidates shown is still free (a space held for
+    the request's waitlist entry counts as free for it)."""
     found = parking.check_availability(
-        session, tenant_id, VehicleType(vehicle_type), start, limit=500
+        session, tenant_id, VehicleType(vehicle_type), start, limit=500, for_entry_id=entry_id
     )
     return any(c.space_id == space_id for c in found.candidates)
 
@@ -540,6 +583,7 @@ def _checks(
     registered: RegisteredPlate | None,
     plate_text: str | None,
     vehicle_type: str | None,
+    space_use: SpaceUse | None,
     start: date,
     earliest: date,
     free_count: int,
@@ -650,6 +694,21 @@ def _checks(
         )
     else:
         add("space", "ok", f"Space {chosen_space.number} is free from {day}")
+
+    if space_use is not None and vehicle_type is not None:
+        # Parking refuses the allocation past the lease limit; say so before staff approve.
+        name = _VEHICLE[vehicle_type]
+        lease = f"{space_use.used} of {space_use.limit} {name} spaces its lease allows"
+        if space_use.room == 0:
+            add(
+                "space_limit",
+                "block",
+                f"{company} already uses {lease} on "
+                f"{replies.format_date(space_use.day)}. Approving another is refused: "
+                "tell the customer, or ask BeBee to change the lease limit in Admin.",
+            )
+        else:
+            add("space_limit", "ok", f"{company} uses {lease}")
 
     if code:
         add("card", "ok", f"Parking card {code} ({stock} in stock)")

@@ -156,6 +156,9 @@ class RequestListItem(BaseModel):
     waiting_on_staff_since: datetime | None = None
     # The AI is still working on it (`service.ai_pending`): "AI checking" on the queue.
     ai_pending: AiPending | None = None
+    # US-15: the group it is assigned to besides staff (`accounting`), and since when.
+    assigned_group: str | None = None
+    assigned_at: datetime | None = None
 
 
 class ReplyInput(BaseModel):
@@ -179,6 +182,8 @@ class RequestCount(BaseModel):
     type: str | None
     # US-18: Overdue requests are counted apart, so the Overdue filter has its count too.
     overdue: bool = False
+    # US-15: and so are requests assigned to a group, for the "Assigned to accounting" count.
+    assigned_group: str | None = None
     count: int
 
 
@@ -321,6 +326,11 @@ class RequestRead(BaseModel):
     waiting_on_staff_since: datetime | None = None
     # The AI is still working on it (`service.ai_pending`); the page checks back meanwhile.
     ai_pending: AiPending | None = None
+    # US-15: the group it is assigned to besides staff (`accounting`), since when, and the
+    # note the group wrote when it handed the request back.
+    assigned_group: str | None = None
+    assigned_at: datetime | None = None
+    handback_note: str | None = None
 
 
 class StallAction(BaseModel):
@@ -430,6 +440,11 @@ class AvailabilityCheckRead(BaseModel):
     # How many vehicles of this type the request asks for (several in one email), from the
     # request's details; None on a check read on its own.
     requested_count: int | None = None
+    # The company's lease for this type, worked out when the request is read (not stored):
+    # how many spaces it allows and the most the company holds from the start date. None:
+    # no limit set.
+    space_limit: int | None = None
+    space_used: int | None = None
 
 
 # US-07: approve an allocation from a New space request

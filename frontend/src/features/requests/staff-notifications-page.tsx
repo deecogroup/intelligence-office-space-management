@@ -38,6 +38,7 @@ const EVENTS = [
   "A new request arrives: its number, type, company, the AI summary and a link. A request that stops at once (unknown sender, no text, not labelled) says so.",
   "A customer writes again on a request: one line saying what changed.",
   "A customer joins the waitlist.",
+  "A freed space is held for the first customer in the queue (offer ready), and an offer is declined or runs out.",
   "A request has waited for staff too long (reminders).",
 ];
 
