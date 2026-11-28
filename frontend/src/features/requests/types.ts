@@ -382,6 +382,9 @@ export type AvailabilityCheck = {
   created_by: string;
   /** How many of this type the request asks for (several vehicles in one email). */
   requested_count: number | null;
+  /** The company's lease for this type: spaces allowed and held from the start date. */
+  space_limit: number | null;
+  space_used: number | null;
 };
 
 export const AVAILABILITY_TRIGGER_NAMES: Record<

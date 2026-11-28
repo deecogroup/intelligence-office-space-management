@@ -440,6 +440,11 @@ class AvailabilityCheckRead(BaseModel):
     # How many vehicles of this type the request asks for (several in one email), from the
     # request's details; None on a check read on its own.
     requested_count: int | None = None
+    # The company's lease for this type, worked out when the request is read (not stored):
+    # how many spaces it allows and the most the company holds from the start date. None:
+    # no limit set.
+    space_limit: int | None = None
+    space_used: int | None = None
 
 
 # US-07: approve an allocation from a New space request

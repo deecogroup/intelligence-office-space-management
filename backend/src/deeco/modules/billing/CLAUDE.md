@@ -7,6 +7,13 @@ escalation to accounting (US-15 #56).
 
 - Tables: `billing_rate_cards`, `billing_notices`, `billing_notice_lines`,
   `billing_one_off_fees` (migrations 0008, 0022, 0024), `billing_dispute_escalations` (0026).
+- Payment notices (US-20): the list carries company name, line count and total
+  (`_with_summary`). A line without a rate holds its draft (`input_snapshot["missing_rates"]`;
+  approve refuses it). Generating again makes every draft again from the source data (lines
+  are never edited by hand). VAT is rounded half up to a whole đồng per line. A failed
+  notice is sent again with the same key. `send_ready` approves and sends a month's ready
+  notices within `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per
+  notice. Decisions: `docs/decisions/DC-61-us-20-payment-notices.md`.
 - Escalation (US-15): when the recheck says `cannot_tell`, `escalate_dispute`
   (`POST /billing/notices/{id}/escalation`) builds the holding reply (`holding_replies`, both
   languages, no amount, no judgment) and the accounting email, and calls Channels

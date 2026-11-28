@@ -1114,7 +1114,9 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         corrections=[LabelCorrectionRead.model_validate(c) for c in corrections],
         drafts=[ReplyDraftRead.model_validate(d) for d in drafts],
         availability=AvailabilityCheckRead.model_validate(availability) if availability else None,
-        availability_checks=_checks_per_type(checks, extracted),
+        availability_checks=_with_lease(
+            session, tenant_id, request.company_id, _checks_per_type(checks, extracted)
+        ),
         availability_pending=availability_pending(request.type, extracted),  # type: ignore[arg-type]
         details_required=list(analysis.REQUIRED_FIELDS.get(request.type or "", ())),
         details_missing=analysis.missing_required(extracted, request.type),
@@ -1193,6 +1195,29 @@ def _checks_per_type(
         for vehicle_type, count in analysis.requested_vehicles(extracted)
         if vehicle_type in latest
     ]
+
+
+def _with_lease(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID | None,
+    checks: list[AvailabilityCheckRead],
+) -> list[AvailabilityCheckRead]:
+    """Each check with the company's lease use for its type from its start date, so staff
+    see when the lease, not the building, is what is full."""
+    if company_id is None:
+        return checks
+    out = []
+    for check in checks:
+        use = parking.company_space_use(
+            session, tenant_id, company_id, check.vehicle_type, check.start_date
+        )
+        out.append(
+            check.model_copy(update={"space_limit": use.limit, "space_used": use.used})
+            if use
+            else check
+        )
+    return out
 
 
 def _utc(value: datetime) -> datetime:
