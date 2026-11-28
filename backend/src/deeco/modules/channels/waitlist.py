@@ -9,9 +9,8 @@ staff review:
   never a date. A customer already waiting who writes in a new thread gets it on that
   thread too, with their current place (no second entry);
 - **staff**: an English notice with the request number, company, vehicle type and queue
-  number, and a link to the request. It goes to the parking mailbox through `send_new`,
-  like the stale reminders, until US-16 (#57) brings the staff recipient list and its
-  notification service, which replaces `_notify_staff`.
+  number, and a link to the request, through the staff notification service
+  (`notifications.notify`, US-16 #57) to the tenant's staff recipient list.
 
 Each email has one idempotency key per request, so a repeat (another check, a retry) never
 sends twice. `run_once` retries emails that failed, until the job queue (#21) does it.
@@ -32,7 +31,7 @@ from sqlalchemy.orm import Session
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import events, outbound, replies, service
+from deeco.modules.channels import events, notifications, outbound, replies, service
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import (
     ChannelAccount,
@@ -134,7 +133,9 @@ def notify(
     except BusinessRuleError as exc:
         logger.warning("waitlist email not sent request=%s reason=%s", request_id, exc)
         customer = "failed"
-    staff = _notify_staff(session, account, adapter, request_id, subject, body, customer)
+    staff = _notify_staff(
+        session, account.tenant_id, adapter_for, request_id, subject, body, customer
+    )
     logger.info(
         "waitlist emails request=%s position=%s customer=%s staff=%s",
         request_id,
@@ -147,29 +148,29 @@ def notify(
 
 def _notify_staff(
     session: Session,
-    account: ChannelAccountRead,
-    adapter: ChannelAdapter,
+    tenant_id: uuid.UUID,
+    adapter_for: AdapterFor,
     request_id: uuid.UUID,
     subject: str,
     body: str,
     customer_status: str,
 ) -> str:
-    """Until US-16 (#57): one email to the parking mailbox, the shared staff inbox."""
+    """The staff notice through the staff notification service (US-16 #57), to the staff
+    recipient list, once per request (`staff_key`). Returns the notification's status."""
     if customer_status != "sent":
         body += (
             "\n\nThe automatic email to the customer has not gone out yet; it is tried again "
             "for two days."
         )
-    return outbound.send_new(
+    return notifications.notify(
         session,
-        account,
-        adapter,
-        to=[account.external_id],
+        tenant_id,
+        adapter_for,
+        event_type=notifications.WAITLIST_JOINED,
+        request_id=request_id,
+        key=staff_key(request_id),
         subject=subject,
         body=body,
-        idempotency_key=staff_key(request_id),
-        actor=SYSTEM_ACTOR,
-        request_id=request_id,
     ).status
 
 

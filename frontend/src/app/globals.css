@@ -407,3 +407,10 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .list-card .ant-table-wrapper .ant-table-tbody > tr.directory-row { cursor: pointer; }
 .list-card .ant-table-wrapper .ant-table-tbody > tr.directory-row-selected { cursor: pointer; }
 .list-card .ant-table-wrapper .ant-table-tbody > tr.directory-row-selected > td { background: #eef4fb; }
+
+/* Waitlist (US-21 #62), the "Waitlist and offers" board of ui-ux-template.html. */
+.waitlist-tab-count { display: inline-block; min-width: 20px; margin-left: 8px; padding: 0 6px; background: #e8ecef; color: #3e4e5c; font-size: 12px; font-weight: 600; text-align: center; }
+.waitlist-list .ant-table-wrapper .ant-table-thead > tr > th { text-transform: uppercase; letter-spacing: .04em; }
+.waitlist-side { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.waitlist-free-count { display: block; margin-bottom: 6px; font-size: 26px; font-weight: 700; line-height: 1.2; }
+.waitlist-entry-line { margin: -6px 0 12px; }

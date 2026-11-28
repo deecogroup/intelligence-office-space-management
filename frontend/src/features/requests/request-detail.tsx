@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import {
   Alert,
   App,
@@ -612,7 +613,7 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
           <dd>
             {e.plate ? (
               <>
-                {e.plate.normalized}{" "}
+                {formatPlate(e.plate.normalized)}{" "}
                 <span className="sr-note">&ldquo;{e.plate.text}&rdquo;</span>
                 {!e.plate.verified && (
                   <span className="sr-flag sr-tone-amber">
@@ -1243,7 +1244,7 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
       <ul className="sr-checklist">
         {detail.allocations.map((a) => (
           <li key={a.allocation_id}>
-            {a.plate} · space {a.space_number} ({a.zone_name}) from{" "}
+            {formatPlate(a.plate)} · space {a.space_number} ({a.zone_name}) from{" "}
             {formatDate(a.start_date)} · card {a.card_code ?? "none"}
           </li>
         ))}

@@ -106,6 +106,10 @@ class RequestDetailsUpdated:
     request_id: uuid.UUID
     ai_result_id: uuid.UUID
     source: Literal["reply", "relabel"] = "reply"
+    # After a reply: the customer message read, and the detail fields (`analysis.FIELDS`)
+    # whose value changed, for the staff "what changed" line (US-16 #57).
+    message_id: uuid.UUID | None = None
+    changed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

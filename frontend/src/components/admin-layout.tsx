@@ -24,6 +24,10 @@ export const ADMIN_GROUPS = [
       { href: "/admin/cards", label: "Parking cards" },
     ],
   },
+  {
+    label: "Settings",
+    links: [{ href: "/admin/staff-notifications", label: "Staff notifications" }],
+  },
 ];
 
 export function AdminLayout({ children }: { children: ReactNode }) {

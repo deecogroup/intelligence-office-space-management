@@ -43,7 +43,12 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   `joined`, `already_waiting` or `same_request`; a later plate is filled in, and a request
   that changes vehicle type withdraws its old entry. `get_waitlist_entry`,
   `get_waitlist_position`, `list_waitlist` (US-21), `leave_waitlist` (`allocated`,
-  `withdrawn`, `removed`; a reason for the last two). Holds and offers come with US-09;
+  `withdrawn`, `removed`; a reason for the last two). Staff Waitlist page (US-21 #62):
+  `list_waitlist_rows` (`GET /parking/waitlist?vehicle_type=`) adds company and member names
+  from Directory and, for a swap entry, the space kept while waiting; `POST
+  /parking/waitlist/{id}/remove` is `leave_waitlist(status="removed")` with the staff's
+  reason. The page reads the request number from channels itself, since parking never
+  imports channels. Holds and offers come with US-09;
   staff reordering (open with BeBee) would change `queued_at` with an audit entry.
 
 ## Calls

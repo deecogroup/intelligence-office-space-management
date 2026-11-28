@@ -11,6 +11,7 @@ from deeco.core.config import Settings
 from deeco.core.database import SessionDep, build_engine
 from deeco.core.exceptions import register_exception_handlers
 from deeco.modules.billing.router import router as billing_router
+from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.router import router as channels_router
 from deeco.modules.directory.router import router as directory_router
 from deeco.modules.parking.router import router as parking_router
@@ -25,9 +26,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.engine = build_engine(settings.database_url)
+        # A Directory change that makes a sender known continues their waiting requests.
+        stop_matching = channels_service.match_senders_on_directory_changes()
         try:
             yield
         finally:
+            stop_matching()
             app.state.engine.dispose()
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)

@@ -507,6 +507,24 @@ class WaitlistEntryRead(BaseModel):
     position: int | None = None
 
 
+class WaitlistRow(WaitlistEntryRead):
+    """US-21: a row of the staff Waitlist page, with the names from Directory."""
+
+    company_name: str
+    member_name: str
+    # Swap entries (US-11): the space the member keeps while waiting.
+    swap_from_zone_name: str | None = None
+    swap_from_space_number: str | None = None
+
+
+class WaitlistRemove(BaseModel):
+    """US-21: staff take an entry off the queue; the reason is kept on the entry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Reason
+
+
 class WaitlistJoin(BaseModel):
     """US-08: the entry a new-space request is queued on, and how `join_waitlist` ended."""
 
