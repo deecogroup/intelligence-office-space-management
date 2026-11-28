@@ -153,6 +153,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
   false); approving again sends only the reply. Once approved, the screen shows the saved
   allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
+  US-09 (#50): when Parking holds a space for the request's waitlist entry
+  (`parking.get_entry_hold`), the screen checks availability `for_entry_id` that entry,
+  proposes the held space and adds the "held" check. Approving it converts the hold in
+  `create_allocation`.
 - Stale reminders (US-18 #59, `reminders.py`): a request with staff (group `needs_staff`,
   stalls included) and no staff action for the set time gets a staff email; the same
   time after it a second and last one, and the request is Overdue (`reminder_count` 2,

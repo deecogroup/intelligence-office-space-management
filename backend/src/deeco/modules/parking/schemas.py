@@ -80,6 +80,27 @@ class CompanyVehicles(BaseModel):
     vehicle_count: int
 
 
+HoldStatus = Literal["offered", "confirmed", "converted", "expired", "declined", "released"]
+
+
+class SpaceHoldRead(BaseModel):
+    """US-09: a freed space held for one waitlist entry."""
+
+    id: uuid.UUID
+    space_id: uuid.UUID
+    space_number: str
+    zone_name: str
+    vehicle_type: VehicleType
+    waitlist_entry_id: uuid.UUID
+    # First day the space is free for this customer.
+    held_from: date
+    # End of the last day to confirm, in the tenant's time zone.
+    expires_at: datetime
+    status: HoldStatus
+    status_reason: str | None
+    allocation_id: uuid.UUID | None
+
+
 # Zones, spaces and usage (US-21 #62). Counts are worked out for one day, never stored.
 
 SpaceStatus = Literal["active", "disabled"]
@@ -99,6 +120,8 @@ class ZoneRead(BaseModel):
     free_count: int
     # Active spaces with no registration on the day but one starting later.
     booked_count: int
+    # US-09: free spaces held for the first customer in the queue.
+    offered_count: int = 0
     disabled_count: int
 
 
@@ -131,6 +154,8 @@ class SpaceRead(BaseModel):
     holder: SpaceHolder | None = None
     # With no holder: the first day of the next registration, when one starts later.
     booked_from: date | None = None
+    # US-09: held for the first customer in the queue.
+    hold: SpaceHoldRead | None = None
 
 
 class TypeUsage(BaseModel):
@@ -580,6 +605,33 @@ class WaitlistEntryRead(BaseModel):
     position: int | None = None
 
 
+class HoldDecline(BaseModel):
+    """US-09: the customer said no, or staff pass the space to the next in line."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Reason
+
+
+class OfferFreeSpace(BaseModel):
+    """US-09: offer a space that is free now to the first in that type's queue."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_type: VehicleType
+
+
+class ParkingSettingsRead(BaseModel):
+    # US-09: days a customer has to confirm a held space.
+    offer_hold_days: int
+
+
+class ParkingSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    offer_hold_days: int = Field(ge=1, le=30)
+
+
 class WaitlistRow(WaitlistEntryRead):
     """US-21: a row of the staff Waitlist page, with the names from Directory."""
 
@@ -588,6 +640,8 @@ class WaitlistRow(WaitlistEntryRead):
     # Swap entries (US-11): the space the member keeps while waiting.
     swap_from_zone_name: str | None = None
     swap_from_space_number: str | None = None
+    # US-09: the space held for this entry while its status is `offered`.
+    hold: SpaceHoldRead | None = None
 
 
 class WaitlistRemove(BaseModel):

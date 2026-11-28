@@ -48,6 +48,13 @@ WAITLIST_STATUSES = (
     "removed",
 )
 WAITLIST_ACTIVE = ("waiting", "offered")
+# Space holds (US-09): `offered` waits for the customer, `confirmed` means they said yes and
+# staff are approving; both keep the space out of availability. The rest have ended.
+HOLD_STATUSES = ("offered", "confirmed", "converted", "expired", "declined", "released")
+HOLD_ACTIVE = ("offered", "confirmed")
+_ACTIVE_HOLD = "status IN ('offered', 'confirmed')"
+# US-09: days a customer has to confirm an offer, until BeBee decides (a per-tenant setting).
+DEFAULT_OFFER_HOLD_DAYS = 3
 # US-08: a new-space entry in the queue (swap entries, US-11, have their own rule).
 _ACTIVE_NEW = "kind = 'new' AND status IN ('waiting', 'offered')"
 
@@ -503,3 +510,87 @@ class WaitlistEntry(TenantRow, Base):
     status: Mapped[str] = mapped_column(Text, default="waiting")
     # Required for declined / withdrawn / removed.
     status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SpaceHold(TenantRow, Base):
+    """A freed space held for the first customer in its vehicle type's queue (US-09).
+
+    `held_from` is the first day the space is free (the day after an allocation ends).
+    While the hold is `offered` or `confirmed` the space is not free for anyone else; one
+    active hold per space and per waitlist entry. `converted` links the allocation staff
+    approved; `declined`, `expired` and `released` hand the space to the next in line.
+    """
+
+    __tablename__ = "parking_space_holds"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_parking_space_holds_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "space_id"],
+            ["parking_spaces.tenant_id", "parking_spaces.id"],
+            name="fk_parking_space_holds_space",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "waitlist_entry_id"],
+            ["parking_waitlist_entries.tenant_id", "parking_waitlist_entries.id"],
+            name="fk_parking_space_holds_waitlist_entry",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "allocation_id"],
+            ["parking_allocations.tenant_id", "parking_allocations.id"],
+            name="fk_parking_space_holds_allocation",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("status", HOLD_STATUSES), name="status"),
+        CheckConstraint(
+            "status NOT IN ('declined', 'released') OR"
+            " (status_reason IS NOT NULL AND trim(status_reason) <> '')",
+            name="ended_needs_reason",
+        ),
+        CheckConstraint(
+            "(status = 'converted') = (allocation_id IS NOT NULL)", name="converted_allocation"
+        ),
+        Index("ix_parking_space_holds_expires_at", "expires_at"),
+        Index(
+            "uq_parking_space_holds_space_active",
+            "tenant_id",
+            "space_id",
+            unique=True,
+            postgresql_where=text(_ACTIVE_HOLD),
+            sqlite_where=text(_ACTIVE_HOLD),
+        ),
+        Index(
+            "uq_parking_space_holds_entry_active",
+            "tenant_id",
+            "waitlist_entry_id",
+            unique=True,
+            postgresql_where=text(_ACTIVE_HOLD),
+            sqlite_where=text(_ACTIVE_HOLD),
+        ),
+    )
+
+    space_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    waitlist_entry_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # First day the space is free for this customer.
+    held_from: Mapped[date] = mapped_column(Date)
+    # End of the last day to confirm (tenant time zone); the daily pass expires it after.
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(Text, default="offered")
+    # Required for declined / released.
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Set when converted: the allocation staff approved on this space.
+    allocation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+
+
+class ParkingSettings(TenantRow, Base):
+    """Per-tenant Parking settings; a tenant without a row uses the defaults."""
+
+    __tablename__ = "parking_settings"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", name="uq_parking_settings_tenant_id"),
+        CheckConstraint("offer_hold_days BETWEEN 1 AND 30", name="offer_hold_days"),
+    )
+
+    # US-09: days a customer has to confirm a held space (BeBee to decide; 3 by default).
+    offer_hold_days: Mapped[int] = mapped_column(Integer, default=DEFAULT_OFFER_HOLD_DAYS)

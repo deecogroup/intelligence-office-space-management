@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     reminder_quiet_start: time = time(20, 0)
     reminder_quiet_end: time = time(7, 0)
     reminder_utc_offset_hours: int = 7
+    # Parking's daily pass (US-09, US-12 contract): ended allocations are processed and
+    # unconfirmed holds expire. Idempotent, so it runs hourly until the job queue (#21).
+    parking_daily_interval_seconds: int = 3600
     # The staff app's address, for links in staff emails (https://parking.example.com).
     app_base_url: str | None = None
 

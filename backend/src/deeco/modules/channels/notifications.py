@@ -65,7 +65,10 @@ SYSTEM_ACTOR = "system:staff_notifications"
 NEW_REQUEST = "new_request"
 FOLLOW_UP = "follow_up"
 WAITLIST_JOINED = "waitlist_joined"
-EVENT_TYPES = (NEW_REQUEST, FOLLOW_UP, WAITLIST_JOINED)
+# US-09 (#50): a freed space is held for a customer; an offer was declined or ran out.
+OFFER_READY = "offer_ready"
+OFFER_ENDED = "offer_ended"
+EVENT_TYPES = (NEW_REQUEST, FOLLOW_UP, WAITLIST_JOINED, OFFER_READY, OFFER_ENDED)
 
 # Stalls a request can have on arrival; the new-request email goes out at once for them.
 ARRIVAL_STALLS = (statuses.NO_TEXT, statuses.UNKNOWN_SENDER)

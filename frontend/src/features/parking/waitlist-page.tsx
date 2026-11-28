@@ -1,21 +1,32 @@
 "use client";
 
-import { App, Button, Empty, Form, Input, Modal, Table, Tabs } from "antd";
+import { App, Button, Empty, Form, Input, Modal, Radio, Table, Tabs } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, SectionHeader } from "@/components/ops";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
-import { type Availability, type VehicleType, type WaitlistEntry, WAITLIST_STATUS_STYLES } from "./types";
+import {
+  type Availability,
+  type SpaceHold,
+  type VehicleType,
+  type WaitlistEntry,
+  WAITLIST_STATUS_STYLES,
+  formatDay,
+  localToday,
+} from "./types";
 
 /**
  * Waitlist (US-21 #62): the "Waitlist and offers" board of ui-ux-template.html and
  * ui-guide.md "Waitlist". One queue per vehicle type, first in line first, shared by
  * new-space (US-08) and swap (US-11) customers. Beside it: the spaces free now, and the
- * selected entry, which staff can take off the queue with a reason. Offering a freed space
- * (US-09) adds its buttons and the hold-length note to this page.
+ * selected entry, which staff can take off the queue with a reason. US-09: a freed space is
+ * held for the first in line; the panel shows the offer with "They accepted: approve
+ * allocation" and "Offer to next in line now", or "Offer space" when a space is free and
+ * nobody holds an offer. The hold length is edited on the Rates and rules page (later).
  */
 
 const TABS: { key: VehicleType; label: string }[] = [
@@ -71,6 +82,10 @@ export function WaitlistPage() {
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [removing, setRemoving] = useState<WaitlistEntry | null>(null);
+  const [declining, setDeclining] = useState<WaitlistEntry | null>(null);
+  const [swapping, setSwapping] = useState<WaitlistEntry | null>(null);
+  const [holdDays, setHoldDays] = useState<number | null>(null);
+  const router = useRouter();
 
   const fetchData = useCallback(() => {
     const get = (type: VehicleType) =>
@@ -78,10 +93,15 @@ export function WaitlistPage() {
         tenantRequest<WaitlistEntry[]>(tenantId, `/v1/parking/waitlist?vehicle_type=${type}`),
         tenantRequest<Availability>(tenantId, `/v1/parking/availability?vehicle_type=${type}&limit=1`),
       ]);
-    return Promise.all([get("car"), get("scooter")])
-      .then(([[cars, carFree], [scooters, scooterFree]]) => {
+    return Promise.all([
+      get("car"),
+      get("scooter"),
+      tenantRequest<{ offer_hold_days: number }>(tenantId, "/v1/parking/settings"),
+    ])
+      .then(([[cars, carFree], [scooters, scooterFree], settings]) => {
         setQueues({ car: cars, scooter: scooters });
         setFree({ car: carFree, scooter: scooterFree });
+        setHoldDays(settings.offer_hold_days);
       })
       .catch(() => message.error("Could not load the waitlist."))
       .finally(() => setLoading(false));
@@ -93,10 +113,47 @@ export function WaitlistPage() {
 
   const rows = queues?.[tab] ?? [];
   const selected = rows.find((entry) => entry.id === selectedId) ?? null;
+  const firstWaiting = rows.find((entry) => entry.status === "waiting")?.id ?? null;
+
+  function reload() {
+    setLoading(true);
+    void fetchData();
+  }
+
+  async function offerSpace(type: VehicleType) {
+    try {
+      const hold = await tenantRequest<SpaceHold>(tenantId, "/v1/parking/waitlist/offer", "POST", {
+        vehicle_type: type,
+      });
+      message.success(`Space ${hold.space_number} is held until ${formatDay(hold.expires_at)}.`);
+      reload();
+    } catch (error) {
+      message.error(errorMessage(error, "Could not offer the space. Please try again."));
+    }
+  }
+
+  async function accepted(entry: WaitlistEntry) {
+    if (!entry.hold) return;
+    if (entry.kind === "swap") {
+      setSwapping(entry);
+      return;
+    }
+    try {
+      if (entry.hold.status === "offered") {
+        await tenantRequest(tenantId, `/v1/parking/holds/${entry.hold.id}/confirm`, "POST");
+      }
+      router.push(`/requests/approve?request=${entry.request_id}`);
+    } catch (error) {
+      message.error(errorMessage(error, "Could not save the answer. Please try again."));
+    }
+  }
 
   return (
     <>
-      <SectionHeader title="Waitlist" />
+      <SectionHeader
+        title="Waitlist"
+        extra={holdDays && <span className="ops-note">Offers are held for {holdDays} days.</span>}
+      />
 
       <Tabs
         className="waitlist-tabs"
@@ -143,7 +200,16 @@ export function WaitlistPage() {
           <FreeSpaces type={tab} availability={free[tab]} />
           <aside className="panel" aria-label="Waitlist entry">
             {selected ? (
-              <EntryPanel tenantId={tenantId} entry={selected} onRemove={() => setRemoving(selected)} />
+              <EntryPanel
+                tenantId={tenantId}
+                entry={selected}
+                canOffer={selected.id === firstWaiting && (free[tab]?.free_count ?? 0) > 0}
+                holdDays={holdDays}
+                onOffer={() => void offerSpace(tab)}
+                onAccepted={() => void accepted(selected)}
+                onDecline={() => setDeclining(selected)}
+                onRemove={() => setRemoving(selected)}
+              />
             ) : (
               <Empty description="Choose a row to see the customer's place in the queue." />
             )}
@@ -151,6 +217,27 @@ export function WaitlistPage() {
         </div>
       </div>
 
+      <DeclineModal
+        key={declining?.id ?? "decline-closed"}
+        tenantId={tenantId}
+        entry={declining}
+        onClose={() => setDeclining(null)}
+        onDone={() => {
+          setDeclining(null);
+          reload();
+        }}
+      />
+      <SwapModal
+        key={swapping?.id ?? "swap-closed"}
+        tenantId={tenantId}
+        entry={swapping}
+        onClose={() => setSwapping(null)}
+        onDone={() => {
+          setSwapping(null);
+          setSelectedId(null);
+          reload();
+        }}
+      />
       <RemoveModal
         key={removing?.id ?? "closed"}
         tenantId={tenantId}
@@ -159,8 +246,7 @@ export function WaitlistPage() {
         onRemoved={() => {
           setRemoving(null);
           setSelectedId(null);
-          setLoading(true);
-          void fetchData();
+          reload();
         }}
       />
     </>
@@ -175,7 +261,9 @@ function FreeSpaces({ type, availability }: { type: VehicleType; availability?: 
       <strong className="waitlist-free-count">
         {count === undefined ? "…" : `${count} ${SPACES[type][count === 1 ? 0 : 1]}`}
       </strong>
-      <p className="ops-note">A space with a registration starting later is not counted as free.</p>
+      <p className="ops-note">
+        A space held for the waitlist, or with a registration starting later, is not counted as free.
+      </p>
     </section>
   );
 }
@@ -183,12 +271,26 @@ function FreeSpaces({ type, availability }: { type: VehicleType; availability?: 
 function EntryPanel({
   tenantId,
   entry,
+  canOffer,
+  holdDays,
+  onOffer,
+  onAccepted,
+  onDecline,
   onRemove,
 }: {
   tenantId: string;
   entry: WaitlistEntry;
+  canOffer: boolean;
+  holdDays: number | null;
+  onOffer: () => void;
+  onAccepted: () => void;
+  onDecline: () => void;
   onRemove: () => void;
 }) {
+  const hold = entry.hold;
+  // A new-space offer is approved on the customer's request; a swap in this panel. Every real
+  // entry comes from a request; only sample rows lack one, and the button is then off.
+  const noRequest = hold !== null && entry.kind === "new" && !entry.request_id;
   const requestNumber = useRequestNumber(tenantId, entry.request_id);
   return (
     <>
@@ -207,10 +309,168 @@ function EntryPanel({
       <p className="ops-note waitlist-entry-line">
         {entry.member_name} · {entry.plate ? `plate ${formatPlate(entry.plate)}` : "plate not given yet"}
       </p>
-      <Button block onClick={onRemove}>
-        Remove from waitlist
-      </Button>
+      {hold && (
+        <p className="waitlist-offer" role="status">
+          {hold.status === "confirmed"
+            ? `They accepted. Space ${hold.space_number} waits for approval.`
+            : `Offer sent. Space ${hold.space_number} is held until ${formatDay(hold.expires_at)}.`}
+        </p>
+      )}
+      <div className="waitlist-actions">
+        {hold && (
+          <>
+            <Button type="primary" block disabled={noRequest} onClick={onAccepted}>
+              {hold.status === "confirmed"
+                ? entry.kind === "swap"
+                  ? "Approve the swap"
+                  : "Approve allocation"
+                : entry.kind === "swap"
+                  ? "They accepted: approve swap"
+                  : "They accepted: approve allocation"}
+            </Button>
+            <Button block onClick={onDecline}>
+              Offer to next in line now
+            </Button>
+          </>
+        )}
+        {!hold && canOffer && (
+          <Button type="primary" block onClick={onOffer}>
+            {holdDays ? `Offer space (held ${holdDays} days)` : "Offer space"}
+          </Button>
+        )}
+        <Button block type={hold || canOffer ? "text" : "default"} onClick={onRemove}>
+          Remove from waitlist
+        </Button>
+      </div>
     </>
+  );
+}
+
+function DeclineModal({
+  tenantId,
+  entry,
+  onClose,
+  onDone,
+}: {
+  tenantId: string;
+  entry: WaitlistEntry | null;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const { message } = App.useApp();
+  const [form] = Form.useForm<{ reason: string }>();
+  const [saving, setSaving] = useState(false);
+  if (!entry?.hold) return null;
+  const hold = entry.hold;
+
+  async function save({ reason }: { reason: string }) {
+    setSaving(true);
+    try {
+      await tenantRequest(tenantId, `/v1/parking/holds/${hold.id}/decline`, "POST", { reason: reason.trim() });
+      message.success(`Space ${hold.space_number} goes to the next in line.`);
+      onDone();
+    } catch (error) {
+      message.error(errorMessage(error, "Could not pass the space on. Please try again."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`Offer space ${hold.space_number} to the next in line?`}
+      open
+      okText="Offer to next in line"
+      cancelText="Cancel"
+      confirmLoading={saving}
+      onOk={() => form.submit()}
+      onCancel={onClose}
+      destroyOnHidden
+    >
+      <p>
+        {entry.company_name} · {entry.member_name} leaves the waitlist. The space is held for the next customer, or
+        becomes free when nobody waits.
+      </p>
+      <Form form={form} layout="vertical" onFinish={save}>
+        <Form.Item
+          name="reason"
+          label="Reason"
+          rules={[{ required: true, whitespace: true, message: "Enter a reason, for example: the customer said no" }]}
+        >
+          <Input.TextArea rows={3} maxLength={300} placeholder="For example: the customer said no" autoFocus />
+        </Form.Item>
+      </Form>
+    </Modal>
+  );
+}
+
+function SwapModal({
+  tenantId,
+  entry,
+  onClose,
+  onDone,
+}: {
+  tenantId: string;
+  entry: WaitlistEntry | null;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const { message } = App.useApp();
+  const [form] = Form.useForm<{ effective_date: string; card_action: "keep" | "replace" }>();
+  const [saving, setSaving] = useState(false);
+  if (!entry?.hold || !entry.swap_from_allocation_id) return null;
+  const hold = entry.hold;
+  const from = entry.swap_from_allocation_id;
+  const today = localToday();
+  const earliest = hold.held_from > today ? hold.held_from : today;
+
+  async function save(values: { effective_date: string; card_action: "keep" | "replace" }) {
+    setSaving(true);
+    try {
+      await tenantRequest(tenantId, `/v1/parking/allocations/${from}/swap`, "POST", {
+        new_vehicle_type: hold.vehicle_type,
+        space_id: hold.space_id,
+        effective_date: values.effective_date,
+        card_action: values.card_action,
+      });
+      message.success(`Swap approved: space ${hold.space_number}.`);
+      onDone();
+    } catch (error) {
+      message.error(errorMessage(error, "Could not approve the swap. Please try again."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`Approve the swap to space ${hold.space_number}`}
+      open
+      okText="Approve swap"
+      cancelText="Cancel"
+      confirmLoading={saving}
+      onOk={() => form.submit()}
+      onCancel={onClose}
+      destroyOnHidden
+    >
+      <p>
+        {entry.company_name} · {entry.member_name} moves from space {entry.swap_from_space_number ?? "?"} to{" "}
+        {hold.space_number}. The old space ends the day before and goes to its own waitlist.
+      </p>
+      <Form form={form} layout="vertical" onFinish={save} initialValues={{ effective_date: earliest, card_action: "keep" }}>
+        <Form.Item name="effective_date" label="First day on the new space" rules={[{ required: true, message: "Choose a date" }]}>
+          <Input type="date" min={earliest} />
+        </Form.Item>
+        <Form.Item name="card_action" label="Parking card">
+          <Radio.Group
+            options={[
+              { value: "keep", label: "Keep the card" },
+              { value: "replace", label: "Replace it with a card from stock" },
+            ]}
+          />
+        </Form.Item>
+      </Form>
+    </Modal>
   );
 }
 
@@ -272,7 +532,7 @@ function RemoveModal({
       destroyOnHidden
     >
       <p>
-        {entry.company_name} · {entry.member_name}. Everyone behind moves up one place. The customer is not
+        {entry.company_name} · {entry.member_name}. Everyone behind moves up one place{entry.hold ? `, and space ${entry.hold.space_number} goes to the next in line` : ""}. The customer is not
         emailed; reply on their request if they should know.
       </p>
       <Form form={form} layout="vertical" onFinish={save}>

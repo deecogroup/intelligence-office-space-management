@@ -9,6 +9,8 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
 - Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
   `parking_card_events`, `parking_card_replacements` (migration 0009),
   `parking_allocation_vehicles` (0017, the vehicle history of an allocation),
+  `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
+  indexes in 0023), `parking_space_holds` and `parking_settings` (0026, US-09).
 - Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
   `list_zones` counts each zone's spaces on a day (held, free by the `check_availability`
   rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder
@@ -18,8 +20,6 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
   `update_allocation` refuses to stretch a registration onto a disabled space.
   `get_usage_by_day` reads one day (the spec's `from, to, zone_id` is not needed by the
   page); its plates are each registration's current vehicle.
-  `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
-  indexes in 0023).
 - Change vehicle (US-10): `change_vehicle` swaps the vehicle inside the same allocation from
   the effective date (never ends it and starts another), closes the current history row the
   day before and opens one for the new vehicle; the card is kept (`move_card_to_vehicle`) or
@@ -30,7 +30,7 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
-- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`.
+- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `daily.py`.
 - Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
@@ -51,8 +51,25 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
   from Directory and, for a swap entry, the space kept while waiting; `POST
   /parking/waitlist/{id}/remove` is `leave_waitlist(status="removed")` with the staff's
   reason. The page reads the request number from channels itself, since parking never
-  imports channels. Holds and offers come with US-09;
-  staff reordering (open with BeBee) would change `queued_at` with an audit entry.
+  imports channels. Staff reordering (open with BeBee) would change `queued_at` with an
+  audit entry.
+- Offer a freed space (US-09 #50, Vy): `offer_space_to_queue(space_id, held_from)` holds a
+  space for the first `waiting` entry of its type (flushes; the caller commits). The entry
+  becomes `offered` and keeps its place. The hold runs to the end of the
+  `offer_hold_days`-th day (`parking_settings`, 3 by default, `GET`/`PUT /parking/settings`).
+  It is called when an allocation's end is processed (`_process_ended`, from the day after
+  the end), an allocation is voided, a space is added or unblocked, and a hold is declined,
+  expires or is released. An active hold (`offered`/`confirmed`) keeps the space out of
+  `check_availability` except for `for_entry_id`. `create_allocation` takes a held space
+  only for the entry's own request, and `swap_allocation` only for its swap entry; both
+  convert the hold. `disable_space` and stretching an allocation onto the held period are
+  refused. `confirm_hold` (staff press "They accepted") stops the expiry. `decline_hold`
+  ("Offer to next in line now") and `expire_holds` end the entry as `declined`/`expired`
+  and offer the next. An entry leaving another way releases its hold. `on_hold_changed`
+  tells listeners (channels emails) after each commit. `daily.run_once`
+  (`process_ended_allocations`, then `expire_holds`) runs hourly on a worker thread
+  (`parking_daily_interval_seconds`) until the job queue (#21); it is the US-12 daily job's
+  allocation-ended part too.
 
 ## Calls
 

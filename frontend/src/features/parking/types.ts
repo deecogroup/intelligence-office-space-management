@@ -211,6 +211,22 @@ export function monthsBetween(from: string, to: string) {
 /** Waitlist (US-08, US-11, US-21): one queue per vehicle type, new-space and swap entries. */
 export type WaitlistStatus = "waiting" | "offered" | "allocated" | "declined" | "expired" | "withdrawn" | "removed";
 
+/** US-09: a freed space held for the first customer in the queue. */
+export type SpaceHold = {
+  id: string;
+  space_id: string;
+  space_number: string;
+  zone_name: string;
+  vehicle_type: VehicleType;
+  waitlist_entry_id: string;
+  held_from: string;
+  /** End of the last day to confirm (UTC). */
+  expires_at: string;
+  status: "offered" | "confirmed" | "converted" | "expired" | "declined" | "released";
+  status_reason: string | null;
+  allocation_id: string | null;
+};
+
 export type WaitlistEntry = {
   id: string;
   member_id: string;
@@ -222,6 +238,8 @@ export type WaitlistEntry = {
   plate: string | null;
   request_id: string | null;
   kind: "new" | "swap";
+  /** Swap entries: the registration the member keeps while waiting. */
+  swap_from_allocation_id: string | null;
   /** Swap entries: the space the member keeps while waiting. */
   swap_from_zone_name: string | null;
   swap_from_space_number: string | null;
@@ -230,6 +248,8 @@ export type WaitlistEntry = {
   status_reason: string | null;
   /** Place in line; null once the entry has left the queue. */
   position: number | null;
+  /** US-09: the space held for this entry while it is offered. */
+  hold: SpaceHold | null;
 };
 
 /** Only waiting and offered entries are listed; offers come with US-09. Grey and teal as in the mock. */
@@ -249,6 +269,8 @@ export type Zone = {
   free_count: number;
   /** No registration on the day, but one starting later. */
   booked_count: number;
+  /** US-09: free spaces held for the first customer in the queue. */
+  offered_count: number;
   disabled_count: number;
 };
 
@@ -277,6 +299,8 @@ export type ParkingSpace = {
   holder: SpaceHolder | null;
   /** With no holder: the first day of a registration that starts later. */
   booked_from: string | null;
+  /** US-09: held for the first customer in the queue. */
+  hold: SpaceHold | null;
 };
 
 export type UsageDay = {
@@ -286,6 +310,15 @@ export type UsageDay = {
 };
 
 /** Link to a card on the Parking cards page, which opens it (US-22 actions live there). */
+/** "1 Dec" for a hold's deadline, in the building's time zone. */
+export function formatDay(value: string) {
+  return new Date(value).toLocaleDateString("en-GB", {
+    timeZone: "Asia/Ho_Chi_Minh",
+    day: "numeric",
+    month: "short",
+  });
+}
+
 export function cardHref(code: string) {
   return `/admin/cards?card=${encodeURIComponent(code)}`;
 }
