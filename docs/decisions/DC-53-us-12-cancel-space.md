@@ -110,16 +110,20 @@ Superseded for the backend commit by decision 4: the panel now calls the cancel 
 ## Still open
 
 1. The freed-space offer (US-09), at the `TODO(US-09)` in `parking/jobs.py`.
-2. Notice period and whether billing stops at month end: open with BeBee; until then the
-   template rule above (story #53, "Rules and edge cases").
+2. Notice period and whether billing stops at month end: answered by Ti (28 Nov 2026),
+   question 2 below: no notice period, and the final month follows the 15th rule.
 3. The request's status after the cancel follows the reply (US-17): staff send the
    confirmation and close the request as for other types.
 
 ## Questions to ask
 
-| # | Ask | Question | Until answered |
+Ti answered question 2 on Sat 28 Nov 2026. It was meant for BeBee; ask BeBee to confirm it
+in the PR review or the next meeting. Questions 1, 3 and 4 are still open: Ti does not know
+yet whether Thuy, Vy and Di agree.
+
+| # | Ask | Question | Answer, or what the code does until answered |
 |---|---|---|---|
-| 1 | Thuy (parking) | Do you agree with changing `last_month_basis` (a last day on the 15th is half a month, as in billing) and with the two new cancel routes? | Changed as in decision 3. |
-| 2 | BeBee | Is there a notice period for a cancel, and does billing stop on the last day or at the end of the month? | The template rule: half or full final month, no notice period. |
-| 3 | Vy (US-09) | Is the freed-space list from `process_due_endings` enough to start the offer, or do you need more fields? | `TODO(US-09)` in `parking/jobs.py`; no offer is started. |
-| 4 | Di (platform) | Until #20's tenant list, is it fine that the daily job runs over the tenants that have an active mailbox? | As in decision 8. |
+| 1 | Thuy (parking) | Do you agree with changing `last_month_basis` (a last day on the 15th is half a month, as in billing) and with the two new cancel routes? | Still open. Changed as in decision 3. |
+| 2 | BeBee | Is there a notice period for a cancel, and does billing stop on the last day or at the end of the month? | Answered (Ti, 28 Nov 2026): no notice period; the final month is half when the last day is on or before the 15th, full after it. The code already does this. |
+| 3 | Vy (US-09) | Is the freed-space list from `process_due_endings` enough to start the offer, or do you need more fields? | Still open. `TODO(US-09)` in `parking/jobs.py`; no offer is started. |
+| 4 | Di (platform) | Until #20's tenant list, is it fine that the daily job runs over the tenants that have an active mailbox? | Still open. As in decision 8. |
