@@ -431,6 +431,25 @@ export function formatDate(value: string): string {
   return `${day}/${month}/${year}`;
 }
 
+/** US-07: the plate is in no company's vehicles yet; approving adds it for the sender. */
+export type NewVehicleSuggestion = {
+  member_id: string;
+  plate: string;
+  plate_verified: boolean;
+  brand_model: string | null;
+  vehicle_type: "car" | "scooter" | null;
+};
+
+/** US-07: whose vehicle the email's plate already is in Directory. */
+export type RegisteredPlate = {
+  plate: string;
+  vehicle_type: "car" | "scooter";
+  brand_model: string | null;
+  member_name: string;
+  company_name: string;
+  same_company: boolean;
+};
+
 /** US-07: a vehicle of the requesting company, from Directory. */
 export type ApprovalVehicle = {
   id: string;
@@ -461,6 +480,10 @@ export type ApprovalProposal = {
   vehicle_type: "car" | "scooter" | null;
   vehicle: ApprovalVehicle | null;
   vehicles: ApprovalVehicle[];
+  /** The plate is new: approving adds this vehicle to the company in Admin. */
+  vehicle_to_create: NewVehicleSuggestion | null;
+  /** The plate is already in Admin: whose vehicle it is. */
+  plate_registered: RegisteredPlate | null;
   start_date: string;
   start_date_source: "requested" | "earliest" | "staff";
   earliest_start_date: string;
