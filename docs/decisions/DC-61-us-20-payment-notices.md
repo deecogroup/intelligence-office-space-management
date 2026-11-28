@@ -4,7 +4,7 @@
 |---|---|
 | Story | US-20 Payment notices, issue #61 (deecogroup/poc-intelligence-office-space-management) |
 | Owner | Ti Le (`quocti2003`) |
-| Written | Fri 27 Nov 2026, UI first; the backend part is added to this log when it is built |
+| Written | Fri 27 Nov 2026: UI first (decisions 1 to 6), then the backend (7 to 11) |
 | Branch | `feature/DC-61.payment-notices` (from `origin/develop` at `19ebd4e`) |
 | Read | #61, `frontend/ui-ux-design/ui-guide.md` (Payment notices), the "Admin > Payment notices (US-20)" board of `ui-ux-template.html`, `modules/billing/` (routes, service, schemas) |
 
@@ -40,7 +40,7 @@
   none of them.
 - Options: (A) change the list route now; (B) read the companies once and each notice's
   detail in the UI, and add the fields to the list route in the backend phase.
-- Decision: B for the UI commit, marked `CONFIRM(#61)` in the code. One month has one notice
+- Decision: B for the UI commit (superseded by decision 7 in the backend commit). One month has one notice
   per company (a few dozen), so the extra reads are acceptable until the backend phase adds
   `company_name`, `line_count` and `total` to the list.
 
@@ -68,7 +68,64 @@
   before the 15th half, after the 15th full.
 - Decision: the panel shows the confirmed rule, so staff read what the code calculates.
 
+### 7. The list returns company name, line count and total
+
+- Context: decision 3 read every notice's detail to fill the table.
+- Decision: `NoticeRead` gains `company_name`, `line_count` and `total` (with VAT), filled
+  for the whole list in two queries (`_with_summary`: one grouped query on the lines, one
+  `directory.service.get_companies` call). Every notice route returns them. The page reads
+  the list once and a notice's lines only when it is opened.
+
+### 8. A notice with a line that has no rate is held
+
+- Context: open point 2. The mock says such a notice "stays here until then"; the code made
+  the notice without the line, so it could be approved and sent short.
+- Options: (A) keep leaving the line out; (B) do not make the notice at all; (C) make the
+  draft, record the missing rate and refuse to approve it until the rate is set.
+- Decision: C (Ti, 27 Nov 2026), until BeBee answers question 1. The missing rate cards are
+  stored in `input_snapshot["missing_rates"]` (no migration), returned as `missing_rates`,
+  and the page shows "Held: rate missing". `approve_notice` refuses a held notice with the
+  missing rates in the message. "Make notices" again rebuilds the lines of a held draft with
+  the rates set since; the notice keeps its number. Drafts made before this change have no
+  `missing_rates` and are not rebuilt.
+
+### 9. A failed notice is sent again with the same send route
+
+- Context: open point 4.
+- Decision: `POST /billing/notices/{id}/send` also takes a `failed` notice. The idempotency
+  key stays `notice:{id}`; the outbound layer retries a failed message with it, checks an
+  "unknown" one in the mailbox first, and never sends a sent one again. The page's button
+  says "Send again".
+
+### 10. "Approve and send all ready" within a daily limit set in the settings
+
+- Context: open point 3. Gmail limits how much one mailbox sends in a rolling day; the real
+  limit for BeBee's mailbox is not known (question 2), and channels has no count of the
+  mailbox's mail.
+- Options: (A) wait for the limit; (B) a setting for billing's share of the mailbox, counted
+  over billing's own sent notices in the last 24 hours, plus stopping when Gmail refuses;
+  (C) add a mailbox-wide count to channels (Bao's module).
+- Decision: B. `BILLING_DAILY_SEND_LIMIT` (default 400, `CONFIRM(#61, BeBee)`).
+  `GET /billing/notices/send-quota` gives the "can send N more" count;
+  `POST /billing/notices/send-ready {period_year, period_month}` approves (in the caller's
+  name) and sends every ready notice of the month in notice number order: drafts that are
+  not held and have an address, and approved or failed ones. It commits after each notice,
+  stops at the limit or at Gmail's `rate_limited`, and returns what was sent, failed, held,
+  had no address or is left for the next batch. Each notice is locked while it is handled,
+  so two batches at once never send one twice.
+
+### 11. Not built yet
+
+- Editing lines (open point 5) waits for question 3; the button stays disabled.
+- VAT stays rounded per line to 0.01 (`calculate_line`) until question 4; with whole-VND
+  rates and 10% VAT the amounts are whole VND.
+- The snapshot keeps the rates only (open point 6); adding the allocation dates is left for
+  later, the recheck (US-13) needs only the rates.
+
 ## Open points for the backend phase
+
+Done in the backend commit: 1 (decision 7), 2 (decision 8), 3 (decision 10), 4 (decision 9).
+Still open: 5 and 6 (decision 11).
 
 1. List route: add company name, line count and total with VAT.
 2. Hold a notice that has a line without a rate (for example the car rate) instead of making
@@ -83,8 +140,8 @@
 
 | # | Ask | Question | Until answered |
 |---|---|---|---|
-| 1 | BeBee | When a rate is missing (for example the car rate), should the whole notice be held until it is set (the mock), or sent without that line (today's code)? | The UI warns; the backend still leaves the line out. |
-| 2 | BeBee | What is the parking mailbox's daily sending limit (the mock shows "Gmail can send 380 more emails today")? | Batch sending stays disabled. |
+| 1 | BeBee | When a rate is missing (for example the car rate), should the whole notice be held until it is set (the mock), or sent without that line? | Held, as in decision 8. |
+| 2 | BeBee | What is the parking mailbox's daily sending limit (the mock shows "Gmail can send 380 more emails today")? | `BILLING_DAILY_SEND_LIMIT` = 400 notices in 24 hours (decision 10). |
 | 3 | BeBee (accounting) | May staff edit the lines of a draft notice before approval, and who may do it? | "Edit lines" stays disabled. |
 | 4 | BeBee (accounting) | How is VAT rounded to whole VND: per line or on the total, and half up? | Today's calculation is kept. |
 | 5 | BeBee | What is the car rate (full and half month)? | Car lines cannot be priced. |

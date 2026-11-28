@@ -22,6 +22,26 @@ export type Notice = {
   /** Set on a superseded notice: the approved correction that replaced it. */
   replaced_by_notice_id: string | null;
   replaced_by_notice_number: string | null;
+  /** US-20 list view, filled by the backend. */
+  company_name: string | null;
+  line_count: number;
+  total: string;
+  /** Rate cards missing when the lines were made ("car_full_month"): the notice is held. */
+  missing_rates: string[];
+};
+
+/** Billing's share of the mailbox's daily limit, counted over the last 24 hours. */
+export type SendQuota = { limit: number; sent_last_24h: number; remaining: number };
+
+/** What "Approve and send all ready" did. */
+export type SendReadyResult = {
+  sent: Notice[];
+  failed: Notice[];
+  no_email: number;
+  held: number;
+  left_over: number;
+  stopped_reason: string | null;
+  quota: SendQuota;
 };
 
 export type NoticeLine = {
