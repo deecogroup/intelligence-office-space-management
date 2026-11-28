@@ -387,7 +387,6 @@ function holdingReply(notice: Notice) {
   const month = new Date(Date.UTC(notice.period_year, notice.period_month - 1, 1));
   const en = month.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
   const number = notice.notice_number ? ` ${notice.notice_number}` : "";
-  // CONFIRM(#56, BeBee): "two working days" is the mock's answer time.
   return [
     {
       language: "en",

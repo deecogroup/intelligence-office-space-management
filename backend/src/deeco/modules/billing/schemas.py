@@ -3,8 +3,9 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class CalculatedLine(BaseModel):
@@ -182,3 +183,52 @@ class CorrectionRead(BaseModel):
     needs_second_approver: bool
     # The dispute reply, the customer's language first.
     reply_drafts: list[ReplyDraft]
+
+
+# ---------------------------------------------------------------------------
+# Escalation to accounting (US-15)
+# ---------------------------------------------------------------------------
+
+
+class EscalateInput(BaseModel):
+    """Staff send the holding reply and ask accounting. `idempotency_key` is made once per
+    screen, so a double click or a retry sends one reply."""
+
+    request_id: uuid.UUID
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+EscalationOutcome = Literal["mismatch", "notice_correct", "handed_back"]
+
+
+class EscalationOutcomeInput(BaseModel):
+    """Accounting's outcome. The note is required to hand back, optional otherwise."""
+
+    outcome: EscalationOutcome
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class EscalationRead(BaseModel):
+    """A dispute sent to accounting, with the holding reply in both languages (the
+    request's language first) for the Fee check screen."""
+
+    id: uuid.UUID
+    request_id: uuid.UUID
+    notice_id: uuid.UUID
+    # 'open' until accounting sets the outcome: 'mismatch', 'notice_correct', 'handed_back'.
+    status: str
+    recheck_reason: str | None
+    outcome_note: str | None
+    resolved_by: str | None
+    resolved_at: datetime | None
+    created_by: str
+    created_at: datetime
+
+
+class HoldingReplyRead(BaseModel):
+    """The holding reply staff send before asking accounting, in both languages, the
+    request's language first. It states no amount and no judgment on the notice."""
+
+    reply_drafts: list[ReplyDraft]
+    # Who accounting are: the configured addresses (for the screen's "Accounting are told").
+    accounting_configured: bool

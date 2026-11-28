@@ -256,3 +256,48 @@ class OneOffFee(TenantRow, Base):
     description: Mapped[str] = mapped_column(Text)
 
     # Timestamp from TenantRow (created_at) records when this fee entry was created.
+
+
+# Accounting's outcome of an escalated dispute (US-15); `open` until they set it.
+ESCALATION_STATUSES = ("open", "mismatch", "notice_correct", "handed_back")
+
+
+class DisputeEscalation(TenantRow, Base):
+    """A fee dispute the recheck cannot settle, sent to accounting (US-15, migration 0026).
+
+    `request_id` is the Channels request (a plain uuid: Channels owns it). The request is
+    assigned to accounting while the row is `open`; accounting's outcome closes it.
+    """
+
+    __tablename__ = "billing_dispute_escalations"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_billing_dispute_escalations_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "notice_id"],
+            ["billing_notices.tenant_id", "billing_notices.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("status", ESCALATION_STATUSES), name="status"),
+        CheckConstraint("(status = 'open') = (resolved_at IS NULL)", name="resolved"),
+        Index("ix_billing_dispute_escalations_tenant_id_notice_id", "tenant_id", "notice_id"),
+        # At most one open escalation per request and notice: asking twice returns it.
+        Index(
+            "uq_billing_dispute_escalations_open",
+            "tenant_id",
+            "request_id",
+            "notice_id",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+            sqlite_where=text("status = 'open'"),
+        ),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column()
+    notice_id: Mapped[uuid.UUID] = mapped_column()
+    status: Mapped[str] = mapped_column(Text, server_default="open")
+    # Why the recheck could not tell, as it said when the dispute was sent.
+    recheck_reason: Mapped[str | None] = mapped_column(Text)
+    # Accounting's note with the outcome (required to hand back).
+    outcome_note: Mapped[str | None] = mapped_column(Text)
+    resolved_by: Mapped[str | None] = mapped_column(Text)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

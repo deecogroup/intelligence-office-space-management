@@ -1,4 +1,5 @@
-"""Billing API: rate cards and payment notices (US-20, US-13, US-14).
+"""Billing API: rate cards, payment notices, recheck, corrections and escalation to
+accounting (US-20, US-13, US-14, US-15).
 
 Like every other module, routes take the tenant from `TenantIdDep` (which also binds the
 session to it for row-level security) and the acting staff user from `StaffUserDep`.
@@ -18,7 +19,11 @@ from deeco.modules.billing import service
 from deeco.modules.billing.schemas import (
     ApproveNoticeRequest,
     CorrectionRead,
+    EscalateInput,
+    EscalationOutcomeInput,
+    EscalationRead,
     GenerateNoticesRequest,
+    HoldingReplyRead,
     NoticeDetail,
     NoticeRead,
     RateCardRead,
@@ -250,3 +255,79 @@ def approve_correction(
     )
     session.commit()
     return result
+
+
+# ---------------------------------------------------------------------------
+# Escalation to accounting (US-15)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/notices/{notice_id}/holding-reply", response_model=HoldingReplyRead)
+def holding_reply(
+    notice_id: uuid.UUID,
+    request_id: uuid.UUID,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """The holding reply for the request disputing this notice, in both languages (the
+    request's language first), and whether accounting addresses are set up."""
+    return service.holding_reply_for(session, tenant_id, notice_id, request_id, _policy(request))
+
+
+@router.post("/notices/{notice_id}/escalation", response_model=EscalationRead, status_code=201)
+def escalate_dispute(
+    notice_id: uuid.UUID,
+    data: EscalateInput,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Send the holding reply, assign the request to accounting and email them.
+
+    Only when the recheck cannot tell. Asking again returns the open escalation and sends
+    nothing twice."""
+    return service.escalate_dispute(
+        session,
+        tenant_id,
+        notice_id,
+        request_id=data.request_id,
+        idempotency_key=data.idempotency_key,
+        actor=user.id,
+        policy=_policy(request),
+        adapter_for=_mailboxes(request),
+        app_base_url=request.app.state.settings.app_base_url,
+    )
+
+
+@router.get("/notices/{notice_id}/escalation", response_model=EscalationRead)
+def get_escalation(
+    notice_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+):
+    """The latest escalation of a notice. 404 when it was never sent to accounting."""
+    return service.get_escalation(session, tenant_id, notice_id)
+
+
+@router.post("/escalations/{escalation_id}/outcome", response_model=EscalationRead)
+def resolve_escalation(
+    escalation_id: uuid.UUID,
+    data: EscalationOutcomeInput,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Accounting's outcome: Mismatch, Notice correct, or Hand back (note required). The
+    request goes back to staff with a note. Refused for staff who are not accounting."""
+    return service.resolve_escalation(
+        session,
+        tenant_id,
+        escalation_id,
+        outcome=data.outcome,
+        note=data.note,
+        actor_id=user.id,
+        actor_email=user.email,
+        policy=_policy(request),
+    )
