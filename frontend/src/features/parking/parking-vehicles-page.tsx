@@ -6,7 +6,7 @@ import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
-import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import {
   EditAllocationModal,
   EndAllocationModal,
@@ -135,7 +135,7 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
 
 export function ParkingVehiclesPage() {
   const { message } = App.useApp();
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
   const [companyId, setCompanyId] = useState<string | undefined>();
   const [onDate, setOnDate] = useState(localToday);
   const [toDate, setToDate] = useState("");
@@ -200,14 +200,6 @@ export function ParkingVehiclesPage() {
       />
 
       <div className="filter-bar">
-        <TenantSelect
-          value={tenantId}
-          onChange={(value) => {
-            startLoading();
-            setTenantId(value);
-            setCompanyId(undefined);
-          }}
-        />
         <label className="filter-field">
           <Typography.Text type="secondary">Company</Typography.Text>
           <Select

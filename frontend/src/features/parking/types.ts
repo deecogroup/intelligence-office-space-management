@@ -237,3 +237,55 @@ export const WAITLIST_STATUS_STYLES: Partial<Record<WaitlistStatus, { label: str
   waiting: { label: "Waiting", tone: "inactive" },
   offered: { label: "Offer held", tone: "info" },
 };
+
+/** Zones, spaces and usage (US-21 #62). Counts are for one day (backend `list_zones`). */
+export type Zone = {
+  id: string;
+  name: string;
+  vehicle_type: VehicleType;
+  status: "active" | "inactive";
+  space_count: number;
+  held_count: number;
+  free_count: number;
+  /** No registration on the day, but one starting later. */
+  booked_count: number;
+  disabled_count: number;
+};
+
+export type SpaceHolder = {
+  allocation_id: string;
+  member_id: string;
+  member_name: string;
+  company_id: string;
+  company_name: string;
+  vehicle_id: string;
+  plate: string;
+  start_date: string;
+  end_date: string | null;
+  card_code: string | null;
+  card_status: CardStatus | null;
+};
+
+export type ParkingSpace = {
+  id: string;
+  zone_id: string;
+  zone_name: string;
+  vehicle_type: VehicleType;
+  number: string;
+  status: "active" | "disabled";
+  disabled_reason: string | null;
+  holder: SpaceHolder | null;
+  /** With no holder: the first day of a registration that starts later. */
+  booked_from: string | null;
+};
+
+export type UsageDay = {
+  on_date: string;
+  types: { vehicle_type: VehicleType; in_use: number; capacity: number; waiting: number }[];
+  vehicles: ParkedVehicle[];
+};
+
+/** Link to a card on the Parking cards page, which opens it (US-22 actions live there). */
+export function cardHref(code: string) {
+  return `/admin/cards?card=${encodeURIComponent(code)}`;
+}
