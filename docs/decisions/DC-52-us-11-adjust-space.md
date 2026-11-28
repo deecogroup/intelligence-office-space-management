@@ -107,7 +107,10 @@ routes, bilingual drafts and 8 tests. Checked against the story:
 
 ## Questions to ask
 
-| # | Ask | Question | Until answered |
+Ti answered question 1 on Sat 28 Nov 2026. It was meant for BeBee; ask BeBee to confirm it
+in the PR review or the next meeting. Question 2 is still open.
+
+| # | Ask | Question | Answer, or what the code does until answered |
 |---|---|---|---|
-| 1 | BeBee | When a space changes type (car to scooter or back), can the customer keep their card, or is a new card always needed? | A new card by default; staff can choose to keep it (`card_action`). |
-| 2 | Vy (US-09) | The freed space of a swap goes to its queue: which function should the swap call to start the offer? | The space is simply free; no offer is started. |
+| 1 | BeBee | When a space changes type (car to scooter or back), can the customer keep their card, or is a new card always needed? | Answered (Ti, 28 Nov 2026): a new card by default, and staff may choose to keep it (`card_action`). The code already does this. |
+| 2 | Vy (US-09) | The freed space of a swap goes to its queue: which function should the swap call to start the offer? | Still open. The space is simply free; no offer is started. |

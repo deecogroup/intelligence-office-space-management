@@ -503,7 +503,7 @@ class SwapRequest(BaseModel):
     # First day on the new space; last day on the old space is effective_date - 1 day.
     effective_date: date
     # A new zone usually needs another card, so replace is the default (DC-52 decision 2).
-    # CONFIRM(#52, BeBee): whether the card can stay when the space type changes.
+    # Staff may keep the card instead (Ti, 28 Nov 2026; DC-52 question 1).
     card_action: CardAction = "replace"
     # With `replace`: a card from stock picked by staff; otherwise lowest-numbered.
     new_card_id: uuid.UUID | None = None

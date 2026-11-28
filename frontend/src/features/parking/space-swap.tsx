@@ -332,7 +332,7 @@ export function SpaceSwapPanel({
                 <span className="ops-note"> · {preview.current_card ? `card ${preview.current_card} moves to the new space` : "no card to move"}</span>
               </Radio>
             </Radio.Group>
-            {/* CONFIRM(#52, BeBee): whether the card can stay when the zone changes. */}
+            {/* A new card by default; staff may keep it (DC-52 question 1, Ti, 28 Nov 2026). */}
           </fieldset>
           <Button type="primary" loading={busy} disabled={!vehicleId || !spaceId} onClick={() => void approve()}>
             Approve new space
