@@ -1,0 +1,66 @@
+"""Parking's daily pass (US-09 #50, the US-12 "allocation ended" contract).
+
+For each tenant: allocations whose end date has passed get the "allocation ended" handling
+once (the card is locked and the space is offered to the queue from the day after the end),
+then holds the customer did not confirm in time expire and their spaces go to the next in
+line. Both steps are idempotent, so the worker runs the pass every
+`parking_daily_interval_seconds` (hourly) until the job queue (#21) schedules it.
+"""
+
+import logging
+import threading
+import uuid
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
+
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from deeco.core.config import Settings
+from deeco.core.tenancy import set_tenant
+from deeco.modules.parking import service
+
+logger = logging.getLogger("deeco.parking.daily")
+
+
+def run_once(
+    engine: Engine, tenant_ids: Iterable[uuid.UUID], *, now: datetime | None = None
+) -> dict[uuid.UUID, tuple[int, int]]:
+    """Run the pass for each tenant; returns (allocations processed, holds expired) per tenant.
+    A tenant that fails is logged and skipped; the next pass tries again."""
+    now = now or datetime.now(UTC)
+    today = now.astimezone(service.TENANT_TIME_ZONE).date()
+    done: dict[uuid.UUID, tuple[int, int]] = {}
+    for tenant_id in tenant_ids:
+        try:
+            with Session(engine) as session:
+                set_tenant(session, tenant_id)
+                ended = service.process_ended_allocations(session, tenant_id, today)
+                expired = service.expire_holds(session, tenant_id, now)
+        except Exception as exc:
+            logger.warning(
+                "parking daily pass failed tenant=%s error=%s", tenant_id, type(exc).__name__
+            )
+            continue
+        done[tenant_id] = (ended, expired)
+        if ended or expired:
+            logger.info(
+                "parking daily pass tenant=%s ended=%s expired=%s", tenant_id, ended, expired
+            )
+    return done
+
+
+def run_worker(
+    engine: Engine,
+    tenant_ids: Callable[[], Iterable[uuid.UUID]],
+    settings: Settings,
+    *,
+    stop: threading.Event,
+) -> None:
+    """Run the pass every `parking_daily_interval_seconds` until `stop` is set."""
+    while not stop.is_set():
+        try:
+            run_once(engine, tenant_ids())
+        except Exception as exc:
+            logger.warning("parking daily pass failed error=%s", type(exc).__name__)
+        stop.wait(settings.parking_daily_interval_seconds)

@@ -9,7 +9,7 @@ import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
 import { CardStatusChip } from "./parking-cards-page";
-import { type ParkingSpace, type Zone, VEHICLE_TYPE_NAMES, cardHref, formatDate } from "./types";
+import { type ParkingSpace, type Zone, VEHICLE_TYPE_NAMES, cardHref, formatDate, formatDay } from "./types";
 
 /**
  * Parking spaces (US-21 #62), Admin > Parking. Layout of the "Parking spaces" board of the
@@ -25,6 +25,7 @@ const TYPE_LABELS = { car: "Cars", scooter: "Scooters" } as const;
 function zoneLine(zone: Zone) {
   const parts = [`${zone.held_count} held`, `${zone.free_count} free`];
   if (zone.booked_count) parts.push(`${zone.booked_count} booked from a later day`);
+  if (zone.offered_count) parts.push(`${zone.offered_count} held for the waitlist`);
   parts.push(`${zone.disabled_count} blocked`);
   const spaces = zone.space_count === 1 ? "1 space" : `${zone.space_count} spaces`;
   return `${spaces}: ${parts.join(", ")}`;
@@ -41,6 +42,13 @@ function HolderCell({ space }: { space: ParkingSpace }) {
   }
   if (space.status === "disabled") return <span className="ops-note">{space.disabled_reason}</span>;
   if (space.booked_from) return <>Booked from {formatDate(space.booked_from)}</>;
+  if (space.hold) {
+    return space.hold.status === "confirmed" ? (
+      <>Held for the waitlist · accepted, waiting for approval</>
+    ) : (
+      <>Held for the waitlist until {formatDay(space.hold.expires_at)}</>
+    );
+  }
   return <span className="ops-note">Free</span>;
 }
 
