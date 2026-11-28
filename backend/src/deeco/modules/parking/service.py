@@ -57,12 +57,17 @@ from deeco.modules.parking.schemas import (
     ReplacementPreview,
     ReplacementReason,
     SpaceCandidate,
+    SpaceCreate,
+    SpaceHolder,
+    SpaceRead,
     StockCard,
     SwapPreview,
     SwapRequest,
     SwapResult,
     SwapWaitlistRequest,
     SwapWaitlistResult,
+    TypeUsage,
+    UsageDay,
     VehicleChange,
     VehicleChangePreview,
     VehicleChangeRead,
@@ -72,6 +77,7 @@ from deeco.modules.parking.schemas import (
     WaitlistEntryRead,
     WaitlistJoin,
     WaitlistRow,
+    ZoneRead,
 )
 
 MAX_CANDIDATES = 10
@@ -261,6 +267,334 @@ def list_companies(
     return sorted(result, key=lambda c: c.company_name.lower())
 
 
+# ---------------------------------------------------------------------------
+# Zones, spaces and usage (US-21 #62)
+# ---------------------------------------------------------------------------
+
+# A tenant has hundreds of registrations; the usage and space pages show them all.
+_ALL = 100_000
+_SPACE_STATES = ("space", "held", "free", "booked", "disabled")
+
+
+def list_zones(
+    session: Session, tenant_id: uuid.UUID, *, on_date: date | None = None
+) -> list[ZoneRead]:
+    """Zones by vehicle type and name, with their spaces counted on `on_date` (default
+    today): held, free (the `check_availability` rule), booked from a later day, disabled."""
+    day = on_date or tenant_today()
+    zones = session.scalars(
+        select(Zone)
+        .where(Zone.tenant_id == tenant_id)
+        .order_by(Zone.vehicle_type, func.lower(Zone.name))
+    ).all()
+    counts = {zone.id: dict.fromkeys(_SPACE_STATES, 0) for zone in zones}
+    for space, zone, held, booked_from in _space_rows(session, tenant_id, day):
+        count = counts[zone.id]
+        count["space"] += 1
+        state = _space_state(space, zone, held, booked_from)
+        if state:
+            count[state] += 1
+    return [
+        ZoneRead(
+            id=zone.id,
+            name=zone.name,
+            vehicle_type=zone.vehicle_type,
+            status=zone.status,
+            space_count=counts[zone.id]["space"],
+            held_count=counts[zone.id]["held"],
+            free_count=counts[zone.id]["free"],
+            booked_count=counts[zone.id]["booked"],
+            disabled_count=counts[zone.id]["disabled"],
+        )
+        for zone in zones
+    ]
+
+
+def list_spaces(
+    session: Session,
+    tenant_id: uuid.UUID,
+    *,
+    zone_id: uuid.UUID | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    on_date: date | None = None,
+) -> list[SpaceRead]:
+    """Spaces by zone and number, each with who holds it on `on_date` (default today):
+    member, company, plate and card. `search` matches the space number, company, member or
+    plate."""
+    conditions = []
+    if zone_id is not None:
+        conditions.append(Space.zone_id == zone_id)
+    if status is not None:
+        conditions.append(Space.status == status)
+    spaces = _spaces(session, tenant_id, on_date or tenant_today(), *conditions)
+    if search and search.strip():
+        spaces = [s for s in spaces if _space_matches(s, search.strip())]
+    return spaces
+
+
+def get_space(
+    session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID, *, on_date: date | None = None
+) -> SpaceRead:
+    found = _spaces(session, tenant_id, on_date or tenant_today(), Space.id == space_id)
+    if not found:
+        raise NotFoundError("Không tìm thấy chỗ đậu.")
+    return found[0]
+
+
+def add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor: str) -> SpaceRead:
+    """Add a numbered space to a zone; refused when the zone already has that number
+    (case-insensitive)."""
+    zone = session.scalar(select(Zone).where(Zone.tenant_id == tenant_id, Zone.id == data.zone_id))
+    if zone is None:
+        raise NotFoundError("Không tìm thấy khu vực.")
+    taken = ConflictError(f"Khu {zone.name} đã có chỗ {data.number}.")
+    if session.scalar(
+        select(
+            exists().where(
+                Space.tenant_id == tenant_id,
+                Space.zone_id == zone.id,
+                func.lower(Space.number) == data.number.lower(),
+            )
+        )
+    ):
+        raise taken
+    space = Space(tenant_id=tenant_id, zone_id=zone.id, number=data.number, created_by=actor)
+    try:
+        with session.begin_nested():
+            session.add(space)
+            session.flush()
+    except IntegrityError:
+        # Added by someone else at the same moment.
+        raise taken from None
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="create",
+        entity="space",
+        entity_id=space.id,
+        changes={"zone_id": zone.id, "number": space.number},
+    )
+    session.commit()
+    return get_space(session, tenant_id, space.id)
+
+
+def disable_space(
+    session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID, reason: str, actor: str
+) -> SpaceRead:
+    """Take a space out of use with a reason. Refused while a registration runs on it or
+    starts later, until that one is ended or moved; a disabled space is never free (US-05).
+    The space row is locked, as `create_allocation` locks it, so the two cannot race."""
+    space = _locked_space(session, tenant_id, space_id)
+    if space.status == "disabled":
+        raise BusinessRuleError(f"Chỗ {space.number} đã tạm ngưng sử dụng.")
+    blocking = session.scalar(
+        select(Allocation.id)
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.space_id == space.id,
+            Allocation.voided_at.is_(None),
+            or_(Allocation.end_date.is_(None), Allocation.end_date >= tenant_today()),
+        )
+        .order_by(Allocation.start_date)
+        .limit(1)
+    )
+    if blocking is not None:
+        raise BusinessRuleError(_held_reason(session, tenant_id, space.number, blocking))
+    space.status = "disabled"
+    space.disabled_reason = reason
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="disable",
+        entity="space",
+        entity_id=space.id,
+        changes={"status": "disabled", "reason": reason},
+    )
+    session.commit()
+    return get_space(session, tenant_id, space.id)
+
+
+def enable_space(
+    session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID, actor: str
+) -> SpaceRead:
+    """Put a disabled space back in use; the reason it was disabled is cleared."""
+    space = _locked_space(session, tenant_id, space_id)
+    if space.status == "active":
+        raise BusinessRuleError(f"Chỗ {space.number} đang được sử dụng bình thường.")
+    space.status = "active"
+    space.disabled_reason = None
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="enable",
+        entity="space",
+        entity_id=space.id,
+        changes={"status": "active"},
+    )
+    session.commit()
+    return get_space(session, tenant_id, space.id)
+
+
+def get_usage_by_day(session: Session, tenant_id: uuid.UUID, on_date: date) -> UsageDay:
+    """Who holds a space on one day, with spaces in use against capacity per vehicle type
+    and the waitlist count now. Reads registrations only; never changes data."""
+    vehicles = list_vehicles(session, tenant_id, on_date=on_date, to_date=on_date, limit=_ALL)
+    capacity = dict(
+        session.execute(
+            select(Zone.vehicle_type, func.count(Space.id))
+            .join(Space, and_(Space.tenant_id == Zone.tenant_id, Space.zone_id == Zone.id))
+            .where(Zone.tenant_id == tenant_id, Zone.status == "active", Space.status == "active")
+            .group_by(Zone.vehicle_type)
+        ).all()
+    )
+    waiting = dict(
+        session.execute(
+            select(WaitlistEntry.vehicle_type, func.count())
+            .where(
+                WaitlistEntry.tenant_id == tenant_id,
+                WaitlistEntry.status.in_(WAITLIST_ACTIVE),
+            )
+            .group_by(WaitlistEntry.vehicle_type)
+        ).all()
+    )
+    return UsageDay(
+        on_date=on_date,
+        types=[
+            TypeUsage(
+                vehicle_type=vehicle_type,
+                in_use=len({v.space_id for v in vehicles if v.vehicle_type == vehicle_type}),
+                capacity=capacity.get(vehicle_type.value, 0),
+                waiting=waiting.get(vehicle_type.value, 0),
+            )
+            for vehicle_type in VehicleType
+        ],
+        vehicles=vehicles,
+    )
+
+
+def _space_rows(session: Session, tenant_id: uuid.UUID, day: date, *conditions):
+    """(space, zone, held on `day`, first day of a registration starting after `day`)."""
+    held = (
+        exists()
+        .where(
+            Allocation.tenant_id == Space.tenant_id,
+            Allocation.space_id == Space.id,
+            Allocation.voided_at.is_(None),
+            Allocation.start_date <= day,
+            or_(Allocation.end_date.is_(None), Allocation.end_date >= day),
+        )
+        .correlate(Space)
+    )
+    booked_from = (
+        select(func.min(Allocation.start_date))
+        .where(
+            Allocation.tenant_id == Space.tenant_id,
+            Allocation.space_id == Space.id,
+            Allocation.voided_at.is_(None),
+            Allocation.start_date > day,
+        )
+        .correlate(Space)
+        .scalar_subquery()
+    )
+    return session.execute(
+        select(Space, Zone, held.label("held"), booked_from.label("booked_from"))
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(Space.tenant_id == tenant_id, *conditions)
+        .order_by(func.lower(Zone.name), func.length(Space.number), func.lower(Space.number))
+    ).all()
+
+
+def _space_state(space: Space, zone: Zone, held: bool, booked_from: date | None) -> str | None:
+    """How a space counts on the day; None for an active space in an inactive zone."""
+    if held:
+        return "held"
+    if space.status == "disabled":
+        return "disabled"
+    if booked_from is not None:
+        return "booked"
+    return "free" if zone.status == "active" else None
+
+
+def _spaces(session: Session, tenant_id: uuid.UUID, day: date, *conditions) -> list[SpaceRead]:
+    rows = _space_rows(session, tenant_id, day, *conditions)
+    holders: dict[uuid.UUID, ParkedVehicle] = {}
+    if any(held for _, _, held, _ in rows):
+        holders = {
+            v.space_id: v
+            for v in list_vehicles(session, tenant_id, on_date=day, to_date=day, limit=_ALL)
+        }
+    return [
+        SpaceRead(
+            id=space.id,
+            zone_id=zone.id,
+            zone_name=zone.name,
+            vehicle_type=zone.vehicle_type,
+            number=space.number,
+            status=space.status,
+            disabled_reason=space.disabled_reason,
+            holder=_holder(holders.get(space.id)),
+            booked_from=None if space.id in holders else booked_from,
+        )
+        for space, zone, _held, booked_from in rows
+    ]
+
+
+def _holder(vehicle: ParkedVehicle | None) -> SpaceHolder | None:
+    if vehicle is None:
+        return None
+    return SpaceHolder(
+        allocation_id=vehicle.allocation_id,
+        member_id=vehicle.member_id,
+        member_name=vehicle.member_name,
+        company_id=vehicle.company_id,
+        company_name=vehicle.company_name,
+        vehicle_id=vehicle.vehicle_id,
+        plate=vehicle.plate,
+        start_date=vehicle.start_date,
+        end_date=vehicle.end_date,
+        card_code=vehicle.card_code,
+        card_status=vehicle.card_status,
+    )
+
+
+def _space_matches(space: SpaceRead, search: str) -> bool:
+    needle = search.lower()
+    if needle in space.number.lower():
+        return True
+    holder = space.holder
+    if holder is None:
+        return False
+    if needle in holder.company_name.lower() or needle in holder.member_name.lower():
+        return True
+    plate = directory.normalize_plate(search)
+    return bool(plate) and plate in directory.normalize_plate(holder.plate)
+
+
+def _locked_space(session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID) -> Space:
+    space = session.scalar(
+        select(Space).where(Space.tenant_id == tenant_id, Space.id == space_id).with_for_update()
+    )
+    if space is None:
+        raise NotFoundError("Không tìm thấy chỗ đậu.")
+    return space
+
+
+def _held_reason(
+    session: Session, tenant_id: uuid.UUID, number: str, allocation_id: uuid.UUID
+) -> str:
+    """Why a space cannot be disabled: whose registration, from and to when."""
+    held = list_vehicles(session, tenant_id, on_date=date.min, allocation_id=allocation_id)[0]
+    until = f" đến {held.end_date:%d/%m/%Y}" if held.end_date else ""
+    return (
+        f"Chỗ {number} đang có đăng ký của {held.company_name} (xe {held.plate}) từ "
+        f"{held.start_date:%d/%m/%Y}{until}. Kết thúc hoặc chuyển đăng ký này trước khi "
+        "tạm ngưng chỗ."
+    )
+
+
 def has_active_allocation(
     session: Session, tenant_id: uuid.UUID, vehicle_id: uuid.UUID, today: date | None = None
 ) -> bool:
@@ -440,11 +774,15 @@ def update_allocation(
         company = directory.get_companies(session, tenant_id, [allocation.company_id])[
             allocation.company_id
         ]
-        vehicle_type = session.scalar(
-            select(Zone.vehicle_type)
+        # Locked as `create_allocation` locks it, so disabling the space (US-21) waits.
+        vehicle_type, space_status, number = session.execute(
+            select(Zone.vehicle_type, Space.status, Space.number)
             .join(Space, and_(Space.tenant_id == Zone.tenant_id, Space.zone_id == Zone.id))
             .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
-        )
+            .with_for_update(of=Space)
+        ).one()
+        if space_status != "active":
+            raise BusinessRuleError(f"Chỗ {number} đang tạm ngưng sử dụng.")
         _check_space_limit(
             session, tenant_id, company, vehicle_type, start, end, ignore=allocation.id
         )

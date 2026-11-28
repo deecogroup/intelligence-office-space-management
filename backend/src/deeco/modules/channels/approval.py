@@ -33,10 +33,12 @@ from deeco.modules.channels.schemas import (
     ApprovalVehicle,
     ApproveInput,
     ChannelAccountRead,
+    NewVehicleSuggestion,
+    RegisteredPlate,
     RequestRead,
 )
 from deeco.modules.directory import service as directory
-from deeco.modules.directory.schemas import RequestType
+from deeco.modules.directory.schemas import RequestType, VehicleCreate
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import AllocationCreate, SpaceCandidate, VehicleType
 
@@ -83,9 +85,11 @@ def proposal(
     space_id: uuid.UUID | None = None,
     start_date: date | None = None,
     card_code: str | None = None,
+    new_vehicle_type: VehicleType | None = None,
 ) -> ApprovalProposal:
     """The Approve allocation screen for the request, with staff's choices so far. Reads
-    only."""
+    only. A plate that is in no company's vehicles yet is proposed as a new vehicle for the
+    sender (`new_vehicle_type`: staff's car or scooter for it)."""
     request = _new_space_request(session, tenant_id, request_id)
     extracted = request.extracted
     latest = _latest_customer_message(request)
@@ -110,15 +114,22 @@ def proposal(
 
     vehicles = _company_vehicles(session, tenant_id, request.company_id)
     plate_text = extracted.plate.text if extracted and extracted.plate else None
+    registered = _registered(session, tenant_id, request, plate_text)
     if vehicle_id is not None:
         vehicle = next((v for v in vehicles if v.id == vehicle_id), None)
         if vehicle is None:
             raise BusinessRuleError("This vehicle is not one of the company's active vehicles.")
     else:
         vehicle = _match_plate(session, tenant_id, plate_text, vehicles)
-    vehicle_type = (
-        vehicle.vehicle_type if vehicle else (extracted.vehicle_type if extracted else None)
-    )
+    to_create = None
+    if vehicle is None and vehicle_id is None and registered is None:
+        to_create = _vehicle_to_create(request, new_vehicle_type)
+    if vehicle is not None:
+        vehicle_type = vehicle.vehicle_type
+    elif to_create is not None:
+        vehicle_type = to_create.vehicle_type
+    else:
+        vehicle_type = extracted.vehicle_type if extracted else None
 
     spaces, free_count, chosen_space, space_taken = [], 0, None, False
     if vehicle_type is not None:
@@ -145,6 +156,8 @@ def proposal(
         tenant_id,
         request,
         vehicle=vehicle,
+        to_create=to_create,
+        registered=registered,
         plate_text=plate_text,
         vehicle_type=vehicle_type,
         start=start,
@@ -156,13 +169,14 @@ def proposal(
         stock=stock.in_stock,
     )
     reply = None
-    if vehicle and chosen_space and code and latest is not None:
+    plate = vehicle.plate if vehicle else (to_create.plate if to_create else None)
+    if plate and vehicle_type and chosen_space and code and latest is not None:
         email = templates.allocation_confirmation(
             request.language or "en",
             subject=latest.subject,
             request_number=request.request_number,
-            vehicle_type=vehicle.vehicle_type,
-            plate=vehicle.plate,
+            vehicle_type=vehicle_type,
+            plate=plate,
             space=chosen_space.number,
             zone=chosen_space.zone_name,
             start_date=start,
@@ -187,6 +201,8 @@ def proposal(
         vehicle_type=vehicle_type,
         vehicle=vehicle,
         vehicles=vehicles,
+        vehicle_to_create=to_create,
+        plate_registered=registered,
         start_date=start,
         start_date_source=start_source,
         earliest_start_date=earliest,
@@ -228,9 +244,38 @@ def approve(
     if request.member_id is None or request.company_id is None:
         raise BusinessRuleError("The sender is not matched to a member company.")
 
-    allocation = next((a for a in request.allocations if a.vehicle_id == data.vehicle_id), None)
+    vehicle_id = data.vehicle_id
+    if data.new_vehicle is not None:
+        # Added already (an approve whose reply failed, or staff added it meanwhile): reuse it.
+        found = directory.find_vehicle_by_plate(session, tenant_id, data.new_vehicle.plate)
+        if found is not None:
+            if found.company.id != request.company_id:
+                raise BusinessRuleError(
+                    f"Plate {data.new_vehicle.plate} is a vehicle of {found.company.name}."
+                )
+            vehicle_id = found.id
+    allocation = next(
+        (a for a in request.allocations if vehicle_id and a.vehicle_id == vehicle_id), None
+    )
     if allocation is None:
-        vehicle = directory.get_vehicle(session, tenant_id, data.vehicle_id)
+        if vehicle_id is None:
+            assert data.new_vehicle is not None
+            # Staff approve the vehicle the email names; it is saved with the allocation.
+            created = directory.create_vehicle(
+                session,
+                tenant_id,
+                VehicleCreate(
+                    member_id=request.member_id,
+                    plate=data.new_vehicle.plate,
+                    vehicle_type=data.new_vehicle.vehicle_type,
+                    brand_model=(data.new_vehicle.brand_model or "").strip() or None,
+                    plate_confirmed=data.new_vehicle.plate_confirmed,
+                ),
+                actor,
+                commit=False,
+            )
+            vehicle_id = created.id
+        vehicle = directory.get_vehicle(session, tenant_id, vehicle_id)
         if vehicle is None or vehicle.deactivated_at or vehicle.company.id != request.company_id:
             raise BusinessRuleError(
                 f"The vehicle is not an active vehicle of {request.company_name or 'the company'}."
@@ -424,6 +469,42 @@ def _company_vehicles(
     ]
 
 
+def _registered(
+    session: Session, tenant_id: uuid.UUID, request: RequestRead, plate_text: str | None
+) -> RegisteredPlate | None:
+    """Whose vehicle the email's plate is in Directory, if anyone's."""
+    if not plate_text:
+        return None
+    found = directory.find_vehicle_by_plate(session, tenant_id, plate_text)
+    if found is None:
+        return None
+    return RegisteredPlate(
+        plate=found.plate_raw,
+        vehicle_type=found.vehicle_type,  # type: ignore[arg-type]
+        brand_model=found.brand_model,
+        member_name=found.member.full_name,
+        company_name=found.company.name,
+        same_company=found.company.id == request.company_id,
+    )
+
+
+def _vehicle_to_create(
+    request: RequestRead, vehicle_type: VehicleType | None
+) -> NewVehicleSuggestion | None:
+    """The vehicle to add for the sender when the email's plate is in no company's vehicles:
+    plate, brand and model as written, car or scooter from staff or the email."""
+    extracted = request.extracted
+    if request.member_id is None or extracted is None or extracted.plate is None:
+        return None
+    return NewVehicleSuggestion(
+        member_id=request.member_id,
+        plate=extracted.plate.text,
+        plate_verified=extracted.plate.verified,
+        brand_model=extracted.vehicle_model,
+        vehicle_type=vehicle_type.value if vehicle_type else extracted.vehicle_type,
+    )
+
+
 def _match_plate(
     session: Session,
     tenant_id: uuid.UUID,
@@ -455,6 +536,8 @@ def _checks(
     request: RequestRead,
     *,
     vehicle: ApprovalVehicle | None,
+    to_create: NewVehicleSuggestion | None,
+    registered: RegisteredPlate | None,
     plate_text: str | None,
     vehicle_type: str | None,
     start: date,
@@ -488,25 +571,71 @@ def _checks(
         else:
             add("sender", "block", _permission_text(permission.code))
 
+    email_model = request.extracted.vehicle_model if request.extracted else None
     if vehicle is not None:
         add("vehicle", "ok", f"Vehicle {vehicle.plate} is registered to {company}")
+        if (
+            registered is not None
+            and registered.same_company
+            and registered.plate == vehicle.plate
+            and email_model
+            and registered.brand_model
+            and email_model.strip().casefold() != registered.brand_model.strip().casefold()
+        ):
+            add(
+                "vehicle_model",
+                "note",
+                f"The email says {email_model}; Admin has {registered.brand_model} for "
+                f"{vehicle.plate}. Check it is the same vehicle.",
+            )
         if vehicle.has_space:
             add("vehicle_free", "block", f"Vehicle {vehicle.plate} already has a space")
         else:
             add("vehicle_free", "ok", "Vehicle is not on another active allocation")
+    elif to_create is not None:
+        add(
+            "vehicle",
+            "note",
+            f"Plate {to_create.plate} is new: approving adds it to {company} in Admin, for "
+            "the sender. Check the vehicle below, or pick another one.",
+        )
+        if not to_create.plate_verified:
+            add(
+                "plate",
+                "note",
+                f"{to_create.plate} does not look like a Vietnamese plate. Check it with the "
+                "customer before approving.",
+            )
+        add("vehicle_free", "ok", "New vehicle: not on any allocation")
+    elif registered is not None and not registered.same_company:
+        brand = f", {registered.brand_model}" if registered.brand_model else ""
+        add(
+            "vehicle",
+            "block",
+            f"Plate {registered.plate} is already registered to {registered.member_name} at "
+            f"{registered.company_name} ({_VEHICLE[registered.vehicle_type]}{brand}), not "
+            f"{company}. Check the plate with the customer, or pick one of {company}'s "
+            "vehicles below.",
+        )
     elif plate_text:
         add(
             "vehicle",
             "block",
             f"Plate {plate_text} is not a vehicle of {company} in Admin. "
-            "Add it under Vehicles, or pick the vehicle below.",
+            "Pick one of this company's vehicles below.",
         )
     else:
         add("vehicle", "block", "No plate in the request. Pick the vehicle below.")
 
     day = replies.format_date(start)
     if vehicle_type is None:
-        add("space", "block", "Car or scooter is not known. Pick the vehicle first.")
+        add(
+            "space",
+            "block",
+            "Car or scooter is not known. Choose it for the new vehicle below."
+            if to_create is not None
+            else "Car or scooter is not known. Pick the vehicle first.",
+        )
     elif space_taken:
         add(
             "space",

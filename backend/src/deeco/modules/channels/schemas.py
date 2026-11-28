@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from deeco.modules.channels.analysis import Extracted, PlateValue, RequestType
 from deeco.modules.directory.schemas import PermissionResult
@@ -435,6 +435,30 @@ class AvailabilityCheckRead(BaseModel):
 # US-07: approve an allocation from a New space request
 
 
+class NewVehicleSuggestion(BaseModel):
+    """The vehicle to create in Directory when the new plate is not there yet: same owner
+    as the space. Staff create it (with `plate_confirmed` for an unverified plate)."""
+
+    member_id: uuid.UUID
+    plate: str
+    plate_verified: bool
+    brand_model: str | None
+    vehicle_type: Literal["car", "scooter"] | None
+
+
+class RegisteredPlate(BaseModel):
+    """Who the email's plate is registered to in Directory, shown so staff can compare it
+    with the email (another company, or another brand and model)."""
+
+    plate: str
+    vehicle_type: Literal["car", "scooter"]
+    brand_model: str | None
+    member_name: str
+    company_name: str
+    # True when it is a vehicle of the requesting company.
+    same_company: bool
+
+
 class ApprovalVehicle(BaseModel):
     """A vehicle of the requesting company, from Directory."""
 
@@ -491,6 +515,11 @@ class ApprovalProposal(BaseModel):
     vehicle: ApprovalVehicle | None
     # The company's vehicles, for picking another one (the plate may be typed differently).
     vehicles: list[ApprovalVehicle]
+    # The plate is in no company's vehicles yet: approving adds it for the sender, from
+    # what the email says (staff may change the type and the brand and model).
+    vehicle_to_create: NewVehicleSuggestion | None = None
+    # The plate in the email is already in Directory: whose it is.
+    plate_registered: RegisteredPlate | None = None
     start_date: date
     # `requested`: read from the email; `earliest`: none could be read; `staff`: changed here.
     start_date_source: Literal["requested", "earliest", "staff"]
@@ -510,13 +539,27 @@ class ApprovalProposal(BaseModel):
     approved: list[ParkedVehicle]
 
 
+class NewVehicleInput(BaseModel):
+    """The vehicle to add to Directory on approval, for the sender. `plate_confirmed`:
+    staff checked a plate that does not match the Vietnamese format."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plate: str = Field(min_length=1, max_length=40)
+    vehicle_type: Literal["car", "scooter"]
+    brand_model: str | None = Field(default=None, max_length=200)
+    plate_confirmed: bool = False
+
+
 class ApproveInput(BaseModel):
     """Approve and send the confirmation. `idempotency_key` is made once per screen, so a
     double click or a retry sends one email."""
 
     model_config = ConfigDict(extra="forbid")
 
-    vehicle_id: uuid.UUID
+    # One of the two: a vehicle already in Directory, or the new one to add.
+    vehicle_id: uuid.UUID | None = None
+    new_vehicle: NewVehicleInput | None = None
     space_id: uuid.UUID
     start_date: date
     card_code: str = Field(min_length=1, max_length=40)
@@ -525,6 +568,12 @@ class ApproveInput(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=100)
     # The AI draft the reply started from, when staff used it: it is then marked sent.
     draft_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_vehicle(self) -> "ApproveInput":
+        if (self.vehicle_id is None) == (self.new_vehicle is None):
+            raise ValueError("Give either vehicle_id or new_vehicle.")
+        return self
 
 
 class ApprovalResult(BaseModel):
@@ -559,17 +608,6 @@ class ProposalStep(BaseModel):
 
     code: ProposalStepCode
     message: str
-
-
-class NewVehicleSuggestion(BaseModel):
-    """The vehicle to create in Directory when the new plate is not there yet: same owner
-    as the space. Staff create it (with `plate_confirmed` for an unverified plate)."""
-
-    member_id: uuid.UUID
-    plate: str
-    plate_verified: bool
-    brand_model: str | None
-    vehicle_type: Literal["car", "scooter"] | None
 
 
 class VehicleChangeProposal(BaseModel):

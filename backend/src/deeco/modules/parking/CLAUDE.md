@@ -9,6 +9,15 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
 - Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
   `parking_card_events`, `parking_card_replacements` (migration 0009),
   `parking_allocation_vehicles` (0017, the vehicle history of an allocation),
+- Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
+  `list_zones` counts each zone's spaces on a day (held, free by the `check_availability`
+  rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder
+  with plate and card (from `list_vehicles`). `add_space` refuses a number the zone already
+  has (case-insensitive). `disable_space` needs a reason and is refused while a registration
+  runs on the space or starts later; it locks the space row like `create_allocation`, and
+  `update_allocation` refuses to stretch a registration onto a disabled space.
+  `get_usage_by_day` reads one day (the spec's `from, to, zone_id` is not needed by the
+  page); its plates are each registration's current vehicle.
   `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
   indexes in 0023).
 - Change vehicle (US-10): `change_vehicle` swaps the vehicle inside the same allocation from

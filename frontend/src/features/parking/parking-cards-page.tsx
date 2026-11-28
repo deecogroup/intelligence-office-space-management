@@ -3,9 +3,10 @@
 import { formatPlate } from "@/lib/plate";
 import { Alert, App, Button, Empty, Form, Input, Modal, Select, Table, Tabs, Typography } from "antd";
 import type { TableColumnsType } from "antd";
-import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ListCard, SectionHeader, StatTile } from "@/components/ops";
-import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { ReplaceCardModal } from "./card-replacement";
 import {
@@ -100,9 +101,12 @@ function historyLine(event: CardDetail["history"][number]) {
 
 export function ParkingCardsPage() {
   const { message } = App.useApp();
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
   const [status, setStatus] = useState<CardStatus | undefined>();
-  const [search, setSearch] = useState("");
+  // `?card=0001` (links from Parking spaces and usage, US-21) searches for that card and opens it.
+  const linked = useSearchParams().get("card");
+  const openLinked = useRef(linked);
+  const [search, setSearch] = useState(linked ?? "");
   const [cards, setCards] = useState<ParkingCard[]>([]);
   const [counts, setCounts] = useState<Record<CardStatus, number> | null>(null);
   const [loading, setLoading] = useState(true);
@@ -126,6 +130,9 @@ export function ParkingCardsPage() {
       .then(([rows, summary]) => {
         setCards(rows);
         setCounts(summary.counts);
+        const card = openLinked.current ? rows.find((c) => c.code === openLinked.current) : undefined;
+        openLinked.current = null;
+        if (card) setSelectedId(card.id);
       })
       .catch(() => message.error("Could not load the card list."))
       .finally(() => setLoading(false));
@@ -186,14 +193,6 @@ export function ParkingCardsPage() {
       </div>
 
       <div className="filter-bar">
-        <TenantSelect
-          value={tenantId}
-          onChange={(value) => {
-            startLoading();
-            setSelectedId(null);
-            setTenantId(value);
-          }}
-        />
         <label className="filter-field">
           <Typography.Text type="secondary">Status</Typography.Text>
           <Select
@@ -216,6 +215,7 @@ export function ParkingCardsPage() {
             style={{ width: 300 }}
             allowClear
             placeholder="Card code, plate or company"
+            defaultValue={linked ?? undefined}
             onSearch={(value) => {
               if (value === search) return;
               startLoading();
