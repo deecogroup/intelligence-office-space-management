@@ -28,6 +28,11 @@ export function OverdueChip() {
   return <span className="sr-chip sr-overdue">Overdue</span>;
 }
 
+/** US-15: the request waits for accounting (a fee dispute the recheck cannot settle). */
+export function AccountingChip() {
+  return <span className="sr-chip sr-tone-amber">With accounting</span>;
+}
+
 /** The AI is still reading the request or writing its draft. */
 export function AiCheckingChip({ pending }: { pending: AiPending }) {
   return (

@@ -7,16 +7,16 @@
   confirm (BeBee to decide, 3 when there is no row).
 - Forced row-level security by `tenant_id` on PostgreSQL, like the other Parking tables.
 
-Revision ID: 0026
-Revises: 0025
+Revision ID: 0027
+Revises: 0026
 Create Date: 2026-11-28
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0026"
-down_revision = "0025"
+revision = "0027"
+down_revision = "0026"
 branch_labels = None
 depends_on = None
 

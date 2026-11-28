@@ -15,9 +15,11 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
-from deeco.modules.billing.models import Notice, NoticeLine, RateCard
+from deeco.modules.billing.models import DisputeEscalation, Notice, NoticeLine, RateCard
 from deeco.modules.billing.schemas import (
     CorrectionRead,
+    EscalationRead,
+    HoldingReplyRead,
     NoticeDetail,
     NoticeLineRead,
     NoticeRead,
@@ -1310,3 +1312,291 @@ def _reply_drafts(
         ),
     )
     return [en, vi] if company and company.language == "en" else [vi, en]
+
+
+# ---------------------------------------------------------------------------
+# Escalation to accounting (US-15)
+# ---------------------------------------------------------------------------
+#
+# Workflow:
+# 1. The recheck (US-13) of a disputed notice cannot tell. Staff open the Fee check, read
+#    the holding reply (`holding_replies`: no amount, no judgment on the notice, an answer
+#    "within two working days") and press "Send holding reply and ask accounting".
+# 2. `escalate_dispute` sends that reply to the customer and assigns the request to
+#    accounting (Channels `assignment.assign_to_group`), which also emails accounting the
+#    notice number, what the customer says and the recheck result. A dispute row is kept
+#    `open`. While assigned, US-18 reminders go to accounting with the usual times.
+# 3. Accounting set the outcome (`resolve_escalation`): Mismatch, Notice correct, or Hand
+#    back to staff (note required). Each one hands the request back to staff with a note.
+#    Accounting's outcome is a human decision; nothing is changed on the notice here.
+# Decisions: docs/decisions/DC-56-us-15-escalate-dispute.md.
+
+# Answer time promised in the holding reply (Ti kept the mock's, 28 Nov 2026).
+HOLDING_ANSWER_EN = "within two working days"
+HOLDING_ANSWER_VI = "trong vòng hai ngày làm việc"
+
+_OUTCOME_NOTES = {
+    "mismatch": "Accounting: the notice is wrong. Propose a corrected notice (US-14).",
+    "notice_correct": "Accounting: the notice is correct. Reply to the customer.",
+    "handed_back": "Accounting handed the dispute back to staff.",
+}
+
+
+def holding_replies(notice: NoticeRead, language: str | None) -> list[ReplyDraft]:
+    """The holding reply in both languages, `language` first ('vi' or 'en').
+
+    It says the notice is being checked with accounting and when the answer comes; it
+    states no amount and does not say or imply that the notice is right or wrong."""
+    month_en = date(notice.period_year, notice.period_month, 1).strftime("%B %Y")
+    number = f" {notice.notice_number}" if notice.notice_number else ""
+    en = ReplyDraft(
+        language="en",
+        subject=f"Your parking fee notice{number}",
+        body=(
+            "Hello, thank you for telling us. We are checking the "
+            f"{month_en} notice{number} with our accounting team and will answer "
+            f"{HOLDING_ANSWER_EN}."
+        ),
+    )
+    vi = ReplyDraft(
+        language="vi",
+        subject=f"Phiếu thông báo phí đậu xe{number}",
+        body=(
+            "Xin chào, cảm ơn quý khách đã báo cho chúng tôi. Chúng tôi đang cùng bộ phận "
+            f"kế toán kiểm tra phiếu thông báo phí tháng {notice.period_month}/"
+            f"{notice.period_year}{number} và sẽ trả lời {HOLDING_ANSWER_VI}."
+        ),
+    )
+    return [vi, en] if language == "vi" else [en, vi]
+
+
+def holding_reply_for(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    request_id: uuid.UUID,
+    policy: "CorrectionPolicy",
+) -> HoldingReplyRead:
+    """The holding reply for a request about this notice, its language first."""
+    from deeco.modules.channels import service as channels
+
+    notice = get_notice(session, tenant_id, notice_id)
+    request = channels.get_request(session, tenant_id, request_id)
+    language = channels.reply_language(request.language)
+    return HoldingReplyRead(
+        reply_drafts=holding_replies(notice, language),
+        accounting_configured=bool(policy.accounting_emails),
+    )
+
+
+def escalate_dispute(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    *,
+    request_id: uuid.UUID,
+    idempotency_key: str,
+    actor: str,
+    policy: "CorrectionPolicy",
+    adapter_for,  # Callable[[ChannelAccountRead], ChannelAdapter | None]
+    app_base_url: str | None = None,
+) -> EscalationRead:
+    """Send the holding reply, assign the request to accounting and email them (step 2).
+
+    Only for a notice the recheck cannot tell. Asking again returns the open escalation
+    and sends nothing twice. Commits."""
+    from deeco.modules.channels import assignment
+    from deeco.modules.channels import service as channels
+
+    notice = get_notice(session, tenant_id, notice_id)
+    existing = _open_escalation(session, tenant_id, request_id, notice_id)
+    recheck = recheck_notice(session, tenant_id, notice_id)
+    if existing is None and recheck.outcome != "cannot_tell":
+        raise BusinessRuleError(
+            "The recheck can tell for this notice: "
+            + (
+                "propose a correction instead."
+                if recheck.outcome == "mismatch"
+                else "it is correct, so reply to the customer instead."
+            )
+        )
+    recipients = sorted(policy.accounting_emails)
+    if not recipients:
+        raise BusinessRuleError(
+            "No accounting email is set up (BILLING_ACCOUNTING_EMAILS), so accounting "
+            "cannot be asked."
+        )
+    request = channels.get_request(session, tenant_id, request_id)
+    language = channels.reply_language(request.language)
+    reply = holding_replies(notice, language)[0]
+    reason = existing.recheck_reason if existing else recheck.cannot_tell_reason
+    subject, body = _accounting_email(notice, request, reason, app_base_url)
+    # Commits: the reply is sent once per key, the request assigned, accounting emailed.
+    assignment.assign_to_group(
+        session,
+        tenant_id,
+        request_id,
+        group=assignment.ACCOUNTING,
+        holding_reply=reply.body,
+        idempotency_key=idempotency_key,
+        recipients=recipients,
+        email_subject=subject,
+        email_body=body,
+        actor=actor,
+        adapter_for=adapter_for,
+    )
+    if existing is not None:
+        return _escalation_read(existing)
+    row = DisputeEscalation(
+        tenant_id=tenant_id,
+        request_id=request_id,
+        notice_id=notice_id,
+        status="open",
+        recheck_reason=reason,
+        created_by=actor,
+    )
+    session.add(row)
+    try:
+        session.flush()
+    except IntegrityError:
+        # Asked at the same moment from another screen: that one is the escalation.
+        session.rollback()
+        row = _open_escalation(session, tenant_id, request_id, notice_id)
+        assert row is not None
+        return _escalation_read(row)
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="escalate_dispute",
+        entity="billing_dispute_escalation",
+        entity_id=row.id,
+        changes={"notice_id": notice_id, "request_id": request_id},
+    )
+    session.commit()
+    return _escalation_read(row)
+
+
+def get_escalation(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> EscalationRead:
+    """The latest escalation of a notice. 404 when it has none."""
+    row = session.scalar(
+        select(DisputeEscalation)
+        .where(DisputeEscalation.tenant_id == tenant_id, DisputeEscalation.notice_id == notice_id)
+        .order_by(DisputeEscalation.created_at.desc())
+        .limit(1)
+    )
+    if row is None:
+        raise NotFoundError("This notice was not sent to accounting.")
+    return _escalation_read(row)
+
+
+def resolve_escalation(
+    session: Session,
+    tenant_id: uuid.UUID,
+    escalation_id: uuid.UUID,
+    *,
+    outcome: str,
+    note: str | None,
+    actor_id: str,
+    actor_email: str,
+    policy: "CorrectionPolicy",
+) -> EscalationRead:
+    """Accounting's outcome (step 3): the request goes back to staff with a note. Commits."""
+    from deeco.modules.channels import assignment
+
+    if outcome not in _OUTCOME_NOTES:
+        raise BusinessRuleError(f"Unknown outcome: {outcome}")
+    if actor_email.strip().lower() not in policy.accounting_emails:
+        raise BusinessRuleError("Only accounting can set the outcome of a dispute.")
+    note = (note or "").strip()
+    if outcome == "handed_back" and not note:
+        raise BusinessRuleError("Write a short note for staff when you hand the dispute back.")
+    row = session.scalar(
+        select(DisputeEscalation)
+        .where(DisputeEscalation.tenant_id == tenant_id, DisputeEscalation.id == escalation_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise NotFoundError("Escalation not found.")
+    if row.status != "open":
+        session.rollback()
+        raise BusinessRuleError("Accounting already set the outcome of this dispute.")
+    handback = _OUTCOME_NOTES[outcome] + (f" Note: {note}" if note else "")
+    # Flush-only; committed with the outcome below.
+    assignment.hand_back(
+        session,
+        tenant_id,
+        row.request_id,
+        group=assignment.ACCOUNTING,
+        note=handback[: assignment.MAX_NOTE],
+        actor=actor_id,
+    )
+    row.status = outcome
+    row.outcome_note = note or None
+    row.resolved_by = actor_id
+    row.resolved_at = datetime.now(UTC)
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor_id,
+        action="resolve_dispute_escalation",
+        entity="billing_dispute_escalation",
+        entity_id=row.id,
+        changes={"outcome": outcome, "note_length": len(note)},
+    )
+    session.commit()
+    return _escalation_read(row)
+
+
+def _open_escalation(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, notice_id: uuid.UUID
+) -> DisputeEscalation | None:
+    return session.scalar(
+        select(DisputeEscalation).where(
+            DisputeEscalation.tenant_id == tenant_id,
+            DisputeEscalation.request_id == request_id,
+            DisputeEscalation.notice_id == notice_id,
+            DisputeEscalation.status == "open",
+        )
+    )
+
+
+def _escalation_read(row: DisputeEscalation) -> EscalationRead:
+    return EscalationRead(
+        id=row.id,
+        request_id=row.request_id,
+        notice_id=row.notice_id,
+        status=row.status,
+        recheck_reason=row.recheck_reason,
+        outcome_note=row.outcome_note,
+        resolved_by=row.resolved_by,
+        resolved_at=row.resolved_at,
+        created_by=row.created_by,
+        created_at=row.created_at,
+    )
+
+
+def _accounting_email(
+    notice: NoticeDetail, request, reason: str | None, app_base_url: str | None
+) -> tuple[str, str]:
+    """The email to accounting, English (internal): the notice, what the customer says and
+    the recheck result. No customer address or email text (PDPL)."""
+    number = notice.notice_number or "without a number"
+    subject = f"Fee dispute for accounting: notice {number} (request #{request.request_number})"
+    claim = request.summary_en or request.summary or "see the request"
+    lines = [
+        "The recheck cannot settle this fee dispute. Staff sent the customer a holding reply "
+        f"(an answer {HOLDING_ANSWER_EN}) and assigned the request to accounting.",
+        "",
+        f"Notice: {number}",
+        f"Company: {request.company_name or 'not known'}",
+        f"Period: {notice.period_month:02d}/{notice.period_year}",
+        f"Total: {int(_total(notice)):,} VND",
+        "",
+        f"What the customer says: {claim}",
+        f"Recheck: cannot tell. {reason or ''}".rstrip(),
+        "",
+        "Set the outcome on the Fee check: Mismatch, Notice correct, or Hand back to staff.",
+    ]
+    if app_base_url:
+        base = app_base_url.rstrip("/")
+        lines += ["", f"Open the fee check: {base}/requests/fee-check?request={request.id}"]
+    return subject, "\n".join(lines)

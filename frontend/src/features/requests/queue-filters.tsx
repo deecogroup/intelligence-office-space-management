@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useState } from "react";
-import { OverdueChip, StatusChip } from "./chips";
+import { AccountingChip, OverdueChip, StatusChip } from "./chips";
 import {
   ALL_STATUSES,
   NO_TYPE,
@@ -22,23 +22,35 @@ import {
  * Counts come from `GET /requests/counts` (requests per status and type), so they cover
  * every request, not only the rows loaded.
  * - "Overdue only" (US-18) narrows both filters to requests flagged Overdue.
+ * - "With accounting only" (US-15) narrows both filters to requests assigned to accounting.
  */
 
 const same = (set: Set<string>, list: string[]) =>
   set.size === list.length && list.every((x) => set.has(x));
 const typeOf = (c: RequestCount) => c.type ?? NO_TYPE;
 
-export type QueueFilter = { types: Set<string>; statuses: Set<string>; overdue: boolean };
+export type QueueFilter = {
+  types: Set<string>;
+  statuses: Set<string>;
+  overdue: boolean;
+  /** US-15: only requests assigned to accounting. */
+  accounting: boolean;
+};
 
 export const ALL_FILTER: QueueFilter = {
   types: new Set(TYPE_FILTERS),
   statuses: new Set(ALL_STATUSES),
   overdue: false,
+  accounting: false,
 };
 
-/** The count rows the Overdue switch lets through. */
+/** The count rows the Overdue and With accounting switches let through. */
 const flagged = (filter: QueueFilter, counts: RequestCount[]) =>
-  filter.overdue ? counts.filter((c) => c.overdue) : counts;
+  counts.filter(
+    (c) =>
+      (!filter.overdue || c.overdue) &&
+      (!filter.accounting || c.assigned_group === "accounting"),
+  );
 
 export function allTypes(filter: QueueFilter) {
   return filter.types.size === TYPE_FILTERS.length;
@@ -116,7 +128,22 @@ export function QueueFilters({ filter, counts, onChange }: Props) {
     .filter((c) => filter.statuses.has(c.status))
     .reduce((n, c) => n + c.count, 0);
   const overdueCount = counts
-    .filter((c) => c.overdue && filter.types.has(typeOf(c)) && filter.statuses.has(c.status))
+    .filter(
+      (c) =>
+        c.overdue &&
+        (!filter.accounting || c.assigned_group === "accounting") &&
+        filter.types.has(typeOf(c)) &&
+        filter.statuses.has(c.status),
+    )
+    .reduce((n, c) => n + c.count, 0);
+  const accountingCount = counts
+    .filter(
+      (c) =>
+        c.assigned_group === "accounting" &&
+        (!filter.overdue || c.overdue) &&
+        filter.types.has(typeOf(c)) &&
+        filter.statuses.has(c.status),
+    )
     .reduce((n, c) => n + c.count, 0);
 
   const quick = quickViewName(filter);
@@ -129,6 +156,7 @@ export function QueueFilters({ filter, counts, onChange }: Props) {
         <span>
           <b>Filters</b> · Status: {statusHead} · Type: {typeHead}
           {filter.overdue && " · Overdue only"}
+          {filter.accounting && " · With accounting only"}
         </span>
         <Toggle open={open} onClick={() => setOpen(!open)} label="filters" />
       </div>
@@ -199,6 +227,16 @@ export function QueueFilters({ filter, counts, onChange }: Props) {
                     count={overdueCount}
                   >
                     <OverdueChip /> only
+                  </FilterButton>
+                </div>
+                <div className="sr-sub">Fee disputes waiting for accounting</div>
+                <div className="sr-fbtns">
+                  <FilterButton
+                    pressed={filter.accounting}
+                    onClick={() => onChange({ ...filter, accounting: !filter.accounting })}
+                    count={accountingCount}
+                  >
+                    <AccountingChip /> only
                   </FilterButton>
                 </div>
                 <div className="sr-sub">Or pick statuses</div>

@@ -1,19 +1,27 @@
 # Module: billing
 
-Owner: Ti. Payment notices (#33, US-20 #61), recheck (US-13 #54), corrections (US-14 #55).
+Owner: Ti. Payment notices (#33, US-20 #61), recheck (US-13 #54), corrections (US-14 #55),
+escalation to accounting (US-15 #56).
 
 ## Owns
 
 - Tables: `billing_rate_cards`, `billing_notices`, `billing_notice_lines`,
-  `billing_one_off_fees` (migrations 0008, 0022, 0024).
+  `billing_one_off_fees` (migrations 0008, 0022, 0024), `billing_dispute_escalations` (0026).
 - Payment notices (US-20): the list carries company name, line count and total
   (`_with_summary`). A line without a rate holds its draft (`input_snapshot["missing_rates"]`;
   approve refuses it). Generating again makes every draft again from the source data (lines
   are never edited by hand). VAT is rounded half up to a whole đồng per line. A failed
   notice is sent again with the same key. `send_ready` approves and sends a month's ready
   notices within `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per
-  notice. Decisions:
-  `docs/decisions/DC-61-us-20-payment-notices.md`.
+  notice. Decisions: `docs/decisions/DC-61-us-20-payment-notices.md`.
+- Escalation (US-15): when the recheck says `cannot_tell`, `escalate_dispute`
+  (`POST /billing/notices/{id}/escalation`) builds the holding reply (`holding_replies`, both
+  languages, no amount, no judgment) and the accounting email, and calls Channels
+  `assignment.assign_to_group` (sends the reply, assigns the request, emails accounting).
+  One `open` escalation per request and notice; asking again sends nothing twice. Only
+  accounting set the outcome (`resolve_escalation`: `mismatch`, `notice_correct`,
+  `handed_back` with a note), which hands the request back to staff; the notice is not
+  changed. Decisions: `docs/decisions/DC-56-us-15-escalate-dispute.md`.
 - Corrections (US-14): `propose_correction` copies a notice with the recheck's recomputed
   amounts into a `proposed` notice that `corrects_notice_id` the old one; only accounting
   (`BILLING_ACCOUNTING_EMAILS`) approves it with `approve_correction`, which marks the old

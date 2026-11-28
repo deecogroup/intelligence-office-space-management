@@ -27,6 +27,7 @@ from deeco.modules.channels import (
 )
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
+    ASSIGNED_GROUPS,
     ChannelAccount,
     ChannelPollState,
     InboundIgnored,
@@ -72,7 +73,13 @@ REPLY_TO_STAFF_EMAIL = "reply_to_staff_email"
 # The idempotency keys of staff emails (`notifications`, `waitlist`, `reminders`). Customer
 # notices sent the same way (monthly notices, US-20) are not here: a reply to one is a
 # customer writing in, so it becomes a request.
-STAFF_EMAIL_KEYS = ("staff-new-request:", "staff-follow-up:", "waitlist-staff:", "stale-reminder:")
+STAFF_EMAIL_KEYS = (
+    "staff-new-request:",
+    "staff-follow-up:",
+    "waitlist-staff:",
+    "stale-reminder:",
+    "assigned:",
+)
 
 
 # Customer language and automatic emails (US-04 #45)
@@ -799,6 +806,8 @@ def _history(
 
 # The `type` filter value for a request the AI has not labelled yet ("No type yet").
 NO_TYPE = "none"
+# The `assigned` filter value for a request with staff only (US-15).
+NOT_ASSIGNED = "none"
 
 
 def list_requests(
@@ -810,17 +819,19 @@ def list_requests(
     types: Sequence[str] | None = None,
     search: str | None = None,
     overdue: bool | None = None,
+    assigned: str | None = None,
     offset: int = 0,
     limit: int = 50,
 ) -> list[RequestListItem]:
     """Newest customer message first, with status, type, sender (from the first message),
     company and the AI summary. `status` and `types` take several values; `types` may hold
-    `NO_TYPE`. `search` matches the request number, the sender or the company name."""
+    `NO_TYPE`. `search` matches the request number, the sender or the company name.
+    `assigned` is a group (`accounting`, US-15) or `NOT_ASSIGNED`."""
     activity = _activity(tenant_id)
     query = (
         select(Request, activity.c.received_at, activity.c.last_message_at, activity.c.count)
         .join(activity, activity.c.request_id == Request.id)
-        .where(*_filters(session, tenant_id, group, status, types, search, overdue))
+        .where(*_filters(session, tenant_id, group, status, types, search, overdue, assigned))
     )
     rows = session.execute(
         query.order_by(activity.c.last_message_at.desc(), Request.request_number.desc())
@@ -861,6 +872,8 @@ def list_requests(
                 reminder_count=request.reminder_count,
                 waiting_on_staff_since=request.waiting_on_staff_since,
                 ai_pending=ai_pending(request, has_draft=request.id in drafted),
+                assigned_group=request.assigned_group,
+                assigned_at=request.assigned_at,
             )
         )
     return items
@@ -901,12 +914,15 @@ def count_requests(
     activity = _activity(tenant_id)
     overdue = _overdue_condition().label("overdue")
     rows = session.execute(
-        select(Request.status, Request.type, overdue, func.count())
+        select(Request.status, Request.type, overdue, Request.assigned_group, func.count())
         .join(activity, activity.c.request_id == Request.id)
         .where(*_filters(session, tenant_id, None, None, None, search))
-        .group_by(Request.status, Request.type, overdue)
+        .group_by(Request.status, Request.type, overdue, Request.assigned_group)
     ).all()
-    return [RequestCount(status=s, type=t, overdue=bool(o), count=n) for s, t, o, n in rows]
+    return [
+        RequestCount(status=s, type=t, overdue=bool(o), assigned_group=g, count=n)
+        for s, t, o, g, n in rows
+    ]
 
 
 def is_overdue(request: Request) -> bool:
@@ -947,10 +963,17 @@ def _filters(
     types: Sequence[str] | None,
     search: str | None,
     overdue: bool | None = None,
+    assigned: str | None = None,
 ) -> list:
     conditions: list = [Request.tenant_id == tenant_id]
     if overdue is not None:
         conditions.append(_overdue_condition() if overdue else ~_overdue_condition())
+    if assigned == NOT_ASSIGNED:
+        conditions.append(Request.assigned_group.is_(None))
+    elif assigned is not None:
+        if assigned not in ASSIGNED_GROUPS:
+            raise BusinessRuleError(f"Unknown group: {assigned}")
+        conditions.append(Request.assigned_group == assigned)
     if group is not None:
         if group not in statuses.GROUPS:
             raise BusinessRuleError(f"Unknown status group: {group}")
@@ -1107,6 +1130,9 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         last_reminder_at=request.last_reminder_at,
         waiting_on_staff_since=request.waiting_on_staff_since,
         ai_pending=ai_pending(request, has_draft=bool(drafts)),
+        assigned_group=request.assigned_group,
+        assigned_at=request.assigned_at,
+        handback_note=request.handback_note,
     )
 
 

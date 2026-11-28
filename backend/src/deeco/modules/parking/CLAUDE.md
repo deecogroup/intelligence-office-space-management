@@ -10,7 +10,7 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
   `parking_card_events`, `parking_card_replacements` (migration 0009),
   `parking_allocation_vehicles` (0017, the vehicle history of an allocation),
   `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
-  indexes in 0023), `parking_space_holds` and `parking_settings` (0026, US-09).
+  indexes in 0023), `parking_space_holds` and `parking_settings` (0027, US-09).
 - Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
   `list_zones` counts each zone's spaces on a day (held, free by the `check_availability`
   rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder

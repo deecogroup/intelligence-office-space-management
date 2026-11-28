@@ -68,7 +68,11 @@ WAITLIST_JOINED = "waitlist_joined"
 # US-09 (#50): a freed space is held for a customer; an offer was declined or ran out.
 OFFER_READY = "offer_ready"
 OFFER_ENDED = "offer_ended"
-EVENT_TYPES = (NEW_REQUEST, FOLLOW_UP, WAITLIST_JOINED, OFFER_READY, OFFER_ENDED)
+# US-15: a request assigned to a group (accounting) emails that group, not the staff list.
+ASSIGNED = "assigned"
+EVENT_TYPES = (NEW_REQUEST, FOLLOW_UP, WAITLIST_JOINED, OFFER_READY, OFFER_ENDED, ASSIGNED)
+# Events whose recipients are fixed when the email is written (`notify(to=...)`).
+FIXED_RECIPIENTS = (ASSIGNED,)
 
 # Stalls a request can have on arrival; the new-request email goes out at once for them.
 ARRIVAL_STALLS = (statuses.NO_TEXT, statuses.UNKNOWN_SENDER)
@@ -203,11 +207,16 @@ def notify(
     subject: str,
     body: str,
     message_id: uuid.UUID | None = None,
+    to: list[str] | None = None,
 ) -> Notified:
     """Write the staff email for an event (once per key) and send it. A repeat with the same
-    key sends nothing new; a row still waiting gets this content. Commits."""
+    key sends nothing new; a row still waiting gets this content. `to` is required for, and
+    only for, `FIXED_RECIPIENTS` events: those go to `to`, the others to the staff list.
+    Commits."""
+    if (event_type in FIXED_RECIPIENTS) != bool(to):
+        raise ValueError(f"Recipients are fixed for {FIXED_RECIPIENTS} only, and required.")
     row = _claim(
-        session, tenant_id, event_type, request_id, key, message_id, "pending", subject, body
+        session, tenant_id, event_type, request_id, key, message_id, "pending", subject, body, to
     )
     if row.status == "waiting":
         row.subject, row.body, row.status = subject, body, "pending"
@@ -225,8 +234,10 @@ def _claim(
     status: str,
     subject: str | None = None,
     body: str | None = None,
+    to: list[str] | None = None,
 ) -> StaffNotification:
-    """The row for this key; a new one is committed before anything is sent."""
+    """The row for this key; a new one is committed before anything is sent. Fixed
+    recipients (`to`) are stored with it, so a retry sends to the same addresses."""
     if event_type not in EVENT_TYPES:
         raise ValueError(f"Unknown staff notification: {event_type}")
     row = _row(session, tenant_id, key, lock=True)
@@ -241,6 +252,7 @@ def _claim(
         status=status,
         subject=subject,
         body=body,
+        recipients=to,
         attempts=0,
         created_by=SYSTEM_ACTOR,
     )
@@ -272,7 +284,10 @@ def _send(
         session.rollback()
         logger.info("staff email not sent notification=%s reason=no_mailbox", notification_id)
         return Notified(notification_id, "pending")
-    to = recipients_for(session, tenant_id, account)
+    if row.event_type in FIXED_RECIPIENTS and row.recipients:
+        to = list(row.recipients)
+    else:
+        to = recipients_for(session, tenant_id, account)
     key, request_id, subject, body = row.idempotency_key, row.request_id, row.subject, row.body
     assert subject is not None and body is not None
     session.commit()  # `send_new` manages its own transactions
