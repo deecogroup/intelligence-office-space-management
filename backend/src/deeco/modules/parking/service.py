@@ -942,6 +942,19 @@ def card_stock(session: Session, tenant_id: uuid.UUID) -> CardStock:
     return CardStock(in_stock=count_cards_in_stock(session, tenant_id), next_code=next_code)
 
 
+def next_card_codes(session: Session, tenant_id: uuid.UUID, count: int) -> list[str]:
+    """The `count` lowest codes in stock, in the order `card_stock` suggests them: one per
+    vehicle when a request approves several at once. Reads only."""
+    return list(
+        session.scalars(
+            select(Card.code)
+            .where(Card.tenant_id == tenant_id, Card.status == "in_stock")
+            .order_by(func.length(Card.code), Card.code)
+            .limit(count)
+        )
+    )
+
+
 def _next_free_hint(
     session: Session,
     tenant_id: uuid.UUID,

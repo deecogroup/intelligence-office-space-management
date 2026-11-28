@@ -11,6 +11,7 @@ from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
 from deeco.modules.channels import (
     approval,
+    approval_all,
     availability,
     drafting,
     labelling,
@@ -26,8 +27,12 @@ from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
 from deeco.modules.channels.models import ASSIGNED_GROUPS
 from deeco.modules.channels.schemas import (
+    ApprovalAll,
+    ApprovalAllChoices,
+    ApprovalAllResult,
     ApprovalProposal,
     ApprovalResult,
+    ApproveAllInput,
     ApproveInput,
     ChannelAccountRead,
     DraftLanguageInput,
@@ -374,10 +379,12 @@ def get_approval(
     start_date: date | None = None,
     card_code: Annotated[str | None, Query(max_length=40)] = None,
     new_vehicle_type: VehicleType | None = None,
+    vehicle_index: Annotated[int | None, Query(ge=0)] = None,
 ) -> ApprovalProposal:
     """The Approve allocation screen for a New space request (US-07): the proposed vehicle,
     start date, free space, card and confirmation, worked out by code. The query values are
-    staff's choices on the screen; the confirmation follows them."""
+    staff's choices on the screen; the confirmation follows them. `vehicle_index`: which
+    vehicle of a request for several."""
     return approval.proposal(
         session,
         tenant_id,
@@ -387,6 +394,40 @@ def get_approval(
         start_date=start_date,
         card_code=card_code,
         new_vehicle_type=new_vehicle_type,
+        vehicle_index=vehicle_index,
+    )
+
+
+@router.post("/{request_id}/approval-all")
+def get_approval_all(
+    request_id: uuid.UUID,
+    data: ApprovalAllChoices,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+) -> ApprovalAll:
+    """The approve-all screen for a request for several vehicles (DC-41): a line per
+    vehicle and one confirmation. Reads only; POST carries staff's choices per line."""
+    return approval_all.proposal_all(session, tenant_id, request_id, data)
+
+
+@router.post("/{request_id}/approve-all")
+def approve_all(
+    request_id: uuid.UUID,
+    data: ApproveAllInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> ApprovalAllResult:
+    """Approve every line together (all or none) and send one confirmation (DC-41)."""
+    return approval_all.approve_all(
+        session,
+        tenant_id,
+        request_id,
+        data,
+        actor=user.id,
+        actor_name=user.full_name,
+        adapter_for=_mailboxes(request),
     )
 
 

@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError
-from deeco.modules.channels import replies, replying, service, statuses, templates
+from deeco.modules.channels import analysis, replies, replying, service, statuses, templates
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.schemas import (
     ApprovalCheck,
@@ -33,6 +33,7 @@ from deeco.modules.channels.schemas import (
     ApprovalVehicle,
     ApproveInput,
     ChannelAccountRead,
+    EmailVehicle,
     NewVehicleSuggestion,
     RegisteredPlate,
     RequestRead,
@@ -91,19 +92,42 @@ def proposal(
     start_date: date | None = None,
     card_code: str | None = None,
     new_vehicle_type: VehicleType | None = None,
+    vehicle_index: int | None = None,
+    taken_spaces: frozenset[uuid.UUID] = frozenset(),
+    taken_cards: frozenset[str] = frozenset(),
 ) -> ApprovalProposal:
     """The Approve allocation screen for the request, with staff's choices so far. Reads
     only. A plate that is in no company's vehicles yet is proposed as a new vehicle for the
-    sender (`new_vehicle_type`: staff's car or scooter for it)."""
+    sender (`new_vehicle_type`: staff's car or scooter for it). `vehicle_index` is one
+    vehicle of a request for several (default the first not approved yet);
+    `taken_spaces` and `taken_cards` are what other vehicles of the same approval take."""
     request = _new_space_request(session, tenant_id, request_id)
-    extracted = request.extracted
     latest = _latest_customer_message(request)
     today = parking.tenant_today()
     earliest = parking.earliest_start_date(today)
-    if request.allocations:
+    listed = _email_vehicles(request)
+    index: int | None = None
+    if listed:
+        index = _vehicle_index(listed, vehicle_index)
+        done = _allocation_for(request, listed[index]) if index is not None else None
+        if index is None or done is not None:
+            # Every vehicle is approved, or this one is: show what was saved for it.
+            return _approved(
+                session,
+                tenant_id,
+                request,
+                latest,
+                earliest,
+                done or request.allocations[-1],
+                listed,
+                index,
+            )
+        request = _for_vehicle(request, index)
+    elif request.allocations:
         # Approved already (the reply may not have gone out): show what was saved, not a
         # new proposal, so a second send confirms the same space.
         return _approved(session, tenant_id, request, latest, earliest)
+    extracted = request.extracted
 
     if start_date is not None:
         start, start_source = start_date, "staff"
@@ -159,13 +183,20 @@ def proposal(
                 session, tenant_id, vehicle_type, start, space_id, entry_id
             ):
                 space_taken = True
-        if chosen_space is None and not space_taken and spaces:
+        open_spaces = [c for c in spaces if c.space_id not in taken_spaces]
+        if chosen_space is None and not space_taken and open_spaces:
             held = hold.space_id if hold else None
-            chosen_space = next((c for c in spaces if c.space_id == held), spaces[0])
+            chosen_space = next((c for c in open_spaces if c.space_id == held), open_spaces[0])
 
     stock = parking.card_stock(session, tenant_id)
     typed = (card_code or "").strip().upper() or None
-    code = typed or stock.next_code
+    if typed:
+        code = typed
+    elif taken_cards:
+        codes = parking.next_card_codes(session, tenant_id, len(taken_cards) + 1)
+        code = next((c for c in codes if c not in taken_cards), None)
+    else:
+        code = stock.next_code
     card_source = "staff" if typed else ("stock" if code else None)
 
     space_use = (
@@ -191,6 +222,63 @@ def proposal(
         code=code,
         stock=stock.in_stock,
     )
+    if code is None and taken_cards:
+        checks = [
+            c.model_copy(
+                update={
+                    "text": f"No card left: the {stock.in_stock} in stock go to the other "
+                    "vehicles. Type the code the building issued, or add cards in Parking cards."
+                }
+            )
+            if c.key == "card"
+            else c
+            for c in checks
+        ]
+    unsure = analysis.ambiguous_start(extracted)
+    if unsure is not None and start_source != "staff":
+        readings = " or ".join(replies.format_date(d) for d in unsure.candidates[:2])
+        checks.append(
+            ApprovalCheck(
+                key="start_date_ambiguous",
+                level="block",
+                text=f'The email\'s start date "{unsure.text}" could be {readings}. Wait for '
+                "the customer's answer to the draft, or pick the date they told you below.",
+            )
+        )
+    if chosen_space is not None and chosen_space.space_id in taken_spaces:
+        checks.append(
+            ApprovalCheck(
+                key="space_shared",
+                level="block",
+                text=f"Space {chosen_space.number} is picked for another vehicle too.",
+            )
+        )
+    if typed and typed in taken_cards:
+        checks.append(
+            ApprovalCheck(
+                key="card_shared",
+                level="block",
+                text=f"Card {typed} is picked for another vehicle too.",
+            )
+        )
+    if index is not None and listed[index].duplicate_plate:
+        others = [
+            str(v.index + 1)
+            for v in listed
+            if v.index != index
+            and v.duplicate_plate
+            and v.plate_text
+            and directory.normalize_plate(v.plate_text)
+            == directory.normalize_plate(listed[index].plate_text or "")
+        ]
+        checks.append(
+            ApprovalCheck(
+                key="duplicate_plate",
+                level="block",
+                text=f"The email gives this plate for vehicle {', '.join(others)} too. Ask the "
+                "customer which plate is right before approving.",
+            )
+        )
     if hold is not None:
         until = hold.expires_at.astimezone(parking.TENANT_TIME_ZONE)
         checks.append(
@@ -255,7 +343,52 @@ def proposal(
         reply=reply,
         ai_draft=_ai_draft(request),
         approved=request.allocations,
+        email_vehicles=listed,
+        vehicle_index=index,
     )
+
+
+def _email_vehicles(request: RequestRead) -> list[EmailVehicle]:
+    """The vehicles of a request for several, each marked approved when an allocation from
+    this request holds its plate. Empty for one vehicle."""
+    extracted = request.extracted
+    if extracted is None or not extracted.vehicles:
+        return []
+    held = {directory.normalize_plate(a.plate) for a in request.allocations}
+    return [
+        EmailVehicle(
+            index=i,
+            vehicle_type=v.vehicle_type,
+            vehicle_owner=v.vehicle_owner,
+            vehicle_model=v.vehicle_model,
+            plate_text=v.plate.text if v.plate else None,
+            approved=bool(v.plate and v.plate.normalized in held),
+            duplicate_plate=bool(v.plate and v.plate.normalized in extracted.duplicate_plates),
+        )
+        for i, v in enumerate(extracted.vehicles)
+    ]
+
+
+def _vehicle_index(listed: list[EmailVehicle], wanted: int | None) -> int | None:
+    if wanted is not None:
+        if not 0 <= wanted < len(listed):
+            raise BusinessRuleError(f"The request has no vehicle {wanted + 1}.")
+        return wanted
+    return next((v.index for v in listed if not v.approved), None)
+
+
+def _allocation_for(request: RequestRead, vehicle: EmailVehicle):
+    if vehicle.plate_text is None:
+        return None
+    plate = directory.normalize_plate(vehicle.plate_text)
+    return next(
+        (a for a in request.allocations if directory.normalize_plate(a.plate) == plate), None
+    )
+
+
+def _for_vehicle(request: RequestRead, index: int) -> RequestRead:
+    """The request as if it asked for this vehicle only."""
+    return request.model_copy(update={"extracted": analysis.for_vehicle(request.extracted, index)})
 
 
 def approve(
@@ -274,6 +407,9 @@ def approve(
     saved allocation is kept and only the reply is sent. Commits.
     """
     request = _new_space_request(session, tenant_id, request_id)
+    listed = _email_vehicles(request)
+    if data.vehicle_index is not None and not 0 <= data.vehicle_index < len(listed):
+        raise BusinessRuleError(f"The request has no vehicle {data.vehicle_index + 1}.")
     if request.status_group == statuses.GROUP_CLOSED:
         raise BusinessRuleError("This request is closed. A new customer message reopens it.")
     if request.stall is not None:
@@ -281,88 +417,21 @@ def approve(
     if request.member_id is None or request.company_id is None:
         raise BusinessRuleError("The sender is not matched to a member company.")
 
-    vehicle_id = data.vehicle_id
-    if data.new_vehicle is not None:
-        # Added already (an approve whose reply failed, or staff added it meanwhile): reuse it.
-        found = directory.find_vehicle_by_plate(session, tenant_id, data.new_vehicle.plate)
-        if found is not None:
-            if found.company.id != request.company_id:
-                raise BusinessRuleError(
-                    f"Plate {data.new_vehicle.plate} is a vehicle of {found.company.name}."
-                )
-            vehicle_id = found.id
-    allocation = next(
-        (a for a in request.allocations if vehicle_id and a.vehicle_id == vehicle_id), None
+    allocation, created = _allocate(
+        session,
+        tenant_id,
+        request,
+        vehicle_id=data.vehicle_id,
+        new_vehicle=data.new_vehicle,
+        space_id=data.space_id,
+        start_date=data.start_date,
+        card_code=data.card_code,
+        confirm_short_notice=data.confirm_short_notice,
+        actor=actor,
+        actor_name=actor_name,
     )
-    if allocation is None:
-        if vehicle_id is None:
-            assert data.new_vehicle is not None
-            # Staff approve the vehicle the email names; it is saved with the allocation.
-            created = directory.create_vehicle(
-                session,
-                tenant_id,
-                VehicleCreate(
-                    member_id=request.member_id,
-                    plate=data.new_vehicle.plate,
-                    vehicle_type=data.new_vehicle.vehicle_type,
-                    brand_model=(data.new_vehicle.brand_model or "").strip() or None,
-                    plate_confirmed=data.new_vehicle.plate_confirmed,
-                ),
-                actor,
-                commit=False,
-            )
-            vehicle_id = created.id
-        vehicle = directory.get_vehicle(session, tenant_id, vehicle_id)
-        if vehicle is None or vehicle.deactivated_at or vehicle.company.id != request.company_id:
-            raise BusinessRuleError(
-                f"The vehicle is not an active vehicle of {request.company_name or 'the company'}."
-            )
-        permission = directory.check_permission(
-            session, tenant_id, request.member_id, RequestType.NEW_SPACE, vehicle.id
-        )
-        if not permission.allowed:
-            raise BusinessRuleError(_permission_text(permission.code))
-        allocation = parking.create_allocation(
-            session,
-            tenant_id,
-            AllocationCreate(
-                vehicle_id=vehicle.id,
-                space_id=data.space_id,
-                start_date=data.start_date,
-                issue_card=True,
-                card_code=data.card_code,
-                confirm_short_notice=data.confirm_short_notice,
-                source_request_id=request.id,
-            ),
-            actor,
-            commit=False,
-        )
-        audit.record(
-            tenant_id=tenant_id,
-            actor=actor,
-            action="approve_allocation",
-            entity="request",
-            entity_id=request.id,
-            changes={
-                "approved_by": actor_name,
-                "allocation_id": allocation.allocation_id,
-                "space": allocation.space_number,
-                "vehicle_id": allocation.vehicle_id,
-                "start_date": allocation.start_date,
-                "card_code": allocation.card_code,
-            },
-        )
-        if request.waitlist is not None and request.waitlist.position is not None:
-            # US-08: the customer has a space now, so they leave the queue.
-            parking.leave_waitlist(
-                session,
-                tenant_id,
-                request.waitlist.id,
-                status="allocated",
-                reason=None,
-                actor=actor,
-                commit=False,
-            )
+    if created:
+        _leave_waitlist(session, tenant_id, request, actor)
         service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
 
@@ -372,7 +441,7 @@ def approve(
             tenant_id,
             request.id,
             body=data.reply_body,
-            outcome="sent",
+            outcome=_outcome(request, listed, allocation, data.vehicle_index),
             idempotency_key=data.idempotency_key,
             actor=actor,
             adapter_for=adapter_for,
@@ -389,14 +458,146 @@ def approve(
     return ApprovalResult(request=read, allocation=allocation, sent=True)
 
 
+def _allocate(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: RequestRead,
+    *,
+    vehicle_id: uuid.UUID | None,
+    new_vehicle,
+    space_id: uuid.UUID,
+    start_date: date,
+    card_code: str,
+    confirm_short_notice: bool,
+    actor: str,
+    actor_name: str,
+):
+    """One vehicle's allocation and card, with the audit entry, in the caller's transaction
+    (flushes). Returns (allocation, created): an allocation this request already holds for
+    the vehicle is returned as it is (an approve whose reply failed)."""
+    assert request.member_id is not None
+    if new_vehicle is not None:
+        # Added already (an approve whose reply failed, or staff added it meanwhile): reuse it.
+        found = directory.find_vehicle_by_plate(session, tenant_id, new_vehicle.plate)
+        if found is not None:
+            if found.company.id != request.company_id:
+                raise BusinessRuleError(
+                    f"Plate {new_vehicle.plate} is a vehicle of {found.company.name}."
+                )
+            vehicle_id = found.id
+    allocation = next(
+        (a for a in request.allocations if vehicle_id and a.vehicle_id == vehicle_id), None
+    )
+    if allocation is not None:
+        return allocation, False
+    if vehicle_id is None:
+        assert new_vehicle is not None
+        # Staff approve the vehicle the email names; it is saved with the allocation.
+        created = directory.create_vehicle(
+            session,
+            tenant_id,
+            VehicleCreate(
+                member_id=request.member_id,
+                plate=new_vehicle.plate,
+                vehicle_type=new_vehicle.vehicle_type,
+                brand_model=(new_vehicle.brand_model or "").strip() or None,
+                plate_confirmed=new_vehicle.plate_confirmed,
+            ),
+            actor,
+            commit=False,
+        )
+        vehicle_id = created.id
+    vehicle = directory.get_vehicle(session, tenant_id, vehicle_id)
+    if vehicle is None or vehicle.deactivated_at or vehicle.company.id != request.company_id:
+        raise BusinessRuleError(
+            f"The vehicle is not an active vehicle of {request.company_name or 'the company'}."
+        )
+    permission = directory.check_permission(
+        session, tenant_id, request.member_id, RequestType.NEW_SPACE, vehicle.id
+    )
+    if not permission.allowed:
+        raise BusinessRuleError(_permission_text(permission.code))
+    allocation = parking.create_allocation(
+        session,
+        tenant_id,
+        AllocationCreate(
+            vehicle_id=vehicle.id,
+            space_id=space_id,
+            start_date=start_date,
+            issue_card=True,
+            card_code=card_code,
+            confirm_short_notice=confirm_short_notice,
+            source_request_id=request.id,
+        ),
+        actor,
+        commit=False,
+    )
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="approve_allocation",
+        entity="request",
+        entity_id=request.id,
+        changes={
+            "approved_by": actor_name,
+            "allocation_id": allocation.allocation_id,
+            "space": allocation.space_number,
+            "vehicle_id": allocation.vehicle_id,
+            "start_date": allocation.start_date,
+            "card_code": allocation.card_code,
+        },
+    )
+    return allocation, True
+
+
+def _leave_waitlist(
+    session: Session, tenant_id: uuid.UUID, request: RequestRead, actor: str
+) -> None:
+    if request.waitlist is not None and request.waitlist.position is not None:
+        # US-08: the customer has a space now, so they leave the queue.
+        parking.leave_waitlist(
+            session,
+            tenant_id,
+            request.waitlist.id,
+            status="allocated",
+            reason=None,
+            actor=actor,
+            commit=False,
+        )
+
+
+def _outcome(
+    request: RequestRead,
+    listed: list[EmailVehicle],
+    allocation,
+    vehicle_index: int | None,
+) -> replying.ReplyOutcome:
+    """Closed as Sent with the last vehicle; until then the request stays with staff for the
+    vehicles still to approve."""
+    if not listed:
+        return "sent"
+    held = {directory.normalize_plate(a.plate) for a in request.allocations}
+    held.add(directory.normalize_plate(allocation.plate))
+    waiting = [
+        v
+        for v in listed
+        if v.index != vehicle_index
+        and (v.plate_text is None or directory.normalize_plate(v.plate_text) not in held)
+    ]
+    return "needs_review" if waiting else "sent"
+
+
 def _approved(
     session: Session,
     tenant_id: uuid.UUID,
     request: RequestRead,
     latest,
     earliest: date,
+    allocation=None,
+    listed: list[EmailVehicle] | None = None,
+    index: int | None = None,
 ) -> ApprovalProposal:
-    allocation = request.allocations[0]
+    allocation = allocation or request.allocations[0]
     vehicle = ApprovalVehicle(
         id=allocation.vehicle_id,
         plate=allocation.plate,
@@ -469,6 +670,8 @@ def _approved(
         reply=reply,
         ai_draft=_ai_draft(request),
         approved=request.allocations,
+        email_vehicles=listed or [],
+        vehicle_index=index,
     )
 
 

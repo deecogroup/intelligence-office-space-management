@@ -559,3 +559,175 @@ def test_the_lease_limit_is_checked_before_approving(client, make_request, mailb
     # The request page says the lease is full, not only that the building has a space.
     assert approve(client, request_id, full).status_code == 422
     assert allocations(client, request_id) == []
+
+
+# Several vehicles approved together (DC-41)
+
+
+def _two_scooters(plates=("59X1-111.11", "59X1-222.22")) -> dict:
+    extracted = _extracted(plate=None)
+    extracted |= {
+        "vehicle_type": "scooter",
+        "vehicle_owner": None,
+        "vehicle_model": None,
+        "vehicles": [
+            {
+                "vehicle_type": "scooter",
+                "vehicle_owner": owner,
+                "plate": {
+                    "text": plate,
+                    "normalized": plate.replace("-", "").replace(".", ""),
+                    "verified": True,
+                },
+                "vehicle_model": model,
+                "missing_fields": [],
+            }
+            for plate, owner, model in zip(
+                plates, ("Lê Thị Hoa", "Phạm Văn Nam"), ("Honda Lead", "Yamaha Janus"), strict=True
+            )
+        ],
+        "duplicate_plates": [],
+    }
+    if plates[0] == plates[1]:
+        extracted["duplicate_plates"] = [plates[0].replace("-", "").replace(".", "")]
+    return extracted
+
+
+def _free_scooters(client: TestClient, limit: int | None = None) -> None:
+    """Zone S2's free scooter spaces (S1 is full in the seed), and Acme's scooter lease
+    limit (3 in the seed; None removes it)."""
+    from deeco.modules.directory import service as directory
+    from deeco.modules.directory.schemas import CompanyUpdate
+
+    with Session(client.app.state.engine) as session:
+        parking_seed.seed_free_spaces(session, BEBEE)
+        session.commit()
+        directory.update_company(
+            session,
+            BEBEE,
+            parking_seed.seed_id(BEBEE, "company:acme"),
+            CompanyUpdate(scooter_space_limit=limit),
+            "test",
+        )
+
+
+def proposal_all(client: TestClient, request_id: str, choices: dict | None = None) -> dict:
+    response = client.post(
+        f"/api/v1/requests/{request_id}/approval-all", json=choices or {}, headers=HEADERS
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _approve_all_body(body: dict) -> dict:
+    lines = []
+    for line in body["lines"]:
+        q = line["proposal"]
+        lines.append(
+            {
+                "index": line["index"],
+                "new_vehicle": {
+                    "plate": q["vehicle_to_create"]["plate"],
+                    "vehicle_type": "scooter",
+                    "brand_model": q["vehicle_to_create"]["brand_model"],
+                    "plate_confirmed": True,
+                },
+                "space_id": q["space_id"],
+                "card_code": q["card_code"],
+            }
+        )
+    return {
+        "start_date": body["start_date"],
+        "lines": lines,
+        "reply_body": body["reply"]["body"],
+        "idempotency_key": "approve-all-key-1",
+    }
+
+
+def test_every_vehicle_gets_its_own_space_and_card_and_one_confirmation(
+    client, make_request, mailbox
+) -> None:
+    request_id = make_request(extracted=_two_scooters())
+    _free_scooters(client)
+    body = proposal_all(client, request_id)
+    assert {c["level"] for c in body["checks"]} == {"ok"}
+    first, second = (line["proposal"] for line in body["lines"])
+    assert first["space_id"] and second["space_id"]
+    assert first["space_id"] != second["space_id"]
+    assert (first["card_code"], second["card_code"]) == ("0009", "0010")
+    reply = body["reply"]["body"]
+    assert "We confirm 2 parking spaces" in reply
+    assert "59X1-111.11" in reply and "59X1-222.22" in reply
+    assert allocations(client, request_id) == []
+
+    response = client.post(
+        f"/api/v1/requests/{request_id}/approve-all", json=_approve_all_body(body), headers=HEADERS
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["sent"] is True
+    assert result["request"]["status"] == statuses.SENT
+    assert sorted(a["card_code"] for a in result["allocations"]) == ["0009", "0010"]
+    assert len(allocations(client, request_id)) == 2
+    # One email for both vehicles.
+    assert len(mailbox.sent) == 1
+
+    # Approving again sends nothing more and allocates nothing more.
+    again = client.post(
+        f"/api/v1/requests/{request_id}/approve-all", json=_approve_all_body(body), headers=HEADERS
+    )
+    assert again.status_code in (200, 422), again.text
+    assert len(allocations(client, request_id)) == 2
+
+
+def test_a_space_picked_twice_is_flagged_and_refused(client, make_request) -> None:
+    request_id = make_request(extracted=_two_scooters())
+    _free_scooters(client)
+    body = proposal_all(client, request_id)
+    space = body["lines"][0]["proposal"]["space_id"]
+    picked = proposal_all(
+        client,
+        request_id,
+        {"lines": [{"index": 0, "space_id": space}, {"index": 1, "space_id": space}]},
+    )
+    keys = [c["key"] for line in picked["lines"] for c in line["proposal"]["checks"]]
+    assert "space_shared" in keys
+    payload = _approve_all_body(body)
+    payload["lines"][1]["space_id"] = space
+    response = client.post(
+        f"/api/v1/requests/{request_id}/approve-all", json=payload, headers=HEADERS
+    )
+    assert response.status_code == 422, response.text
+    assert allocations(client, request_id) == []
+
+
+def test_a_plate_written_twice_blocks_approval(client, make_request) -> None:
+    request_id = make_request(extracted=_two_scooters(("59X1-111.11", "59X1-111.11")))
+    body = proposal_all(client, request_id)
+    keys = [c["key"] for line in body["lines"] for c in line["proposal"]["checks"]]
+    assert "duplicate_plate" in keys
+
+
+def test_an_ambiguous_start_date_blocks_until_staff_pick_it(client, make_request) -> None:
+    extracted = _extracted()
+    extracted["start_date"] = {
+        "text": "03/04/2027",
+        "value": None,
+        "source": None,
+        "ambiguous": True,
+        "candidates": ["2027-04-03", "2027-03-04"],
+    }
+    request_id = make_request(extracted=extracted)
+    checks = proposal(client, request_id)["checks"]
+    assert any(c["key"] == "start_date_ambiguous" and c["level"] == "block" for c in checks)
+    picked = proposal(client, request_id, start_date="2027-04-03")["checks"]
+    assert not any(c["key"] == "start_date_ambiguous" for c in picked)
+
+
+def test_the_lease_limit_counts_every_vehicle_approved_together(client, make_request) -> None:
+    request_id = make_request(extracted=_two_scooters())
+    # Acme holds 2 scooter spaces: a limit of 3 leaves room for one, not two.
+    _free_scooters(client, limit=3)
+    body = proposal_all(client, request_id)
+    [lease] = [c for c in body["checks"] if c["key"] == "space_limit"]
+    assert lease["level"] == "block" and "only 1 more fit, not 2" in lease["text"]
