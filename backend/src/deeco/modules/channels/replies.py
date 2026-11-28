@@ -45,18 +45,23 @@ VEHICLE_NAMES: dict[str, dict[str, str]] = {
 _VEHICLE_PLURAL_EN = {"car": "cars", "scooter": "scooters"}
 
 
-def availability_sentence(
-    found: list[tuple[str, int, int]], start: date | None, language: ReplyLanguage
-) -> str:
+def availability_sentence(found: list[tuple], start: date | None, language: ReplyLanguage) -> str:
     """Whether there are enough free spaces, per vehicle type: `found` is (vehicle type,
-    how many asked for, free count) from Parking. Says enough or not; the free count only
-    when it falls short. `start` is the date asked for (None: not given). Ends with the
-    note that staff confirm, so it never reads as a promise."""
+    how many asked for, free count) from Parking, and optionally the company's lease use
+    (`SpaceUse`, None without a limit). A lease with no room left says so instead of the
+    building's free spaces; otherwise it says enough or not, the free count only when it
+    falls short. `start` is the date asked for (None: not given). Ends with the note that
+    staff confirm, so it never reads as a promise."""
     when = f" từ ngày {format_date(start)}" if language == "vi" and start else ""
     when_en = f" from {format_date(start)}" if start else ""
     lines = []
-    for vehicle_type, wanted, free in found:
+    for item in found:
+        vehicle_type, wanted, free = item[:3]
+        use = item[3] if len(item) > 3 else None
         name = VEHICLE_NAMES[vehicle_type][language]
+        if use is not None and use.room < wanted:
+            lines.append(_limit_sentence(vehicle_type, wanted, use, language))
+            continue
         if language == "vi":
             if free >= wanted:
                 lines.append(
@@ -97,6 +102,35 @@ def availability_sentence(
         else "BeBee staff confirm the spaces when they approve the request."
     )
     return " ".join(lines)
+
+
+def _limit_sentence(vehicle_type: str, wanted: int, use, language: ReplyLanguage) -> str:
+    """The company's lease does not leave room for what was asked (`use`: Parking's
+    `SpaceUse`). Numbers come from code."""
+    name = VEHICLE_NAMES[vehicle_type][language]
+    if language == "vi":
+        said = (
+            f"Theo hợp đồng, công ty Quý khách được dùng {use.limit} chỗ {name} và đã dùng "
+            f"{use.used} chỗ"
+        )
+        if use.room == 0:
+            return f"{said}, nên BeBee chưa thể đăng ký thêm chỗ {name}."
+        return (
+            f"{said}, nên BeBee chỉ có thể đăng ký thêm {use.room} chỗ, chưa đủ {wanted} chỗ "
+            "Quý khách cần."
+        )
+    plural = _VEHICLE_PLURAL_EN[vehicle_type]
+    spaces = f"{use.limit} {name} space" + ("" if use.limit == 1 else "s")
+    in_use = f"{use.used} {'is' if use.used == 1 else 'are'} in use"
+    if use.room == 0:
+        return (
+            f"Your company's lease allows {spaces} and {in_use}, so BeBee cannot add another "
+            f"{name} space."
+        )
+    return (
+        f"Your company's lease allows {spaces} and {in_use}, so BeBee can add {use.room} more, "
+        f"not the {wanted} {plural} you asked for."
+    )
 
 
 def format_date(value: date) -> str:

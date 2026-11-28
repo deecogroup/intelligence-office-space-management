@@ -492,3 +492,25 @@ def test_sender_check_is_in_english(client, make_request) -> None:
         "level": "block",
         "text": "Only a company administrator may ask for this.",
     }
+
+
+def test_the_lease_limit_is_checked_before_approving(client, make_request, mailbox) -> None:
+    from deeco.modules.directory import service as directory
+    from deeco.modules.directory.schemas import CompanyUpdate
+
+    # Acme's lease allows 3 cars and it holds 2.
+    request_id = make_request()
+    body = proposal(client, request_id)
+    limit = next(c for c in body["checks"] if c["key"] == "space_limit")
+    assert limit["level"] == "ok" and "uses 2 of 3 car spaces" in limit["text"]
+
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        acme = parking_seed.seed_id(BEBEE, "company:acme")
+        directory.update_company(session, BEBEE, acme, CompanyUpdate(car_space_limit=2), "staff")
+    full = proposal(client, request_id)
+    limit = next(c for c in full["checks"] if c["key"] == "space_limit")
+    assert limit["level"] == "block" and "already uses 2 of 2 car spaces" in limit["text"]
+    # The request page says the lease is full, not only that the building has a space.
+    assert approve(client, request_id, full).status_code == 422
+    assert allocations(client, request_id) == []

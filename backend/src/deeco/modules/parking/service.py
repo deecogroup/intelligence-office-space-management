@@ -60,6 +60,7 @@ from deeco.modules.parking.schemas import (
     SpaceCreate,
     SpaceHolder,
     SpaceRead,
+    SpaceUse,
     StockCard,
     SwapRequest,
     SwapResult,
@@ -910,6 +911,66 @@ def _next_free_hint(
 _TYPE_NAMES = {"car": "ô tô", "scooter": "xe máy"}
 
 
+def company_space_use(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    vehicle_type: VehicleType | str,
+    start: date,
+    end: date | None = None,
+) -> SpaceUse | None:
+    """How many spaces of this type the company's lease allows and the most it holds on any
+    day from `start` (to `end`), counted as approval counts them. None: no limit set. Reads
+    only, for the free-space check and the approval screen; approval checks again."""
+    return _space_use(session, tenant_id, company_id, str(vehicle_type), start, end)
+
+
+def _space_use(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    vehicle_type: str,
+    start: date,
+    end: date | None,
+    *,
+    ignore: uuid.UUID | None = None,
+    lock: bool = False,
+) -> SpaceUse | None:
+    """What counts is the most spaces of this type the company holds on any one day of the
+    new period, from its allocations that are not voided. A space that ends before another
+    starts therefore never counts together with it. That number only rises on a day an
+    allocation starts, so it is enough to count on the new start date and on each later
+    start date. Each allocation counts against the company stored on it, the one it is
+    billed to, even if its member has moved since."""
+    limit = directory.get_space_limit(
+        session, tenant_id, company_id, VehicleType(vehicle_type), lock=lock
+    )
+    if limit is None:
+        return None
+    held = (
+        select(Allocation.start_date, Allocation.end_date)
+        .select_from(Allocation)
+        .join(Space, and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id))
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.company_id == company_id,
+            Allocation.voided_at.is_(None),
+            Zone.vehicle_type == vehicle_type,
+            or_(Allocation.end_date.is_(None), Allocation.end_date >= start),
+            *([Allocation.start_date <= end] if end is not None else []),
+            *([Allocation.id != ignore] if ignore is not None else []),
+        )
+    )
+    periods = session.execute(held).all()
+    used, busiest = 0, start
+    for day in sorted({start, *(s for s, _ in periods if s > start)}):
+        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
+        if count > used:
+            used, busiest = count, day
+    return SpaceUse(limit=limit, used=used, day=busiest)
+
+
 def _check_space_limit(
     session: Session,
     tenant_id: uuid.UUID,
@@ -922,45 +983,17 @@ def _check_space_limit(
 ) -> None:
     """Refuse a space that would take the company past its lease limit for this vehicle type.
 
-    BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count.
-    What counts is the most spaces of this type the company holds on any one day of the new
-    period, from its allocations that are not voided. A space that ends before another starts
-    therefore never counts together with it. That number only rises on a day an allocation
-    starts, so it is enough to count on the new start date and on each later start date.
-    Each allocation counts against the company stored on it, the one it is billed to, even if
-    its member has moved since. Directory locks the company row, so two approvals for one
-    company are counted one after the other.
+    BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count
+    (`_space_use`). Directory locks the company row, so two approvals for one company are
+    counted one after the other.
     """
-    limit = directory.get_space_limit(session, tenant_id, company.id, vehicle_type, lock=True)
-    if limit is None:
-        return
-    held = (
-        select(Allocation.start_date, Allocation.end_date)
-        .select_from(Allocation)
-        .join(Space, and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id))
-        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
-        .where(
-            Allocation.tenant_id == tenant_id,
-            Allocation.company_id == company.id,
-            Allocation.voided_at.is_(None),
-            Zone.vehicle_type == vehicle_type,
-            or_(Allocation.end_date.is_(None), Allocation.end_date >= start),
-            *([Allocation.start_date <= end] if end is not None else []),
-            *([Allocation.id != ignore] if ignore is not None else []),
-        )
+    use = _space_use(
+        session, tenant_id, company.id, vehicle_type, start, end, ignore=ignore, lock=True
     )
-    periods = session.execute(held).all()
-    if len(periods) < limit:
-        return
-    used, busiest = 0, start
-    for day in sorted({start, *(s for s, _ in periods if s > start)}):
-        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
-        if count > used:
-            used, busiest = count, day
-    if used >= limit:
+    if use is not None and use.used >= use.limit:
         raise BusinessRuleError(
-            f"{company.name} đã dùng {used}/{limit} chỗ {_TYPE_NAMES[vehicle_type]} "
-            f"theo hợp đồng vào ngày {busiest:%d/%m/%Y}, nên không thể duyệt thêm."
+            f"{company.name} đã dùng {use.used}/{use.limit} chỗ {_TYPE_NAMES[vehicle_type]} "
+            f"theo hợp đồng vào ngày {use.day:%d/%m/%Y}, nên không thể duyệt thêm."
         )
 
 

@@ -656,3 +656,16 @@ class SwapWaitlistResult(BaseModel):
     kept_allocation: ParkedVehicle
     # Drafts informing the customer of their position (Vietnamese + English).
     drafts: list[ConfirmationDraft]
+
+
+class SpaceUse(BaseModel):
+    """A company's lease limit for one vehicle type and the most spaces it holds on one day
+    (`day`) from the date asked about. `used >= limit`: no space can be added."""
+
+    limit: int
+    used: int
+    day: date
+
+    @property
+    def room(self) -> int:
+        return max(self.limit - self.used, 0)

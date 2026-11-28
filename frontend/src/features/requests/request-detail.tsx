@@ -790,6 +790,21 @@ export function AvailabilityPanel({
                     </span>
                   )}
                 </p>
+                {c.space_limit !== null && c.space_used !== null && (
+                  <p className="sr-mt">
+                    {c.space_used >= c.space_limit ? (
+                      <span className="sr-chip sr-tone-red">Lease full</span>
+                    ) : (
+                      <span className="sr-chip sr-tone-green">Lease OK</span>
+                    )}{" "}
+                    {detail.company_name ?? "The company"} uses {c.space_used}{" "}
+                    of {c.space_limit}{" "}
+                    {c.vehicle_type === "car" ? "car" : "scooter"} spaces its
+                    lease allows
+                    {c.space_used >= c.space_limit &&
+                      ": no space can be approved."}
+                  </p>
+                )}
                 {c.candidates.length > 0 && (
                   <p className="sr-mt">
                     Candidates:{" "}
