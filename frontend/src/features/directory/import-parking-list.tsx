@@ -6,7 +6,7 @@ import type { TableColumnsType, UploadFile } from "antd";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import { Chip, SectionHeader, StatTile } from "@/components/ops";
-import { TenantSelect, useDevTenant } from "@/features/dev-tenant";
+import { useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { apiRequest, errorMessage } from "@/lib/api";
 import type { ImportCompany, ImportReport, ImportRow } from "./types";
@@ -89,12 +89,9 @@ export function ImportButton() {
 /** Admin > Customers > Import parking list. */
 export function ImportParkingListPage() {
   const router = useRouter();
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
   return (
     <>
-      <div className="dev-tenant-row">
-        <TenantSelect value={tenantId} onChange={setTenantId} />
-      </div>
       <ImportParkingList
         key={tenantId}
         tenantId={tenantId}

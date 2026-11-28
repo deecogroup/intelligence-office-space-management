@@ -126,7 +126,8 @@ def proposal(client: TestClient, request_id: str, **params) -> dict:
 
 def approve(client: TestClient, request_id: str, body: dict, **overrides):
     payload = {
-        "vehicle_id": body["vehicle"]["id"],
+        # None for a new vehicle: the test passes `new_vehicle` instead.
+        "vehicle_id": (body["vehicle"] or {}).get("id"),
         "space_id": body["space_id"],
         "start_date": body["start_date"],
         "card_code": body["card_code"],
@@ -287,13 +288,132 @@ def test_short_notice_needs_confirmation(client, make_request, mailbox) -> None:
     assert approve(client, request_id, body, confirm_short_notice=True).status_code == 200
 
 
-def test_unknown_plate_blocks_until_staff_pick_a_vehicle(client, make_request) -> None:
-    request_id = make_request(extracted=_extracted(plate="51A-000.00"))
+NEW_PLATE = "51B1-129.97"
+
+
+def new_vehicle(body: dict, **fields) -> dict:
+    """The approve fields for the proposed new vehicle."""
+    suggested = body["vehicle_to_create"]
+    return {
+        "vehicle_id": None,
+        "new_vehicle": {
+            "plate": suggested["plate"],
+            "vehicle_type": suggested["vehicle_type"],
+            "brand_model": suggested["brand_model"],
+            "plate_confirmed": True,
+        }
+        | fields,
+    }
+
+
+def directory_vehicles(client: TestClient, plate: str) -> list:
+    from deeco.modules.directory.models import Vehicle
+
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        return list(session.scalars(select(Vehicle).where(Vehicle.plate_raw == plate)))
+
+
+def test_a_plate_not_in_admin_is_proposed_as_a_new_vehicle(client, make_request) -> None:
+    request_id = make_request(extracted=_extracted(plate=NEW_PLATE))
     body = proposal(client, request_id)
-    assert body["vehicle"] is None and body["reply"] is None
-    assert any(c["key"] == "vehicle" and c["level"] == "block" for c in body["checks"])
+    assert body["vehicle"] is None
+    suggested = body["vehicle_to_create"]
+    assert (suggested["plate"], suggested["vehicle_type"], suggested["brand_model"]) == (
+        NEW_PLATE,
+        "car",
+        "Hyundai Accent",
+    )
+    vehicle = next(c for c in body["checks"] if c["key"] == "vehicle")
+    assert vehicle["level"] == "note" and "is new" in vehicle["text"]
+    assert not [c for c in body["checks"] if c["level"] == "block"]
+    # The confirmation already names the new plate and the free car space.
+    assert body["space_id"] == C1_05 and NEW_PLATE in body["reply"]["body"]
+    # Staff may still pick one of the company's vehicles instead.
     picked = proposal(client, request_id, vehicle_id=EM_CAR)
-    assert picked["vehicle"]["id"] == EM_CAR and picked["reply"] is not None
+    assert picked["vehicle"]["id"] == EM_CAR and picked["vehicle_to_create"] is None
+
+
+def test_staff_choose_car_or_scooter_for_the_new_vehicle(client, make_request) -> None:
+    extracted = _extracted(plate=NEW_PLATE) | {"vehicle_type": None}
+    request_id = make_request(extracted=extracted)
+    body = proposal(client, request_id)
+    assert body["vehicle_to_create"]["vehicle_type"] is None
+    space = next(c for c in body["checks"] if c["key"] == "space")
+    assert space["level"] == "block" and "new vehicle" in space["text"]
+    chosen = proposal(client, request_id, new_vehicle_type="car")
+    assert chosen["vehicle_to_create"]["vehicle_type"] == "car"
+    assert chosen["space_id"] == C1_05
+
+
+def test_approving_adds_the_new_vehicle_and_its_space_once(client, make_request, mailbox) -> None:
+    request_id = make_request(extracted=_extracted(plate=NEW_PLATE))
+    body = proposal(client, request_id)
+    # The reply fails first: the vehicle and the allocation are kept.
+    mailbox.fail_next = SendError("invalid_recipient")
+    first = approve(client, request_id, body, **new_vehicle(body)).json()
+    assert first["sent"] is False
+    [vehicle] = directory_vehicles(client, NEW_PLATE)
+    assert (vehicle.vehicle_type, vehicle.brand_model) == ("car", "Hyundai Accent")
+    [allocation] = allocations(client, request_id)
+    assert allocation.space_id == uuid.UUID(C1_05)
+    # Approving again with the same new vehicle only sends the reply.
+    again = approve(client, request_id, body, **new_vehicle(body)).json()
+    assert again["sent"] is True
+    assert again["allocation"]["allocation_id"] == first["allocation"]["allocation_id"]
+    assert len(directory_vehicles(client, NEW_PLATE)) == 1
+    assert len(allocations(client, request_id)) == 1
+
+
+def test_a_plate_of_another_company_shows_who_has_it(client, make_request, mailbox) -> None:
+    # Chi's Mazda CX-5 at Lotus; the email comes from Anh at Acme.
+    request_id = make_request(extracted=_extracted(plate="51F-246.80"))
+    body = proposal(client, request_id)
+    assert body["vehicle"] is None and body["vehicle_to_create"] is None
+    registered = body["plate_registered"]
+    assert (registered["member_name"], registered["brand_model"], registered["same_company"]) == (
+        "Lê Minh Chi",
+        "Mazda CX-5",
+        False,
+    )
+    vehicle = next(c for c in body["checks"] if c["key"] == "vehicle")
+    assert vehicle["level"] == "block"
+    assert "Lê Minh Chi" in vehicle["text"] and "Mazda CX-5" in vehicle["text"]
+    # Approving it as a new vehicle is refused: it would move a vehicle between companies.
+    body["vehicle_to_create"] = {
+        "plate": "51F-246.80",
+        "vehicle_type": "car",
+        "brand_model": None,
+    }
+    body["space_id"], body["card_code"], body["reply"] = C1_05, "0009", {"body": "Confirmed."}
+    response = approve(client, request_id, body, **new_vehicle(body))
+    assert response.status_code == 422
+    assert allocations(client, request_id) == []
+
+
+def test_a_different_brand_in_the_email_is_shown(client, make_request) -> None:
+    # Em's car is a Hyundai Accent in Admin; the email says Toyota Camry.
+    request_id = make_request(extracted=_extracted() | {"vehicle_model": "Toyota Camry"})
+    body = proposal(client, request_id)
+    assert body["vehicle"]["id"] == EM_CAR
+    model = next(c for c in body["checks"] if c["key"] == "vehicle_model")
+    assert model["level"] == "note"
+    assert "Toyota Camry" in model["text"] and "Hyundai Accent" in model["text"]
+    assert body["plate_registered"]["same_company"] is True
+
+
+def test_a_failed_approval_adds_no_vehicle(client, make_request, mailbox) -> None:
+    request_id = make_request(extracted=_extracted(plate=NEW_PLATE))
+    body = proposal(client, request_id)
+    # The card code is already used: the allocation is refused, so the vehicle is not kept.
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        used = session.scalars(select(Card.code).where(Card.status != "in_stock")).first()
+    assert used is not None
+    response = approve(client, request_id, body, card_code=used, **new_vehicle(body))
+    assert response.status_code >= 400
+    assert directory_vehicles(client, NEW_PLATE) == []
+    assert allocations(client, request_id) == []
 
 
 def test_only_new_space_requests_are_approved_here(client, make_request) -> None:
@@ -332,7 +452,8 @@ def add_draft(client: TestClient, request_id: str) -> str:
 
 
 def test_the_ai_draft_is_offered_beside_the_confirmation(client, make_request) -> None:
-    request_id = make_request(extracted=_extracted(plate="51A-000.00"))
+    # No plate in the email: no vehicle and none to add, so no confirmation yet.
+    request_id = make_request(extracted=_extracted(plate=None))
     assert proposal(client, request_id)["ai_draft"] is None
     draft_id = add_draft(client, request_id)
     body = proposal(client, request_id)

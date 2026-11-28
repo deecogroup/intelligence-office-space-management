@@ -1,9 +1,17 @@
+import re
 import uuid
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 class VehicleType(StrEnum):
@@ -72,10 +80,118 @@ class CompanyVehicles(BaseModel):
     vehicle_count: int
 
 
+# Zones, spaces and usage (US-21 #62). Counts are worked out for one day, never stored.
+
+SpaceStatus = Literal["active", "disabled"]
+
+
+class ZoneRead(BaseModel):
+    """A zone with its spaces counted on `on_date`. Capacity is the number of active spaces."""
+
+    id: uuid.UUID
+    name: str
+    vehicle_type: VehicleType
+    status: Literal["active", "inactive"]
+    space_count: int
+    # Spaces with a registration on the day.
+    held_count: int
+    # Spaces free from the day on (same rule as `check_availability`).
+    free_count: int
+    # Active spaces with no registration on the day but one starting later.
+    booked_count: int
+    disabled_count: int
+
+
+class SpaceHolder(BaseModel):
+    """The registration holding a space on the day, with its current vehicle and card."""
+
+    allocation_id: uuid.UUID
+    member_id: uuid.UUID
+    member_name: str
+    company_id: uuid.UUID
+    company_name: str
+    vehicle_id: uuid.UUID
+    # As entered in Directory, e.g. "51A-123.45".
+    plate: str
+    start_date: date
+    end_date: date | None
+    card_code: str | None
+    card_status: str | None
+
+
+class SpaceRead(BaseModel):
+    id: uuid.UUID
+    zone_id: uuid.UUID
+    zone_name: str
+    vehicle_type: VehicleType
+    number: str
+    status: SpaceStatus
+    disabled_reason: str | None
+    # Who holds it on the day; None when nobody does.
+    holder: SpaceHolder | None = None
+    # With no holder: the first day of the next registration, when one starts later.
+    booked_from: date | None = None
+
+
+class TypeUsage(BaseModel):
+    vehicle_type: VehicleType
+    # Spaces with a registration on the day.
+    in_use: int
+    # Active spaces in active zones of this type.
+    capacity: int
+    # Entries in that type's waitlist now (US-08, US-11).
+    waiting: int
+
+
+class UsageDay(BaseModel):
+    """US-21: who holds a space on one day. Read only."""
+
+    on_date: date
+    types: list[TypeUsage]
+    # The registrations running on the day, by company, zone and space.
+    vehicles: list[ParkedVehicle]
+
+
 # Writes (staff actions)
 
 EndReason = Literal["cancelled", "ended_by_staff", "swapped"]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+
+# A space number as signs and staff write it: letters without accents, digits, "-" and ".",
+# with at least one digit ("C1-06", "B2.14"). BeBee's real numbering is not known yet, so
+# the zone name is not required as a prefix.
+SPACE_NUMBER = re.compile(r"[A-Z0-9.-]*[0-9][A-Z0-9.-]*")
+SPACE_NUMBER_MAX = 20
+
+
+class SpaceCreate(BaseModel):
+    """US-21: a new space in a zone; the zone gives the vehicle type. The number is saved
+    in capitals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    zone_id: uuid.UUID
+    number: str
+
+    @field_validator("number")
+    @classmethod
+    def _number(cls, value: str) -> str:
+        number = value.strip().upper()
+        if not number:
+            raise ValueError("Cần nhập số chỗ.")
+        if len(number) > SPACE_NUMBER_MAX or not SPACE_NUMBER.fullmatch(number):
+            raise ValueError(
+                "Số chỗ chỉ gồm chữ không dấu, chữ số, dấu gạch ngang hoặc dấu chấm, có ít nhất "
+                f"một chữ số và tối đa {SPACE_NUMBER_MAX} ký tự (ví dụ C1-06)."
+            )
+        return number
+
+
+class SpaceDisable(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Reason
 
 
 class AllocationCreate(BaseModel):
