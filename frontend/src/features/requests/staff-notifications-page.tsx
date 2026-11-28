@@ -4,7 +4,7 @@ import { Alert, App, Button, Empty, Input, Switch, Table } from "antd";
 import type { TableColumnsType } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { ListCard, Panel, SectionHeader } from "@/components/ops";
-import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 
 /** Backend `StaffRecipientsRead` (US-16): who gets the staff emails. */
@@ -43,7 +43,7 @@ const EVENTS = [
 
 export function StaffNotificationsPage() {
   const { message } = App.useApp();
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
   const [saved, setSaved] = useState<StaffRecipients | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
@@ -158,16 +158,6 @@ export function StaffNotificationsPage() {
           </Button>
         }
       />
-
-      <div className="filter-bar">
-        <TenantSelect
-          value={tenantId}
-          onChange={(value) => {
-            setLoading(true);
-            setTenantId(value);
-          }}
-        />
-      </div>
 
       {!loading && !anyActive && (
         <Alert

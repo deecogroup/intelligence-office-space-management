@@ -19,7 +19,7 @@ import {
 import type { TableColumnsType } from "antd";
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader } from "@/components/ops";
-import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { ApiError, errorMessage } from "@/lib/api";
 import { useRouter } from "next/navigation";
@@ -814,12 +814,9 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
 }
 
 export function DirectoryPage({ kind }: { kind: Kind }) {
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
   return (
     <>
-      <div className="dev-tenant-row">
-        <TenantSelect value={tenantId} onChange={setTenantId} />
-      </div>
       <Fragment key={tenantId}>
         {kind === "companies" && <CompaniesTab tenantId={tenantId} />}
         {kind === "members" && <MembersTab tenantId={tenantId} />}

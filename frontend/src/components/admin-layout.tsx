@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 // Admin left menu of the staff app UI/UX mock (ui-guide.md, Look), built screens only.
-// Parking spaces (US-21) and Billing > Payment notices (US-20) join it when they are built.
+// Billing > Payment notices (US-20) joins it when it is built.
 export const ADMIN_GROUPS = [
   {
     label: "Customers",
@@ -20,6 +20,8 @@ export const ADMIN_GROUPS = [
   {
     label: "Parking",
     links: [
+      { href: "/admin/spaces", label: "Parking spaces" },
+      { href: "/admin/usage", label: "Parking usage" },
       { href: "/admin/registration", label: "Parking registration" },
       { href: "/admin/cards", label: "Parking cards" },
     ],
