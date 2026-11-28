@@ -44,7 +44,7 @@ from deeco.modules.channels.schemas import (
     VehicleChangeProposal,
 )
 from deeco.modules.channels.statuses import STATUSES
-from deeco.modules.parking.schemas import CardAction
+from deeco.modules.parking.schemas import CardAction, VehicleType
 from deeco.modules.platform.auth import StaffUserDep
 
 router = APIRouter(prefix="/requests", tags=["requests"])
@@ -367,6 +367,7 @@ def get_approval(
     space_id: uuid.UUID | None = None,
     start_date: date | None = None,
     card_code: Annotated[str | None, Query(max_length=40)] = None,
+    new_vehicle_type: VehicleType | None = None,
 ) -> ApprovalProposal:
     """The Approve allocation screen for a New space request (US-07): the proposed vehicle,
     start date, free space, card and confirmation, worked out by code. The query values are
@@ -379,6 +380,7 @@ def get_approval(
         space_id=space_id,
         start_date=start_date,
         card_code=card_code,
+        new_vehicle_type=new_vehicle_type,
     )
 
 
