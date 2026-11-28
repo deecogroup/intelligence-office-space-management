@@ -19,6 +19,7 @@ from deeco.modules.channels.adapters.gmail import build_reply_raw
 from deeco.modules.channels.mock_llm import FixedTransport, MockTransport
 from deeco.modules.channels.models import LlmCall, ReplyDraft, RequestAiResult
 from deeco.modules.channels.schemas import ChannelMessage
+from deeco.modules.parking.schemas import SpaceUse
 
 from .conftest import T0
 
@@ -660,6 +661,48 @@ def test_the_free_space_sentence_says_enough_or_not_per_type(found, language, st
         if language == "vi"
         else "BeBee staff confirm the spaces when they approve the request."
     )
+
+
+@pytest.mark.parametrize(
+    ("found", "language", "text"),
+    [
+        (
+            [("car", 1, 10, SpaceUse(limit=1, used=1, day=date(2026, 12, 1)))],
+            "en",
+            "Your company's lease allows 1 car space and 1 is in use, so BeBee cannot add "
+            "another car space.",
+        ),
+        (
+            [("car", 1, 10, SpaceUse(limit=1, used=1, day=date(2026, 12, 1)))],
+            "vi",
+            "Theo hợp đồng, công ty Quý khách được dùng 1 chỗ ô tô và đã dùng 1 chỗ, nên BeBee "
+            "chưa thể đăng ký thêm chỗ ô tô.",
+        ),
+        (
+            [("car", 3, 10, SpaceUse(limit=3, used=1, day=date(2026, 12, 1)))],
+            "en",
+            "Your company's lease allows 3 car spaces and 1 is in use, so BeBee can add 2 more, "
+            "not the 3 cars you asked for.",
+        ),
+        (
+            [("car", 3, 10, SpaceUse(limit=3, used=1, day=date(2026, 12, 1)))],
+            "vi",
+            "Theo hợp đồng, công ty Quý khách được dùng 3 chỗ ô tô và đã dùng 1 chỗ, nên BeBee "
+            "chỉ có thể đăng ký thêm 2 chỗ, chưa đủ 3 chỗ Quý khách cần.",
+        ),
+    ],
+)
+def test_a_full_lease_is_told_instead_of_the_free_spaces(found, language, text) -> None:
+    sentence = replies.availability_sentence(found, None, language)
+    assert sentence.startswith(text + " ")
+    # The building's free spaces are not offered when the lease has no room.
+    assert "10" not in sentence and "free" not in sentence and "còn chỗ trống" not in sentence
+
+
+def test_a_lease_with_room_still_says_there_is_a_free_space() -> None:
+    use = SpaceUse(limit=3, used=1, day=date(2026, 12, 1))
+    sentence = replies.availability_sentence([("car", 1, 4, use)], None, "en")
+    assert sentence.startswith("There is a free car space.")
 
 
 def test_the_free_space_paragraph_comes_before_the_missing_details() -> None:

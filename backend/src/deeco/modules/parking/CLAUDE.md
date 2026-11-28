@@ -22,6 +22,9 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`.
+- Lease limit: `_check_space_limit` refuses an allocation past the company's limit;
+  `company_space_use` (read only, `SpaceUse`) gives the same count for Channels' free-space
+  check, draft and approval screen. Both use `_space_use`, so they cannot disagree.
 - Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
