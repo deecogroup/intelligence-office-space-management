@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-// Top navigation of the staff app UI/UX mock (ui-guide.md, Look). Waitlist joins it when
-// US-08 is built. Admin covers every page under /admin.
+// Top navigation of the staff app UI/UX mock (ui-guide.md, Look). Admin covers every page
+// under /admin.
 const ITEMS = [
   { href: "/requests", label: "Service requests" },
+  { href: "/waitlist", label: "Waitlist" },
   { href: "/admin", label: "Admin" },
 ];
 
