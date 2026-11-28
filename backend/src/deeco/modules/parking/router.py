@@ -38,6 +38,9 @@ from deeco.modules.parking.schemas import (
     VehicleChangeRead,
     VehiclePeriod,
     VehicleType,
+    WaitlistEntryRead,
+    WaitlistRemove,
+    WaitlistRow,
 )
 
 router = APIRouter(prefix="/parking", tags=["parking"])
@@ -274,3 +277,23 @@ def join_swap_waitlist(
     entry for this allocation and type, the existing entry is returned (idempotent).
     """
     return service.join_swap_waitlist(session, tenant_id, allocation_id, data, STAFF_ACTOR)
+
+
+@router.get("/waitlist")
+def list_waitlist(
+    vehicle_type: VehicleType, tenant_id: TenantIdDep, session: SessionDep
+) -> list[WaitlistRow]:
+    """The queue for one vehicle type, first in line first (US-21 Waitlist page). New-space
+    (US-08) and swap (US-11) entries share it; `position` is the place in line."""
+    return service.list_waitlist_rows(session, tenant_id, vehicle_type)
+
+
+@router.post("/waitlist/{entry_id}/remove")
+def remove_from_waitlist(
+    entry_id: uuid.UUID, data: WaitlistRemove, tenant_id: TenantIdDep, session: SessionDep
+) -> WaitlistEntryRead:
+    """Staff take an entry off the queue with a reason (US-21); everyone behind it moves up.
+    Refused when the entry has already left the queue."""
+    return service.leave_waitlist(
+        session, tenant_id, entry_id, status="removed", reason=data.reason, actor=STAFF_ACTOR
+    )

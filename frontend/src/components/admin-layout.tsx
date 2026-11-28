@@ -28,6 +28,10 @@ export const ADMIN_GROUPS = [
     label: "Billing",
     links: [{ href: "/admin/notices", label: "Payment notices" }],
   },
+  {
+    label: "Settings",
+    links: [{ href: "/admin/staff-notifications", label: "Staff notifications" }],
+  },
 ];
 
 export function AdminLayout({ children }: { children: ReactNode }) {

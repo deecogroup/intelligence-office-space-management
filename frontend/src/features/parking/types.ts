@@ -207,3 +207,33 @@ export function monthsBetween(from: string, to: string) {
   const [ty, tm, td] = to.split("-").map(Number);
   return (ty - fy) * 12 + (tm - fm) - (td < fd ? 1 : 0);
 }
+
+/** Waitlist (US-08, US-11, US-21): one queue per vehicle type, new-space and swap entries. */
+export type WaitlistStatus = "waiting" | "offered" | "allocated" | "declined" | "expired" | "withdrawn" | "removed";
+
+export type WaitlistEntry = {
+  id: string;
+  member_id: string;
+  member_name: string;
+  company_id: string;
+  company_name: string;
+  vehicle_type: VehicleType;
+  /** Normalised, e.g. "59F199999"; null until the customer gives it. */
+  plate: string | null;
+  request_id: string | null;
+  kind: "new" | "swap";
+  /** Swap entries: the space the member keeps while waiting. */
+  swap_from_zone_name: string | null;
+  swap_from_space_number: string | null;
+  queued_at: string;
+  status: WaitlistStatus;
+  status_reason: string | null;
+  /** Place in line; null once the entry has left the queue. */
+  position: number | null;
+};
+
+/** Only waiting and offered entries are listed; offers come with US-09. Grey and teal as in the mock. */
+export const WAITLIST_STATUS_STYLES: Partial<Record<WaitlistStatus, { label: string; tone: "inactive" | "info" }>> = {
+  waiting: { label: "Waiting", tone: "inactive" },
+  offered: { label: "Offer held", tone: "info" },
+};
