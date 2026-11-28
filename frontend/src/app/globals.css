@@ -331,6 +331,12 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .ap-select-sm { width: 170px; }
 .ap-date { height: 32px; padding: 0 8px; border: 1px solid #c9d3db; font: inherit; color: inherit; }
 .ap-under { display: block; margin-top: 4px; }
+.ap-newveh { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--ops-border); border-radius: 4px; max-width: 300px; }
+.ap-newveh-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; }
+.ap-newveh-model { width: 100%; }
+.ap-reg { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; }
+.ap-reg dt { color: var(--ops-muted); }
+.ap-reg dd { margin: 0; }
 .ap-dl { margin: 0; display: grid; grid-template-columns: 140px 1fr; gap: 6px 16px; }
 .ap-dl dt { color: var(--ops-muted); }
 .ap-dl dd { margin: 0; }

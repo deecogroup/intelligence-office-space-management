@@ -1,6 +1,15 @@
 "use client";
 
-import { Alert, App, Button, Checkbox, Input, Select, Spin } from "antd";
+import {
+  Alert,
+  App,
+  Button,
+  Checkbox,
+  Input,
+  Segmented,
+  Select,
+  Spin,
+} from "antd";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,6 +21,8 @@ import {
   type ApprovalProposal,
   type ApprovalResult,
   formatAge,
+  type NewVehicleSuggestion,
+  type RegisteredPlate,
   formatDate,
 } from "./types";
 
@@ -24,6 +35,8 @@ import {
 
 type Choices = {
   vehicle_id?: string;
+  /** Car or scooter for the new vehicle, when the email does not say. */
+  new_vehicle_type?: "car" | "scooter";
   space_id?: string;
   start_date?: string;
   card_code?: string;
@@ -88,6 +101,8 @@ function ApproveAllocation({
   // and the AI draft until then.
   const [source, setSource] = useState<"confirmation" | "draft" | null>(null);
   const [confirmSoon, setConfirmSoon] = useState(false);
+  // Staff's brand and model for the new vehicle; the email's until they type.
+  const [newModel, setNewModel] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const key = useRef(newKey());
@@ -184,8 +199,21 @@ function ApproveAllocation({
 
   const submit = () => {
     setBusy(true);
+    const adding = !approved && !p.vehicle && p.vehicle_to_create;
     const body = {
-      vehicle_id: approved?.vehicle_id ?? p.vehicle!.id,
+      vehicle_id: approved?.vehicle_id ?? p.vehicle?.id ?? null,
+      new_vehicle:
+        adding && p.vehicle_type
+          ? {
+              plate: p.vehicle_to_create!.plate,
+              vehicle_type: p.vehicle_type,
+              brand_model:
+                (newModel ?? p.vehicle_to_create!.brand_model ?? "").trim() ||
+                null,
+              // Staff saw the plate check on the screen before approving.
+              plate_confirmed: true,
+            }
+          : null,
       space_id: p.space_id,
       start_date: approved?.start_date ?? p.start_date,
       card_code: approved?.card_code ?? p.card_code,
@@ -228,7 +256,7 @@ function ApproveAllocation({
         : "Approve this allocation?",
       content: approved
         ? "The allocation is already approved. Only the reply is sent."
-        : `Space ${p.spaces.find((s) => s.space_id === p.space_id)?.number ?? ""} goes to ${p.vehicle?.plate} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the reply is sent to ${p.reply?.to ?? p.sender}. A sent email cannot be taken back.`,
+        : `Space ${p.spaces.find((s) => s.space_id === p.space_id)?.number ?? ""} goes to ${p.vehicle?.plate ?? p.vehicle_to_create?.plate} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the reply is sent to ${p.reply?.to ?? p.sender}. A sent email cannot be taken back.`,
       okText: approved ? "Send reply" : "Approve and send",
       onOk: submit,
     });
@@ -377,6 +405,25 @@ function ApproveAllocation({
                             The email says {p.plate_text}
                           </span>
                         )}
+                        {!p.vehicle && p.vehicle_to_create && (
+                          <NewVehicleBox
+                            suggestion={p.vehicle_to_create}
+                            company={p.company_name}
+                            vehicleType={p.vehicle_type}
+                            model={
+                              newModel ?? p.vehicle_to_create.brand_model ?? ""
+                            }
+                            onType={(t) => set({ new_vehicle_type: t })}
+                            onModel={setNewModel}
+                          />
+                        )}
+                        {p.plate_registered &&
+                          (!p.plate_registered.same_company ||
+                            p.checks.some(
+                              (c) => c.key === "vehicle_model",
+                            )) && (
+                            <RegisteredBox registered={p.plate_registered} />
+                          )}
                       </td>
                       <td>
                         <Select
@@ -610,5 +657,87 @@ function ApproveAllocation({
         </aside>
       </div>
     </main>
+  );
+}
+
+/** The plate is new: the vehicle approving adds to the company in Admin, from the email. */
+function NewVehicleBox({
+  suggestion,
+  company,
+  vehicleType,
+  model,
+  onType,
+  onModel,
+}: {
+  suggestion: NewVehicleSuggestion;
+  company: string | null;
+  vehicleType: "car" | "scooter" | null;
+  model: string;
+  onType: (type: "car" | "scooter") => void;
+  onModel: (model: string) => void;
+}) {
+  return (
+    <div className="ap-newveh" role="group" aria-label="New vehicle">
+      <p className="ap-newveh-head">
+        <b>New vehicle: {suggestion.plate}</b>
+        {!suggestion.plate_verified && (
+          <span className="sr-flag sr-tone-amber">
+            Not a Vietnamese plate format: check it
+          </span>
+        )}
+      </p>
+      <Segmented
+        aria-label="Car or scooter"
+        size="small"
+        value={vehicleType ?? undefined}
+        onChange={(v) => onType(v as "car" | "scooter")}
+        options={[
+          { label: VEHICLE_NAMES.car, value: "car" },
+          { label: VEHICLE_NAMES.scooter, value: "scooter" },
+        ]}
+      />
+      <Input
+        aria-label="Brand and model"
+        size="small"
+        className="ap-newveh-model"
+        placeholder="Brand and model"
+        value={model}
+        maxLength={200}
+        onChange={(e) => onModel(e.target.value)}
+      />
+      <span className="sr-note">
+        Approving adds it to {company ?? "the company"} in Admin, for the
+        sender.
+      </span>
+    </div>
+  );
+}
+
+/** The plate is already in Admin: whose vehicle it is, to compare with the email. */
+function RegisteredBox({ registered }: { registered: RegisteredPlate }) {
+  return (
+    <Alert
+      className="ap-under"
+      type={registered.same_company ? "info" : "warning"}
+      showIcon
+      title={
+        registered.same_company
+          ? `${registered.plate} is already in Admin`
+          : `${registered.plate} is already registered to another company`
+      }
+      description={
+        <dl className="ap-reg">
+          <dt>Owner</dt>
+          <dd>
+            {registered.member_name} · {registered.company_name}
+          </dd>
+          <dt>Vehicle</dt>
+          <dd>
+            {VEHICLE_NAMES[registered.vehicle_type]}
+            {registered.brand_model ? ` · ${registered.brand_model}` : ""}
+          </dd>
+        </dl>
+      }
+    />
   );
 }
