@@ -5,7 +5,7 @@ import type { TableColumnsType, UploadFile } from "antd";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Chip, SectionHeader, StatTile } from "@/components/ops";
-import { TenantSelect, useDevTenant } from "@/features/dev-tenant";
+import { useDevTenant } from "@/features/dev-tenant";
 import { apiRequest, errorMessage } from "@/lib/api";
 import type { MemberImportReport, MemberImportRow } from "./types";
 
@@ -56,12 +56,9 @@ function sendList(tenantId: string, file: File, dryRun: boolean) {
 /** Admin > Customers > Import members. */
 export function ImportMemberListPage() {
   const router = useRouter();
-  const [tenantId, setTenantId] = useDevTenant();
+  const [tenantId] = useDevTenant();
   return (
     <>
-      <div className="dev-tenant-row">
-        <TenantSelect value={tenantId} onChange={setTenantId} />
-      </div>
       <ImportMemberList key={tenantId} tenantId={tenantId} onOpenMembers={() => router.push("/admin/members")} />
     </>
   );

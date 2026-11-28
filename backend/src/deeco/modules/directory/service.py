@@ -723,10 +723,20 @@ def reactivate_member(
 
 
 def create_vehicle(
-    session: Session, tenant_id: uuid.UUID, data: VehicleCreate, actor: str
+    session: Session,
+    tenant_id: uuid.UUID,
+    data: VehicleCreate,
+    actor: str,
+    *,
+    commit: bool = True,
 ) -> VehicleRead:
+    """`commit=False` flushes only, for a caller that owns the transaction (Channels'
+    approval creates the vehicle and its allocation together)."""
     vehicle = _add_vehicle(session, tenant_id, data, actor)
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return VehicleRead.model_validate(vehicle)
 
 

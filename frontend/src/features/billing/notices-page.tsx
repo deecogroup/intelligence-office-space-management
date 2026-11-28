@@ -5,7 +5,7 @@ import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
-import { TenantSelect, tenantRequest, useDevTenant } from "@/features/dev-tenant";
+import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import {
   type Notice,
@@ -113,7 +113,8 @@ async function fetchNotices(tenantId: string, year: number, month: number) {
 
 export function PaymentNoticesPage() {
   const { message, modal } = App.useApp();
-  const [tenantId, setTenantId] = useDevTenant();
+  // BeBee's sample tenant until sign-in gives the tenant (the tenant box left in #64).
+  const [tenantId] = useDevTenant();
   const [month, setMonth] = useState(thisMonth);
   const [rows, setRows] = useState<Notice[]>([]);
   const [rates, setRates] = useState<RateCard[] | null>(null);
@@ -252,15 +253,6 @@ export function PaymentNoticesPage() {
       </div>
 
       <div className="filter-bar">
-        <TenantSelect
-          value={tenantId}
-          onChange={(value) => {
-            setLoading(true);
-            setSelectedId(null);
-            setBatch(null);
-            setTenantId(value);
-          }}
-        />
         <label className="filter-field">
           <Typography.Text type="secondary">Month</Typography.Text>
           <Input
