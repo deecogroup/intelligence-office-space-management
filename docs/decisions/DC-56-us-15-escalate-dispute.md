@@ -4,7 +4,7 @@
 |---|---|
 | Story | US-15 Escalate an unclear dispute, issue #56 (deecogroup/poc-intelligence-office-space-management) |
 | Owner | Ti Le (`quocti2003`) |
-| Written | Fri 27 Nov 2026, UI first (decisions 1 to 3); Sat 28 Nov 2026, the backend (decisions 4 to 10) after Ti answered the questions |
+| Written | Fri 27 Nov 2026, UI first (decisions 1 to 3); Sat 28 Nov 2026, the backend (decisions 4 to 10) after Ti answered the questions, then the UI on the backend (decision 11) |
 | Reviewers needed | Bao for decisions 4 and 6 (new columns on requests, the filter, reminders to a group); Di for decision 9 (accounting is still the settings list) |
 | Branch | `feature/DC-56.escalate-dispute` (from `origin/develop` at `19ebd4e`) |
 | Read | #56 (no comments), #33 Billing data model, `frontend/ui-ux-design/ui-guide.md` (Fee dispute), the "Fee dispute recheck and correction (US-13 to US-15)" board of `ui-ux-template.html` ("Cannot tell" outcome) |
@@ -120,6 +120,21 @@
 - Decision: `BILLING_ACCOUNTING_EMAILS` (DC-55 decision 1) is used for the email, the
   reminders and who may set the outcome. Without it, escalating is refused with a message
   naming the setting.
+
+### 11. The UI uses the backend (28 Nov 2026)
+
+- Context: decision 1 shipped the card with disabled buttons. Ti asked for every story to
+  be complete, UI and backend.
+- Decision: on the Fee check, "Ask accounting" shows the backend's holding reply (the
+  request's language first; the other language can be read and copied). "Send holding
+  reply and ask accounting" asks for confirmation and calls the escalation route with one
+  key per screen. Once the request is assigned, the card shows since when, and the three
+  outcome buttons with a note field ("Hand back to staff" needs the note). The backend
+  decides who is accounting, and its refusal is shown as the message. The button is off,
+  with the reason, when no accounting address is set up.
+- Service requests: a "With accounting" chip on the row, on the request and on the Fee
+  check, and a "With accounting only" filter next to "Overdue only" (counts from
+  `/requests/counts`). The request shows "Back from accounting" with the hand-back note.
 
 ### 10. Audit
 

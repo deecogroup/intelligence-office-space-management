@@ -70,6 +70,33 @@ export type Correction = {
   reply_drafts: ReplyDraft[];
 };
 
+/** US-15: accounting's outcome of a dispute sent to them; "open" until they set it. */
+export type EscalationStatus = "open" | "mismatch" | "notice_correct" | "handed_back";
+export type EscalationOutcome = Exclude<EscalationStatus, "open">;
+
+export type Escalation = {
+  id: string;
+  request_id: string;
+  notice_id: string;
+  status: EscalationStatus;
+  recheck_reason: string | null;
+  outcome_note: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  created_by: string;
+  created_at: string;
+};
+
+/** US-15: the holding reply in both languages, the request's language first. */
+export type HoldingReply = { reply_drafts: ReplyDraft[]; accounting_configured: boolean };
+
+export const ESCALATION_STATUS_NAMES: Record<EscalationStatus, string> = {
+  open: "Waiting for accounting",
+  mismatch: "Mismatch: propose a corrected notice",
+  notice_correct: "Notice correct: reply to the customer",
+  handed_back: "Handed back to staff",
+};
+
 export const NOTICE_STATUS_NAMES: Record<NoticeStatus, string> = {
   draft: "Draft",
   proposed: "Waiting for accounting",

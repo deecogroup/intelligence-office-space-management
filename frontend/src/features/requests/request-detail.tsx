@@ -26,6 +26,7 @@ import { VehicleChangeCard } from "@/features/parking/vehicle-change";
 import { errorMessage } from "@/lib/api";
 import {
   AI_PENDING_TEXT,
+  AccountingChip,
   AiCheckingChip,
   OverdueChip,
   StatusChip,
@@ -148,6 +149,17 @@ export function RequestDetailPanel({
           </span>
         )}
         {detail.ai_pending && <AiCheckingChip pending={detail.ai_pending} />}
+        {detail.assigned_group === "accounting" && (
+          <span
+            title={
+              detail.assigned_at
+                ? `Assigned to accounting ${formatDateTime(detail.assigned_at)}`
+                : "Assigned to accounting"
+            }
+          >
+            <AccountingChip />
+          </span>
+        )}
         <span className="sr-lab">Type</span>
         <TypeChip type={detail.type} />
         {detail.type_source === "staff" && (
@@ -176,6 +188,17 @@ export function RequestDetailPanel({
       )}
       {detail.stall && (
         <StallPanel tenantId={tenantId} detail={detail} onChanged={changed} />
+      )}
+      {detail.assigned_group === "accounting" && (
+        <div className="ap-banner ap-amber" role="status">
+          With accounting: the holding reply was sent and accounting were emailed. They set the
+          outcome on the <Link href={`/requests/fee-check?request=${detail.id}`}>Fee check</Link>.
+        </div>
+      )}
+      {!detail.assigned_group && detail.handback_note && (
+        <div className="ap-banner" role="status">
+          <b>Back from accounting.</b> {detail.handback_note}
+        </div>
       )}
       <ApprovedPanel detail={detail} />
 
