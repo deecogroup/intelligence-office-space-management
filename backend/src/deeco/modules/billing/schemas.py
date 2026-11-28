@@ -86,6 +86,14 @@ class NoticeRead(BaseModel):
     proposed_at: datetime | None = None
     replaced_by_notice_id: uuid.UUID | None = None
     replaced_by_notice_number: str | None = None
+    # US-20 list view: the company's name, how many lines and the total with VAT.
+    company_name: str | None = None
+    line_count: int = 0
+    total: Decimal = Decimal(0)
+    # Rate cards that were missing when the lines were made ("car_full_month"). A notice
+    # with any is held: it cannot be approved until the rate is set and notices are made
+    # again for the month.
+    missing_rates: list[str] = []
 
 
 class NoticeDetail(NoticeRead):
@@ -106,6 +114,37 @@ class GenerateNoticesRequest(BaseModel):
 
     period_year: int
     period_month: int
+
+
+class SendReadyRequest(BaseModel):
+    """Approve and send every ready notice of one billing period (US-20)."""
+
+    period_year: int
+    period_month: int
+
+
+class SendQuota(BaseModel):
+    """How many notices may still be sent: billing's share of the mailbox's daily limit,
+    counted over the last 24 hours."""
+
+    limit: int
+    sent_last_24h: int
+    remaining: int
+
+
+class SendReadyResult(BaseModel):
+    """What "Approve and send all ready" did."""
+
+    sent: list["NoticeRead"]
+    failed: list["NoticeRead"]
+    # Not sent this time: drafts without an email address, held notices (a missing rate),
+    # and ready notices over the daily limit.
+    no_email: int
+    held: int
+    left_over: int
+    # Why sending stopped early, when it did (the daily limit, or Gmail refusing).
+    stopped_reason: str | None
+    quota: SendQuota
 
 
 class ApproveNoticeRequest(BaseModel):
