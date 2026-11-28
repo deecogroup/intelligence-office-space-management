@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { Alert, App, Form, Input, Modal, Select, Typography } from "antd";
 import { useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
@@ -42,7 +43,7 @@ export function EditAllocationModal({
   const start = Form.useWatch("start_date", form);
   return (
     <Modal
-      title={row ? `Edit dates · ${row.plate} · space ${row.space_number}` : ""}
+      title={row ? `Edit dates · ${formatPlate(row.plate)} · space ${row.space_number}` : ""}
       open={row !== null}
       okText="Save"
       cancelText="Cancel"
@@ -99,7 +100,7 @@ export function EndAllocationModal({
   const { saving, run } = useSubmit(onSaved, "Registration ended.");
   return (
     <Modal
-      title={row ? `End · ${row.plate} · space ${row.space_number}` : ""}
+      title={row ? `End · ${formatPlate(row.plate)} · space ${row.space_number}` : ""}
       open={row !== null}
       okText="End"
       okButtonProps={{ danger: true }}
@@ -164,7 +165,7 @@ export function VoidAllocationModal({
   const { saving, run } = useSubmit(onSaved, "Registration voided.");
   return (
     <Modal
-      title={row ? `Void registration · ${row.plate} · space ${row.space_number}` : ""}
+      title={row ? `Void registration · ${formatPlate(row.plate)} · space ${row.space_number}` : ""}
       open={row !== null}
       okText="Void registration"
       okButtonProps={{ danger: true }}

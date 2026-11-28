@@ -291,6 +291,7 @@ def reread_reply(
         session.commit()
         return "failed" if result is None else "skipped"
     from_language = request.language
+    before = dict(request.extracted or {})
     previous = Extracted.model_validate(request.extracted) if request.extracted else None
     _apply(request, result, type_source="keep")
     if previous is not None:
@@ -299,6 +300,9 @@ def reread_reply(
         request.extracted = analysis.merge(
             previous, result.extracted, request_type, _today(message)
         ).model_dump(mode="json")
+    after = request.extracted or {}
+    # US-16: which details the reply changed, worked out by code for the staff email.
+    changed = tuple(f for f in analysis.FIELDS if before.get(f) != after.get(f))
     audit.record(
         tenant_id=tenant_id,
         actor=SYSTEM_ACTOR,
@@ -315,7 +319,12 @@ def reread_reply(
     session.commit()
     events.publish(
         events.RequestDetailsUpdated(
-            tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id, source="reply"
+            tenant_id=tenant_id,
+            request_id=request_id,
+            ai_result_id=row.id,
+            source="reply",
+            message_id=message_id,
+            changed=changed,
         )
     )
     return "updated"

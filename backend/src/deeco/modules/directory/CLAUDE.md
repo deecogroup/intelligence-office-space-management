@@ -14,6 +14,13 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
 
 - `platform` for the current staff user. Other modules read directory data only through
   `directory.service` and its schemas.
+- Known senders (#60): a change that may make a sender known (member created, email set or
+  filled by an import, address added, member reactivated) notes the channel and address on
+  the session (`_sender_may_be_known`); after the commit `service.on_sender_known`
+  subscribers get them, in their own session. Directory imports no other module for this.
+  Channels subscribes in the API (`channels.service.match_senders_on_directory_changes`) and
+  continues the requests waiting on that sender. A new path that makes a sender known: call
+  `_sender_may_be_known` before the commit.
 
 ## Rules
 

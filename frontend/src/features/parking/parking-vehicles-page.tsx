@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { App, Button, Dropdown, Input, Select, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
@@ -43,7 +44,7 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
       render: (code: string | null) => code ?? "",
     },
     { title: "Owner", dataIndex: "member_name", width: 170 },
-    { title: "Plate", dataIndex: "plate", width: 130 },
+    { title: "Plate", dataIndex: "plate", width: 130, render: (plate: string) => formatPlate(plate) },
     {
       title: "Make and model",
       dataIndex: "brand_model",
