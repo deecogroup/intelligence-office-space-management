@@ -126,7 +126,8 @@ def proposal(client: TestClient, request_id: str, **params) -> dict:
 
 def approve(client: TestClient, request_id: str, body: dict, **overrides):
     payload = {
-        "vehicle_id": body["vehicle"]["id"],
+        # None for a new vehicle: the test passes `new_vehicle` instead.
+        "vehicle_id": (body["vehicle"] or {}).get("id"),
         "space_id": body["space_id"],
         "start_date": body["start_date"],
         "card_code": body["card_code"],
@@ -451,7 +452,8 @@ def add_draft(client: TestClient, request_id: str) -> str:
 
 
 def test_the_ai_draft_is_offered_beside_the_confirmation(client, make_request) -> None:
-    request_id = make_request(extracted=_extracted(plate="51A-000.00"))
+    # No plate in the email: no vehicle and none to add, so no confirmation yet.
+    request_id = make_request(extracted=_extracted(plate=None))
     assert proposal(client, request_id)["ai_draft"] is None
     draft_id = add_draft(client, request_id)
     body = proposal(client, request_id)
