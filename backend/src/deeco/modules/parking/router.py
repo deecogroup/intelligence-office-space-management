@@ -29,10 +29,15 @@ from deeco.modules.parking.schemas import (
     ParkedVehicle,
     ReplacementPreview,
     ReplacementReason,
+    SpaceCreate,
+    SpaceDisable,
+    SpaceRead,
+    SpaceStatus,
     SwapRequest,
     SwapResult,
     SwapWaitlistRequest,
     SwapWaitlistResult,
+    UsageDay,
     VehicleChange,
     VehicleChangePreview,
     VehicleChangeRead,
@@ -41,6 +46,7 @@ from deeco.modules.parking.schemas import (
     WaitlistEntryRead,
     WaitlistRemove,
     WaitlistRow,
+    ZoneRead,
 )
 
 router = APIRouter(prefix="/parking", tags=["parking"])
@@ -104,6 +110,66 @@ def check_availability(
     return service.check_availability(
         session, tenant_id, vehicle_type, start_date or _today(), limit=limit
     )
+
+
+# Zones, spaces and usage (US-21 #62)
+
+
+@router.get("/zones")
+def list_zones(
+    tenant_id: TenantIdDep, session: SessionDep, on_date: date | None = None
+) -> list[ZoneRead]:
+    """Zones with their spaces counted on `on_date` (default today): held, free, booked
+    from a later day, disabled."""
+    return service.list_zones(session, tenant_id, on_date=on_date)
+
+
+@router.get("/spaces")
+def list_spaces(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    zone_id: uuid.UUID | None = None,
+    status: SpaceStatus | None = None,
+    search: Annotated[str | None, Query(max_length=100)] = None,
+    on_date: date | None = None,
+) -> list[SpaceRead]:
+    """Spaces with who holds each on `on_date` (default today), its plate and card.
+    `search` matches the space number, company, member or plate."""
+    return service.list_spaces(
+        session, tenant_id, zone_id=zone_id, status=status, search=search, on_date=on_date
+    )
+
+
+@router.post("/spaces", status_code=status.HTTP_201_CREATED)
+def add_space(data: SpaceCreate, tenant_id: TenantIdDep, session: SessionDep) -> SpaceRead:
+    """Add a numbered space to a zone; 409 when the zone already has that number."""
+    return service.add_space(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.get("/spaces/{space_id}")
+def get_space(space_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> SpaceRead:
+    return service.get_space(session, tenant_id, space_id)
+
+
+@router.post("/spaces/{space_id}/disable")
+def disable_space(
+    space_id: uuid.UUID, data: SpaceDisable, tenant_id: TenantIdDep, session: SessionDep
+) -> SpaceRead:
+    """Take a space out of use with a reason; refused while a registration runs on it or
+    starts later."""
+    return service.disable_space(session, tenant_id, space_id, data.reason, STAFF_ACTOR)
+
+
+@router.post("/spaces/{space_id}/enable")
+def enable_space(space_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> SpaceRead:
+    return service.enable_space(session, tenant_id, space_id, STAFF_ACTOR)
+
+
+@router.get("/usage")
+def get_usage(tenant_id: TenantIdDep, session: SessionDep, on_date: date | None = None) -> UsageDay:
+    """Who holds a space on `on_date` (default today), with spaces in use per vehicle type.
+    Read only."""
+    return service.get_usage_by_day(session, tenant_id, on_date or _today())
 
 
 @router.get("/cards/stock")
