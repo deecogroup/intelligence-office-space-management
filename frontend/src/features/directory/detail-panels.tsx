@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { App, AutoComplete, Button, Form, Input, Space } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Chip } from "@/components/ops";
@@ -385,7 +386,7 @@ export function MemberDetail({
             {vehicles.map((v) => (
               <li key={v.id} className={v.is_active ? undefined : "directory-row-removed"}>
                 <span>
-                  <strong>{v.plate_raw}</strong>
+                  <strong>{formatPlate(v.plate_raw)}</strong>
                   <span className="ops-note">
                     {" "}
                     · {VEHICLE_TYPE_NAMES[v.vehicle_type]}

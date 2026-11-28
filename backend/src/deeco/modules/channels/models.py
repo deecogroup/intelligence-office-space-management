@@ -529,3 +529,73 @@ class RequestReminderSetting(TenantRow, Base):
     first_after_minutes: Mapped[int] = mapped_column(Integer)
     # The second (last) reminder this long after the first; the request is then Overdue.
     repeat_after_minutes: Mapped[int] = mapped_column(Integer)
+
+
+class StaffNotificationRecipient(TenantRow, Base):
+    """Who gets the staff emails (US-16 #57), per tenant. Without an active row the
+    parking mailbox gets them. `email` is stored lower-cased."""
+
+    __tablename__ = "staff_notification_recipients"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_staff_notification_recipients_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "email", name="uq_staff_notification_recipients_tenant_id_email"
+        ),
+        CheckConstraint("email = lower(trim(email)) AND email <> ''", name="email"),
+    )
+
+    email: Mapped[str] = mapped_column(Text)
+    # What the address is, for staff ("Parking desk"); optional.
+    label: Mapped[str | None] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+
+
+NOTIFICATION_STATUSES = ("waiting", "pending", "sent", "failed")
+
+
+class StaffNotification(TenantRow, Base):
+    """One staff email (US-16 #57). `waiting`: a follow-up waiting for the details to be
+    read again; `pending`: written, not sent yet (retried); `sent`; `failed`: given up.
+    `event_type` is checked in code (`notifications.EVENT_TYPES`)."""
+
+    __tablename__ = "staff_notifications"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_staff_notifications_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id",
+            "idempotency_key",
+            name="uq_staff_notifications_tenant_id_idempotency_key",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "outbound_message_id"],
+            ["outbound_messages.tenant_id", "outbound_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("status", NOTIFICATION_STATUSES), name="status"),
+        CheckConstraint("attempts >= 0", name="attempts"),
+        CheckConstraint(
+            "status = 'waiting' OR (subject IS NOT NULL AND body IS NOT NULL)", name="content"
+        ),
+        Index("ix_staff_notifications_tenant_id_status", "tenant_id", "status"),
+        Index("ix_staff_notifications_request_id", "request_id"),
+    )
+
+    event_type: Mapped[str] = mapped_column(Text)
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The customer message a follow-up is about.
+    message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    idempotency_key: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    # English staff email; empty while `waiting`.
+    subject: Mapped[str | None] = mapped_column(Text)
+    body: Mapped[str | None] = mapped_column(Text)
+    # The addresses of the last attempt.
+    recipients: Mapped[list | None] = mapped_column(Json)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    outbound_message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

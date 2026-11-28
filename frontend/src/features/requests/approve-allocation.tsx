@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import {
   Alert,
   App,
@@ -256,7 +257,7 @@ function ApproveAllocation({
         : "Approve this allocation?",
       content: approved
         ? "The allocation is already approved. Only the reply is sent."
-        : `Space ${p.spaces.find((s) => s.space_id === p.space_id)?.number ?? ""} goes to ${p.vehicle?.plate ?? p.vehicle_to_create?.plate} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the reply is sent to ${p.reply?.to ?? p.sender}. A sent email cannot be taken back.`,
+        : `Space ${p.spaces.find((s) => s.space_id === p.space_id)?.number ?? ""} goes to ${formatPlate(p.vehicle?.plate ?? p.vehicle_to_create?.plate)} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the reply is sent to ${p.reply?.to ?? p.sender}. A sent email cannot be taken back.`,
       okText: approved ? "Send reply" : "Approve and send",
       onOk: submit,
     });
@@ -302,7 +303,7 @@ function ApproveAllocation({
           className="ap-banner"
           type="success"
           showIcon
-          title={`Approved: space ${approved.space_number} for ${approved.plate} from ${formatDate(approved.start_date)}, card ${approved.card_code ?? "none"}. The confirmation was sent.`}
+          title={`Approved: space ${approved.space_number} for ${formatPlate(approved.plate)} from ${formatDate(approved.start_date)}, card ${approved.card_code ?? "none"}. The confirmation was sent.`}
         />
       )}
       {approved && !closed && (
@@ -352,7 +353,7 @@ function ApproveAllocation({
                 <dt>Vehicle</dt>
                 <dd>
                   {VEHICLE_NAMES[approved.vehicle_type]} ·{" "}
-                  {approved.brand_model ?? ""} · {approved.plate}
+                  {approved.brand_model ?? ""} · {formatPlate(approved.plate)}
                 </dd>
                 <dt>Space</dt>
                 <dd>
@@ -396,7 +397,7 @@ function ApproveAllocation({
                           options={p.vehicles.map((v) => ({
                             value: v.id,
                             disabled: v.has_space,
-                            label: `${v.plate} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
+                            label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
                           }))}
                           notFoundContent="No vehicles for this company in Admin."
                         />
@@ -485,7 +486,8 @@ function ApproveAllocation({
             </p>
             {approved ? (
               <p>
-                Card {approved.card_code ?? "none"} issued to {approved.plate}.
+                Card {approved.card_code ?? "none"} issued to{" "}
+                {formatPlate(approved.plate)}.
               </p>
             ) : (
               <div className="ap-card-row">
@@ -679,7 +681,7 @@ function NewVehicleBox({
   return (
     <div className="ap-newveh" role="group" aria-label="New vehicle">
       <p className="ap-newveh-head">
-        <b>New vehicle: {suggestion.plate}</b>
+        <b>New vehicle: {formatPlate(suggestion.plate)}</b>
         {!suggestion.plate_verified && (
           <span className="sr-flag sr-tone-amber">
             Not a Vietnamese plate format: check it
@@ -722,8 +724,8 @@ function RegisteredBox({ registered }: { registered: RegisteredPlate }) {
       showIcon
       title={
         registered.same_company
-          ? `${registered.plate} is already in Admin`
-          : `${registered.plate} is already registered to another company`
+          ? `${formatPlate(registered.plate)} is already in Admin`
+          : `${formatPlate(registered.plate)} is already registered to another company`
       }
       description={
         <dl className="ap-reg">

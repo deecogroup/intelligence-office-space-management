@@ -56,7 +56,7 @@ export function useDevTenant(): [string, (id: string) => void] {
 export function tenantRequest<T>(
   tenantId: string,
   path: string,
-  method: "GET" | "POST" | "PATCH" = "GET",
+  method: "GET" | "POST" | "PATCH" | "PUT" = "GET",
   body?: unknown,
 ): Promise<T> {
   return apiRequest<T>(path, {

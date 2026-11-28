@@ -4,13 +4,15 @@ CONFIRM(#20, Di): functions take `tenant_id` and filter by it, as Parking alread
 them. #20 and #23 say the tenant comes only from the request context.
 """
 
+import logging
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 
 from pydantic import EmailStr, TypeAdapter, ValidationError
-from sqlalchemy import and_, false, func, or_, select
+from sqlalchemy import and_, event, false, func, or_, select
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -68,6 +70,77 @@ def normalize_plate(plate: str) -> str:
 def check_plate_format(plate: str) -> bool:
     """Whether a normalised plate matches the Vietnamese format."""
     return _PLATE_FORMAT.fullmatch(plate) is not None
+
+
+# Senders that may now be known (#60)
+#
+# A request from an address no active member uses waits in Channels as "Unknown sender".
+# When a change here could make that address known (a member created or given an email, an
+# address added, a member reactivated, an import), the address is noted on the
+# session and handed to the subscribers after the commit, so Directory never depends on the
+# modules that react (Channels re-checks its waiting requests). A rollback drops the notes.
+
+logger = logging.getLogger("deeco.directory")
+
+KnownSender = tuple[uuid.UUID, str, str, str]  # tenant, channel, external id, actor
+SenderListener = Callable[[Engine | Connection, uuid.UUID, str, str, str], None]
+_sender_listeners: list[SenderListener] = []
+_KNOWN_SENDERS = "directory.known_senders"
+
+
+def on_sender_known(listener: SenderListener) -> Callable[[], None]:
+    """Call `listener(bind, tenant_id, channel, external_id, actor)` after each commit that
+    may have made a sender known. It runs after the commit, so it uses its own session on
+    `bind`. Returns a function that unsubscribes."""
+    _sender_listeners.append(listener)
+    return lambda: _sender_listeners.remove(listener)
+
+
+def _sender_may_be_known(
+    session: Session, tenant_id: uuid.UUID, channel: str, external_id: str | None, actor: str
+) -> None:
+    if external_id:
+        session.info.setdefault(_KNOWN_SENDERS, set()).add((tenant_id, channel, external_id, actor))
+
+
+def _member_may_be_known(session: Session, member: Member, actor: str) -> None:
+    """The member's own email and every active address linked to them."""
+    _sender_may_be_known(session, member.tenant_id, "email", member.email, actor)
+    for identity in session.scalars(
+        select(MemberIdentity).where(
+            MemberIdentity.tenant_id == member.tenant_id,
+            MemberIdentity.member_id == member.id,
+            MemberIdentity.status == "active",
+        )
+    ):
+        _sender_may_be_known(
+            session, member.tenant_id, identity.channel, identity.external_id, actor
+        )
+
+
+@event.listens_for(Session, "after_commit")
+def _publish_known_senders(session: Session) -> None:
+    known: set[KnownSender] = session.info.pop(_KNOWN_SENDERS, set())
+    if not known or not _sender_listeners:
+        return
+    bind = session.get_bind()
+    for tenant_id, channel, external_id, actor in sorted(known, key=str):
+        for listener in list(_sender_listeners):
+            try:
+                listener(bind, tenant_id, channel, external_id, actor)
+            except Exception as exc:
+                # Ids and the error type only (PDPL); staff can still check the sender by hand.
+                logger.warning(
+                    "known sender listener failed tenant=%s channel=%s error=%s",
+                    tenant_id,
+                    channel,
+                    type(exc).__name__,
+                )
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_known_senders(session: Session) -> None:
+    session.info.pop(_KNOWN_SENDERS, None)
 
 
 def get_company(
@@ -482,6 +555,8 @@ def reactivate_company(
     session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, actor: str
 ) -> CompanyRead:
     company = _get(session, Company, tenant_id, company_id, "Company not found.")
+    # Its members were deactivated before it (`deactivate_company`), so no sender becomes
+    # known here; reactivating each member does that.
     return _reactivate(
         session, company, actor, "company", CompanyRead, "A company with this name already exists."
     )
@@ -505,6 +580,7 @@ def _add_member(session: Session, tenant_id: uuid.UUID, data: MemberCreate, acto
     session.add(member)
     _save(session, "This email already belongs to another member.")
     _audit(session, Action.MEMBER_CREATED, member.id, actor, after=values)
+    _sender_may_be_known(session, tenant_id, "email", member.email, actor)
     return member
 
 
@@ -553,6 +629,8 @@ def update_member(
                 new["confirmed_no_administrator"] = True
             _audit_changes(session, action, member.id, actor, {field: before.pop(field)}, new)
     _audit_changes(session, Action.MEMBER_UPDATED, member.id, actor, before, after)
+    if "email" in after:
+        _sender_may_be_known(session, tenant_id, "email", member.email, actor)
     session.commit()
     return MemberRead.model_validate(member)
 
@@ -576,6 +654,8 @@ def _fill_member_contact(
     before, after = _apply(member, fields)
     _save(session, "This email already belongs to another member.")
     _audit_changes(session, Action.MEMBER_UPDATED, member.id, actor, before, after)
+    if "email" in after:
+        _sender_may_be_known(session, tenant_id, "email", member.email, actor)
 
 
 def set_member_role(
@@ -631,6 +711,7 @@ def reactivate_member(
 ) -> MemberRead:
     member = _get(session, Member, tenant_id, member_id, "Member not found.")
     _active_company(session, tenant_id, member.company_id)
+    _member_may_be_known(session, member, actor)
     return _reactivate(
         session,
         member,
@@ -899,6 +980,7 @@ def add_identity(
         actor,
         after={"member_id": member_id, "channel": data.channel},
     )
+    _sender_may_be_known(session, tenant_id, data.channel, external_id, actor)
     session.commit()
     return MemberIdentityRead.model_validate(row)
 
