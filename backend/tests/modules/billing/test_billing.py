@@ -41,17 +41,28 @@ def test_calculate_line_half_month_scooter() -> None:
 
 
 def test_calculate_line_custom_vat_rate() -> None:
-    # Caller may pass a different VAT rate; result must still be rounded to 2 dp.
+    # Caller may pass a different VAT rate; the result is still whole VND.
     amount, vat_amount, total = calculate_line(Decimal("100000"), Decimal("0.08"))
-    assert vat_amount == Decimal("8000.00")
-    assert total == Decimal("108000.00")
+    assert vat_amount == Decimal("8000")
+    assert total == Decimal("108000")
 
 
-def test_calculate_line_rounding() -> None:
-    # 1 VND * 10% = 0.1, which rounds up to 0.10 at 2 decimal places.
-    _, vat_amount, total = calculate_line(Decimal("1"))
-    assert vat_amount == Decimal("0.10")
-    assert total == Decimal("1.10")
+@pytest.mark.parametrize(
+    ("amount", "vat", "total"),
+    [
+        # 33,335 * 10% = 3,333.5: half a đồng rounds up.
+        ("33335", "3334", "36669"),
+        # 33,334 * 10% = 3,333.4: rounds down.
+        ("33334", "3333", "36667"),
+        ("1", "0", "1"),
+    ],
+)
+def test_calculate_line_rounds_vat_to_a_whole_dong_per_line(
+    amount: str, vat: str, total: str
+) -> None:
+    _, vat_amount, line_total = calculate_line(Decimal(amount))
+    assert vat_amount == Decimal(vat) and vat_amount == vat_amount.to_integral_value()
+    assert line_total == Decimal(total)
 
 
 # ---------------------------------------------------------------------------

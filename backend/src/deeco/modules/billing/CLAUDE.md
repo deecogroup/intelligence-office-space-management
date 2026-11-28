@@ -8,9 +8,11 @@ Owner: Ti. Payment notices (#33, US-20 #61), recheck (US-13 #54), corrections (U
   `billing_one_off_fees` (migrations 0008, 0022, 0024).
 - Payment notices (US-20): the list carries company name, line count and total
   (`_with_summary`). A line without a rate holds its draft (`input_snapshot["missing_rates"]`;
-  approve refuses it; generating again rebuilds it). A failed notice is sent again with the
-  same key. `send_ready` approves and sends a month's ready notices within
-  `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per notice. Decisions:
+  approve refuses it). Generating again makes every draft again from the source data (lines
+  are never edited by hand). VAT is rounded half up to a whole đồng per line. A failed
+  notice is sent again with the same key. `send_ready` approves and sends a month's ready
+  notices within `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per
+  notice. Decisions:
   `docs/decisions/DC-61-us-20-payment-notices.md`.
 - Corrections (US-14): `propose_correction` copies a notice with the recheck's recomputed
   amounts into a `proposed` notice that `corrects_notice_id` the old one; only accounting

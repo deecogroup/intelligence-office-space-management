@@ -4,7 +4,7 @@
 |---|---|
 | Story | US-20 Payment notices, issue #61 (deecogroup/poc-intelligence-office-space-management) |
 | Owner | Ti Le (`quocti2003`) |
-| Written | Fri 27 Nov 2026: UI first (decisions 1 to 6), then the backend (7 to 11) |
+| Written | Fri 27 Nov 2026: UI first (decisions 1 to 6), then the backend (7 to 11); Sat 28 Nov 2026: Ti's answers to the questions (12 and 13) |
 | Branch | `feature/DC-61.payment-notices` (from `origin/develop` at `19ebd4e`) |
 | Read | #61, `frontend/ui-ux-design/ui-guide.md` (Payment notices), the "Admin > Payment notices (US-20)" board of `ui-ux-template.html`, `modules/billing/` (routes, service, schemas) |
 
@@ -82,12 +82,12 @@
   the notice without the line, so it could be approved and sent short.
 - Options: (A) keep leaving the line out; (B) do not make the notice at all; (C) make the
   draft, record the missing rate and refuse to approve it until the rate is set.
-- Decision: C (Ti, 27 Nov 2026), until BeBee answers question 1. The missing rate cards are
+- Decision: C (Ti, 27 Nov 2026; confirmed by Ti as the answer to question 1, 28 Nov 2026). The missing rate cards are
   stored in `input_snapshot["missing_rates"]` (no migration), returned as `missing_rates`,
   and the page shows "Held: rate missing". `approve_notice` refuses a held notice with the
   missing rates in the message. "Make notices" again rebuilds the lines of a held draft with
-  the rates set since; the notice keeps its number. Drafts made before this change have no
-  `missing_rates` and are not rebuilt.
+  the rates set since; the notice keeps its number (since decision 13, every draft is made
+  again, held or not).
 
 ### 9. A failed notice is sent again with the same send route
 
@@ -105,7 +105,8 @@
 - Options: (A) wait for the limit; (B) a setting for billing's share of the mailbox, counted
   over billing's own sent notices in the last 24 hours, plus stopping when Gmail refuses;
   (C) add a mailbox-wide count to channels (Bao's module).
-- Decision: B. `BILLING_DAILY_SEND_LIMIT` (default 400, `CONFIRM(#61, BeBee)`).
+- Decision: B. `BILLING_DAILY_SEND_LIMIT` (default 400; Ti kept 400 as the answer to
+  question 2, 28 Nov 2026).
   `GET /billing/notices/send-quota` gives the "can send N more" count;
   `POST /billing/notices/send-ready {period_year, period_month}` approves (in the caller's
   name) and sends every ready notice of the month in notice number order: drafts that are
@@ -116,16 +117,39 @@
 
 ### 11. Not built yet
 
-- Editing lines (open point 5) waits for question 3; the button stays disabled.
-- VAT stays rounded per line to 0.01 (`calculate_line`) until question 4; with whole-VND
-  rates and 10% VAT the amounts are whole VND.
 - The snapshot keeps the rates only (open point 6); adding the allocation dates is left for
   later, the recheck (US-13) needs only the rates.
 
+### 12. VAT is rounded to a whole đồng on each line
+
+- Context: question 4. `calculate_line` rounded VAT to 0.01, so a rate that is not a
+  multiple of 10 would give VND with decimals, against "VND amounts are integers". Rounding
+  per line or on the total can differ by a đồng or two (three lines of 33,335: 10,002 per
+  line, 10,001 on the total). With today's rates both give the same whole amounts.
+- Options: (A) per line, half up; (B) once on the notice total.
+- Decision: A (Ti, 28 Nov 2026). `calculate_line` rounds VAT half up to a whole đồng; the
+  notice total stays the sum of the lines the customer sees. The recheck (US-13) uses the
+  same function, so stored and recomputed lines agree.
+
+### 13. Lines are never edited by hand; a draft is made again from the source data
+
+- Context: question 3 and open point 5 ("Edit lines" in the mock).
+- Options: (A) no editing: fix the allocation, card fee or rate card and make the notice
+  again; (B) accounting edits lines, with a reason and audit; (C) any staff edits lines.
+- Decision: A (Ti, 28 Nov 2026). Every amount stays calculated in code. "Edit lines" is
+  removed from the page. "Make notices" now makes every draft again (not only held ones)
+  from today's allocations, card fees and rates, keeping its number; it returns the notices
+  that are new or whose lines or missing rates changed. Approved, sent and corrected notices
+  are never made again; a sent notice is fixed with a correction (US-14).
+- Limit: a draft of a company that no longer has a space or card fee in the month is not
+  revisited by "Make notices"; staff leave it unapproved. Removing such drafts is left for
+  later.
+
 ## Open points for the backend phase
 
-Done in the backend commit: 1 (decision 7), 2 (decision 8), 3 (decision 10), 4 (decision 9).
-Still open: 5 and 6 (decision 11).
+Done in the backend commit: 1 (decision 7), 2 (decision 8), 3 (decision 10), 4 (decision 9),
+5 (decision 13: no editing), the whole-VND part of 6 (decision 12). Still open: the full
+input snapshot (decision 11).
 
 1. List route: add company name, line count and total with VAT.
 2. Hold a notice that has a line without a rate (for example the car rate) instead of making
@@ -138,10 +162,13 @@ Still open: 5 and 6 (decision 11).
 
 ## Questions to ask
 
-| # | Ask | Question | Until answered |
+Answered by Ti on Sat 28 Nov 2026. They were meant for BeBee; ask BeBee to confirm them in
+the PR review or the next meeting.
+
+| # | Ask | Question | Answer |
 |---|---|---|---|
-| 1 | BeBee | When a rate is missing (for example the car rate), should the whole notice be held until it is set (the mock), or sent without that line? | Held, as in decision 8. |
-| 2 | BeBee | What is the parking mailbox's daily sending limit (the mock shows "Gmail can send 380 more emails today")? | `BILLING_DAILY_SEND_LIMIT` = 400 notices in 24 hours (decision 10). |
-| 3 | BeBee (accounting) | May staff edit the lines of a draft notice before approval, and who may do it? | "Edit lines" stays disabled. |
-| 4 | BeBee (accounting) | How is VAT rounded to whole VND: per line or on the total, and half up? | Today's calculation is kept. |
-| 5 | BeBee | What is the car rate (full and half month)? | Car lines cannot be priced. |
+| 1 | BeBee | When a rate is missing (for example the car rate), should the whole notice be held until it is set (the mock), or sent without that line? | Hold the whole notice (decision 8). |
+| 2 | BeBee | What is the parking mailbox's daily sending limit (the mock shows "Gmail can send 380 more emails today")? | Keep 400 notices in 24 hours (decision 10). |
+| 3 | BeBee (accounting) | May staff edit the lines of a draft notice before approval, and who may do it? | No: fix the source data and make the notice again (decision 13). |
+| 4 | BeBee (accounting) | How is VAT rounded to whole VND: per line or on the total, and half up? | Per line, half up, to a whole đồng (decision 12). |
+| 5 | BeBee | What is the car rate (full and half month)? | 1,200,000 VND a full month and 600,000 VND a half month, before VAT. Rates are data: staff enter them under the rate cards; the code holds no rate. |

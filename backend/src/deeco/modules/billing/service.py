@@ -75,17 +75,20 @@ def calculate_line(
         vat_rate: VAT fraction, default 0.10 for 10%.
 
     Returns:
-        A three-tuple of Decimal values rounded to 2 decimal places:
+        A three-tuple of Decimal values in whole VND:
         - amount:     the original base charge, unchanged.
-        - vat_amount: amount * vat_rate, rounded half-up to 2 decimal places.
+        - vat_amount: amount * vat_rate, rounded half-up to a whole đồng, per line.
         - total:      amount + vat_amount.
+
+    VAT is rounded on each line, never on the notice total, so the total is always the
+    sum of the lines the customer sees (Ti, 28 Nov 2026; DC-61 decision 12).
 
     Example (full-month scooter from BeBee template):
         >>> calculate_line(Decimal("250000"))
-        (Decimal('250000'), Decimal('25000.00'), Decimal('275000.00'))
+        (Decimal('250000'), Decimal('25000'), Decimal('275000'))
     """
-    # Round VAT to 2 decimal places using standard half-up rounding.
-    vat_amount = (amount * vat_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    # VND has no smaller unit: round VAT to a whole đồng, half up.
+    vat_amount = (amount * vat_rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
     # Total is the exact sum; no additional rounding needed.
     total = amount + vat_amount
@@ -315,9 +318,11 @@ def generate_notices(
 ) -> list[NoticeRead]:
     """Generate draft payment notices for all companies with activity in year/month.
 
-    Idempotent: a company whose notice already exists for this period is skipped, except
-    a held draft (a rate card was missing): its lines are made again with today's rates, so
-    setting the missing rate and generating again completes it.
+    One notice per company and period: a company whose notice is approved, sent or
+    corrected is skipped. A draft's lines are made again from today's allocations, card
+    fees and rates (same notice and number), so fixing the source data or setting a missing
+    rate and generating again corrects or completes it; a draft is returned only when its
+    lines or snapshot changed. Lines are never edited by hand (DC-61 decision 13).
     A line whose rate card is missing is not made; the notice records the rate in
     `input_snapshot["missing_rates"]` and is held (approve refuses it).
     Same-month allocations (start and end both in the period) are flagged with a
@@ -374,13 +379,18 @@ def generate_notices(
             )
         )
         if existing:
-            if existing.status == "draft" and (existing.input_snapshot or {}).get("missing_rates"):
-                # Held (US-20): make the lines again with the rates set since.
-                for line in session.scalars(
+            if existing.status == "draft":
+                # Not approved yet (US-20): make the lines again from today's allocations,
+                # card fees and rates. This is how a draft is corrected (staff fix the
+                # source data, never a line) and how a held notice is completed.
+                old_lines = session.scalars(
                     select(NoticeLine).where(
                         NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == existing.id
                     )
-                ):
+                ).all()
+                missing_before = (existing.input_snapshot or {}).get("missing_rates")
+                before = (_line_keys(old_lines), missing_before)
+                for line in old_lines:
                     session.delete(line)
                 session.flush()
                 missing = _add_lines(
@@ -393,7 +403,14 @@ def generate_notices(
                     card_fees_by_company.get(company_id, []),
                 )
                 existing.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
-                created.append(existing)
+                session.flush()
+                new_lines = session.scalars(
+                    select(NoticeLine).where(
+                        NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == existing.id
+                    )
+                ).all()
+                if (_line_keys(new_lines), missing) != before:
+                    created.append(existing)  # Returned only when something changed.
                 continue
             log.info(
                 "Skipping notice generation for company %s %d-%02d: already exists.",
@@ -435,6 +452,21 @@ def generate_notices(
 
     session.flush()
     return _reads(session, tenant_id, created)
+
+
+def _line_keys(lines) -> list[tuple]:
+    """What a notice charges, to tell whether making its lines again changed anything."""
+    return sorted(
+        (
+            line.line_type,
+            line.vehicle_type or "",
+            line.billing_unit or "",
+            line.description or "",
+            Decimal(line.amount),
+            Decimal(line.total),
+        )
+        for line in lines
+    )
 
 
 def _add_lines(

@@ -119,6 +119,27 @@ def test_a_missing_rate_holds_the_notice_until_the_rate_is_set(seeded: TestClien
     assert approved.status_code == 200, approved.text
 
 
+def test_making_notices_again_corrects_a_draft_from_the_source_data(priced: TestClient) -> None:
+    generate(priced)
+    lotus = next(n for name, n in notices(priced).items() if "Lotus" in name)
+    acme = next(n for name, n in notices(priced).items() if "Acme" in name)
+    # A wrong rate is fixed at the source (never by editing a line), then made again.
+    set_rates(priced, [("scooter", "full_month", 260000)])
+    remade = {n["id"]: n for n in generate(priced)}
+    assert lotus["id"] in remade and acme["id"] in remade
+    # Two full-month scooters: 2 x (260,000 + 26,000 VAT), same notice and number.
+    assert Decimal(remade[lotus["id"]]["total"]) == Decimal(572000)
+    assert remade[lotus["id"]]["notice_number"] == lotus["notice_number"]
+    # Nothing changed since: nothing is returned.
+    assert generate(priced) == []
+    # An approved notice is no longer made again.
+    priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+    set_rates(priced, [("scooter", "full_month", 250000)])
+    assert lotus["id"] not in {n["id"] for n in generate(priced)}
+    after = next(n for name, n in notices(priced).items() if "Lotus" in name)
+    assert Decimal(after["total"]) == Decimal(572000)
+
+
 def test_a_failed_notice_is_sent_again_once(priced: TestClient, mailbox: FakeMailbox) -> None:
     generate(priced)
     lotus = next(n for name, n in notices(priced).items() if "Lotus" in name)

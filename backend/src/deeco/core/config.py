@@ -42,8 +42,8 @@ class Settings(BaseSettings):
     # second accounting user approves.
     billing_correction_second_approver_from: int = 2_000_000
     # Payment notices (US-20): how many notices "Approve and send all ready" may send in 24
-    # hours, billing's share of the parking mailbox's Gmail limit. CONFIRM(#61, BeBee): the
-    # mailbox's real limit; a batch also stops when Gmail refuses more mail.
+    # hours, billing's share of the parking mailbox's Gmail limit (400, Ti, 28 Nov 2026;
+    # DC-61 decision 10). A batch also stops when Gmail refuses more mail.
     billing_daily_send_limit: int = 400
 
     # The parking mailbox in Gmail (#41): OAuth for that one account, read and send only.

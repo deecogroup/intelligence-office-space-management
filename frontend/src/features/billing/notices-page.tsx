@@ -23,14 +23,16 @@ import {
  *
  * Workflow on this page:
  * 1. Pick the month. "Make notices" generates the draft notices of every company with a
- *    space or a card fee that month. A second run adds nothing, except that it completes a
- *    held notice once its missing rate is set.
+ *    space or a card fee that month. Running it again makes the drafts again from today's
+ *    data (a fixed allocation or rate, a rate set for a held notice); approved and sent
+ *    notices stay as they are.
  * 2. Pick a notice: its lines (full or half month, amount, VAT, total), its recipients and
  *    the snapshot time. A notice with a line that has no rate is held and cannot be approved.
  * 3. "Approve and send" approves the draft and sends it from the parking mailbox; a failed
  *    one is sent again with "Send again" (never twice). "Approve and send all ready" does
  *    every ready notice of the month within the daily limit.
- * Editing lines waits for accounting's answer (#61); its button says so (ui-guide principle 6).
+ * Lines are never edited by hand: staff fix the allocation or the rate card and make the
+ * notices again, so every amount stays calculated in code (DC-61 decision 13).
  * Decisions: docs/decisions/DC-61-us-20-payment-notices.md. */
 
 type RateCard = { vehicle_type: "car" | "scooter"; billing_unit: string; amount: string };
@@ -149,7 +151,7 @@ export function PaymentNoticesPage() {
     modal.confirm({
       title: `Make the notices for ${monthName(year, monthNumber)}?`,
       content:
-        "A draft notice is made for every company with a space or a card fee that month. Companies that already have one are left as they are; a held notice is completed when its rate is now set.",
+        "A draft notice is made for every company with a space or a card fee that month. Drafts are made again from today's allocations and rates, so a fix there shows here; approved and sent notices stay as they are.",
       okText: "Make notices",
       onOk: () => {
         setBusy(true);
@@ -158,7 +160,7 @@ export function PaymentNoticesPage() {
           period_month: monthNumber,
         })
           .then((made) => {
-            message.success(made.length ? `${made.length} notice(s) made or completed.` : "Every company already has its notice.");
+            message.success(made.length ? `${made.length} notice(s) made or changed.` : "Nothing changed: every company already has its notice.");
             reload();
           })
           .catch((e) => message.error(errorMessage(e, "Could not make the notices.")))
@@ -483,9 +485,6 @@ function NoticePanel({
       <div className="card-actions">
         <Button type="primary" loading={busy} disabled={!canSend || !row.email_to} onClick={onSend}>
           {action}
-        </Button>
-        <Button disabled title="Editing lines waits for accounting's answer on who may edit them (#61).">
-          Edit lines
         </Button>
         {row.corrects_notice_id && (
           <span className="ops-note">This notice corrects an earlier one (US-14).</span>
