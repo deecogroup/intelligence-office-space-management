@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from deeco.modules.channels.analysis import Extracted, PlateValue, RequestType
 from deeco.modules.directory.schemas import PermissionResult
@@ -197,6 +197,42 @@ class ReminderSettingInput(BaseModel):
 
     first_after_minutes: int | None = Field(default=None, ge=1, le=7 * 24 * 60)
     repeat_after_minutes: int | None = Field(default=None, ge=1, le=7 * 24 * 60)
+
+
+class StaffRecipientRead(BaseModel):
+    """An address that gets the staff emails (US-16 #57)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    email: str
+    label: str | None
+    active: bool
+
+
+class StaffRecipientsRead(BaseModel):
+    """The tenant's staff email list. `fallback` is the parking mailbox, which gets the
+    emails while no address is active (none when the tenant has no mailbox)."""
+
+    recipients: list[StaffRecipientRead]
+    fallback: str | None
+
+
+class StaffRecipientInput(BaseModel):
+    email: EmailStr
+    label: str | None = Field(default=None, max_length=100)
+    active: bool = True
+
+    @field_validator("label")
+    @classmethod
+    def _blank_label(cls, value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
+
+
+class StaffRecipientsInput(BaseModel):
+    """The whole list: addresses left out are removed."""
+
+    recipients: list[StaffRecipientInput] = Field(max_length=20)
 
 
 class MessageRead(BaseModel):

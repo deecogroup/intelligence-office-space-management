@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import {
   App,
   Button,
@@ -696,7 +697,7 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
       dataIndex: "plate_raw",
       render: (plate: string, row) => (
         <Space size={4}>
-          <strong style={{ fontWeight: 600 }}>{plate}</strong>
+          <strong style={{ fontWeight: 600 }}>{formatPlate(plate)}</strong>
           {!row.plate_verified && <Chip tone="warn">Unusual plate format</Chip>}
         </Space>
       ),
@@ -718,7 +719,7 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
         <ActionsCell
           row={row}
           onEdit={() => setEditing(row)}
-          onDeactivate={() => deactivate(row, row.plate_raw)}
+          onDeactivate={() => deactivate(row, formatPlate(row.plate_raw))}
           onReactivate={() => void reactivate(row)}
         />
       ),
@@ -746,7 +747,7 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
         />
       </ListCard>
       <EditModal<VehicleForm>
-        title={current ? `Edit vehicle · ${current.plate_raw}` : "Add vehicle"}
+        title={current ? `Edit vehicle · ${formatPlate(current.plate_raw)}` : "Add vehicle"}
         open={editing !== null}
         initial={
           current

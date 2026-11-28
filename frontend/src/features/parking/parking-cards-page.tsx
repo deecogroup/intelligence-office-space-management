@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { Alert, App, Button, Empty, Form, Input, Modal, Select, Table, Tabs, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import { useCallback, useEffect, useState } from "react";
@@ -77,7 +78,7 @@ const COLUMNS: TableColumnsType<ParkingCard> = [
       </>
     ),
   },
-  { title: "Vehicle", dataIndex: "plate", width: 140, render: (plate: string | null) => plate ?? "None" },
+  { title: "Vehicle", dataIndex: "plate", width: 140, render: (plate: string | null) => formatPlate(plate) ?? "None" },
   {
     title: "Status",
     dataIndex: "status",
@@ -91,7 +92,7 @@ function historyLine(event: CardDetail["history"][number]) {
   if (event.action === "replace" && event.reason) return event.reason;
   const parts = [CARD_ACTIONS[event.action] ?? event.action];
   if (event.action === "issue" && (event.company_name || event.plate)) {
-    parts[0] += ` to ${[event.company_name, event.plate].filter(Boolean).join(" · ")}`;
+    parts[0] += ` to ${[event.company_name, formatPlate(event.plate)].filter(Boolean).join(" · ")}`;
   }
   if (event.reason) parts.push(`(${event.reason})`);
   return parts.join(" ");
@@ -308,7 +309,7 @@ function CardPanel({
             <>
               <dt>Vehicle</dt>
               <dd>
-                {card.plate}
+                {formatPlate(card.plate)}
                 {card.member_name ? ` · ${card.member_name}` : ""}
               </dd>
             </>

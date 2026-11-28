@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { Alert, App, Button, Empty, Input, Modal, Radio, Select, Spin, Tabs, Typography } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
@@ -140,7 +141,7 @@ function CardPicker({
           options={(cards ?? []).map((c) => ({
             value: c.id,
             search: [c.code, c.plate, c.company_name, c.member_name].filter(Boolean).join(" "),
-            label: `${c.code} · ${c.plate} · ${c.company_name ?? ""} · ${CARD_STATUS_STYLES[c.status].label}`,
+            label: `${c.code} · ${formatPlate(c.plate)} · ${c.company_name ?? ""} · ${CARD_STATUS_STYLES[c.status].label}`,
           }))}
         />
       </label>
@@ -230,7 +231,7 @@ function ReplaceForm({
       <p className="ops-note replace-lead">
         {[
           card.company_name,
-          [card.vehicle_type ? VEHICLE_TYPE_NAMES[card.vehicle_type].toLowerCase() : null, card.plate]
+          [card.vehicle_type ? VEHICLE_TYPE_NAMES[card.vehicle_type].toLowerCase() : null, formatPlate(card.plate)]
             .filter(Boolean)
             .join(" "),
           card.member_name,
@@ -368,7 +369,7 @@ function ReplacementDone({
       <dl className="card-facts replace-facts">
         <dt>Vehicle</dt>
         <dd>
-          {result.new_card.plate} · {result.new_card.company_name}
+          {formatPlate(result.new_card.plate)} · {result.new_card.company_name}
         </dd>
         <dt>Old card</dt>
         <dd>

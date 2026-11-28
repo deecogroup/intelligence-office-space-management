@@ -1,5 +1,6 @@
 "use client";
 
+import { formatPlate } from "@/lib/plate";
 import { Alert, App, Button, Segmented, Steps, Table, Upload } from "antd";
 import type { TableColumnsType, UploadFile } from "antd";
 import { useRouter } from "next/navigation";
@@ -334,7 +335,7 @@ const ROW_COLUMNS: TableColumnsType<ImportRow> = [
     key: "plate",
     render: (_, r) => (
       <>
-        {r.plate} <ActionTag action={r.vehicle_action} />
+        {formatPlate(r.plate)} <ActionTag action={r.vehicle_action} />
       </>
     ),
   },

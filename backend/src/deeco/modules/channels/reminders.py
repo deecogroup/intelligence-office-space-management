@@ -16,9 +16,9 @@ the first, a second and last one, and the request is flagged Overdue on the queu
 
 Until the Platform job queue (#21) lands, `run_worker` runs the check on a worker thread;
 afterwards it is a periodic job with one task per tenant (`remind_tenant`). Emails go to
-the parking mailbox (the shared staff inbox) until the staff recipient list (US-16 #57)
-exists. Staff emails are in English; they carry the request number, type and status, never
-customer names, addresses or text (PDPL).
+the staff recipient list (US-16 #57, `notifications.recipients_for`; the parking mailbox
+while it is empty). Staff emails are in English; they carry the request number, type and
+status, never customer names, addresses or text (PDPL).
 """
 
 import logging
@@ -36,7 +36,14 @@ from deeco.core import audit
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import analysis, outbound, replies, service, statuses
+from deeco.modules.channels import (
+    analysis,
+    notifications,
+    outbound,
+    replies,
+    service,
+    statuses,
+)
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import (
     REMINDER_DEFAULT_TYPE,
@@ -84,6 +91,11 @@ class QuietHours:
         if self.start < self.end:
             return self.start <= local < self.end
         return local >= self.start or local < self.end
+
+
+def reminder_key(request_id: uuid.UUID, since: datetime, number: int) -> str:
+    """One send per request, wait and reminder number."""
+    return f"stale-reminder:{request_id}:{since.isoformat()}:{number}"
 
 
 @dataclass(frozen=True)
@@ -258,14 +270,15 @@ def _remind(
         return None
     number = request.reminder_count + 1
     since = _utc(request.waiting_on_staff_since)
-    key = f"stale-reminder:{request.id}:{since.isoformat()}:{number}"
+    key = reminder_key(request.id, since, number)
     subject, body = _email(request, number, since, quiet, app_base_url)
+    to = notifications.recipients_for(session, account.tenant_id, account)
     # Commits the claim before sending; a repeat with the same key never sends again.
     result = outbound.send_new(
         session,
         account,
         adapter,
-        to=[account.external_id],
+        to=to,
         subject=subject,
         body=body,
         idempotency_key=key,

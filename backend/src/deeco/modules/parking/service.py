@@ -70,6 +70,7 @@ from deeco.modules.parking.schemas import (
     VehicleType,
     WaitlistEntryRead,
     WaitlistJoin,
+    WaitlistRow,
 )
 
 MAX_CANDIDATES = 10
@@ -2670,6 +2671,46 @@ def list_waitlist(
         WaitlistEntryRead.model_validate(row).model_copy(update={"position": number})
         for number, row in enumerate(rows, start=1)
     ]
+
+
+def list_waitlist_rows(
+    session: Session, tenant_id: uuid.UUID, vehicle_type: VehicleType
+) -> list[WaitlistRow]:
+    """The queue for one vehicle type with company and member names (US-21 Waitlist page);
+    a swap entry also names the space its member keeps while waiting."""
+    entries = list_waitlist(session, tenant_id, vehicle_type)
+    companies = directory.get_companies(session, tenant_id, {e.company_id for e in entries})
+    members = directory.get_members(session, tenant_id, {e.member_id for e in entries})
+    swap_ids = {e.swap_from_allocation_id for e in entries if e.swap_from_allocation_id}
+    kept = {}
+    if swap_ids:
+        kept = {
+            row[0]: (row[1], row[2])
+            for row in session.execute(
+                select(Allocation.id, Zone.name, Space.number)
+                .join(
+                    Space,
+                    and_(Space.tenant_id == Allocation.tenant_id, Space.id == Allocation.space_id),
+                )
+                .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+                .where(Allocation.tenant_id == tenant_id, Allocation.id.in_(swap_ids))
+            )
+        }
+    rows = []
+    for entry in entries:
+        zone_name, space_number = kept.get(entry.swap_from_allocation_id, (None, None))
+        company = companies.get(entry.company_id)
+        member = members.get(entry.member_id)
+        rows.append(
+            WaitlistRow(
+                **entry.model_dump(),
+                company_name=company.name if company else "",
+                member_name=member.full_name if member else "",
+                swap_from_zone_name=zone_name,
+                swap_from_space_number=space_number,
+            )
+        )
+    return rows
 
 
 def leave_waitlist(
