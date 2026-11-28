@@ -38,6 +38,7 @@ from deeco.core.exceptions import BusinessRuleError
 from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import (
     analysis,
+    assignment,
     notifications,
     outbound,
     replies,
@@ -215,9 +216,12 @@ def remind_tenant(
     now: datetime | None = None,
     quiet: QuietHours | None = None,
     app_base_url: str | None = None,
+    group_recipients: dict[str, list[str]] | None = None,
 ) -> list[ReminderSent]:
     """Send the reminders that are due for the account's tenant; returns what was sent.
-    One task per tenant. Commits per reminder, so a failed send leaves the rest done."""
+    One task per tenant. Commits per reminder, so a failed send leaves the rest done.
+    A request assigned to a group (US-15) reminds that group (`group_recipients`), with
+    the same times; without addresses for the group, staff get it."""
     now = _utc(now or datetime.now(UTC))
     quiet = quiet or QuietHours()
     if quiet.is_quiet(now):
@@ -238,7 +242,17 @@ def remind_tenant(
     sent: list[ReminderSent] = []
     for request_id in candidates:
         try:
-            result = _remind(session, account, adapter, request_id, times, now, quiet, app_base_url)
+            result = _remind(
+                session,
+                account,
+                adapter,
+                request_id,
+                times,
+                now,
+                quiet,
+                app_base_url,
+                group_recipients or {},
+            )
         except Exception as exc:
             session.rollback()
             # Ids and the error type only; the next run tries again with the same key.
@@ -263,6 +277,7 @@ def _remind(
     now: datetime,
     quiet: QuietHours,
     app_base_url: str | None,
+    group_recipients: dict[str, list[str]],
 ) -> ReminderSent | None:
     request = _load(session, account.tenant_id, request_id)
     if request is None or not _due(request, times, now):
@@ -272,7 +287,10 @@ def _remind(
     since = _utc(request.waiting_on_staff_since)
     key = reminder_key(request.id, since, number)
     subject, body = _email(request, number, since, quiet, app_base_url)
-    to = notifications.recipients_for(session, account.tenant_id, account)
+    group = request.assigned_group
+    to = (group and group_recipients.get(group)) or notifications.recipients_for(
+        session, account.tenant_id, account
+    )
     # Commits the claim before sending; a repeat with the same key never sends again.
     result = outbound.send_new(
         session,
@@ -350,17 +368,20 @@ def _email(
     local_since = since.astimezone(quiet.tz)
     offset = f"UTC{quiet.utc_offset_hours:+d}"
     last = number >= MAX_REMINDERS
+    # US-15: a request assigned to a group waits for that group, not for staff.
+    who = request.assigned_group or "staff"
     subject = (
-        f"Overdue: request #{request.request_number} still has no staff action"
+        f"Overdue: request #{request.request_number} still has no {who} action"
         if last
-        else f"Reminder: request #{request.request_number} is waiting for staff"
+        else f"Reminder: request #{request.request_number} is waiting for {who}"
     )
     lines = [
-        f"Request #{request.request_number} has had no staff action since "
+        f"Request #{request.request_number} has had no {who} action since "
         f"{local_since:%d/%m/%Y %H:%M} ({offset}).",
         "",
         f"Type: {type_label}",
         f"Status: {status_label}",
+        *([f"Assigned to: {request.assigned_group}"] if request.assigned_group else []),
         "",
         "This was the last reminder. The request is now flagged Overdue on Service requests."
         if last
@@ -396,6 +417,7 @@ def run_once(
     quiet: QuietHours,
     app_base_url: str | None,
     now: datetime | None = None,
+    group_recipients: dict[str, list[str]] | None = None,
 ) -> list[ReminderSent]:
     """One pass over every tenant with an active mailbox (one per tenant). Until #20's
     `list_active_tenants`, the tenants come from the channel account registry."""
@@ -413,7 +435,13 @@ def run_once(
         with Session(engine) as session:
             set_tenant(session, account.tenant_id)
             sent += remind_tenant(
-                session, account, adapter, now=now, quiet=quiet, app_base_url=app_base_url
+                session,
+                account,
+                adapter,
+                now=now,
+                quiet=quiet,
+                app_base_url=app_base_url,
+                group_recipients=group_recipients,
             )
     return sent
 
@@ -427,9 +455,16 @@ def run_worker(
 ) -> None:
     """Check every `reminder_check_interval_seconds` until `stop` is set."""
     quiet = QuietHours.from_settings(settings)
+    groups = assignment.group_recipients(settings)
     while not stop.is_set():
         try:
-            run_once(engine, adapter_for, quiet=quiet, app_base_url=settings.app_base_url)
+            run_once(
+                engine,
+                adapter_for,
+                quiet=quiet,
+                app_base_url=settings.app_base_url,
+                group_recipients=groups,
+            )
         except Exception as exc:
             logger.warning("stale reminder pass failed error=%s", type(exc).__name__)
         stop.wait(settings.reminder_check_interval_seconds)

@@ -24,6 +24,7 @@ from deeco.modules.channels import (
 )
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
+from deeco.modules.channels.models import ASSIGNED_GROUPS
 from deeco.modules.channels.schemas import (
     ApprovalProposal,
     ApprovalResult,
@@ -54,6 +55,8 @@ Status = Literal[STATUSES]  # type: ignore[valid-type]
 # A request type, or "none" for a request the AI has not labelled yet.
 TypeFilter = Literal[(*REQUEST_TYPES, service.NO_TYPE)]  # type: ignore[valid-type]
 Search = Annotated[str | None, Query(max_length=100)]
+# A group a request is assigned to (US-15), or "none" for requests with staff alone.
+AssignedFilter = Literal[(*ASSIGNED_GROUPS, service.NOT_ASSIGNED)]  # type: ignore[valid-type]
 
 
 def _settings(request: Request) -> Settings:
@@ -81,12 +84,14 @@ def list_requests(
     type: Annotated[list[TypeFilter] | None, Query()] = None,
     q: Search = None,
     overdue: bool | None = None,
+    assigned: AssignedFilter | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> list[RequestListItem]:
     """Repeat `status` and `type` to pick several (`type=none`: not labelled yet). `q`
     searches the request number, the sender and the company name. `overdue=true`: only
-    requests flagged Overdue (US-18)."""
+    requests flagged Overdue (US-18). `assigned=accounting`: only requests assigned to
+    accounting; `assigned=none`: only requests with staff alone (US-15)."""
     return service.list_requests(
         session,
         tenant_id,
@@ -95,6 +100,7 @@ def list_requests(
         types=type,
         search=q,
         overdue=overdue,
+        assigned=assigned,
         offset=offset,
         limit=limit,
     )

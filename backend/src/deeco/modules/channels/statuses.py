@@ -85,3 +85,6 @@ REASON_DETAILS_REQUESTED = "details_requested"
 # US-17: staff sent a reply from the app, or closed a request dealt with outside it.
 REASON_REPLY_SENT = "reply_sent"
 REASON_HANDLED_MANUALLY = "handled_manually"
+# US-15: a request assigned to a group (accounting), and handed back to staff.
+REASON_ASSIGNED = "assigned_to_group"
+REASON_HANDED_BACK = "handed_back"

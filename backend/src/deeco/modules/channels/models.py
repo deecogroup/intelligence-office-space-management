@@ -37,6 +37,8 @@ Json = JSON().with_variant(JSONB(), "postgresql")
 
 ACCOUNT_STATUSES = ("active", "disabled")
 DIRECTIONS = ("in", "out")
+# US-15: groups a request can be assigned to besides staff (migration 0026).
+ASSIGNED_GROUPS = ("accounting",)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -70,7 +72,12 @@ class Request(TenantRow, Base):
         UniqueConstraint("tenant_id", "id", name="uq_requests_tenant_id_id"),
         UniqueConstraint("tenant_id", "request_number", name="uq_requests_tenant_id_number"),
         CheckConstraint(_in("status", STATUSES), name="status"),
+        CheckConstraint(
+            f"assigned_group IS NULL OR {_in('assigned_group', ASSIGNED_GROUPS)}",
+            name="assigned_group",
+        ),
         Index("ix_requests_tenant_id_status", "tenant_id", "status"),
+        Index("ix_requests_tenant_id_assigned_group", "tenant_id", "assigned_group"),
     )
 
     # Per-tenant counter shown to staff ("#12").
@@ -93,6 +100,11 @@ class Request(TenantRow, Base):
     last_customer_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_staff_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     assigned_to: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # US-15: the group the request is with besides staff (`accounting`: a fee dispute the
+    # recheck cannot settle), since when, and the note when the group handed it back.
+    assigned_group: Mapped[str | None] = mapped_column(Text)
+    assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    handback_note: Mapped[str | None] = mapped_column(Text)
     # US-18 stale reminders: when the request last started waiting on staff (created, last
     # staff action, or back from waiting on the customer); empty while it is not with staff.
     # The reminders sent in this wait; 2 is "Overdue" on the queue.
