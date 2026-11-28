@@ -126,7 +126,7 @@ def draft_request(
         # US-05: code tells the customer whether there are enough free spaces per type; the
         # model only places the paragraph, before anything the draft asks for.
         assert extracted is not None
-        found, start = availability.free_spaces(session, tenant_id, extracted)
+        found, start = availability.free_spaces(session, tenant_id, extracted, request.company_id)
         extra["free_spaces"] = replies.availability_sentence(found, start, target)
     free_spaces = "free_spaces" in extra
     facts = replies.facts_for(request.request_number, extracted, target, extra)
