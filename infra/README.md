@@ -3,22 +3,25 @@
 Terraform for the Azure environments (staging and production). #18 writes and validates the
 code; #19 applies it. Nothing is created by hand in the portal.
 
-Region: one variable, `location`, in each environment's `terraform.tfvars`.
+Region: one variable, `location`, in each environment's `terraform.tfvars`. Both environments
+use **Malaysia West** (`malaysiawest`, short code `myw`).
 
-- **Staging: Malaysia West** (`malaysiawest`, short code `myw`). The staging subscription cannot
-  create PostgreSQL Flexible Server in Southeast Asia: B1ms fails with `SkuNotAvailable` in any
-  zone although `check-region.sh` and `list-skus` show it as offered (29 Nov 2026). A test
-  server in Malaysia West worked. Malaysia West has no geo-redundant database backup.
-- **Production: Southeast Asia, Singapore** (`southeastasia`, code `sea`), in its own
-  subscription. Try a PostgreSQL create there before the first apply; `check-region.sh` cannot
-  see a subscription restriction like the one above.
-- The staging Terraform state stays in Southeast Asia (`stofficespacemngtfseastg`); the state
-  location does not have to match the resources.
+- The staging subscription cannot create PostgreSQL Flexible Server in Southeast Asia: B1ms
+  fails with `SkuNotAvailable` in any zone although `check-region.sh` and `list-skus` show it as
+  offered (29 Nov 2026). A test server in Malaysia West worked, so staging moved, and production
+  follows so both run in the same region.
+- `check-region.sh` cannot see a subscription restriction like that one: before the first
+  production apply, also create and delete a test server of the production size there.
+- Malaysia West has no geo-redundant database backup; the off-region copy is the nightly dump
+  (#21). Zone-redundant high availability is offered there (production uses it).
+- The staging Terraform state stays in Southeast Asia (`stofficespacemngtfseastg`, created before
+  the move); the state location does not have to match the resources. Production state goes
+  in Malaysia West (`stofficespacemngtfmywprd`).
 
 ## Naming
 
 Resources are named `<type>-office-space-mng-<region>-<env>`, for example
-`rg-office-space-mng-myw-stg` (staging) and `rg-office-space-mng-sea-prd` (production). The region
+`rg-office-space-mng-myw-stg` (staging) and `rg-office-space-mng-myw-prd` (production). The region
 code comes from `location`, so a region change renames (and recreates) every resource. Storage
 accounts allow only 3 to 24 lowercase letters and digits, so they drop the hyphens:
 `stofficespacemngtfseastg` holds the staging Terraform state. Key Vault names are limited to 24
@@ -74,7 +77,7 @@ Internet inbound is denied by the Azure default rule. The database has no public
 
 | Setting | Staging | Production |
 | --- | --- | --- |
-| Server | `psql-office-space-mng-myw-stg` | `psql-office-space-mng-sea-prd` |
+| Server | `psql-office-space-mng-myw-stg` | `psql-office-space-mng-myw-prd` |
 | Size | Burstable `B_Standard_B1ms` | General Purpose `GP_Standard_D2ds_v5` |
 | Storage | 32 GB, grows automatically | 64 GB, grows automatically |
 | High availability | None | Zone-redundant (primary in zone 1) |
@@ -105,9 +108,9 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 
 | Resource | Staging | Production |
 | --- | --- | --- |
-| App identity (API and worker) | `id-app-office-space-mng-myw-stg` | `id-app-office-space-mng-sea-prd` |
-| Key Vault | `kv-ofcspcmng-myw-stg` | `kv-ofcspcmng-sea-prd` |
-| Container Registry | `crofficespacemngmywstg`, Basic | `crofficespacemngseaprd`, Standard |
+| App identity (API and worker) | `id-app-office-space-mng-myw-stg` | `id-app-office-space-mng-myw-prd` |
+| Key Vault | `kv-ofcspcmng-myw-stg` | `kv-ofcspcmng-myw-prd` |
+| Container Registry | `crofficespacemngmywstg`, Basic | `crofficespacemngmywprd`, Standard |
 
 - **App identity:** one user-assigned managed identity for both container apps, with exactly two
   roles: `AcrPull` on the registry and `Key Vault Secrets User` on the vault. The CI identity
@@ -127,10 +130,10 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 
 | Setting | Staging | Production |
 | --- | --- | --- |
-| Log Analytics | `log-office-space-mng-myw-stg`, 30 days, capped at 1 GB a day | `log-office-space-mng-sea-prd`, 90 days, no cap |
-| Application Insights | `appi-office-space-mng-myw-stg` | `appi-office-space-mng-sea-prd` |
+| Log Analytics | `log-office-space-mng-myw-stg`, 30 days, capped at 1 GB a day | `log-office-space-mng-myw-prd`, 90 days, no cap |
+| Application Insights | `appi-office-space-mng-myw-stg` | `appi-office-space-mng-myw-prd` |
 | Monthly budget | 60 | 200 |
-| Container Apps environment | `cae-office-space-mng-myw-stg`, scale to zero | `cae-office-space-mng-sea-prd`, zone-redundant |
+| Container Apps environment | `cae-office-space-mng-myw-stg`, scale to zero | `cae-office-space-mng-myw-prd`, zone-redundant |
 
 - **Alerts** go to one action group (`ag-office-space-mng-<region>-<env>`): database CPU above 80
   percent for 15 minutes, database storage above 80 percent, and more than 5 percent of API
@@ -151,7 +154,7 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 
 ## Backup storage
 
-`stofficespacemngbkmywstg` (staging) and `stofficespacemngbkseaprd` (production): the Azure-side
+`stofficespacemngbkmywstg` (staging) and `stofficespacemngbkmywprd` (production): the Azure-side
 staging area for the nightly encrypted database dump. The dump job (#21) writes to the private
 container `db-dumps`; a lifecycle rule deletes dumps after 35 days. Zone-redundant, TLS 1.2,
 no public blob access, no storage keys (Azure AD only), 7-day soft delete. The firewall admits
@@ -231,19 +234,20 @@ az role assignment create --assignee <their-email> \
 
    ```bash
    az login
-   infra/scripts/check-region.sh 7fd5d808-1c1d-4f07-9ad1-ab368158a5bd
+   infra/scripts/check-region.sh <subscription-id> malaysiawest
    # add --with-environment to also create and delete a throwaway Container Apps environment
    ```
 
    If a check fails, the region cannot host the platform as designed: raise it before applying.
 
-2. Create the remote state (resource group `rg-office-space-mng-tfstate-sea-<env>`, storage
-   account `stofficespacemngtfsea<env>`, container `tfstate`). Azure AD sign-in only: shared
+2. Create the remote state (resource group `rg-office-space-mng-tfstate-<region>-<env>`, storage
+   account `stofficespacemngtf<region><env>`, container `tfstate`). Azure AD sign-in only: shared
    keys are off, blob versioning and soft delete are on, and only the user who runs the script
    gets access.
 
    ```bash
-   infra/bootstrap/bootstrap-state.sh stg 7fd5d808-1c1d-4f07-9ad1-ab368158a5bd
+   infra/bootstrap/bootstrap-state.sh stg 7fd5d808-1c1d-4f07-9ad1-ab368158a5bd   # done; state in southeastasia
+   infra/bootstrap/bootstrap-state.sh prd <production-subscription-id> malaysiawest
    ```
 
 ## Plan for staging
