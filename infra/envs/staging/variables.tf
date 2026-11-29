@@ -121,3 +121,23 @@ variable "app_zone_redundancy_enabled" {
   description = "Spread container app replicas over availability zones. Only at creation."
   type        = bool
 }
+
+variable "api_max_replicas" {
+  description = "Most replicas of the API container app (it scales to zero when idle)."
+  type        = number
+
+  validation {
+    condition     = var.api_max_replicas >= 1 && var.api_max_replicas <= 10
+    error_message = "api_max_replicas must be between 1 and 10."
+  }
+}
+
+variable "worker_min_replicas" {
+  description = "Replicas of the worker container app: 1 keeps it running, 0 turns it off (no ingress wakes it)."
+  type        = number
+
+  validation {
+    condition     = contains([0, 1], var.worker_min_replicas)
+    error_message = "worker_min_replicas must be 0 (off) or 1 (on); the worker runs as a single replica."
+  }
+}

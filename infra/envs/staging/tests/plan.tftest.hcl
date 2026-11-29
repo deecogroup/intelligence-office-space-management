@@ -50,4 +50,29 @@ run "staging_plan" {
     condition     = random_password.database_admin.special == false && random_password.database_admin.length >= 32
     error_message = "The admin password must be long and URL-safe."
   }
+
+  assert {
+    condition     = length(azurerm_container_app.api.name) <= 32 && length(azurerm_container_app.worker.name) <= 32
+    error_message = "Container app names are limited to 32 characters."
+  }
+
+  assert {
+    condition     = azurerm_container_app.api.template[0].min_replicas == 0
+    error_message = "The staging API must scale to zero (spec #19 criterion 12)."
+  }
+
+  assert {
+    condition     = azurerm_container_app.api.ingress[0].allow_insecure_connections == false && azurerm_container_app.api.ingress[0].target_port == 8000
+    error_message = "The API must be HTTPS only and reach the app on port 8000."
+  }
+
+  assert {
+    condition     = length(azurerm_container_app.worker.ingress) == 0 && azurerm_container_app.worker.template[0].container[0].command == tolist(["deeco-worker"])
+    error_message = "The worker must have no ingress and run deeco-worker."
+  }
+
+  assert {
+    condition     = alltrue([for s in azurerm_container_app.api.secret : s.key_vault_secret_id != null && s.value == null])
+    error_message = "Container app secrets must be Key Vault references, never values in Terraform."
+  }
 }

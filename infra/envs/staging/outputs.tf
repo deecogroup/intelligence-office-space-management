@@ -62,3 +62,18 @@ output "backup_storage_blob_endpoint" {
   description = "Blob endpoint for the nightly database dump (#21)."
   value       = module.backup_storage.blob_endpoint
 }
+
+output "api_url" {
+  description = "Staging URL of the staff app and API."
+  value       = "https://${azurerm_container_app.api.ingress[0].fqdn}"
+}
+
+output "api_app_name" {
+  description = "API container app, for deploy-staging.yml and manual rollbacks."
+  value       = azurerm_container_app.api.name
+}
+
+output "worker_app_name" {
+  description = "Worker container app, for deploy-staging.yml."
+  value       = azurerm_container_app.worker.name
+}
