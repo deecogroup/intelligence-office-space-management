@@ -1,0 +1,53 @@
+# Plans the staging root with its terraform.tfvars and mocked providers (no Azure sign-in),
+# so the values pass every variable check and the names follow the naming rule.
+#   cd infra/envs/staging && terraform init -backend=false && terraform test
+
+mock_provider "azurerm" {
+  mock_data "azurerm_client_config" {
+    defaults = {
+      tenant_id = "00000000-0000-0000-0000-000000000001"
+      object_id = "00000000-0000-0000-0000-000000000002"
+    }
+  }
+}
+mock_provider "random" {}
+mock_provider "time" {}
+
+run "staging_plan" {
+  command = plan
+
+  assert {
+    condition     = azurerm_resource_group.main.name == "rg-office-space-mng-sea-stg"
+    error_message = "Resource group name does not follow <type>-office-space-mng-<region>-<env>."
+  }
+
+  assert {
+    condition     = output.database_name == "office_space_mng"
+    error_message = "Unexpected application database name."
+  }
+
+  assert {
+    condition     = module.keyvault.name == "kv-ofcspcmng-sea-stg"
+    error_message = "Key Vault name does not follow kv-ofcspcmng-<region>-<env>."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.database_admin_password.name == "database-admin-password"
+    error_message = "The database administrator password must be stored in Key Vault."
+  }
+
+  assert {
+    condition     = var.log_daily_quota_gb > 0 && var.budget_amount > 0 && var.app_zone_redundancy_enabled == false
+    error_message = "Staging must cap log ingestion, have a budget and skip zone redundancy (cost)."
+  }
+
+  assert {
+    condition     = local.backup_storage_name == "stofficespacemngbkseastg" && length(local.backup_storage_name) <= 24
+    error_message = "Backup storage name does not follow the naming rule or is too long."
+  }
+
+  assert {
+    condition     = random_password.database_admin.special == false && random_password.database_admin.length >= 32
+    error_message = "The admin password must be long and URL-safe."
+  }
+}

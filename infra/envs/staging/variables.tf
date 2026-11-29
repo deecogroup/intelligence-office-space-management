@@ -1,0 +1,123 @@
+# Inputs for an environment root. Values are in terraform.tfvars (no secrets there).
+
+variable "subscription_id" {
+  description = "Azure subscription that holds this environment."
+  type        = string
+
+  validation {
+    condition = (
+      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.subscription_id))
+      && var.subscription_id != "00000000-0000-0000-0000-000000000000"
+    )
+    error_message = "subscription_id must be a real subscription GUID (production is not named yet)."
+  }
+}
+
+variable "environment" {
+  description = "Short environment name, used in resource names and the environment tag."
+  type        = string
+
+  validation {
+    condition     = contains(["stg", "prd"], var.environment)
+    error_message = "environment must be \"stg\" or \"prd\"."
+  }
+}
+
+variable "location" {
+  description = "Azure region. Southeast Asia (Singapore); its short code goes into every resource name."
+  type        = string
+  default     = "southeastasia"
+
+  validation {
+    condition     = contains(["southeastasia", "malaysiawest"], var.location)
+    error_message = "location must be southeastasia or malaysiawest (add its short code to local.region_codes first)."
+  }
+}
+
+variable "owner" {
+  description = "Owner tag on every resource."
+  type        = string
+}
+
+variable "address_space" {
+  description = "VNet address space. Staging and production must not overlap (see infra/README.md)."
+  type        = string
+}
+
+variable "app_subnet_prefix" {
+  description = "App subnet for the Container Apps environment."
+  type        = string
+}
+
+variable "database_subnet_prefix" {
+  description = "Database subnet for PostgreSQL Flexible Server."
+  type        = string
+}
+
+variable "database" {
+  description = "PostgreSQL settings that differ between staging and production."
+  type = object({
+    sku_name                     = string
+    storage_mb                   = number
+    zone                         = optional(string)
+    high_availability_enabled    = bool
+    geo_redundant_backup_enabled = bool
+  })
+}
+
+variable "database_name" {
+  description = "Application database."
+  type        = string
+  default     = "office_space_mng"
+}
+
+variable "registry_sku" {
+  description = "Container Registry tier: Basic for staging, Standard for production."
+  type        = string
+}
+
+variable "terraform_runner_ip_ranges" {
+  description = <<-EOT
+    Public addresses of whoever runs Terraform, as CIDR (e.g. 203.0.113.7/32), let through the
+    Key Vault and backup storage firewalls: Terraform reads and writes a secret and may read
+    storage settings. Pass it at plan time instead of committing it:
+    TF_VAR_terraform_runner_ip_ranges='["203.0.113.7/32"]'.
+  EOT
+  type        = list(string)
+  default     = []
+}
+
+variable "log_retention_days" {
+  description = "Days Log Analytics keeps logs."
+  type        = number
+}
+
+variable "log_daily_quota_gb" {
+  description = "Daily Log Analytics ingestion cap in GB; -1 for no cap."
+  type        = number
+}
+
+variable "alert_emails" {
+  description = "Email addresses for alerts and budget notices (spec #18 open item 5)."
+  type        = list(string)
+  default     = []
+}
+
+variable "alert_phones" {
+  description = "Phones for alert SMS, e.g. the on-call phone (spec #18 open item 5)."
+  type = list(object({
+    country_code = string
+    phone_number = string
+  }))
+  default = []
+}
+
+variable "budget_amount" {
+  description = "Monthly budget for the environment in the billing currency (spec #18 open item 6)."
+  type        = number
+}
+
+variable "app_zone_redundancy_enabled" {
+  description = "Spread container app replicas over availability zones. Only at creation."
+  type        = bool
+}
