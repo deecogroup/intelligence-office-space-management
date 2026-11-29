@@ -24,9 +24,9 @@ variable "environment" {
 }
 
 variable "location" {
-  description = "Azure region. Southeast Asia (Singapore); its short code goes into every resource name."
+  description = "Azure region (production uses malaysiawest, see terraform.tfvars); its short code goes into every resource name."
   type        = string
-  default     = "southeastasia"
+  default     = "malaysiawest"
 
   validation {
     condition     = contains(["southeastasia", "malaysiawest"], var.location)

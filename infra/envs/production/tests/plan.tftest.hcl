@@ -28,7 +28,7 @@ run "production_plan" {
   }
 
   assert {
-    condition     = azurerm_resource_group.main.name == "rg-office-space-mng-sea-prd"
+    condition     = azurerm_resource_group.main.name == "rg-office-space-mng-myw-prd"
     error_message = "Resource group name does not follow <type>-office-space-mng-<region>-<env>."
   }
 }

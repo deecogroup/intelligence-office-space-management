@@ -36,6 +36,10 @@ resource "azurerm_subnet" "database" {
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = [var.database_subnet_prefix]
 
+  # Azure adds this endpoint when it creates the server (backups and write-ahead log go to
+  # Azure Storage); declared so Terraform does not try to remove it.
+  service_endpoints = ["Microsoft.Storage"]
+
   delegation {
     name = "postgresql-flexible-server"
 
