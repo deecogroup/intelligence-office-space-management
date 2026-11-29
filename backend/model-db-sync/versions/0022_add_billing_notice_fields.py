@@ -31,7 +31,9 @@ def upgrade() -> None:
     )
     # Backfill defaults for pre-existing rows (there should be none in production yet).
     op.execute("UPDATE billing_notices SET status = 'draft' WHERE status IS NULL")
-    op.alter_column("billing_notices", "status", nullable=False)
+    # Batch mode: a plain ALTER on PostgreSQL, a table rebuild on SQLite (no ALTER COLUMN).
+    with op.batch_alter_table("billing_notices") as batch:
+        batch.alter_column("status", existing_type=sa.Text(), nullable=False)
 
     # Staff user id who approved this notice for sending.
     op.add_column("billing_notices", sa.Column("approved_by", sa.Text(), nullable=True))
@@ -73,7 +75,8 @@ def upgrade() -> None:
         sa.Column("line_type", sa.Text(), nullable=True),
     )
     op.execute("UPDATE billing_notice_lines SET line_type = 'allocation' WHERE line_type IS NULL")
-    op.alter_column("billing_notice_lines", "line_type", nullable=False)
+    with op.batch_alter_table("billing_notice_lines") as batch:
+        batch.alter_column("line_type", existing_type=sa.Text(), nullable=False)
 
     if is_postgres:
         op.execute(
@@ -92,8 +95,9 @@ def upgrade() -> None:
             "ALTER TABLE billing_notice_lines"
             " DROP CONSTRAINT IF EXISTS ck_billing_notice_lines_billing_unit"
         )
-    op.alter_column("billing_notice_lines", "vehicle_type", nullable=True)
-    op.alter_column("billing_notice_lines", "billing_unit", nullable=True)
+    with op.batch_alter_table("billing_notice_lines") as batch:
+        batch.alter_column("vehicle_type", existing_type=sa.Text(), nullable=True)
+        batch.alter_column("billing_unit", existing_type=sa.Text(), nullable=True)
 
     # Re-add the constraints with NULL allowed for card_fee lines.
     if is_postgres:
@@ -129,8 +133,9 @@ def downgrade() -> None:
             "ALTER TABLE billing_notice_lines"
             " DROP CONSTRAINT IF EXISTS ck_billing_notice_lines_billing_unit"
         )
-    op.alter_column("billing_notice_lines", "vehicle_type", nullable=False)
-    op.alter_column("billing_notice_lines", "billing_unit", nullable=False)
+    with op.batch_alter_table("billing_notice_lines") as batch:
+        batch.alter_column("vehicle_type", existing_type=sa.Text(), nullable=False)
+        batch.alter_column("billing_unit", existing_type=sa.Text(), nullable=False)
     if is_postgres:
         op.execute(
             "ALTER TABLE billing_notice_lines"

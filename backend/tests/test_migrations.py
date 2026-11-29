@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect
@@ -35,10 +33,12 @@ TABLES = {
 }
 
 
-def test_migration_round_trip(tmp_path: Path) -> None:
-    database_url = f"sqlite:///{tmp_path / 'migrations.db'}"
-    config = Config("alembic.ini")
-    config.attributes["database_url"] = database_url
+def test_migration_round_trip(database_url: str, alembic_config: Config) -> None:
+    """Upgrade, check, downgrade to base and upgrade again.
+
+    On PostgreSQL in its own schema when TEST_DATABASE_URL is set, else on SQLite.
+    """
+    config = alembic_config
     command.upgrade(config, "head")
     command.check(config)
     engine = build_engine(database_url)
