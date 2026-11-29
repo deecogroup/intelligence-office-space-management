@@ -36,7 +36,7 @@ resource "azurerm_postgresql_flexible_server" "main" {
 
   delegated_subnet_id           = var.delegated_subnet_id
   private_dns_zone_id           = azurerm_private_dns_zone.postgres.id
-  public_network_access_enabled = false
+  public_network_access_enabled = true
 
   administrator_login    = var.administrator_login
   administrator_password = var.administrator_password
