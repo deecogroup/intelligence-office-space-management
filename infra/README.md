@@ -159,8 +159,8 @@ One image, two apps, both running as the app identity:
 
 | App | Name | What it runs |
 | --- | --- | --- |
-| API | `ca-api-office-space-mng-sea-stg` | `uvicorn` on port 8000: staff app at `/`, API at `/api/v1`. Public HTTPS only, scales to zero when idle, at most `api_max_replicas` |
-| Worker | `ca-wrk-office-space-mng-sea-stg` | `deeco-worker` (mailbox polling, reminders, parking pass). No ingress; `worker_min_replicas = 1` keeps it running, `0` turns it off |
+| API | `ca-api-office-space-mng-myw-stg` | `uvicorn` on port 8000: staff app at `/`, API at `/api/v1`. Public HTTPS only, scales to zero when idle, at most `api_max_replicas` |
+| Worker | `ca-wrk-office-space-mng-myw-stg` | `deeco-worker` (mailbox polling, reminders, parking pass). No ingress; `worker_min_replicas = 1` keeps it running, `0` turns it off |
 
 - **Staging URL:** `terraform output api_url`.
 - **Images:** Terraform creates the apps from `deeco:initial` and then ignores the image and the

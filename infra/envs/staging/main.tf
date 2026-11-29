@@ -2,7 +2,7 @@
 # (network, database, identity, keyvault, registry, ...) are added to.
 
 locals {
-  # Short region code in every resource name, e.g. rg-office-space-mng-sea-stg.
+  # Short region code in every resource name, e.g. rg-office-space-mng-myw-stg.
   region_codes = {
     southeastasia = "sea"
     malaysiawest  = "myw"
