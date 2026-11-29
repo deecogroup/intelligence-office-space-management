@@ -158,7 +158,8 @@ class Notice(TenantRow, Base):
     proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # JSON snapshot of the rate card amounts used when the notice was generated.
-    # Shape: {"rates": {"scooter_full_month": "250000.00", "car_full_month": "500000.00", ...}}
+    # Shape: {"rates": {"scooter_full_month": "250000.00", "car_full_month": "1200000.00", ...}}
+    # The car figure is a placeholder used in demos and tests, not a confirmed rate (ask Vy Phan).
     input_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
 
     # Convenience back-reference to the lines that make up this notice.
