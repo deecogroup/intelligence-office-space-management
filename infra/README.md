@@ -32,7 +32,7 @@ infra/
     identity/                    app managed identity with AcrPull and Key Vault Secrets User
     observability/               Log Analytics, Application Insights, action group, alerts, budget
     app-environment/             Container Apps environment (no apps; those are #19)
-                                 (backup-storage follows in #18 task 5)
+    backup-storage/              storage for the nightly database dump, 35-day lifecycle
   envs/
     staging/                     root for the staging subscription
     production/                  root for the production subscription (not named yet)
@@ -107,7 +107,7 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 - **Key Vault:** RBAC mode, soft delete for 90 days, purge protection on (a deleted vault cannot
   be purged early, so its name stays taken for 90 days). The firewall refuses every request
   except from the app subnet (service endpoint), trusted Azure services and the addresses in
-  `key_vault_allowed_ip_ranges`. Terraform writes one secret, `database-admin-password`, and
+  `terraform_runner_ip_ranges`. Terraform writes one secret, `database-admin-password`, and
   gives whoever runs it the `Key Vault Secrets Officer` role for that. The application secrets
   (`database-url`, `anthropic-api-key`, `gmail-oauth`, `auth-google`, `auth-entra`) are set by
   hand or by #19, never by Terraform.
@@ -140,6 +140,22 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
   the delegated subnet, still pay-per-use), public HTTPS ingress, logs to Log Analytics. Azure
   keeps its own infrastructure in `rg-office-space-mng-sea-<env>-cae-infra`. Zone redundancy
   can only be chosen when the environment is created.
+
+## Backup storage
+
+`stofficespacemngbkseastg` (staging) and `stofficespacemngbkseaprd` (production): the Azure-side
+staging area for the nightly encrypted database dump. The dump job (#21) writes to the private
+container `db-dumps`; a lifecycle rule deletes dumps after 35 days. Zone-redundant, TLS 1.2,
+no public blob access, no storage keys (Azure AD only), 7-day soft delete. The firewall admits
+the app subnet (service endpoint), trusted Azure services and `terraform_runner_ip_ranges`.
+
+Not in Terraform yet: the off-region copy, whose target depends on the Decree 53 answer (spec
+open item 1), and the write role for the dump job, which #21 grants to the identity that runs it.
+
+## Tags
+
+Every resource that takes tags has `product = office-space-mng`, `environment` (`stg` or
+`prd`) and `owner`, set once in `local.tags` of each environment root.
 
 ## Tools
 
@@ -187,9 +203,9 @@ placeholder subscription.
 cd infra/envs/staging
 terraform init -backend-config=backend.hcl
 
-# Terraform reads and writes a Key Vault secret, so let your public address through the vault
-# firewall for this run (not committed):
-export TF_VAR_key_vault_allowed_ip_ranges="[\"$(curl -s https://api.ipify.org)/32\"]"
+# Terraform reads and writes a Key Vault secret and reads backup storage settings, so let your
+# public address through both firewalls for this run (not committed):
+export TF_VAR_terraform_runner_ip_ranges="[\"$(curl -s https://api.ipify.org)/32\"]"
 
 terraform plan -out=staging.tfplan
 ```

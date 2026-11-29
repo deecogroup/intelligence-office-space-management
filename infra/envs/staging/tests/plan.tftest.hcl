@@ -42,6 +42,11 @@ run "staging_plan" {
   }
 
   assert {
+    condition     = local.backup_storage_name == "stofficespacemngbkseastg" && length(local.backup_storage_name) <= 24
+    error_message = "Backup storage name does not follow the naming rule or is too long."
+  }
+
+  assert {
     condition     = random_password.database_admin.special == false && random_password.database_admin.length >= 32
     error_message = "The admin password must be long and URL-safe."
   }

@@ -5,6 +5,9 @@
 provider "azurerm" {
   subscription_id = var.subscription_id
 
+  # Storage is reached with Azure AD only; the backup storage refuses storage keys.
+  storage_use_azuread = true
+
   resource_provider_registrations = "core"
   resource_providers_to_register = [
     "Microsoft.App",
@@ -13,6 +16,7 @@ provider "azurerm" {
     "Microsoft.Insights",
     "Microsoft.KeyVault",
     "Microsoft.OperationalInsights",
+    "Microsoft.Storage",
   ]
 
   features {

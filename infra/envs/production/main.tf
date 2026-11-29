@@ -12,6 +12,9 @@ locals {
   # Key Vault names are limited to 24 characters, so the vault uses a short form.
   key_vault_name = "kv-ofcspcmng-${local.region_codes[var.location]}-${var.environment}"
 
+  # Storage account names allow 24 lowercase letters and digits: no hyphens.
+  backup_storage_name = "stofficespacemngbk${local.region_codes[var.location]}${var.environment}"
+
   tags = {
     product     = "office-space-mng"
     environment = var.environment
@@ -81,7 +84,7 @@ module "keyvault" {
   location            = var.location
   resource_group_name = azurerm_resource_group.main.name
   allowed_subnet_ids  = [module.network.app_subnet_id]
-  allowed_ip_ranges   = var.key_vault_allowed_ip_ranges
+  allowed_ip_ranges   = var.terraform_runner_ip_ranges
 
   diagnostics_enabled        = true
   log_analytics_workspace_id = module.observability.log_analytics_workspace_id
@@ -138,4 +141,16 @@ module "app_environment" {
   log_analytics_workspace_id = module.observability.log_analytics_workspace_id
   zone_redundancy_enabled    = var.app_zone_redundancy_enabled
   tags                       = local.tags
+}
+
+module "backup_storage" {
+  source = "../../modules/backup-storage"
+
+  name                = local.backup_storage_name
+  location            = var.location
+  resource_group_name = azurerm_resource_group.main.name
+  allowed_subnet_ids  = [module.network.app_subnet_id]
+  # The storage firewall takes plain addresses, not /32.
+  allowed_ip_ranges = [for r in var.terraform_runner_ip_ranges : trimsuffix(r, "/32")]
+  tags              = local.tags
 }

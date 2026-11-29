@@ -76,11 +76,12 @@ variable "registry_sku" {
   type        = string
 }
 
-variable "key_vault_allowed_ip_ranges" {
+variable "terraform_runner_ip_ranges" {
   description = <<-EOT
-    Public addresses allowed through the Key Vault firewall, as CIDR (e.g. 203.0.113.7/32).
-    Terraform reads and writes a secret, so the address it runs from must be here. Pass it at
-    plan time instead of committing it: TF_VAR_key_vault_allowed_ip_ranges='["203.0.113.7/32"]'.
+    Public addresses of whoever runs Terraform, as CIDR (e.g. 203.0.113.7/32), let through the
+    Key Vault and backup storage firewalls: Terraform reads and writes a secret and may read
+    storage settings. Pass it at plan time instead of committing it:
+    TF_VAR_terraform_runner_ip_ranges='["203.0.113.7/32"]'.
   EOT
   type        = list(string)
   default     = []

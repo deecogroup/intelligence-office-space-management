@@ -57,3 +57,8 @@ output "action_group_id" {
   description = "Action group for alerts added by #19 (container restarts)."
   value       = module.observability.action_group_id
 }
+
+output "backup_storage_blob_endpoint" {
+  description = "Blob endpoint for the nightly database dump (#21)."
+  value       = module.backup_storage.blob_endpoint
+}

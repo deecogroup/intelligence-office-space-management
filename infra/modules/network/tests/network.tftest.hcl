@@ -28,8 +28,8 @@ run "subnets_and_nsg" {
   }
 
   assert {
-    condition     = contains(azurerm_subnet.app.service_endpoints, "Microsoft.KeyVault")
-    error_message = "App subnet needs the Key Vault service endpoint for the vault firewall."
+    condition     = alltrue([for e in ["Microsoft.KeyVault", "Microsoft.Storage"] : contains(azurerm_subnet.app.service_endpoints, e)])
+    error_message = "App subnet needs the Key Vault and Storage service endpoints for their firewalls."
   }
 
   assert {
