@@ -47,6 +47,8 @@ engine = build_engine(settings.database_url)
 run = uuid.uuid4().hex[:6]
 MAILBOX = f"parking-demo-{run}@bebee.example"
 now = datetime.now(UTC).replace(microsecond=0)
+# Scooter rates come from BeBee's monthly parking list template. The car rates are
+# placeholders so the demo runs; the exact figure is not confirmed yet (ask Vy Phan).
 RATES = [
     ("scooter", "full_month", 250000),
     ("scooter", "half_month", 125000),

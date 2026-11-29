@@ -171,4 +171,4 @@ the PR review or the next meeting.
 | 2 | BeBee | What is the parking mailbox's daily sending limit (the mock shows "Gmail can send 380 more emails today")? | Keep 400 notices in 24 hours (decision 10). |
 | 3 | BeBee (accounting) | May staff edit the lines of a draft notice before approval, and who may do it? | No: fix the source data and make the notice again (decision 13). |
 | 4 | BeBee (accounting) | How is VAT rounded to whole VND: per line or on the total, and half up? | Per line, half up, to a whole đồng (decision 12). |
-| 5 | BeBee | What is the car rate (full and half month)? | 1,200,000 VND a full month and 600,000 VND a half month, before VAT. Rates are data: staff enter them under the rate cards; the code holds no rate. |
+| 5 | BeBee | What is the car rate (full and half month)? | Not confirmed. 1,200,000 VND a full month and 600,000 VND a half month, before VAT, is a placeholder so the demo script and tests run (Ti, 29 Nov 2026); ask Vy Phan for the exact figure. Rates are data: staff enter them under the rate cards; the code holds no rate. |
