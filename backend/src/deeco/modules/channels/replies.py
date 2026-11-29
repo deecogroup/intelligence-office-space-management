@@ -45,18 +45,23 @@ VEHICLE_NAMES: dict[str, dict[str, str]] = {
 _VEHICLE_PLURAL_EN = {"car": "cars", "scooter": "scooters"}
 
 
-def availability_sentence(
-    found: list[tuple[str, int, int]], start: date | None, language: ReplyLanguage
-) -> str:
+def availability_sentence(found: list[tuple], start: date | None, language: ReplyLanguage) -> str:
     """Whether there are enough free spaces, per vehicle type: `found` is (vehicle type,
-    how many asked for, free count) from Parking. Says enough or not; the free count only
-    when it falls short. `start` is the date asked for (None: not given). Ends with the
-    note that staff confirm, so it never reads as a promise."""
+    how many asked for, free count) from Parking, and optionally the company's lease use
+    (`SpaceUse`, None without a limit). A lease with no room left says so instead of the
+    building's free spaces; otherwise it says enough or not, the free count only when it
+    falls short. `start` is the date asked for (None: not given). Ends with the note that
+    staff confirm, so it never reads as a promise."""
     when = f" từ ngày {format_date(start)}" if language == "vi" and start else ""
     when_en = f" from {format_date(start)}" if start else ""
     lines = []
-    for vehicle_type, wanted, free in found:
+    for item in found:
+        vehicle_type, wanted, free = item[:3]
+        use = item[3] if len(item) > 3 else None
         name = VEHICLE_NAMES[vehicle_type][language]
+        if use is not None and use.room < wanted:
+            lines.append(_limit_sentence(vehicle_type, wanted, use, language))
+            continue
         if language == "vi":
             if free >= wanted:
                 lines.append(
@@ -97,6 +102,35 @@ def availability_sentence(
         else "BeBee staff confirm the spaces when they approve the request."
     )
     return " ".join(lines)
+
+
+def _limit_sentence(vehicle_type: str, wanted: int, use, language: ReplyLanguage) -> str:
+    """The company's lease does not leave room for what was asked (`use`: Parking's
+    `SpaceUse`). Numbers come from code."""
+    name = VEHICLE_NAMES[vehicle_type][language]
+    if language == "vi":
+        said = (
+            f"Theo hợp đồng, công ty Quý khách được dùng {use.limit} chỗ {name} và đã dùng "
+            f"{use.used} chỗ"
+        )
+        if use.room == 0:
+            return f"{said}, nên BeBee chưa thể đăng ký thêm chỗ {name}."
+        return (
+            f"{said}, nên BeBee chỉ có thể đăng ký thêm {use.room} chỗ, chưa đủ {wanted} chỗ "
+            "Quý khách cần."
+        )
+    plural = _VEHICLE_PLURAL_EN[vehicle_type]
+    spaces = f"{use.limit} {name} space" + ("" if use.limit == 1 else "s")
+    in_use = f"{use.used} {'is' if use.used == 1 else 'are'} in use"
+    if use.room == 0:
+        return (
+            f"Your company's lease allows {spaces} and {in_use}, so BeBee cannot add another "
+            f"{name} space."
+        )
+    return (
+        f"Your company's lease allows {spaces} and {in_use}, so BeBee can add {use.room} more, "
+        f"not the {wanted} {plural} you asked for."
+    )
 
 
 def format_date(value: date) -> str:
@@ -182,6 +216,95 @@ def missing_details(fields: list[str], language: ReplyLanguage) -> str:
     return "\n".join(f"- {MISSING_DETAIL_NAMES[f][language]}" for f in fields)
 
 
+def questions(
+    extracted: Extracted | None,
+    request_type: str | None,
+    language: ReplyLanguage,
+) -> str:
+    """What the draft asks, one line each (`{{missing_details}}`): with several vehicles a
+    line per vehicle naming what it lacks ("Xe số 2: Số xe"), a plate given for two
+    vehicles, then the details the request lacks as a whole, and the start date code read
+    from a part of a month to confirm."""
+    missing = analysis.missing_required(extracted, request_type)
+    vehicles = extracted.vehicles if extracted else []
+    lines = []
+    if vehicles:
+        for number, vehicle in enumerate(vehicles, start=1):
+            if vehicle.missing_fields:
+                names = "; ".join(MISSING_DETAIL_NAMES[f][language] for f in vehicle.missing_fields)
+                label = f"Xe số {number}" if language == "vi" else f"Vehicle {number}"
+                lines.append(f"- {label}: {names}")
+        missing = [f for f in missing if f not in analysis.VEHICLE_FIELDS]
+        for plate in extracted.duplicate_plates if extracted else []:
+            numbers = [
+                i
+                for i, v in enumerate(vehicles, start=1)
+                if v.plate is not None and v.plate.normalized == plate
+            ]
+            text = next(v.plate.text for v in vehicles if v.plate and v.plate.normalized == plate)
+            lines.append(f"- {_duplicate_line(text, numbers, language)}")
+    lines += [f"- {MISSING_DETAIL_NAMES[f][language]}" for f in missing]
+    unsure = analysis.ambiguous_start(extracted)
+    if unsure is not None:
+        first, second = (_long_date(d, language) for d in unsure.candidates[:2])
+        lines.append(
+            f'- Ngày bắt đầu gửi xe: "{unsure.text}" có thể là {first} hoặc {second}. Quý '
+            "khách vui lòng cho biết đúng ngày nào (ví dụ: ngày 5 tháng 12 năm 2026)."
+            if language == "vi"
+            else f'- Start date: "{unsure.text}" could be {first} or {second}. Please tell us '
+            "which one (for example: 5 December 2026)."
+        )
+    start = analysis.date_to_confirm(extracted)
+    if start is not None and start.value is not None:
+        day = format_date(start.value)
+        lines.append(
+            f'- Ngày bắt đầu gửi xe: BeBee hiểu "{start.text}" là ngày {day}. Quý khách vui '
+            "lòng xác nhận hoặc cho biết ngày cụ thể."
+            if language == "vi"
+            else f'- Start date: BeBee reads "{start.text}" as {day}. Please confirm it or '
+            "give the exact date."
+        )
+    return "\n".join(lines)
+
+
+_MONTH_NAMES_EN = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def _long_date(value: date, language: ReplyLanguage) -> str:
+    """A date that reads one way only: the month in words ("3 April 2027", "ngày 3 tháng 4
+    năm 2027"), for asking which of two readings the customer meant."""
+    if language == "vi":
+        return f"ngày {value.day} tháng {value.month} năm {value.year}"
+    return f"{value.day} {_MONTH_NAMES_EN[value.month - 1]} {value.year}"
+
+
+def _duplicate_line(plate: str, numbers: list[int], language: ReplyLanguage) -> str:
+    joined = ", ".join(str(n) for n in numbers[:-1])
+    if language == "vi":
+        which = f"cả xe số {joined} và {numbers[-1]}"
+        return (
+            f"Biển số {plate} được ghi cho {which}. Quý khách vui lòng kiểm tra lại biển số "
+            "của từng xe."
+        )
+    return (
+        f"Plate {plate} is given for vehicles {joined} and {numbers[-1]}. Please check the "
+        "plate of each vehicle."
+    )
+
+
 # What the reply should do. Keys are stored on the draft; the text is ours, not staff's.
 INSTRUCTIONS: dict[str, str] = {
     "acknowledge": (
@@ -192,11 +315,11 @@ INSTRUCTIONS: dict[str, str] = {
     # US-06 (#47): ask for every missing template detail in one email.
     "ask_missing_details": (
         "Thank the customer and confirm in one sentence what they asked for. Say that BeBee "
-        "needs the details below to go on with the request and ask the customer to reply to "
-        "this email with them. Put {{missing_details}} on its own lines, exactly once; it is "
-        "the full list, so do not name the details again yourself. Ask for nothing else. Do "
-        "not say yourself whether a space is free, and do not promise, approve or refuse "
-        "anything."
+        "needs the details below (or needs them checked) to go on with the request and ask "
+        "the customer to reply to this email with them. Put {{missing_details}} on its own "
+        "lines, exactly once; it is the full list, so do not name the details again "
+        "yourself. Ask for nothing else. Do not say yourself whether a space is free, and do "
+        "not promise, approve or refuse anything."
     ),
     # US-06: the customer replied but some details are still missing. Shorter than the first.
     "ask_remaining_details": (
@@ -228,8 +351,9 @@ def instruction_for(
 ) -> str:
     """The instruction for an automatic draft. A request missing template details asks for
     all of them in one email (US-06); after the customer has been asked once, the shorter
-    follow-up. The free-space check (US-05) waits for the vehicle type meanwhile."""
-    if analysis.missing_required(extracted, request_type):
+    follow-up. The free-space check (US-05) waits for the vehicle type meanwhile. A plate
+    given for two vehicles, or a start date to confirm, is asked the same way."""
+    if analysis.needs_asking(extracted, request_type):
         return ASK_REMAINING_DETAILS if asked_before else ASK_MISSING_DETAILS
     return DEFAULT_INSTRUCTION
 

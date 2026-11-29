@@ -156,6 +156,9 @@ class RequestListItem(BaseModel):
     waiting_on_staff_since: datetime | None = None
     # The AI is still working on it (`service.ai_pending`): "AI checking" on the queue.
     ai_pending: AiPending | None = None
+    # US-15: the group it is assigned to besides staff (`accounting`), and since when.
+    assigned_group: str | None = None
+    assigned_at: datetime | None = None
 
 
 class ReplyInput(BaseModel):
@@ -179,6 +182,8 @@ class RequestCount(BaseModel):
     type: str | None
     # US-18: Overdue requests are counted apart, so the Overdue filter has its count too.
     overdue: bool = False
+    # US-15: and so are requests assigned to a group, for the "Assigned to accounting" count.
+    assigned_group: str | None = None
     count: int
 
 
@@ -321,6 +326,11 @@ class RequestRead(BaseModel):
     waiting_on_staff_since: datetime | None = None
     # The AI is still working on it (`service.ai_pending`); the page checks back meanwhile.
     ai_pending: AiPending | None = None
+    # US-15: the group it is assigned to besides staff (`accounting`), since when, and the
+    # note the group wrote when it handed the request back.
+    assigned_group: str | None = None
+    assigned_at: datetime | None = None
+    handback_note: str | None = None
 
 
 class StallAction(BaseModel):
@@ -430,6 +440,11 @@ class AvailabilityCheckRead(BaseModel):
     # How many vehicles of this type the request asks for (several in one email), from the
     # request's details; None on a check read on its own.
     requested_count: int | None = None
+    # The company's lease for this type, worked out when the request is read (not stored):
+    # how many spaces it allows and the most the company holds from the start date. None:
+    # no limit set.
+    space_limit: int | None = None
+    space_used: int | None = None
 
 
 # US-07: approve an allocation from a New space request
@@ -499,6 +514,21 @@ class ApprovalDraft(BaseModel):
     body: str
 
 
+class EmailVehicle(BaseModel):
+    """One vehicle of a request for several (`Extracted.vehicles`), as the approval screen
+    lists them: staff approve them one at a time."""
+
+    index: int
+    vehicle_type: Literal["car", "scooter"] | None
+    vehicle_owner: str | None
+    vehicle_model: str | None
+    plate_text: str | None
+    # Approved already: an allocation from this request holds this plate.
+    approved: bool
+    # The same plate is written for another vehicle of the email.
+    duplicate_plate: bool = False
+
+
 class ApprovalProposal(BaseModel):
     """What the Approve allocation screen shows. Computed by code at the time of the call:
     spaces and cards are checked again on approval."""
@@ -537,6 +567,105 @@ class ApprovalProposal(BaseModel):
     reply: ApprovalReply | None
     ai_draft: ApprovalDraft | None = None
     approved: list[ParkedVehicle]
+    # A request for several vehicles: each of them, and the one this screen is for. Empty
+    # and None for one vehicle.
+    email_vehicles: list[EmailVehicle] = Field(default_factory=list)
+    vehicle_index: int | None = None
+
+
+class ApprovalAllLineChoice(BaseModel):
+    """Staff's choices for one vehicle on the approve-all screen (DC-41)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    index: int = Field(ge=0)
+    vehicle_id: uuid.UUID | None = None
+    new_vehicle_type: Literal["car", "scooter"] | None = None
+    space_id: uuid.UUID | None = None
+    card_code: str | None = Field(default=None, max_length=40)
+
+
+class ApprovalAllChoices(BaseModel):
+    """The approve-all screen's choices so far; it reads only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_date: date | None = None
+    lines: list[ApprovalAllLineChoice] = Field(default_factory=list, max_length=20)
+
+
+class ApprovalLine(BaseModel):
+    """One vehicle of the approve-all screen: what the email says, and its proposal
+    (vehicle, space, card, checks), worked out like the one-vehicle screen. `approved` on
+    the proposal is set when this vehicle is approved already."""
+
+    index: int
+    vehicle_owner: str | None
+    vehicle_model: str | None
+    plate_text: str | None
+    duplicate_plate: bool
+    already_approved: ParkedVehicle | None
+    proposal: ApprovalProposal
+
+
+class ApprovalAll(BaseModel):
+    """Approve every vehicle of a request at once (DC-41): one start date, a space and a
+    card per vehicle, and one confirmation listing them all."""
+
+    request_id: uuid.UUID
+    request_number: int
+    status: str
+    company_name: str | None
+    sender: str
+    asked_at: datetime
+    start_date: date
+    start_date_source: Literal["requested", "earliest", "staff"]
+    earliest_start_date: date
+    first_month: MonthBasis
+    cards_in_stock: int
+    lines: list[ApprovalLine]
+    # Checks for the whole approval (sender, lease for all the vehicles, start date).
+    checks: list[ApprovalCheck]
+    reply: ApprovalReply | None
+    ai_draft: ApprovalDraft | None = None
+    approved: list[ParkedVehicle]
+
+
+class ApproveAllLine(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index: int = Field(ge=0)
+    vehicle_id: uuid.UUID | None = None
+    new_vehicle: "NewVehicleInput | None" = None
+    space_id: uuid.UUID
+    card_code: str = Field(min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def _one_vehicle(self) -> "ApproveAllLine":
+        if (self.vehicle_id is None) == (self.new_vehicle is None):
+            raise ValueError("Give either vehicle_id or new_vehicle.")
+        return self
+
+
+class ApproveAllInput(BaseModel):
+    """Approve the vehicles together and send one confirmation. Lines already approved are
+    kept as they are (a retry after a failed send)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start_date: date
+    lines: list[ApproveAllLine] = Field(min_length=1, max_length=20)
+    confirm_short_notice: bool = False
+    reply_body: str = Field(min_length=1, max_length=20000)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+    draft_id: uuid.UUID | None = None
+
+
+class ApprovalAllResult(BaseModel):
+    request: RequestRead
+    allocations: list[ParkedVehicle]
+    sent: bool
+    send_error: str | None = None
 
 
 class NewVehicleInput(BaseModel):
@@ -568,6 +697,8 @@ class ApproveInput(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=100)
     # The AI draft the reply started from, when staff used it: it is then marked sent.
     draft_id: uuid.UUID | None = None
+    # Which vehicle of a request for several (`EmailVehicle.index`); None for one vehicle.
+    vehicle_index: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _one_vehicle(self) -> "ApproveInput":
@@ -634,3 +765,7 @@ class VehicleChangeProposal(BaseModel):
     # What is left before approving; empty when staff can approve as proposed.
     steps: list[ProposalStep]
     ready: bool
+
+
+# Defined above NewVehicleInput, which it refers to.
+ApproveAllLine.model_rebuild()

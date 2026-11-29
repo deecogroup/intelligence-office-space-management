@@ -3,8 +3,9 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class CalculatedLine(BaseModel):
@@ -86,6 +87,14 @@ class NoticeRead(BaseModel):
     proposed_at: datetime | None = None
     replaced_by_notice_id: uuid.UUID | None = None
     replaced_by_notice_number: str | None = None
+    # US-20 list view: the company's name, how many lines and the total with VAT.
+    company_name: str | None = None
+    line_count: int = 0
+    total: Decimal = Decimal(0)
+    # Rate cards that were missing when the lines were made ("car_full_month"). A notice
+    # with any is held: it cannot be approved until the rate is set and notices are made
+    # again for the month.
+    missing_rates: list[str] = []
 
 
 class NoticeDetail(NoticeRead):
@@ -106,6 +115,37 @@ class GenerateNoticesRequest(BaseModel):
 
     period_year: int
     period_month: int
+
+
+class SendReadyRequest(BaseModel):
+    """Approve and send every ready notice of one billing period (US-20)."""
+
+    period_year: int
+    period_month: int
+
+
+class SendQuota(BaseModel):
+    """How many notices may still be sent: billing's share of the mailbox's daily limit,
+    counted over the last 24 hours."""
+
+    limit: int
+    sent_last_24h: int
+    remaining: int
+
+
+class SendReadyResult(BaseModel):
+    """What "Approve and send all ready" did."""
+
+    sent: list["NoticeRead"]
+    failed: list["NoticeRead"]
+    # Not sent this time: drafts without an email address, held notices (a missing rate),
+    # and ready notices over the daily limit.
+    no_email: int
+    held: int
+    left_over: int
+    # Why sending stopped early, when it did (the daily limit, or Gmail refusing).
+    stopped_reason: str | None
+    quota: SendQuota
 
 
 class ApproveNoticeRequest(BaseModel):
@@ -182,3 +222,52 @@ class CorrectionRead(BaseModel):
     needs_second_approver: bool
     # The dispute reply, the customer's language first.
     reply_drafts: list[ReplyDraft]
+
+
+# ---------------------------------------------------------------------------
+# Escalation to accounting (US-15)
+# ---------------------------------------------------------------------------
+
+
+class EscalateInput(BaseModel):
+    """Staff send the holding reply and ask accounting. `idempotency_key` is made once per
+    screen, so a double click or a retry sends one reply."""
+
+    request_id: uuid.UUID
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+EscalationOutcome = Literal["mismatch", "notice_correct", "handed_back"]
+
+
+class EscalationOutcomeInput(BaseModel):
+    """Accounting's outcome. The note is required to hand back, optional otherwise."""
+
+    outcome: EscalationOutcome
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class EscalationRead(BaseModel):
+    """A dispute sent to accounting, with the holding reply in both languages (the
+    request's language first) for the Fee check screen."""
+
+    id: uuid.UUID
+    request_id: uuid.UUID
+    notice_id: uuid.UUID
+    # 'open' until accounting sets the outcome: 'mismatch', 'notice_correct', 'handed_back'.
+    status: str
+    recheck_reason: str | None
+    outcome_note: str | None
+    resolved_by: str | None
+    resolved_at: datetime | None
+    created_by: str
+    created_at: datetime
+
+
+class HoldingReplyRead(BaseModel):
+    """The holding reply staff send before asking accounting, in both languages, the
+    request's language first. It states no amount and no judgment on the notice."""
+
+    reply_drafts: list[ReplyDraft]
+    # Who accounting are: the configured addresses (for the screen's "Accounting are told").
+    accounting_configured: bool

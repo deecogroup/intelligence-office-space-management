@@ -4,7 +4,7 @@
 |---|---|
 | Story | US-12 Cancel a space, issue #53 (deecogroup/poc-intelligence-office-space-management) |
 | Owner | Ti Le (`quocti2003`) |
-| Written | Fri 27 Nov 2026: UI first (decisions 1, 2 and 5), then the backend (3, 4, 6 to 9) |
+| Written | Fri 27 Nov 2026: UI first (decisions 1, 2 and 5), then the backend (3, 4, 6 to 9); Sun 29 Nov 2026: merge with US-09 (decision 10) |
 | Reviewers needed | Thuy for decision 3 (a parking fee rule changes) and the new routes; the US-09 owner for decision 7 |
 | Branch | `feature/DC-53.cancel-space` (from `origin/develop` at `19ebd4e`) |
 | Read | #53 (no comments), #28 and #33 (data models), `frontend/ui-ux-design/ui-guide.md`, the "Change, adjust, cancel review (US-10 to US-12)" board of `ui-ux-template.html`, `modules/parking/` (`end_allocation`, `_process_ended`) |
@@ -91,6 +91,8 @@ Superseded for the backend commit by decision 4: the panel now calls the cancel 
 - The card works through the last day: on the last day nothing happens, the next day the
   job locks it ("locked at the end date, not at approval").
 
+Superseded by decision 10: US-09's daily pass does this and makes the offer.
+
 ### 8. The job runs hourly on a worker thread, over the tenants with a mailbox
 
 - Context: there is no job queue yet (#21) and no tenant list (#20). The stale reminders use
@@ -99,6 +101,28 @@ Superseded for the backend commit by decision 4: the panel now calls the cancel 
   active mailboxes to `parking.jobs.run_worker`, so parking does not import channels. Hourly,
   so a card is locked within an hour after midnight; one failing tenant does not stop the
   others. `SKIP LOCKED` keeps two workers from handling the same allocation.
+
+Superseded by decision 10: the worker runs US-09's daily pass instead.
+
+### 10. US-09's daily pass replaces US-12's own job (merge of develop, 29 Nov 2026)
+
+- Context: US-09 (#68, Vy) added `parking/daily.py`. Its `process_ended_allocations` runs
+  the same "allocation ended" handling once for every allocation whose last day is over
+  (the card is locked) and also offers the space to the queue (`offer_space_to_queue`); the
+  pass also expires holds. Its docstring calls this "the US-12 contract". `worker.py`
+  starts it hourly over the tenants with a mailbox, as decision 8 did.
+- Options: (A) keep both jobs; (B) keep US-12's job and call the offer from it; (C) drop
+  US-12's job and use US-09's pass.
+- Decision: C. Two jobs would handle each ended allocation twice and race on the same rows;
+  US-09's pass already makes the offer, which US-12's job left as a `TODO(US-09)`. Removed:
+  `parking/jobs.py`, `service.process_due_endings`, the `FreedSpace` schema and the
+  `ended-allocations` worker thread (`worker.py` is now develop's). The two job tests now
+  run `process_ended_allocations` and `daily.run_once` and check the same behaviour: nothing
+  on the last day, the card locked the day after, once only, and one failing tenant does
+  not stop the others.
+- What changes: US-09's query takes plain `FOR UPDATE` row locks instead of
+  `SKIP LOCKED`. A second worker waits instead of skipping, and PostgreSQL re-checks
+  `ended_processed_at` after the wait, so an allocation is still handled once.
 
 ### 9. New staff messages are in English
 
@@ -109,7 +133,7 @@ Superseded for the backend commit by decision 4: the panel now calls the cancel 
 
 ## Still open
 
-1. The freed-space offer (US-09), at the `TODO(US-09)` in `parking/jobs.py`.
+1. The freed-space offer: done by US-09's daily pass (decision 10).
 2. Notice period and whether billing stops at month end: answered by Ti (28 Nov 2026),
    question 2 below: no notice period, and the final month follows the 15th rule.
 3. The request's status after the cancel follows the reply (US-17): staff send the
@@ -119,11 +143,11 @@ Superseded for the backend commit by decision 4: the panel now calls the cancel 
 
 Ti answered question 2 on Sat 28 Nov 2026. It was meant for BeBee; ask BeBee to confirm it
 in the PR review or the next meeting. Questions 1, 3 and 4 are still open: Ti does not know
-yet whether Thuy, Vy and Di agree.
+yet whether Thuy and Di agree. Question 3 is answered by US-09's code.
 
 | # | Ask | Question | Answer, or what the code does until answered |
 |---|---|---|---|
 | 1 | Thuy (parking) | Do you agree with changing `last_month_basis` (a last day on the 15th is half a month, as in billing) and with the two new cancel routes? | Still open. Changed as in decision 3. |
 | 2 | BeBee | Is there a notice period for a cancel, and does billing stop on the last day or at the end of the month? | Answered (Ti, 28 Nov 2026): no notice period; the final month is half when the last day is on or before the 15th, full after it. The code already does this. |
-| 3 | Vy (US-09) | Is the freed-space list from `process_due_endings` enough to start the offer, or do you need more fields? | Still open. `TODO(US-09)` in `parking/jobs.py`; no offer is started. |
-| 4 | Di (platform) | Until #20's tenant list, is it fine that the daily job runs over the tenants that have an active mailbox? | Still open. As in decision 8. |
+| 3 | Vy (US-09) | Is the freed-space list from `process_due_endings` enough to start the offer, or do you need more fields? | Answered by US-09's code (PR #68): its daily pass makes the offer itself, so US-12's list is removed (decision 10). |
+| 4 | Di (platform) | Until #20's tenant list, is it fine that the daily job runs over the tenants that have an active mailbox? | Still open. US-09's daily pass does the same (decision 10). |

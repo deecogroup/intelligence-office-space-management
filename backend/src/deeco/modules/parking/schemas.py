@@ -80,6 +80,27 @@ class CompanyVehicles(BaseModel):
     vehicle_count: int
 
 
+HoldStatus = Literal["offered", "confirmed", "converted", "expired", "declined", "released"]
+
+
+class SpaceHoldRead(BaseModel):
+    """US-09: a freed space held for one waitlist entry."""
+
+    id: uuid.UUID
+    space_id: uuid.UUID
+    space_number: str
+    zone_name: str
+    vehicle_type: VehicleType
+    waitlist_entry_id: uuid.UUID
+    # First day the space is free for this customer.
+    held_from: date
+    # End of the last day to confirm, in the tenant's time zone.
+    expires_at: datetime
+    status: HoldStatus
+    status_reason: str | None
+    allocation_id: uuid.UUID | None
+
+
 # Zones, spaces and usage (US-21 #62). Counts are worked out for one day, never stored.
 
 SpaceStatus = Literal["active", "disabled"]
@@ -99,6 +120,8 @@ class ZoneRead(BaseModel):
     free_count: int
     # Active spaces with no registration on the day but one starting later.
     booked_count: int
+    # US-09: free spaces held for the first customer in the queue.
+    offered_count: int = 0
     disabled_count: int
 
 
@@ -131,6 +154,8 @@ class SpaceRead(BaseModel):
     holder: SpaceHolder | None = None
     # With no holder: the first day of the next registration, when one starts later.
     booked_from: date | None = None
+    # US-09: held for the first customer in the queue.
+    hold: SpaceHoldRead | None = None
 
 
 class TypeUsage(BaseModel):
@@ -441,15 +466,6 @@ class CancelRead(BaseModel):
     drafts: list[ConfirmationDraft]
 
 
-class FreedSpace(BaseModel):
-    """A space whose allocation ended, ready for the waitlist offer (US-09)."""
-
-    allocation_id: uuid.UUID
-    space_id: uuid.UUID
-    vehicle_type: VehicleType
-    end_date: date
-
-
 class CardReplacementRead(BaseModel):
     id: uuid.UUID
     reason: ReplacementReason
@@ -623,6 +639,33 @@ class WaitlistEntryRead(BaseModel):
     position: int | None = None
 
 
+class HoldDecline(BaseModel):
+    """US-09: the customer said no, or staff pass the space to the next in line."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Reason
+
+
+class OfferFreeSpace(BaseModel):
+    """US-09: offer a space that is free now to the first in that type's queue."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_type: VehicleType
+
+
+class ParkingSettingsRead(BaseModel):
+    # US-09: days a customer has to confirm a held space.
+    offer_hold_days: int
+
+
+class ParkingSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    offer_hold_days: int = Field(ge=1, le=30)
+
+
 class WaitlistRow(WaitlistEntryRead):
     """US-21: a row of the staff Waitlist page, with the names from Directory."""
 
@@ -631,6 +674,8 @@ class WaitlistRow(WaitlistEntryRead):
     # Swap entries (US-11): the space the member keeps while waiting.
     swap_from_zone_name: str | None = None
     swap_from_space_number: str | None = None
+    # US-09: the space held for this entry while its status is `offered`.
+    hold: SpaceHoldRead | None = None
 
 
 class WaitlistRemove(BaseModel):
@@ -654,13 +699,22 @@ class SwapRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     new_vehicle_type: VehicleType
+    # The vehicle that parks on the new space: one of the space holder's own vehicles, of
+    # the new type (DC-52 decision 1); a car does not move onto a scooter space.
+    new_vehicle_id: uuid.UUID
     # The specific space to allocate (must be free from effective_date onwards).
     space_id: uuid.UUID
     # First day on the new space; last day on the old space is effective_date - 1 day.
     effective_date: date
-    card_action: CardAction = "keep"
+    # A new zone usually needs another card, so replace is the default (DC-52 decision 2).
+    # Staff may keep the card instead (Ti, 28 Nov 2026; DC-52 question 1).
+    card_action: CardAction = "replace"
     # With `replace`: a card from stock picked by staff; otherwise lowest-numbered.
     new_card_id: uuid.UUID | None = None
+    # A start earlier than tomorrow leaves no day to register the card (as US-07).
+    confirm_short_notice: bool = False
+    # An effective date before today (staff saw the warning).
+    confirm_past_date: bool = False
     source_request_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
@@ -687,7 +741,35 @@ class SwapWaitlistRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     new_vehicle_type: VehicleType
+    # The vehicle of the new type, when the customer already has it in Directory.
+    new_vehicle_id: uuid.UUID | None = None
     source_request_id: uuid.UUID | None = None
+
+
+class SwapPreview(BaseModel):
+    """What a swap to `new_vehicle_type` from `effective_date` would find (US-11). Nothing is
+    saved: approval checks everything again."""
+
+    allocation: ParkedVehicle
+    new_vehicle_type: VehicleType
+    effective_date: date
+    # Free spaces of the new type from the effective date (US-05's check).
+    availability: Availability
+    # Set when the company's lease limit for the new type is reached.
+    limit_reason: str | None
+    # The allocation's card, and how many cards are in stock for a replacement.
+    current_card: str | None
+    in_stock: int
+    # The holder's open swap waitlist entry for this allocation, if any.
+    waiting: WaitlistEntryRead | None
+
+
+class WaitlistWithdraw(BaseModel):
+    """The customer withdraws: the entry leaves the queue, the space they hold is kept."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Reason
 
 
 class SwapWaitlistResult(BaseModel):
@@ -699,3 +781,16 @@ class SwapWaitlistResult(BaseModel):
     kept_allocation: ParkedVehicle
     # Drafts informing the customer of their position (Vietnamese + English).
     drafts: list[ConfirmationDraft]
+
+
+class SpaceUse(BaseModel):
+    """A company's lease limit for one vehicle type and the most spaces it holds on one day
+    (`day`) from the date asked about. `used >= limit`: no space can be added."""
+
+    limit: int
+    used: int
+    day: date
+
+    @property
+    def room(self) -> int:
+        return max(self.limit - self.used, 0)

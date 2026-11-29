@@ -321,7 +321,7 @@ def _tool_input(response: Any, tool_name: str) -> tuple[dict, str | None]:
 # analyze_request (US-03, US-04, US-06)
 
 ANALYZE_TASK = "analyze_request"
-ANALYZE_PROMPT_VERSION = "analyze_request.v3"
+ANALYZE_PROMPT_VERSION = "analyze_request.v4"
 
 
 @cache
@@ -364,6 +364,7 @@ ANALYZE_TOOL = Tool(
             "missing_fields",
             "unclear",
             "vehicle_counts",
+            "vehicles",
         ],
         "properties": {
             "type": {"type": "string", "enum": list(analysis.REQUEST_TYPES)},
@@ -402,6 +403,26 @@ ANALYZE_TOOL = Tool(
                         "vehicle_type": {"type": "string", "enum": ["car", "scooter"]},
                         "count": {"type": "integer"},
                         "count_text": _TEXT,
+                    },
+                },
+            },
+            "vehicles": {
+                "type": "array",
+                "description": "Each vehicle's details, only when the email gives several.",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": [
+                        "vehicle_type",
+                        "vehicle_owner_text",
+                        "vehicle_model_text",
+                        "plate_text",
+                    ],
+                    "properties": {
+                        "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
+                        "vehicle_owner_text": _nullable(_TEXT),
+                        "vehicle_model_text": _nullable(_TEXT),
+                        "plate_text": _nullable(_TEXT),
                     },
                 },
             },

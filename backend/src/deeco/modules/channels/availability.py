@@ -33,7 +33,7 @@ from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import Request, RequestAvailabilityCheck
 from deeco.modules.channels.schemas import RequestRead
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import VehicleType, WaitlistJoin
+from deeco.modules.parking.schemas import SpaceUse, VehicleType, WaitlistJoin
 
 logger = logging.getLogger("deeco.channels.availability")
 
@@ -113,7 +113,7 @@ def check_request(
     single = len(wanted) == 1 and wanted[0][1] == 1
     joined = (
         _join_waitlist(session, request, extracted, actor)
-        if single and rows[0].free_count == 0
+        if single and rows[0].free_count == 0 and not _at_limit(session, request, rows[0])
         else None
     )
     session.commit()
@@ -235,6 +235,17 @@ def _join_waitlist(
     return joined
 
 
+def _at_limit(session: Session, request: Request, row: RequestAvailabilityCheck) -> bool:
+    """The company already uses every space of this type its lease allows: a free space
+    would not help, so the customer is not queued for one (staff talk to the company)."""
+    if request.company_id is None:
+        return False
+    use = parking.company_space_use(
+        session, request.tenant_id, request.company_id, row.vehicle_type, row.start_date
+    )
+    return use is not None and use.room == 0
+
+
 def _cannot_check(request: Request, extracted: Extracted | None) -> str | None:
     if request.type != CHECKED_TYPE:
         return "Only New space requests are checked for a free space."
@@ -246,11 +257,16 @@ def _cannot_check(request: Request, extracted: Extracted | None) -> str | None:
 
 
 def free_spaces(
-    session: Session, tenant_id: uuid.UUID, extracted: Extracted, today: date | None = None
-) -> tuple[list[tuple[str, int, int]], date | None]:
-    """For the draft: (vehicle type, how many asked for, free count) per requested type, and
-    the start date asked for (None when none could be read). Reads only, nothing stored: the
-    draft is written when the request is labelled, before or after the stored check."""
+    session: Session,
+    tenant_id: uuid.UUID,
+    extracted: Extracted,
+    company_id: uuid.UUID | None = None,
+    today: date | None = None,
+) -> tuple[list[tuple[str, int, int, SpaceUse | None]], date | None]:
+    """For the draft: (vehicle type, how many asked for, free count, the company's lease use
+    or None without a limit) per requested type, and the start date asked for (None when
+    none could be read). Reads only, nothing stored: the draft is written when the request
+    is labelled, before or after the stored check."""
     start, source = _start_date(extracted, today or parking.tenant_today())
     found = [
         (
@@ -259,6 +275,9 @@ def free_spaces(
             parking.check_availability(
                 session, tenant_id, VehicleType(vehicle_type), start
             ).free_count,
+            parking.company_space_use(session, tenant_id, company_id, vehicle_type, start)
+            if company_id
+            else None,
         )
         for vehicle_type, count in analysis.requested_vehicles(extracted)
     ]

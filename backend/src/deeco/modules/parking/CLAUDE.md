@@ -10,6 +10,8 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
   `parking_card_events`, `parking_card_replacements` (migration 0009),
   `parking_allocation_vehicles` (0017, the vehicle history of an allocation),
+  `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
+  indexes in 0023), `parking_space_holds` and `parking_settings` (0027, US-09).
 - Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
   `list_zones` counts each zone's spaces on a day (held, free by the `check_availability`
   rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder
@@ -19,8 +21,6 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   `update_allocation` refuses to stretch a registration onto a disabled space.
   `get_usage_by_day` reads one day (the spec's `from, to, zone_id` is not needed by the
   page); its plates are each registration's current vehicle.
-  `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
-  indexes in 0023).
 - Change vehicle (US-10): `change_vehicle` swaps the vehicle inside the same allocation from
   the effective date (never ends it and starts another), closes the current history row the
   day before and opens one for the new vehicle; the card is kept (`move_card_to_vehicle`) or
@@ -28,19 +28,29 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   spans the allocation's dates (create, date fixes, end and void keep it in step). Since 0017
   an allocation may hold one active card plus locked ones of earlier vehicles: an active card
   always carries the allocation's current vehicle. Effective date: today or earlier only.
+- Space type swap (US-11): `swap_allocation` ends the allocation the day before the effective
+  date (`end_reason = 'swapped'`) and starts a new one on a space of the new type for the
+  holder's vehicle of that type; card replaced by default or kept (moved, with an event);
+  company lease limit checked; the holder's swap waitlist entry closes as `allocated`.
+  `preview_swap` (free spaces, limit, card, open entry), `join_swap_waitlist`,
+  `withdraw_waitlist_entry`. Decisions: `docs/decisions/DC-52-us-11-adjust-space.md`.
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
 - Cancel a space (US-12): `preview_cancel` and `cancel_allocation` (company check, a reason
   for a past last day, `end_reason='cancelled'`, bilingual `cancel_draft`) share `_end_on`
   with `end_allocation`. The final month is half when the last day is on or before the 15th
-  (same as billing). `process_due_endings` (daily job, `jobs.py`, started by `worker.py`)
-  locks the card the day after the last day and returns the freed spaces for US-09.
-- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `jobs.py`.
+  (same as billing). The day after the last day, the daily pass (`daily.py`,
+  `process_ended_allocations`, US-09) locks the card and offers the space to the queue.
+- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `daily.py`.
+- Lease limit: `_check_space_limit` refuses an allocation past the company's limit;
+  `company_space_use` (read only, `SpaceUse`) gives the same count for Channels' free-space
+  check, draft and approval screen. Both use `_space_use`, so they cannot disagree.
 - Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
-  what a request approved.
+  what a request approved. `next_card_codes(count)` (read only) gives the lowest codes in
+  stock, one per vehicle when Channels approves several at once (DC-41).
 - Waitlist (US-08, US-11): one queue per vehicle type, shared by new-space (`kind = 'new'`)
   and swap (`kind = 'swap'`, `join_swap_waitlist`) entries. The position is derived, never
   stored (`_waitlist_read`): rank among `waiting` and `offered` entries by
@@ -57,8 +67,25 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   from Directory and, for a swap entry, the space kept while waiting; `POST
   /parking/waitlist/{id}/remove` is `leave_waitlist(status="removed")` with the staff's
   reason. The page reads the request number from channels itself, since parking never
-  imports channels. Holds and offers come with US-09;
-  staff reordering (open with BeBee) would change `queued_at` with an audit entry.
+  imports channels. Staff reordering (open with BeBee) would change `queued_at` with an
+  audit entry.
+- Offer a freed space (US-09 #50, Vy): `offer_space_to_queue(space_id, held_from)` holds a
+  space for the first `waiting` entry of its type (flushes; the caller commits). The entry
+  becomes `offered` and keeps its place. The hold runs to the end of the
+  `offer_hold_days`-th day (`parking_settings`, 3 by default, `GET`/`PUT /parking/settings`).
+  It is called when an allocation's end is processed (`_process_ended`, from the day after
+  the end), an allocation is voided, a space is added or unblocked, and a hold is declined,
+  expires or is released. An active hold (`offered`/`confirmed`) keeps the space out of
+  `check_availability` except for `for_entry_id`. `create_allocation` takes a held space
+  only for the entry's own request, and `swap_allocation` only for its swap entry; both
+  convert the hold. `disable_space` and stretching an allocation onto the held period are
+  refused. `confirm_hold` (staff press "They accepted") stops the expiry. `decline_hold`
+  ("Offer to next in line now") and `expire_holds` end the entry as `declined`/`expired`
+  and offer the next. An entry leaving another way releases its hold. `on_hold_changed`
+  tells listeners (channels emails) after each commit. `daily.run_once`
+  (`process_ended_allocations`, then `expire_holds`) runs hourly on a worker thread
+  (`parking_daily_interval_seconds`) until the job queue (#21); it is the US-12 daily job's
+  allocation-ended part too.
 
 ## Calls
 

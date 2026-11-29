@@ -22,8 +22,8 @@ import {
  *    or full, and the card is locked from the next day. A past last day needs a reason.
  * 3. "Approve cancel" ends the allocation (`end_reason` cancelled) for the request's company
  *    only, and returns the confirmation in both languages for staff to send.
- * The daily job locks the card the day after the last day. Offering the freed space to the
- * queue comes with US-09.
+ * The daily pass (US-09) locks the card the day after the last day and offers the freed
+ * space to the first in the queue.
  * Decisions: docs/decisions/DC-53-us-12-cancel-space.md. */
 
 type Allocation = {
@@ -234,8 +234,8 @@ export function CancelSpacePanel({
       </div>
       <p className="sr-note sr-mt">
         Last day on or before the 15th: half a month; after the 15th: a full month. The card works
-        through the last day and is locked the next day. Offering the freed space to the queue
-        comes with US-09.
+        through the last day and is locked the next day, when the space is offered to the first in
+        the queue.
       </p>
     </div>
   );

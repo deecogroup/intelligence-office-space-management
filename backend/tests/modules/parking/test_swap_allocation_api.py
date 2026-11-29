@@ -1,35 +1,43 @@
-"""US-11 Adjust a space (#52): staff approve a space-type swap or join the waitlist.
+"""US-11 Adjust a space (#52): staff swap a space's type, or queue the holder for it.
 
-Each test is one Given/When/Then from the issue's test scenarios or its rules.
-They run on SQLite and, with TEST_DATABASE_URL, on PostgreSQL.
+Each test is one Given/When/Then of the issue's test scenarios, one of its rules, or one of
+the decisions in docs/decisions/DC-52-us-11-adjust-space.md. They run on SQLite and, with
+TEST_DATABASE_URL, on PostgreSQL.
 
 Seed (BeBee):
-- Anh (administrator of Acme) holds C1-01 with car-anh since 1 Jun 2026, card 0001.
-- S1 is full (4 scooter allocations).
-- C1-05 is the only free car space.
-- With `free_spaces=True`: zones C2 and S2 are added with free spaces (S2-01, S2-02 ...).
+- Anh (administrator of Acme) holds C1-01 with car 51A-123.45 since 1 Jun 2026, card 0001.
+- Acme may hold 3 scooter spaces and holds 2 (S1-01, S1-04); Lotus may hold 2 and holds 2.
+- S1 is full; with `free_spaces=True` zones C2 and S2 add free spaces (S2-01, S2-02 ...).
+- Cards 0009 to 0012 are in stock.
 """
 
+import uuid
 from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from deeco.core.tenancy import set_tenant
+from deeco.modules.directory import service as directory
+from deeco.modules.directory.schemas import VehicleCreate
 from deeco.modules.parking import seed as parking_seed
+from deeco.modules.parking import service
 from deeco.modules.parking.service import tenant_today
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
 HEADERS = {"X-Tenant-Id": str(BEBEE)}
 API = "/api/v1/parking"
 TODAY = tenant_today()
+# Two days ahead: no short-notice confirmation needed (a card is registered a day ahead).
+SOON = TODAY + timedelta(days=2)
 
 
 def sid(key: str) -> str:
     return str(parking_seed.seed_id(BEBEE, key))
 
 
-C1_01_ALLOC = sid("allocation:c1-01")  # Anh's car allocation on C1-01
+C1_01 = sid("allocation:c1-01")  # Anh's car allocation on C1-01
 ANH_CAR = sid("vehicle:car-anh")
 
 
@@ -48,171 +56,286 @@ def seeded_free(client: TestClient) -> TestClient:
     return client
 
 
-def swap(client: TestClient, allocation_id: str, **body) -> dict:
+def add_vehicle(
+    client: TestClient,
+    member: str = "anh",
+    plate: str = "59-K1 777.88",
+    vehicle_type: str = "scooter",
+) -> str:
+    """A vehicle of the new type in Directory, as staff add it before approving."""
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        vehicle = directory.create_vehicle(
+            session,
+            BEBEE,
+            VehicleCreate(
+                member_id=sid(f"member:{member}"),
+                plate=plate,
+                vehicle_type=vehicle_type,
+                brand_model="Honda Lead",
+            ),
+            "staff",
+        )
+    return str(vehicle.id)
+
+
+def swap(client: TestClient, allocation_id: str, vehicle_id: str, **body):
+    payload = {
+        "new_vehicle_type": "scooter",
+        "new_vehicle_id": vehicle_id,
+        "space_id": sid("space:S2-01"),
+        "effective_date": str(SOON),
+        **body,
+    }
+    return client.post(f"{API}/allocations/{allocation_id}/swap", json=payload, headers=HEADERS)
+
+
+def waitlist(client: TestClient, allocation_id: str, **body):
+    payload = {"new_vehicle_type": "scooter", **body}
     return client.post(
-        f"{API}/allocations/{allocation_id}/swap",
-        json=body,
-        headers=HEADERS,
+        f"{API}/allocations/{allocation_id}/swap-waitlist", json=payload, headers=HEADERS
     )
 
 
-def waitlist(client: TestClient, allocation_id: str, **body) -> dict:
-    return client.post(
-        f"{API}/allocations/{allocation_id}/swap-waitlist",
-        json=body,
-        headers=HEADERS,
-    )
+def preview(client: TestClient, allocation_id: str, **params):
+    params.setdefault("new_vehicle_type", "scooter")
+    return client.get(f"{API}/allocations/{allocation_id}/swap", params=params, headers=HEADERS)
 
 
-# ---------------------------------------------------------------------------
-# swap_allocation — space available
-# ---------------------------------------------------------------------------
+def card(client: TestClient, code: str) -> dict:
+    return client.get(f"{API}/cards/{sid(f'card:{code}')}", headers=HEADERS).json()
 
 
-def test_swap_ends_old_and_starts_new(seeded_free: TestClient) -> None:
-    """Given a free scooter space, when staff approve a car-to-scooter swap,
-    then the car allocation ends and the scooter one starts on the same date."""
-    free_scooter = sid("space:S2-01")
-    effective = TODAY
-    resp = swap(
-        seeded_free,
-        C1_01_ALLOC,
-        new_vehicle_type="scooter",
-        space_id=free_scooter,
-        effective_date=str(effective),
-    )
-    assert resp.status_code == 201, resp.text
-    body = resp.json()
-
-    old = body["old_allocation"]
-    new = body["new_allocation"]
-    assert old["end_reason"] == "swapped"
-    assert old["end_date"] == str(effective - timedelta(days=1))
-    assert new["start_date"] == str(effective)
-    assert new["end_date"] is None
-    assert new["vehicle_type"] == "scooter"
-    # Same vehicle moves over (no vehicle change, only space type changes).
-    assert new["vehicle_id"] == ANH_CAR
-    # Confirmation drafts (Vietnamese + English).
-    assert len(body["drafts"]) == 2
-    subjects = [d["subject"] for d in body["drafts"]]
-    assert any("xe máy" in s or "scooter" in s for s in subjects)
+def queue(client: TestClient) -> list:
+    """Everyone waiting for a scooter space now (Parking's own list)."""
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        return service.list_waitlist(session, BEBEE, "scooter")
 
 
-def test_swap_old_space_is_no_longer_free(seeded_free: TestClient) -> None:
-    """After the swap, the old car space is free and the new scooter space is taken."""
-    free_scooter = sid("space:S2-01")
-    effective = TODAY
-    swap(
-        seeded_free,
-        C1_01_ALLOC,
-        new_vehicle_type="scooter",
-        space_id=free_scooter,
-        effective_date=str(effective),
-    )
-    avail_car = seeded_free.get(
+def entry_now(client: TestClient, entry_id: str):
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        return service.get_waitlist_entry(session, BEBEE, uuid.UUID(entry_id))
+
+
+# Scenario 1 (AC 1, AC 2): a free scooter space; staff approve a car-to-scooter swap: the car
+# allocation ends and the scooter one starts on the same date.
+
+
+def test_a_free_space_of_the_new_type_is_found(seeded_free: TestClient) -> None:
+    shown = preview(seeded_free, C1_01, effective_date=str(SOON))
+    assert shown.status_code == 200, shown.text
+    body = shown.json()
+    assert body["availability"]["free_count"] == 15
+    assert body["availability"]["candidates"][0]["number"] == "S2-01"
+    assert body["limit_reason"] is None
+    assert (body["current_card"], body["in_stock"]) == ("0001", 4)
+    assert body["waiting"] is None
+
+
+def test_swap_ends_the_car_allocation_and_starts_the_scooter_one(seeded_free: TestClient) -> None:
+    scooter = add_vehicle(seeded_free)
+    response = swap(seeded_free, C1_01, scooter)
+    assert response.status_code == 201, response.text
+    old, new = response.json()["old_allocation"], response.json()["new_allocation"]
+    assert (old["end_reason"], old["end_date"]) == ("swapped", str(SOON - timedelta(days=1)))
+    assert (new["start_date"], new["end_date"]) == (str(SOON), None)
+    assert (new["space_number"], new["vehicle_type"]) == ("S2-01", "scooter")
+    # Decision 1: the scooter parks on the scooter space, not the car.
+    assert new["vehicle_id"] == scooter and new["plate"] == "59-K1 777.88"
+    assert old["vehicle_id"] == ANH_CAR
+
+
+def test_the_card_is_replaced_by_default(seeded_free: TestClient) -> None:
+    body = swap(seeded_free, C1_01, add_vehicle(seeded_free)).json()
+    assert body["new_allocation"]["card_code"] == "0009"
+    old_card = card(seeded_free, "0001")
+    assert (old_card["status"], old_card["plate"]) == ("locked", "51A-123.45")
+
+
+def test_kept_card_moves_to_the_new_space_and_vehicle_with_its_history(
+    seeded_free: TestClient,
+) -> None:
+    body = swap(seeded_free, C1_01, add_vehicle(seeded_free), card_action="keep").json()
+    assert body["new_allocation"]["card_code"] == "0001"
+    kept = card(seeded_free, "0001")
+    assert kept["status"] == "active"
+    assert kept["allocation_id"] == body["new_allocation"]["allocation_id"]
+    assert kept["plate"] == "59-K1 777.88"
+    assert kept["history"][-1]["action"] == "move_allocation"
+
+
+def test_drafts_come_in_both_languages(seeded_free: TestClient) -> None:
+    drafts = swap(seeded_free, C1_01, add_vehicle(seeded_free)).json()["drafts"]
+    assert [d["language"] for d in drafts] == ["vi", "en"]
+    assert "S2-01" in drafts[0]["body"] and "S2-01" in drafts[1]["body"]
+
+
+# Scenario 3 (as far as it goes without US-09): after the swap, the car space is free for the
+# car queue from the effective date.
+
+
+def test_the_old_space_is_free_from_the_effective_date(seeded_free: TestClient) -> None:
+    swap(seeded_free, C1_01, add_vehicle(seeded_free))
+    free = seeded_free.get(
         f"{API}/availability",
-        params={"vehicle_type": "car"},
+        params={"vehicle_type": "car", "start_date": str(SOON), "limit": 50},
         headers=HEADERS,
     ).json()
-    avail_scooter = seeded_free.get(
-        f"{API}/availability",
-        params={"vehicle_type": "scooter"},
-        headers=HEADERS,
-    ).json()
-    # C1-01 is now free again (old allocation ended).
-    car_free_numbers = [c["number"] for c in avail_car["candidates"]]
-    assert "C1-01" in car_free_numbers
-    # S2-01 is now taken.
-    scooter_free_numbers = [c["number"] for c in avail_scooter["candidates"]]
-    assert "S2-01" not in scooter_free_numbers
+    assert "C1-01" in [c["number"] for c in free["candidates"]]
 
 
-def test_swap_refused_wrong_type(seeded_free: TestClient) -> None:
-    """Swapping to a space whose zone type doesn't match the requested type is refused."""
-    car_space = sid("space:C2-01")
-    resp = swap(
-        seeded_free,
-        C1_01_ALLOC,
-        new_vehicle_type="scooter",
-        space_id=car_space,
-        effective_date=str(TODAY),
-    )
-    assert resp.status_code == 422
-    assert "xe máy" in resp.json()["detail"] or "scooter" in resp.json()["detail"]
+# Scenario 2 (AC 3): no scooter space: the customer keeps the car space and is #N in the
+# scooter queue, and is told so.
 
 
-def test_swap_refused_space_not_free(seeded: TestClient) -> None:
-    """Swapping to an already-allocated scooter space is refused."""
-    taken_scooter = sid("space:S1-01")
-    resp = swap(
-        seeded,
-        C1_01_ALLOC,
-        new_vehicle_type="scooter",
-        space_id=taken_scooter,
-        effective_date=str(TODAY),
-    )
-    assert resp.status_code == 409
-
-
-def test_swap_refused_unknown_allocation(seeded_free: TestClient) -> None:
-    """Swapping a non-existent allocation returns 404."""
-    import uuid
-
-    free_scooter = sid("space:S2-01")
-    resp = swap(
-        seeded_free,
-        str(uuid.uuid4()),
-        new_vehicle_type="scooter",
-        space_id=free_scooter,
-        effective_date=str(TODAY),
-    )
-    assert resp.status_code == 404
-
-
-# ---------------------------------------------------------------------------
-# join_swap_waitlist — no space available
-# ---------------------------------------------------------------------------
-
-
-def test_join_waitlist_when_full(seeded: TestClient) -> None:
-    """Given no scooter space, when processed, then the customer keeps the car space
-    and is #1 on the scooter queue."""
-    resp = waitlist(seeded, C1_01_ALLOC, new_vehicle_type="scooter")
-    assert resp.status_code == 201, resp.text
-    body = resp.json()
-
+def test_none_free_keeps_the_space_and_queues_the_holder(seeded: TestClient) -> None:
+    assert preview(seeded, C1_01).json()["availability"]["free_count"] == 0
+    ahead = len(queue(seeded))
+    response = waitlist(seeded, C1_01, new_vehicle_id=add_vehicle(seeded))
+    assert response.status_code == 201, response.text
+    body = response.json()
     entry = body["waitlist_entry"]
-    assert entry["kind"] == "swap"
-    assert entry["vehicle_type"] == "scooter"
-    assert entry["swap_from_allocation_id"] == C1_01_ALLOC
-    assert entry["status"] == "waiting"
-    # One queue per type for new spaces and swaps: the seed's two scooter customers (US-08)
-    # are ahead.
-    assert entry["position"] == 3
-
-    # Existing allocation is unchanged.
-    kept = body["kept_allocation"]
-    assert kept["allocation_id"] == C1_01_ALLOC
-    assert kept["end_date"] is None
-
-    # Drafts inform the customer of their position.
-    assert len(body["drafts"]) == 2
-    assert any("1" in d["body"] for d in body["drafts"])
+    assert (entry["kind"], entry["status"], entry["vehicle_type"]) == ("swap", "waiting", "scooter")
+    # Number N: behind everyone already waiting for a scooter space.
+    assert entry["plate"] == "59K177788" and entry["position"] == ahead + 1
+    assert body["kept_allocation"]["allocation_id"] == C1_01
+    assert body["kept_allocation"]["end_date"] is None
+    vi, en = body["drafts"]
+    assert f"#{entry['position']}" in vi["body"] and f"#{entry['position']}" in en["body"]
+    # The preview now shows the open entry.
+    assert preview(seeded, C1_01).json()["waiting"]["id"] == entry["id"]
 
 
-def test_join_waitlist_idempotent(seeded: TestClient) -> None:
-    """Submitting the same swap waitlist request twice returns the same entry."""
-    r1 = waitlist(seeded, C1_01_ALLOC, new_vehicle_type="scooter")
-    r2 = waitlist(seeded, C1_01_ALLOC, new_vehicle_type="scooter")
-    assert r1.status_code == 201
-    assert r2.status_code == 201
-    assert r1.json()["waitlist_entry"]["id"] == r2.json()["waitlist_entry"]["id"]
+def test_joining_twice_returns_the_same_entry(seeded: TestClient) -> None:
+    first = waitlist(seeded, C1_01).json()["waitlist_entry"]
+    second = waitlist(seeded, C1_01).json()["waitlist_entry"]
+    assert second["id"] == first["id"]
 
 
-def test_join_waitlist_refused_unknown_allocation(seeded: TestClient) -> None:
-    """Joining the waitlist for a non-existent allocation returns 404."""
-    import uuid
+def test_the_swap_closes_the_holders_swap_entry(seeded_free: TestClient) -> None:
+    entry = waitlist(seeded_free, C1_01).json()["waitlist_entry"]
+    swap(seeded_free, C1_01, add_vehicle(seeded_free))
+    assert preview(seeded_free, C1_01).json()["waiting"] is None
+    left = entry_now(seeded_free, entry["id"])
+    assert (left.status, left.position) == ("allocated", None)
 
-    resp = waitlist(seeded, str(uuid.uuid4()), new_vehicle_type="scooter")
-    assert resp.status_code == 404
+
+# Scenario 4: a withdrawn swap request leaves the queue; the car space is unchanged.
+
+
+def test_a_withdrawn_request_leaves_the_queue_and_keeps_the_space(seeded: TestClient) -> None:
+    entry = waitlist(seeded, C1_01).json()["waitlist_entry"]
+    response = seeded.post(
+        f"{API}/waitlist/{entry['id']}/withdraw",
+        json={"reason": "The customer kept the car"},
+        headers=HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    assert (response.json()["status"], response.json()["position"]) == ("withdrawn", None)
+    assert preview(seeded, C1_01).json()["waiting"] is None
+    rows = seeded.get(f"{API}/vehicles", headers=HEADERS).json()
+    c1 = next(r for r in rows if r["allocation_id"] == C1_01)
+    assert (c1["space_number"], c1["end_date"], c1["card_code"]) == ("C1-01", None, "0001")
+
+
+def test_withdrawing_needs_a_reason(seeded: TestClient) -> None:
+    entry = waitlist(seeded, C1_01).json()["waitlist_entry"]
+    response = seeded.post(
+        f"{API}/waitlist/{entry['id']}/withdraw", json={"reason": " "}, headers=HEADERS
+    )
+    assert response.status_code == 422
+
+
+# Refused with the reason.
+
+
+@pytest.mark.parametrize(
+    ("vehicle", "reason"),
+    [
+        ({"member": "binh", "plate": "59-K1 111.11"}, "không thuộc người giữ chỗ"),
+        ({"vehicle_type": "car", "plate": "51K-222.33"}, "không phải xe máy"),
+    ],
+)
+def test_the_new_vehicle_must_be_the_holders_of_the_new_type(
+    seeded_free: TestClient, vehicle: dict, reason: str
+) -> None:
+    response = swap(seeded_free, C1_01, add_vehicle(seeded_free, **vehicle))
+    assert response.status_code == 422
+    assert reason in response.json()["detail"]
+
+
+def test_a_space_of_another_type_is_refused(seeded_free: TestClient) -> None:
+    response = swap(seeded_free, C1_01, add_vehicle(seeded_free), space_id=sid("space:C2-01"))
+    assert response.status_code == 422
+    assert "dành cho ô tô" in response.json()["detail"]
+
+
+def test_a_taken_space_is_refused(seeded: TestClient) -> None:
+    response = swap(seeded, C1_01, add_vehicle(seeded), space_id=sid("space:S1-01"))
+    assert response.status_code == 409
+
+
+def test_the_company_lease_limit_applies(seeded_free: TestClient) -> None:
+    # Lotus holds its 2 scooter spaces; Dũng's car allocation starts 1 Jan 2027.
+    dung = sid("allocation:c1-03-future")
+    response = swap(
+        seeded_free,
+        dung,
+        add_vehicle(seeded_free, member="dung", plate="59-K1 333.44"),
+        effective_date="2027-01-02",
+    )
+    assert response.status_code == 422
+    assert "2/2" in response.json()["detail"]
+    shown = preview(seeded_free, dung, effective_date="2027-01-02").json()
+    assert "2/2" in shown["limit_reason"]
+
+
+def test_the_old_space_keeps_at_least_one_day(seeded_free: TestClient) -> None:
+    response = swap(seeded_free, C1_01, add_vehicle(seeded_free), effective_date="2026-06-01")
+    assert response.status_code == 422
+    assert "01/06/2026" in response.json()["detail"]
+
+
+def test_replace_with_no_stock_changes_nothing(seeded_free: TestClient) -> None:
+    for code in ("0009", "0010", "0011", "0012"):
+        seeded_free.post(
+            f"{API}/cards/{sid(f'card:{code}')}/status", json={"status": "retired"}, headers=HEADERS
+        )
+    response = swap(seeded_free, C1_01, add_vehicle(seeded_free))
+    assert response.status_code == 422
+    assert "Hết thẻ" in response.json()["detail"]
+    assert preview(seeded_free, C1_01).json()["allocation"]["end_date"] is None
+
+
+# Dates (decision 3): short notice and past dates need a confirmation.
+
+
+def test_a_short_notice_date_needs_confirmation(seeded_free: TestClient) -> None:
+    scooter = add_vehicle(seeded_free)
+    refused = swap(seeded_free, C1_01, scooter, effective_date=str(TODAY))
+    assert refused.status_code == 422 and refused.json()["code"] == "confirmation_required"
+    done = swap(seeded_free, C1_01, scooter, effective_date=str(TODAY), confirm_short_notice=True)
+    assert done.status_code == 201, done.text
+
+
+def test_a_past_date_needs_confirmation_and_keeps_the_card(seeded_free: TestClient) -> None:
+    scooter = add_vehicle(seeded_free)
+    past = str(TODAY - timedelta(days=3))
+    refused = swap(seeded_free, C1_01, scooter, effective_date=past, card_action="keep")
+    assert refused.status_code == 422 and refused.json()["code"] == "confirmation_required"
+    done = swap(
+        seeded_free, C1_01, scooter, effective_date=past, card_action="keep", confirm_past_date=True
+    )
+    assert done.status_code == 201, done.text
+    # The old allocation's end was processed, but the kept card had moved first.
+    assert done.json()["new_allocation"]["card_code"] == "0001"
+    assert card(seeded_free, "0001")["status"] == "active"
+
+
+def test_unknown_allocation_or_vehicle(seeded_free: TestClient) -> None:
+    unknown = sid("allocation:nope")
+    assert swap(seeded_free, unknown, add_vehicle(seeded_free)).status_code == 404
+    assert swap(seeded_free, C1_01, sid("vehicle:nope")).status_code == 404
+    assert waitlist(seeded_free, unknown).status_code == 404

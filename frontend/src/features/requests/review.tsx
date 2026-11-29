@@ -1,10 +1,11 @@
 "use client";
 
 import { formatPlate } from "@/lib/plate";
-import { App, Button, Spin } from "antd";
+import { App, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { CancelSpacePanel } from "@/features/parking/space-cancel";
+import { SpaceSwapPanel } from "@/features/parking/space-swap";
 import { StatusChip } from "./chips";
 import { ReplyPanel } from "./request-detail";
 import {
@@ -179,13 +180,6 @@ function ReviewChange(props: ScreenProps) {
     });
   }, [tenantId, detail.company_id]);
 
-  const primary = {
-    vehicle: "Approve change and send reply",
-    adjust: "Approve new space and send reply",
-    cancel: "Approve cancel and send reply",
-  }[tab];
-  const story = { vehicle: "US-10", adjust: "US-11", cancel: "US-12" }[tab];
-
   const allocationPicker = (legend: string) =>
     !detail.company_id ? (
       <p className="sr-missing-text">The sender is not matched to a company, so their allocations are unknown.</p>
@@ -222,19 +216,24 @@ function ReviewChange(props: ScreenProps) {
         <ReplyAndDecision
           {...props}
           decisions={
-            tab !== "cancel" && (
-              <Button type="primary" disabled>
-                {primary}
-              </Button>
-            )
+            // Change vehicle (US-10), Adjust space (US-11) and Cancel space (US-12) are
+            // approved in their own panels; the reply is sent here.
+            null
           }
           blockedNote={
-            tab === "cancel" ? (
-              <>Approve the cancel in the Cancel space section, then send the reply here.</>
+            tab === "vehicle" ? (
+              <>
+                Approve the change in the <b>Vehicle change</b> panel of the request, then send
+                the reply here.
+              </>
+            ) : tab === "adjust" ? (
+              <>
+                Approve the new space or join the queue under <b>Adjust spaces</b>, then send the
+                reply here.
+              </>
             ) : (
               <>
-                Changing the allocation from the request comes with {story}. For now make the change
-                under <b>Parking → Parking registration</b>, then send the reply here.
+                Approve the cancel in the <b>Cancel space</b> section, then send the reply here.
               </>
             )
           }
@@ -295,6 +294,17 @@ function ReviewChange(props: ScreenProps) {
               {e?.start_date?.value ? ` from ${formatDate(e.start_date.value)}` : ""}
             </dd>
           </dl>
+          {allocations && allocations.length > 0 && (
+            <div className="sr-mt">
+              <SpaceSwapPanel
+                tenantId={tenantId}
+                requestId={detail.id}
+                allocations={allocations}
+                askedType={e?.vehicle_type ?? null}
+                askedDate={e?.start_date?.value ?? null}
+              />
+            </div>
+          )}
         </Section>
       )}
 

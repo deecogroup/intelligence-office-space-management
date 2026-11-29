@@ -74,6 +74,23 @@ SUMMARY_MAX = 300
 SUMMARY_EN_MAX = 200
 # How many vehicles of one type a request may ask for; more is read as not a count.
 MAX_VEHICLE_COUNT = 50
+# The details asked per vehicle when a request is for several ("Xe số 2: Số xe"), and how
+# many vehicles are listed one by one. Above that, staff deal with the list (for example an
+# Excel file) and the request asks as for one vehicle.
+VEHICLE_FIELDS: tuple[str, ...] = ("vehicle_owner", "plate", "vehicle_model", "vehicle_type")
+MAX_LISTED_VEHICLES = 10
+
+
+class VehicleOutput(BaseModel):
+    """One entry of the model's `vehicles` (analyze_request.v4): one vehicle's details, when
+    the email gives details for more than one."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    vehicle_type: VehicleType | None = None
+    vehicle_owner_text: str | None = None
+    vehicle_model_text: str | None = None
+    plate_text: str | None = None
 
 
 class VehicleCountOutput(BaseModel):
@@ -111,6 +128,8 @@ class AnalyzeOutput(BaseModel):
     unclear: bool = False
     # analyze_request.v3: how many vehicles per type, when the email says. Empty for v1, v2.
     vehicle_counts: list[VehicleCountOutput] = Field(default_factory=list)
+    # analyze_request.v4: each vehicle's details when there are several. Empty before v4.
+    vehicles: list[VehicleOutput] = Field(default_factory=list)
 
 
 class VehicleCount(BaseModel):
@@ -131,9 +150,11 @@ class PlateValue(BaseModel):
 class DateValue(BaseModel):
     text: str
     # Set only when code could read the date without doubt, or from the model's relative
-    # date (then `source` is "relative" and staff see it as a suggestion).
+    # date (then `source` is "relative" and staff see it as a suggestion). "period": a part
+    # of a month ("giữa tháng sau", "early next month") read by code as one day (early the
+    # 1st, mid the 15th, late the last day); the draft asks the customer to confirm it.
     value: date | None
-    source: Literal["text", "relative"] | None
+    source: Literal["text", "relative", "period"] | None
     # Day and month could be swapped (03/04): staff decide, nothing is stored as a date.
     ambiguous: bool = False
     # Both readings of an ambiguous date, day first.
@@ -164,18 +185,101 @@ class Extracted(BaseModel):
     # `vehicle_type`. With entries, the vehicle type is known even when `vehicle_type` is
     # null (more than one type).
     vehicle_counts: list[VehicleCount] = Field(default_factory=list)
+    # Two or more vehicles, one entry each in the order of the email (up to
+    # MAX_LISTED_VEHICLES), each with what it still needs. Then the owner, plate and model
+    # above are empty: the details are per vehicle. Empty for one vehicle (the fields above).
+    vehicles: list["VehicleDetails"] = Field(default_factory=list)
+    # Normalised plates given for more than one of `vehicles`: the draft asks the customer
+    # to check them.
+    duplicate_plates: list[str] = Field(default_factory=list)
+
+
+class VehicleDetails(BaseModel):
+    """One vehicle of a request for several, after the checks."""
+
+    vehicle_type: VehicleType | None = None
+    vehicle_owner: str | None = None
+    plate: PlateValue | None = None
+    vehicle_model: str | None = None
+    # Of VEHICLE_FIELDS, what the request type needs and this vehicle lacks.
+    missing_fields: list[str] = Field(default_factory=list)
+
+
+Extracted.model_rebuild()
 
 
 def requested_vehicles(extracted: Extracted | None) -> list[tuple[str, int]]:
-    """(vehicle type, how many) the request asks for: the counts from the email, or one
-    vehicle of the stated type. Empty when the type is not known yet."""
+    """(vehicle type, how many) the request asks for: the counts from the email, the listed
+    vehicles per type, or one vehicle of the stated type. Empty when no type is known yet."""
     if extracted is None:
         return []
     if extracted.vehicle_counts:
         return [(c.vehicle_type, c.count) for c in extracted.vehicle_counts]
+    if extracted.vehicles:
+        types = [v.vehicle_type for v in extracted.vehicles if v.vehicle_type]
+        return [(t, types.count(t)) for t in dict.fromkeys(types)]
     if extracted.vehicle_type:
         return [(extracted.vehicle_type, 1)]
     return []
+
+
+def vehicle_list(extracted: Extracted | None) -> list[VehicleDetails]:
+    """Every vehicle of the request, in the order of the email: the listed ones, or the one
+    in the single fields (empty when the email names none)."""
+    if extracted is None:
+        return []
+    if extracted.vehicles:
+        return list(extracted.vehicles)
+    single = _single_vehicle(extracted)
+    return [single] if _any_vehicle_value(single) else []
+
+
+def for_vehicle(extracted: Extracted | None, index: int) -> Extracted | None:
+    """The request's details as if it were for vehicle `index` only (approval, US-07, one
+    vehicle at a time). The single fields as they are for a one-vehicle request."""
+    if extracted is None or not extracted.vehicles:
+        return extracted
+    if not 0 <= index < len(extracted.vehicles):
+        raise ValueError(f"No vehicle {index + 1} in this request.")
+    vehicle = extracted.vehicles[index]
+    return extracted.model_copy(
+        update={
+            "vehicle_type": vehicle.vehicle_type,
+            "vehicle_owner": vehicle.vehicle_owner,
+            "plate": vehicle.plate,
+            "vehicle_model": vehicle.vehicle_model,
+            "vehicles": [],
+            "vehicle_counts": [],
+            "duplicate_plates": [],
+        }
+    )
+
+
+def date_to_confirm(extracted: Extracted | None) -> DateValue | None:
+    """The start date code read from a part of a month: the customer confirms the day."""
+    start = extracted.start_date if extracted else None
+    return start if start is not None and start.source == "period" else None
+
+
+def needs_asking(extracted: Extracted | None, request_type: str | None) -> bool:
+    """The draft asks the customer something: missing details, a plate given for two
+    vehicles, or the start date read from a part of a month (until an exact date comes)."""
+    if missing_required(extracted, request_type):
+        return True
+    if request_type not in REGISTRATION_TYPES or extracted is None:
+        return False
+    return (
+        bool(extracted.duplicate_plates)
+        or date_to_confirm(extracted) is not None
+        or ambiguous_start(extracted) is not None
+    )
+
+
+def ambiguous_start(extracted: Extracted | None) -> DateValue | None:
+    """The start date reads two ways ("03/04/2027": 3 April or 4 March), both still to come:
+    the draft asks which one, and approval waits for it."""
+    start = extracted.start_date if extracted else None
+    return start if start is not None and start.ambiguous and len(start.candidates) > 1 else None
 
 
 class RequestAnalysis(BaseModel):
@@ -198,17 +302,7 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
     model was given (subject and messages); values not in it are removed."""
     not_found: list[str] = []
 
-    plate = None
-    if output.plate_text:
-        if _plate_in(output.plate_text, source_text):
-            normalized = directory_service.normalize_plate(output.plate_text)
-            plate = PlateValue(
-                text=output.plate_text.strip(),
-                normalized=normalized,
-                verified=directory_service.check_plate_format(normalized),
-            )
-        else:
-            not_found.append("plate")
+    plate = _grounded_plate(output.plate_text, source_text, not_found)
 
     notice_number = None
     if output.notice_number:
@@ -242,6 +336,23 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
         # "2 cars" names the type even if the model left `vehicle_type` empty.
         vehicle_type = vehicle_counts[0].vehicle_type
 
+    vehicles = [
+        VehicleDetails(
+            vehicle_type=v.vehicle_type,
+            vehicle_owner=_grounded_text(
+                "vehicle_owner", v.vehicle_owner_text, source_text, not_found
+            ),
+            plate=_grounded_plate(v.plate_text, source_text, not_found),
+            vehicle_model=_grounded_text(
+                "vehicle_model", v.vehicle_model_text, source_text, not_found
+            ),
+        )
+        for v in output.vehicles
+    ]
+    if not any(_any_vehicle_value(v) for v in vehicles):
+        # Kept by position otherwise: "vehicle 2's plate is ..." leaves vehicle 1 empty.
+        vehicles = []
+
     extracted = Extracted(
         vehicle_type=vehicle_type,
         vehicle_counts=vehicle_counts,
@@ -253,7 +364,8 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
         notice_number=notice_number,
         missing_fields=[],
         unclear=output.unclear,
-        not_found=not_found,
+        not_found=list(dict.fromkeys(not_found)),
+        vehicles=vehicles,
     )
     # The union of the model's list and the code's table, so a forgetful model cannot hide
     # a gap. A field the model listed but the email has is not missing.
@@ -264,9 +376,7 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
 def for_type(extracted: Extracted, request_type: str) -> Extracted:
     """The same details, with missing fields from the code's table for another type: what
     staff see straight after a relabel, before extraction for the new type has run."""
-    found = _values(extracted)
-    missing = {f for f in REQUIRED_FIELDS[request_type] if not _has_value(found[f])}
-    return extracted.model_copy(update={"missing_fields": [f for f in FIELDS if f in missing]})
+    return _with_missing(extracted, request_type, set())
 
 
 def merge(previous: Extracted, latest: Extracted, request_type: str, today: date) -> Extracted:
@@ -280,6 +390,16 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
     if latest.vehicle_counts and not _has_value(now["vehicle_type"]):
         # New counts replace the earlier type: "2 cars and 1 scooter" after "a car".
         kept["vehicle_type"] = latest.vehicle_type
+    if latest.vehicles:
+        # Vehicle by vehicle, in the order of the emails: "xe số 2" in the reply is the
+        # second vehicle of the first email.
+        earlier = vehicle_list(previous)
+        kept["vehicles"] = [
+            _merge_vehicle(earlier[i] if i < len(earlier) else None, vehicle)
+            for i, vehicle in enumerate(latest.vehicles)
+        ] + earlier[len(latest.vehicles) :]
+    else:
+        kept["vehicles"] = previous.vehicles
     merged = latest.model_copy(update=kept)
     listed = {f for f in latest.missing_fields if f in FIELDS}
     return _finish(merged, request_type, today, listed)
@@ -301,19 +421,123 @@ def _finish(extracted: Extracted, request_type: str, today: date, listed: set[st
     table, plus the model's list for those fields only. The first live run showed the model
     also lists fields the type never needs (the vehicle owner on a cancellation), so those
     are dropped."""
+    extracted = _with_missing(_arrange(extracted), request_type, listed)
+    return extracted.model_copy(
+        update={
+            "start_date_too_soon": _too_soon(extracted.start_date, request_type, today),
+            "duplicate_plates": _duplicate_plates(extracted.vehicles),
+        }
+    )
+
+
+def _with_missing(extracted: Extracted, request_type: str, listed: set[str]) -> Extracted:
+    """Missing fields for the request and, with several vehicles, for each vehicle: a
+    vehicle detail is missing for the request when any vehicle lacks it."""
+    required = set(REQUIRED_FIELDS[request_type])
+    missing = ((listed & required) | required) - _present(extracted)
+    vehicles = [
+        v.model_copy(
+            update={
+                "missing_fields": [
+                    f for f in VEHICLE_FIELDS if f in required and not _has_value(getattr(v, f))
+                ]
+            }
+        )
+        for v in extracted.vehicles
+    ]
+    return extracted.model_copy(
+        update={"missing_fields": [f for f in FIELDS if f in missing], "vehicles": vehicles}
+    )
+
+
+def _present(extracted: Extracted) -> set[str]:
     found = _values(extracted)
     if extracted.vehicle_counts:
         # The counts name the types, also when there are several (no single `vehicle_type`).
         found["vehicle_type"] = extracted.vehicle_counts[0].vehicle_type
-    required = set(REQUIRED_FIELDS[request_type])
-    missing = (listed & required) | required
-    missing = {f for f in missing if not _has_value(found[f])}
+    present = {f for f in FIELDS if _has_value(found[f])}
+    if extracted.vehicles:
+        for f in VEHICLE_FIELDS:
+            if all(_has_value(getattr(v, f)) for v in extracted.vehicles):
+                present.add(f)
+            else:
+                present.discard(f)
+    return present
+
+
+def _arrange(extracted: Extracted) -> Extracted:
+    """One vehicle keeps its details in the single fields; two or more are listed one by
+    one, with the vehicles the counts ask for but the email does not describe added empty
+    ("2 xe máy" and one plate: the second scooter's details are still needed)."""
+    counts = extracted.vehicle_counts
+    total = sum(c.count for c in counts)
+    listed = list(extracted.vehicles)
+    if not listed:
+        if not 2 <= total <= MAX_LISTED_VEHICLES:
+            return extracted
+        single = _single_vehicle(extracted)
+        listed = [single] if _any_vehicle_value(single) else []
+    types = {c.vehicle_type for c in counts}
+    if not types and extracted.vehicle_type:
+        types = {extracted.vehicle_type}
+    if len(types) == 1:
+        only = next(iter(types))
+        listed = [
+            v if v.vehicle_type else v.model_copy(update={"vehicle_type": only}) for v in listed
+        ]
+    if 2 <= total <= MAX_LISTED_VEHICLES and len(listed) < total:
+        for c in counts:
+            have = sum(1 for v in listed if v.vehicle_type == c.vehicle_type)
+            listed += [VehicleDetails(vehicle_type=c.vehicle_type) for _ in range(c.count - have)]
+        listed = listed[: max(total, len(extracted.vehicles))]
+    listed = listed[:MAX_LISTED_VEHICLES]
+    if len(listed) < 2:
+        # One vehicle after all: its details go in the single fields.
+        update: dict[str, object] = {"vehicles": []}
+        if listed:
+            for f in VEHICLE_FIELDS:
+                if getattr(extracted, f) is None:
+                    update[f] = getattr(listed[0], f)
+        return extracted.model_copy(update=update)
+    kinds = {v.vehicle_type for v in listed}
     return extracted.model_copy(
         update={
-            "missing_fields": [f for f in FIELDS if f in missing],
-            "start_date_too_soon": _too_soon(extracted.start_date, request_type, today),
+            "vehicles": listed,
+            "vehicle_owner": None,
+            "plate": None,
+            "vehicle_model": None,
+            "vehicle_type": next(iter(kinds)) if len(kinds) == 1 else None,
         }
     )
+
+
+def _single_vehicle(extracted: Extracted) -> VehicleDetails:
+    return VehicleDetails(
+        vehicle_type=extracted.vehicle_type,
+        vehicle_owner=extracted.vehicle_owner,
+        plate=extracted.plate,
+        vehicle_model=extracted.vehicle_model,
+    )
+
+
+def _any_vehicle_value(vehicle: VehicleDetails) -> bool:
+    return any(getattr(vehicle, f) is not None for f in ("vehicle_owner", "plate", "vehicle_model"))
+
+
+def _merge_vehicle(earlier: VehicleDetails | None, latest: VehicleDetails) -> VehicleDetails:
+    if earlier is None:
+        return latest
+    return VehicleDetails(
+        **{
+            f: getattr(latest, f) if getattr(latest, f) is not None else getattr(earlier, f)
+            for f in VEHICLE_FIELDS
+        }
+    )
+
+
+def _duplicate_plates(vehicles: list[VehicleDetails]) -> list[str]:
+    plates = [v.plate.normalized for v in vehicles if v.plate and v.plate.normalized]
+    return [p for p in dict.fromkeys(plates) if plates.count(p) > 1]
 
 
 def _too_soon(start_date: DateValue | None, request_type: str, today: date) -> bool:
@@ -373,6 +597,22 @@ def _vehicle_counts(
     return counts
 
 
+def _grounded_plate(
+    plate_text: str | None, source_text: str, not_found: list[str]
+) -> PlateValue | None:
+    if not plate_text:
+        return None
+    if not _plate_in(plate_text, source_text):
+        not_found.append("plate")
+        return None
+    normalized = directory_service.normalize_plate(plate_text)
+    return PlateValue(
+        text=plate_text.strip(),
+        normalized=normalized,
+        verified=directory_service.check_plate_format(normalized),
+    )
+
+
 def _grounded_text(
     name: str, value: str | None, source_text: str, not_found: list[str]
 ) -> str | None:
@@ -400,7 +640,14 @@ def _date_field(
         not_found.append(name)
         return None
     parsed = parse_date_text(text, today)
-    if parsed.value is not None or parsed.ambiguous:
+    if parsed.ambiguous:
+        # A registration starts or ends from today on: a reading already past is not meant
+        # ("01/12/2026" read in late 2026 cannot be 12 January 2026).
+        upcoming = [d for d in parsed.candidates if d >= today]
+        if len(upcoming) == 1:
+            return DateValue(text=parsed.text, value=upcoming[0], source="text")
+        return parsed
+    if parsed.value is not None:
         return parsed
     if relative is not None and _plausible(relative, today):
         return DateValue(text=parsed.text, value=relative, source="relative")
@@ -453,6 +700,62 @@ _WORD_DATES = (
 )
 
 
+# A part of a month, read as one day: early the 1st, mid the 15th, late the last day.
+# "đầu / giữa / cuối tháng này / sau / tới / 12" (also without accents), "early / mid /
+# end of next month", "mid-December", "the beginning of January".
+_PART_WORDS = {
+    "đầu": "early",
+    "dau": "early",
+    "giữa": "mid",
+    "giua": "mid",
+    "cuối": "late",
+    "cuoi": "late",
+    "early": "early",
+    "beginning": "early",
+    "start": "early",
+    "mid": "mid",
+    "middle": "mid",
+    "late": "late",
+    "end": "late",
+}
+_MONTH_PARTS = (
+    re.compile(
+        r"(?P<part>đầu|giữa|cuối|dau|giua|cuoi)\s+th[aá]ng\s*"
+        r"(?:(?P<rel>này|nay|sau|tới|toi|tơi)|(?P<n>\d{1,2})(?!\s*[/.\-]\d))"
+    ),
+    re.compile(
+        r"\b(?:the\s+)?(?P<part>early|beginning|start|mid|middle|late|end)(?:\s*-\s*|\s+of\s+|\s+)"
+        rf"(?:the\s+)?(?:(?P<rel>this|next)\s+month|(?P<m>{_MONTH}))\b"
+    ),
+)
+_NEXT = ("sau", "tới", "toi", "tơi", "next")
+
+
+def _month_part(folded: str, today: date) -> date | None:
+    for pattern in _MONTH_PARTS:
+        found = pattern.search(folded)
+        if not found:
+            continue
+        groups = found.groupdict()
+        if groups.get("rel"):
+            month, year = today.month + (1 if groups["rel"] in _NEXT else 0), today.year
+            if month == 13:
+                month, year = 1, year + 1
+        else:
+            month = int(groups["n"]) if groups.get("n") else _MONTHS[groups["m"]]
+            if not 1 <= month <= 12:
+                return None
+            year = today.year + (1 if month < today.month else 0)
+        part = _PART_WORDS[groups["part"]]
+        if part == "early":
+            return date(year, month, 1)
+        if part == "mid":
+            return date(year, month, 15)
+        following = date(year + month // 12, month % 12 + 1, 1)
+        return following - timedelta(days=1)
+    return None
+
+
 def parse_date_text(text: str, today: date) -> DateValue:
     """Read a date the way BeBee's customers write it.
 
@@ -471,6 +774,9 @@ def parse_date_text(text: str, today: date) -> DateValue:
             year = int(word["y"]) if word["y"] else None
             value = _resolve(int(word["d"]), month, year, today)
             return DateValue(text=text, value=value, source="text" if value else None)
+    part = _month_part(folded, today)
+    if part is not None:
+        return DateValue(text=text, value=part, source="period")
     match = _NUMERIC_DATE.search(text)
     if not match:
         return DateValue(text=text, value=None, source=None)

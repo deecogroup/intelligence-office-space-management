@@ -112,21 +112,20 @@ def draft_request(
         # Staff chose the language; the note is about the automatic choice only.
         note = None
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None
-    missing = analysis.missing_required(extracted, request.type)
-    if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not missing):
+    asked_before = _asked_before(session, request)
+    to_ask = analysis.needs_asking(extracted, request.type)
+    if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not to_ask):
         # Nothing left to ask (for example a language switch after the reply came): the
         # instruction follows the details now.
-        instruction = replies.instruction_for(
-            request.type, extracted, asked_before=_asked_before(session, request)
-        )
+        instruction = replies.instruction_for(request.type, extracted, asked_before=asked_before)
     extra: dict[str, str] = {}
     if instruction in replies.ASK_INSTRUCTIONS:
-        extra["missing_details"] = replies.missing_details(missing, target)
+        extra["missing_details"] = replies.questions(extracted, request.type, target)
     if request.type == availability.CHECKED_TYPE and analysis.requested_vehicles(extracted):
         # US-05: code tells the customer whether there are enough free spaces per type; the
         # model only places the paragraph, before anything the draft asks for.
         assert extracted is not None
-        found, start = availability.free_spaces(session, tenant_id, extracted)
+        found, start = availability.free_spaces(session, tenant_id, extracted, request.company_id)
         extra["free_spaces"] = replies.availability_sentence(found, start, target)
     free_spaces = "free_spaces" in extra
     facts = replies.facts_for(request.request_number, extracted, target, extra)

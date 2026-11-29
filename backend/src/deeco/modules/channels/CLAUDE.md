@@ -14,7 +14,17 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
   `outbound_messages` (0016); `request_reminder_settings` and
   `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023);
-  `staff_notification_recipients` and `staff_notifications` (0025).
+  `staff_notification_recipients` and `staff_notifications` (0025);
+  `requests.assigned_group`, `assigned_at`, `handback_note` (0026).
+- Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
+  reply (US-17, one email per key), sets `assigned_group` (`accounting` only), keeps the
+  request with staff (`needs_review`, so the US-18 clock runs) and emails the group
+  (notification event `assigned`, recipients fixed on the row, key `assigned:`).
+  `hand_back` (flush-only) clears it, writes `handback_note` and restarts the staff clock.
+  Billing calls both for fee disputes; the group's addresses are
+  `assignment.group_recipients(settings)` (`BILLING_ACCOUNTING_EMAILS`). While assigned,
+  reminders go to the group. Queue filter `assigned=accounting|none`; counts carry
+  `assigned_group`. `requests.assigned_to` (a staff user, 0006) is still unused.
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns.
 - Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
@@ -99,6 +109,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. Spaces held for a waitlist offer (US-09) are
   Parking's to exclude.
+- Lease limit (DC-46): a company may hold only the spaces its lease allows per type
+  (`car_space_limit`, `scooter_space_limit` in Directory). `parking.company_space_use` is
+  that limit and the most the company holds from the start date, counted as Parking counts
+  it when it refuses an allocation. The draft says the lease is full (or how many more fit)
+  instead of offering the building's free spaces; a company with no room is not put on the
+  waitlist; the approval screen blocks with a `space_limit` check; `AvailabilityCheckRead`
+  carries `space_limit` and `space_used`, worked out when the request is read.
 - Several vehicles in one email ("3 motorbikes and 2 cars"): `analyze_request.v3` returns
   `vehicle_counts` (type, count, the words), grounded by `analysis._vehicle_counts` (words in
   the email, digits equal to the count, one per type) into `Extracted.vehicle_counts`.
@@ -106,7 +123,36 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   counts the type is not missing even when `vehicle_type` is null. The check stores one row
   per type; `RequestRead.availability_checks` is the newest per type with
   `requested_count`. The waitlist (US-08) is joined only for one vehicle; several are left
-  to staff. Approval (US-07) is still one vehicle at a time.
+  to staff.
+- Each vehicle's details (DC-41): `analyze_request.v4` returns `vehicles` (owner, plate,
+  model, type per vehicle) when the email gives several. `analysis._arrange` keeps one
+  vehicle in the single fields and lists two or more in `Extracted.vehicles` (single owner,
+  plate and model then empty), adding empty vehicles up to the counts (at most
+  `MAX_LISTED_VEHICLES`), each with its own `missing_fields`; a request field is missing
+  when any vehicle lacks it. `duplicate_plates`: a plate written for two vehicles. A reply
+  merges vehicle by vehicle in order. The draft's `{{missing_details}}` is
+  `replies.questions`: a line per vehicle ("Xe số 2: Số xe"), the duplicate plate, the
+  request's other gaps, and a start date to confirm; `analysis.needs_asking` decides the
+  ask.
+- Approve all (DC-41, `approval_all.py`): a request with `Extracted.vehicles` is approved
+  on one screen (`POST /requests/{id}/approval-all` reads with staff's choices per line;
+  `POST /requests/{id}/approve-all` approves). One start date; each line is
+  `approval.proposal(vehicle_index=...)`, with the spaces and cards other lines take kept
+  out of its defaults (`taken_spaces`, `taken_cards`, `parking.next_card_codes`). The lease
+  check counts every vehicle together. Approving creates every allocation in one
+  transaction (all or none, `approval._allocate`), then sends one confirmation
+  (`templates.allocations_confirmation`) and closes the request as Sent; lines already
+  approved are kept (retry after a failed send). A vehicle is approved when an allocation
+  from the request holds its plate. A plate written twice blocks.
+- A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
+  (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
+  `period`; the draft asks the customer to confirm it until an exact date comes.
+- Dates that read two ways (`03/04/2027`): a reading already past is dropped (`01/12/2026`
+  in late 2026 is 1 December). Still two readings: the draft asks which one, in words
+  (`analysis.ambiguous_start`, `replies.questions`), and approval is blocked
+  (`start_date_ambiguous`) until the customer answers or staff pick the date.
+- Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
+  the staff app shows a notice and the file names. Files are not downloaded or read.
 - The draft tells the customer about free spaces (New space with a known type): drafting
   asks Parking itself (`availability.free_spaces`, reads only, so the order of the
   handlers does not matter), code writes `replies.availability_sentence` (enough or not per
@@ -153,6 +199,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
   false); approving again sends only the reply. Once approved, the screen shows the saved
   allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
+  US-09 (#50): when Parking holds a space for the request's waitlist entry
+  (`parking.get_entry_hold`), the screen checks availability `for_entry_id` that entry,
+  proposes the held space and adds the "held" check. Approving it converts the hold in
+  `create_allocation`.
 - Stale reminders (US-18 #59, `reminders.py`): a request with staff (group `needs_staff`,
   stalls included) and no staff action for the set time gets a staff email; the same
   time after it a second and last one, and the request is Overdue (`reminder_count` 2,

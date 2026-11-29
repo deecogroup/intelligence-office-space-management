@@ -29,13 +29,19 @@ from deeco.modules.parking.schemas import (
     CardStock,
     CardSummary,
     CompanyVehicles,
+    HoldDecline,
+    OfferFreeSpace,
     ParkedVehicle,
+    ParkingSettingsRead,
+    ParkingSettingsUpdate,
     ReplacementPreview,
     ReplacementReason,
     SpaceCreate,
     SpaceDisable,
+    SpaceHoldRead,
     SpaceRead,
     SpaceStatus,
+    SwapPreview,
     SwapRequest,
     SwapResult,
     SwapWaitlistRequest,
@@ -49,6 +55,7 @@ from deeco.modules.parking.schemas import (
     WaitlistEntryRead,
     WaitlistRemove,
     WaitlistRow,
+    WaitlistWithdraw,
     ZoneRead,
 )
 
@@ -336,6 +343,21 @@ def void_allocation(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/allocations/{allocation_id}/swap", response_model=SwapPreview)
+def preview_swap(
+    allocation_id: uuid.UUID,
+    new_vehicle_type: VehicleType,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    effective_date: date | None = None,
+) -> SwapPreview:
+    """What a swap to `new_vehicle_type` from `effective_date` (default tomorrow, the first
+    day a card can be ready) would find: free spaces, the lease limit, the card and stock,
+    and an open swap waitlist entry. Saves nothing."""
+    start = effective_date or service.earliest_start_date(_today())
+    return service.preview_swap(session, tenant_id, allocation_id, new_vehicle_type, start)
+
+
 @router.post("/allocations/{allocation_id}/swap", response_model=SwapResult, status_code=201)
 def swap_allocation(
     allocation_id: uuid.UUID,
@@ -344,8 +366,9 @@ def swap_allocation(
     session: SessionDep,
 ) -> SwapResult:
     """Approve a space-type swap (US-11): end the current allocation and start a new one on
-    a space of the new type, in one transaction. Use `GET /parking/availability` first to
-    verify a space is free. Returns both allocations and confirmation drafts."""
+    a space of the new type for the holder's vehicle of that type, in one transaction.
+    A short-notice or past effective date needs its `confirm_*` flag (422
+    `confirmation_required`). Returns both allocations and confirmation drafts."""
     return service.swap_allocation(session, tenant_id, allocation_id, data, STAFF_ACTOR)
 
 
@@ -368,6 +391,15 @@ def join_swap_waitlist(
     return service.join_swap_waitlist(session, tenant_id, allocation_id, data, STAFF_ACTOR)
 
 
+@router.post("/waitlist/{entry_id}/withdraw", response_model=WaitlistEntryRead)
+def withdraw_waitlist_entry(
+    entry_id: uuid.UUID, data: WaitlistWithdraw, tenant_id: TenantIdDep, session: SessionDep
+) -> WaitlistEntryRead:
+    """The customer withdraws: the entry leaves the queue and the others move up; the space
+    they hold stays as it is (US-11 scenario 4)."""
+    return service.withdraw_waitlist_entry(session, tenant_id, entry_id, data.reason, STAFF_ACTOR)
+
+
 @router.get("/waitlist")
 def list_waitlist(
     vehicle_type: VehicleType, tenant_id: TenantIdDep, session: SessionDep
@@ -386,3 +418,55 @@ def remove_from_waitlist(
     return service.leave_waitlist(
         session, tenant_id, entry_id, status="removed", reason=data.reason, actor=STAFF_ACTOR
     )
+
+
+# Offer a freed space to the queue (US-09 #50)
+
+
+@router.post("/waitlist/offer", status_code=status.HTTP_201_CREATED)
+def offer_free_space(
+    data: OfferFreeSpace, tenant_id: TenantIdDep, session: SessionDep
+) -> SpaceHoldRead:
+    """Offer a space that is free now to the first customer waiting for that type. Freed
+    spaces are offered automatically; this is for spaces that were free already."""
+    return service.offer_free_space(session, tenant_id, data.vehicle_type, STAFF_ACTOR)
+
+
+@router.get("/holds")
+def list_holds(
+    tenant_id: TenantIdDep, session: SessionDep, active_only: bool = True
+) -> list[SpaceHoldRead]:
+    """Spaces held for the waitlist; only `offered` and `confirmed` ones by default."""
+    return service.list_holds(session, tenant_id, active_only=active_only)
+
+
+@router.get("/holds/{hold_id}")
+def get_hold(hold_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> SpaceHoldRead:
+    return service.get_hold(session, tenant_id, hold_id)
+
+
+@router.post("/holds/{hold_id}/confirm")
+def confirm_hold(hold_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> SpaceHoldRead:
+    """The customer said yes: the hold stops expiring until staff approve the allocation."""
+    return service.confirm_hold(session, tenant_id, hold_id, STAFF_ACTOR)
+
+
+@router.post("/holds/{hold_id}/decline")
+def decline_hold(
+    hold_id: uuid.UUID, data: HoldDecline, tenant_id: TenantIdDep, session: SessionDep
+) -> SpaceHoldRead:
+    """The customer said no, or staff pass the space on: it goes to the next in line."""
+    return service.decline_hold(session, tenant_id, hold_id, data.reason, STAFF_ACTOR)
+
+
+@router.get("/settings")
+def get_settings(tenant_id: TenantIdDep, session: SessionDep) -> ParkingSettingsRead:
+    return service.get_settings(session, tenant_id)
+
+
+@router.put("/settings")
+def update_settings(
+    data: ParkingSettingsUpdate, tenant_id: TenantIdDep, session: SessionDep
+) -> ParkingSettingsRead:
+    """Days a customer has to confirm a held space (1 to 30; 3 until BeBee decides)."""
+    return service.update_settings(session, tenant_id, data, STAFF_ACTOR)

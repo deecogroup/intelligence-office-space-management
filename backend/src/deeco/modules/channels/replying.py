@@ -33,7 +33,8 @@ from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import ChannelAccount, ReplyDraft, Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelAccountRead, RequestRead
 
-ReplyOutcome = Literal["waiting_for_reply", "sent"]
+# `needs_review`: approval only, while vehicles of the same request still wait for staff.
+ReplyOutcome = Literal["waiting_for_reply", "sent", "needs_review"]
 MAX_NOTE = 1000
 
 # Drafts whose reply asks the customer for details (US-06).
@@ -58,7 +59,7 @@ def send_staff_reply(
 ) -> RequestRead:
     """Send staff's reply and move the request on. Commits. The same `idempotency_key`
     again returns the request as it is, without a second email."""
-    if outcome not in ("waiting_for_reply", "sent"):
+    if outcome not in ("waiting_for_reply", "sent", "needs_review"):
         raise BusinessRuleError("Choose whether the reply expects an answer.")
     if not body.strip():
         raise BusinessRuleError("The reply is empty.")
@@ -163,6 +164,8 @@ def _after_send(
             current.replaced_at = datetime.now(UTC)
     if outcome == "sent":
         to_status = statuses.SENT
+    elif outcome == "needs_review":
+        to_status = statuses.NEEDS_REVIEW
     elif asks:
         to_status = statuses.NEEDS_INFO
     else:

@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     reminder_quiet_start: time = time(20, 0)
     reminder_quiet_end: time = time(7, 0)
     reminder_utc_offset_hours: int = 7
+    # Parking's daily pass (US-09, US-12 contract): ended allocations are processed and
+    # unconfirmed holds expire. Idempotent, so it runs hourly until the job queue (#21).
+    parking_daily_interval_seconds: int = 3600
     # The staff app's address, for links in staff emails (https://parking.example.com).
     app_base_url: str | None = None
 
@@ -41,6 +44,10 @@ class Settings(BaseSettings):
     # ...except when the total changes by this many VND or more (more or less): then a
     # second accounting user approves.
     billing_correction_second_approver_from: int = 2_000_000
+    # Payment notices (US-20): how many notices "Approve and send all ready" may send in 24
+    # hours, billing's share of the parking mailbox's Gmail limit (400, Ti, 28 Nov 2026;
+    # DC-61 decision 10). A batch also stops when Gmail refuses more mail.
+    billing_daily_send_limit: int = 400
 
     # The parking mailbox in Gmail (#41): OAuth for that one account, read and send only.
     # Client id and secret belong to the Google Cloud OAuth client; the refresh token comes

@@ -29,7 +29,13 @@ export type RequestListItem = {
   reminder_count: number;
   /** The AI is still working on it: "AI checking" on the queue. */
   ai_pending: AiPending | null;
+  /** US-15: the group it is assigned to besides staff ("accounting"), and since when. */
+  assigned_group: AssignedGroup | null;
+  assigned_at: string | null;
 };
+
+/** US-15: a group a request can be assigned to besides staff. */
+export type AssignedGroup = "accounting";
 
 /** What the AI is still doing on a request: reading it (labelling) or writing the draft. */
 export type AiPending = "reading" | "drafting";
@@ -40,6 +46,8 @@ export type RequestCount = {
   type: string | null;
   /** US-18: Overdue requests are counted apart. */
   overdue: boolean;
+  /** US-15: and so are requests assigned to accounting. */
+  assigned_group: AssignedGroup | null;
   count: number;
 };
 
@@ -213,7 +221,9 @@ export type PlateValue = {
 export type DateValue = {
   text: string;
   value: string | null;
-  source: "text" | "relative" | null;
+  /** "period": a part of a month ("giữa tháng sau") read by code as one day; the draft
+   * asks the customer to confirm it. */
+  source: "text" | "relative" | "period" | null;
   ambiguous: boolean;
   candidates: string[];
 };
@@ -232,6 +242,25 @@ export type Extracted = {
   not_found: string[];
   /** The start date leaves no full day to register the card: staff decide. */
   start_date_too_soon: boolean;
+  /** Two or more vehicles, one entry each; then owner, plate and model above are null. */
+  vehicles?: VehicleDetails[];
+  /** Normalised plates written for more than one of the vehicles. */
+  duplicate_plates?: string[];
+};
+
+export type VehicleDetails = {
+  vehicle_type: "car" | "scooter" | null;
+  vehicle_owner: string | null;
+  plate: PlateValue | null;
+  vehicle_model: string | null;
+  missing_fields: string[];
+};
+
+/** Metadata only: the app does not download the file. */
+export type Attachment = {
+  name: string;
+  content_type: string;
+  size: number;
 };
 
 export type MessageRead = {
@@ -250,6 +279,7 @@ export type MessageRead = {
   edited_from_draft: boolean | null;
   /** The message without the earlier emails it quotes; null when it quotes nothing. */
   body_new: string | null;
+  attachments: Attachment[];
 };
 
 export type StatusChange = {
@@ -312,6 +342,11 @@ export type RequestDetail = {
   waiting_on_staff_since: string | null;
   /** The AI is still working on it; the page checks back meanwhile. */
   ai_pending: AiPending | null;
+  /** US-15: the group it is assigned to, since when, and the group's note when it handed
+   * the request back to staff. */
+  assigned_group: AssignedGroup | null;
+  assigned_at: string | null;
+  handback_note: string | null;
   ai_results: AiResult[];
   corrections: LabelCorrection[];
   drafts: ReplyDraft[];
@@ -369,6 +404,9 @@ export type AvailabilityCheck = {
   created_by: string;
   /** How many of this type the request asks for (several vehicles in one email). */
   requested_count: number | null;
+  /** The company's lease for this type: spaces allowed and held from the start date. */
+  space_limit: number | null;
+  space_used: number | null;
 };
 
 export const AVAILABILITY_TRIGGER_NAMES: Record<
@@ -510,6 +548,57 @@ export type ApprovalProposal = {
     body: string;
   } | null;
   approved: ParkedVehicle[];
+  /** A request for several vehicles: each of them, approved one at a time. */
+  email_vehicles: EmailVehicle[];
+  vehicle_index: number | null;
+};
+
+/** One vehicle of the approve-all screen (DC-41), worked out like the one-vehicle screen. */
+export type ApprovalLine = {
+  index: number;
+  vehicle_owner: string | null;
+  vehicle_model: string | null;
+  plate_text: string | null;
+  duplicate_plate: boolean;
+  already_approved: ParkedVehicle | null;
+  proposal: ApprovalProposal;
+};
+
+/** Approve every vehicle of a request at once, with one confirmation. */
+export type ApprovalAll = {
+  request_id: string;
+  request_number: number;
+  status: string;
+  company_name: string | null;
+  sender: string;
+  asked_at: string;
+  start_date: string;
+  start_date_source: "requested" | "earliest" | "staff";
+  earliest_start_date: string;
+  first_month: "full" | "half";
+  cards_in_stock: number;
+  lines: ApprovalLine[];
+  checks: ApprovalCheck[];
+  reply: ApprovalProposal["reply"];
+  ai_draft: ApprovalProposal["ai_draft"];
+  approved: ParkedVehicle[];
+};
+
+export type ApprovalAllResult = {
+  request: RequestDetail;
+  allocations: ParkedVehicle[];
+  sent: boolean;
+  send_error: string | null;
+};
+
+export type EmailVehicle = {
+  index: number;
+  vehicle_type: "car" | "scooter" | null;
+  vehicle_owner: string | null;
+  vehicle_model: string | null;
+  plate_text: string | null;
+  approved: boolean;
+  duplicate_plate: boolean;
 };
 
 export type ApprovalResult = {

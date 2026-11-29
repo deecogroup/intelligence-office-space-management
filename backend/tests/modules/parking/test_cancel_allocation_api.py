@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
-from deeco.modules.parking import jobs, service
+from deeco.modules.parking import daily, service
 from deeco.modules.parking import seed as parking_seed
 from deeco.modules.parking.service import tenant_today
 
@@ -137,19 +137,18 @@ def test_an_ended_allocation_cannot_be_cancelled_again(seeded: TestClient) -> No
     assert cancel(seeded, allocation, end_date=yesterday, reason="again").status_code == 422
 
 
-def test_the_daily_job_locks_the_card_the_day_after_the_last_day(seeded: TestClient) -> None:
+def test_the_daily_pass_locks_the_card_the_day_after_the_last_day(seeded: TestClient) -> None:
     allocation = allocate(seeded)
     assert cancel(seeded, allocation, end_date=str(TODAY)).status_code == 200
     engine = seeded.app.state.engine
     with Session(engine) as session:
         set_tenant(session, BEBEE)
         # On the last day itself nothing happens: the card works through the day.
-        assert service.process_due_endings(session, BEBEE, today=TODAY) == []
-        freed = service.process_due_endings(session, BEBEE, today=TODAY + timedelta(days=1))
-        assert [str(f.allocation_id) for f in freed] == [allocation["allocation_id"]]
-        assert (str(freed[0].space_id), freed[0].vehicle_type) == (C1_05, "car")
+        assert service.process_ended_allocations(session, BEBEE, today=TODAY) == 0
+        # The day after, US-09's daily pass handles it (card locked, space offered).
+        assert service.process_ended_allocations(session, BEBEE, TODAY + timedelta(days=1)) == 1
         # Once only.
-        assert service.process_due_endings(session, BEBEE, today=TODAY + timedelta(days=2)) == []
+        assert service.process_ended_allocations(session, BEBEE, TODAY + timedelta(days=2)) == 0
     rows = seeded.get(
         "/api/v1/parking/vehicles", params={"on_date": str(TODAY)}, headers=HEADERS
     ).json()
@@ -157,24 +156,25 @@ def test_the_daily_job_locks_the_card_the_day_after_the_last_day(seeded: TestCli
     assert row["card_status"] == "locked"
 
 
-def test_the_job_runs_every_tenant_and_survives_a_failing_one(
+def test_the_daily_pass_runs_every_tenant_and_survives_a_failing_one(
     seeded: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     allocation = allocate(seeded, start=TODAY - timedelta(days=30))
-    # Ended yesterday through a plain end in the future of then: still waiting for the job.
+    # Ended yesterday through a plain end in the future of then: still waiting for the pass.
     with Session(seeded.app.state.engine) as session:
         set_tenant(session, BEBEE)
         row = service._open_allocation(session, BEBEE, uuid.UUID(allocation["allocation_id"]))
         row.end_date = TODAY - timedelta(days=1)
         session.commit()
     broken = parking_seed.seed_id(BEBEE, "tenant:broken")
-    real = service.process_due_endings
+    real = service.process_ended_allocations
 
     def flaky(session, tenant_id, today=None):
         if tenant_id == broken:
             raise RuntimeError("boom")
         return real(session, tenant_id, today)
 
-    monkeypatch.setattr(service, "process_due_endings", flaky)
-    freed = jobs.run_once(seeded.app.state.engine, lambda: [broken, BEBEE])
-    assert [str(f.allocation_id) for f in freed] == [allocation["allocation_id"]]
+    monkeypatch.setattr(service, "process_ended_allocations", flaky)
+    done = daily.run_once(seeded.app.state.engine, [broken, BEBEE])
+    assert broken not in done
+    assert done[BEBEE][0] == 1

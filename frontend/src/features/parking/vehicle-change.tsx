@@ -443,7 +443,7 @@ function ChangeForm({
 }
 
 /** Staff create the new vehicle first when its plate is not in Directory (same owner). */
-function AddVehicle({
+export function AddVehicle({
   tenantId,
   row,
   suggestion,
