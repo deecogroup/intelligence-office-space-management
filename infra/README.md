@@ -3,19 +3,27 @@
 Terraform for the Azure environments (staging and production). #18 writes and validates the
 code; #19 applies it. Nothing is created by hand in the portal.
 
-Region: **Southeast Asia, Singapore** (`southeastasia`, short code `sea`). It is one variable,
-`location`, in each environment's `terraform.tfvars`. The spec chose Malaysia West
-(`malaysiawest`, code `myw`); the code still accepts it.
+Region: one variable, `location`, in each environment's `terraform.tfvars`.
+
+- **Staging: Malaysia West** (`malaysiawest`, short code `myw`). The staging subscription cannot
+  create PostgreSQL Flexible Server in Southeast Asia: B1ms fails with `SkuNotAvailable` in any
+  zone although `check-region.sh` and `list-skus` show it as offered (29 Nov 2026). A test
+  server in Malaysia West worked. Malaysia West has no geo-redundant database backup.
+- **Production: Southeast Asia, Singapore** (`southeastasia`, code `sea`), in its own
+  subscription. Try a PostgreSQL create there before the first apply; `check-region.sh` cannot
+  see a subscription restriction like the one above.
+- The staging Terraform state stays in Southeast Asia (`stofficespacemngtfseastg`); the state
+  location does not have to match the resources.
 
 ## Naming
 
 Resources are named `<type>-office-space-mng-<region>-<env>`, for example
-`rg-office-space-mng-sea-stg` (staging) and `rg-office-space-mng-sea-prd` (production). The region
+`rg-office-space-mng-myw-stg` (staging) and `rg-office-space-mng-sea-prd` (production). The region
 code comes from `location`, so a region change renames (and recreates) every resource. Storage
 accounts allow only 3 to 24 lowercase letters and digits, so they drop the hyphens:
 `stofficespacemngtfseastg` holds the staging Terraform state. Key Vault names are limited to 24
 characters, so the vault uses the short form `kv-ofcspcmng-<region>-<env>`, for example
-`kv-ofcspcmng-sea-stg`. Every resource is tagged
+`kv-ofcspcmng-myw-stg`. Every resource is tagged
 `product = office-space-mng`, `environment` and `owner`.
 
 ## Layout
@@ -66,7 +74,7 @@ Internet inbound is denied by the Azure default rule. The database has no public
 
 | Setting | Staging | Production |
 | --- | --- | --- |
-| Server | `psql-office-space-mng-sea-stg` | `psql-office-space-mng-sea-prd` |
+| Server | `psql-office-space-mng-myw-stg` | `psql-office-space-mng-sea-prd` |
 | Size | Burstable `B_Standard_B1ms` | General Purpose `GP_Standard_D2ds_v5` |
 | Storage | 32 GB, grows automatically | 64 GB, grows automatically |
 | High availability | None | Zone-redundant (primary in zone 1) |
@@ -97,9 +105,9 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 
 | Resource | Staging | Production |
 | --- | --- | --- |
-| App identity (API and worker) | `id-app-office-space-mng-sea-stg` | `id-app-office-space-mng-sea-prd` |
-| Key Vault | `kv-ofcspcmng-sea-stg` | `kv-ofcspcmng-sea-prd` |
-| Container Registry | `crofficespacemngseastg`, Basic | `crofficespacemngseaprd`, Standard |
+| App identity (API and worker) | `id-app-office-space-mng-myw-stg` | `id-app-office-space-mng-sea-prd` |
+| Key Vault | `kv-ofcspcmng-myw-stg` | `kv-ofcspcmng-sea-prd` |
+| Container Registry | `crofficespacemngmywstg`, Basic | `crofficespacemngseaprd`, Standard |
 
 - **App identity:** one user-assigned managed identity for both container apps, with exactly two
   roles: `AcrPull` on the registry and `Key Vault Secrets User` on the vault. The CI identity
@@ -119,12 +127,12 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 
 | Setting | Staging | Production |
 | --- | --- | --- |
-| Log Analytics | `log-office-space-mng-sea-stg`, 30 days, capped at 1 GB a day | `log-office-space-mng-sea-prd`, 90 days, no cap |
-| Application Insights | `appi-office-space-mng-sea-stg` | `appi-office-space-mng-sea-prd` |
+| Log Analytics | `log-office-space-mng-myw-stg`, 30 days, capped at 1 GB a day | `log-office-space-mng-sea-prd`, 90 days, no cap |
+| Application Insights | `appi-office-space-mng-myw-stg` | `appi-office-space-mng-sea-prd` |
 | Monthly budget | 60 | 200 |
-| Container Apps environment | `cae-office-space-mng-sea-stg`, scale to zero | `cae-office-space-mng-sea-prd`, zone-redundant |
+| Container Apps environment | `cae-office-space-mng-myw-stg`, scale to zero | `cae-office-space-mng-sea-prd`, zone-redundant |
 
-- **Alerts** go to one action group (`ag-office-space-mng-sea-<env>`): database CPU above 80
+- **Alerts** go to one action group (`ag-office-space-mng-<region>-<env>`): database CPU above 80
   percent for 15 minutes, database storage above 80 percent, and more than 5 percent of API
   requests answered with a 5xx status in 15 minutes (at least 20 requests). The container
   restart alert needs the container apps, so #19 adds it to the same action group.
@@ -138,12 +146,12 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 - **Key Vault** sends its audit log and metrics to the workspace.
 - **Container Apps environment:** workload-profiles type with the Consumption profile (needed for
   the delegated subnet, still pay-per-use), public HTTPS ingress, logs to Log Analytics. Azure
-  keeps its own infrastructure in `rg-office-space-mng-sea-<env>-cae-infra`. Zone redundancy
+  keeps its own infrastructure in `rg-office-space-mng-<region>-<env>-cae-infra`. Zone redundancy
   can only be chosen when the environment is created.
 
 ## Backup storage
 
-`stofficespacemngbkseastg` (staging) and `stofficespacemngbkseaprd` (production): the Azure-side
+`stofficespacemngbkmywstg` (staging) and `stofficespacemngbkseaprd` (production): the Azure-side
 staging area for the nightly encrypted database dump. The dump job (#21) writes to the private
 container `db-dumps`; a lifecycle rule deletes dumps after 35 days. Zone-redundant, TLS 1.2,
 no public blob access, no storage keys (Azure AD only), 7-day soft delete. The firewall admits
@@ -201,7 +209,7 @@ date of `database-admin-password` (`envs/*/main.tf`).
 | --- | --- | --- |
 | Run `plan` | `Reader` | Staging subscription |
 | Read and write the state | `Storage Blob Data Contributor` | Container `tfstate` in `stofficespacemngtfseastg` |
-| Read the password secret during `plan` | `Key Vault Secrets User` | `kv-ofcspcmng-sea-stg` (once it exists) |
+| Read the password secret during `plan` | `Key Vault Secrets User` | `kv-ofcspcmng-myw-stg` (once it exists) |
 | Run `apply` (first time, bootstrap) | `Owner` (creates role assignments and locks) | Staging subscription |
 
 The bootstrap script gives the state role only to the person who runs it. The state holds the

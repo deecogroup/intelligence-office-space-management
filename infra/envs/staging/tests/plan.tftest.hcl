@@ -17,7 +17,7 @@ run "staging_plan" {
   command = plan
 
   assert {
-    condition     = azurerm_resource_group.main.name == "rg-office-space-mng-sea-stg"
+    condition     = azurerm_resource_group.main.name == "rg-office-space-mng-myw-stg"
     error_message = "Resource group name does not follow <type>-office-space-mng-<region>-<env>."
   }
 
@@ -27,7 +27,7 @@ run "staging_plan" {
   }
 
   assert {
-    condition     = module.keyvault.name == "kv-ofcspcmng-sea-stg"
+    condition     = module.keyvault.name == "kv-ofcspcmng-myw-stg"
     error_message = "Key Vault name does not follow kv-ofcspcmng-<region>-<env>."
   }
 
@@ -42,7 +42,7 @@ run "staging_plan" {
   }
 
   assert {
-    condition     = local.backup_storage_name == "stofficespacemngbkseastg" && length(local.backup_storage_name) <= 24
+    condition     = local.backup_storage_name == "stofficespacemngbkmywstg" && length(local.backup_storage_name) <= 24
     error_message = "Backup storage name does not follow the naming rule or is too long."
   }
 

@@ -1,8 +1,10 @@
 # Staging values. No secrets here: secrets live in Key Vault.
 subscription_id = "7fd5d808-1c1d-4f07-9ad1-ab368158a5bd"
 environment     = "stg"
-location        = "southeastasia"
-owner           = "di.truong"
+# Malaysia West: this subscription cannot create PostgreSQL Flexible Server in Southeast Asia
+# (SkuNotAvailable for B1ms on 29 Nov 2026, any zone; a test server in Malaysia West worked).
+location = "malaysiawest"
+owner    = "di.truong"
 
 # Address plan (infra/README.md). Subnets cannot be resized after first apply.
 address_space          = "10.20.0.0/16"
