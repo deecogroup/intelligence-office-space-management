@@ -147,5 +147,78 @@ def allocation_confirmation(
     return RenderedEmail(lang, reply_subject(subject, lang), _wrap(lang, text))
 
 
+@dataclass(frozen=True)
+class ConfirmedSpace:
+    """One vehicle of a confirmation for several (DC-41)."""
+
+    vehicle_type: str
+    plate: str
+    space: str
+    zone: str
+    card_code: str
+
+
+def allocations_confirmation(
+    language: str,
+    *,
+    subject: str | None,
+    request_number: int,
+    spaces: list[ConfirmedSpace],
+    start_date: date,
+    first_month: str,
+) -> RenderedEmail:
+    """DC-41: one confirmation for every vehicle approved together, so the customer gets a
+    single email. Every value comes from the approval. One vehicle: `allocation_confirmation`."""
+    if len(spaces) == 1:
+        one = spaces[0]
+        return allocation_confirmation(
+            language,
+            subject=subject,
+            request_number=request_number,
+            vehicle_type=one.vehicle_type,
+            plate=one.plate,
+            space=one.space,
+            zone=one.zone,
+            start_date=start_date,
+            first_month=first_month,
+            card_code=one.card_code,
+        )
+    lang = _language(language)
+    start = format_date(start_date)
+    basis = FIRST_MONTH[first_month][lang]
+    if lang == "vi":
+        lines = "\n".join(
+            f"{i}. Xe {s.plate} ({_vehicle(s.vehicle_type, lang)}): chỗ đậu {s.space} "
+            f"(khu {s.zone}), mã thẻ xe {s.card_code}"
+            for i, s in enumerate(spaces, start=1)
+        )
+        text = (
+            f"Cảm ơn Quý khách đã gửi yêu cầu số {request_number}. Chúng tôi xác nhận "
+            f"{len(spaces)} chỗ đậu xe:\n\n{lines}\n\n"
+            f"- Ngày bắt đầu: {start}\n"
+            f"- Tháng đầu: {basis}\n\n"
+            "Các chỗ đậu được gia hạn hằng tháng cho đến khi Quý khách báo ngưng. Quý khách "
+            "nhận thẻ tại quầy lễ tân từ ngày bắt đầu. Thông báo phí sẽ được gửi riêng.\n\n"
+            "Nếu có thông tin nào chưa đúng, vui lòng trả lời email này."
+        )
+    else:
+        lines = "\n".join(
+            f"{i}. Vehicle {s.plate} ({_vehicle(s.vehicle_type, lang)}): space {s.space} "
+            f"(zone {s.zone}), parking card {s.card_code}"
+            for i, s in enumerate(spaces, start=1)
+        )
+        text = (
+            f"Thank you for request {request_number}. We confirm {len(spaces)} parking "
+            f"spaces:\n\n{lines}\n\n"
+            f"- Start date: {start}\n"
+            f"- First month: {basis}\n\n"
+            "The spaces run month by month until you ask to cancel them. Please collect the "
+            "cards at the front desk from the start date. The payment notice is sent "
+            "separately.\n\n"
+            "If anything is wrong, please reply to this email."
+        )
+    return RenderedEmail(lang, reply_subject(subject, lang), _wrap(lang, text))
+
+
 def _wrap(language: ReplyLanguage, text: str) -> str:
     return f"{GREETING[language]}\n\n{text}\n\n{SIGN_OFF[language]}"

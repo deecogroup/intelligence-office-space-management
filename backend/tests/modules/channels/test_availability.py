@@ -348,6 +348,12 @@ MULTI_EMAIL = (
 )
 
 
+ASK_WITH_SPACES = (
+    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\n"
+    "Please reply with these details:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
+)
+
+
 class FakeParkingByType(FakeParking):
     def __init__(self, free: dict[VehicleType, int]) -> None:
         super().__init__(0)
@@ -371,7 +377,7 @@ def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
                 {"vehicle_type": "car", "count": 2, "count_text": "2 cars"},
             ],
         ),
-        {"body": ACK},
+        {"body": ASK_WITH_SPACES},
     ]
     request_id = ingest(session, account, first_message("multi", MULTI_EMAIL))
 
@@ -389,6 +395,9 @@ def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
     assert (
         ".\n\nThere are free spaces for the 3 scooters from 15/12/2026. For cars, there is 1 "
         "free space at the moment, not the 2 you asked for. BeBee staff confirm the spaces when "
-        "they approve the request.\n\nBeBee staff will check it"
+        "they approve the request.\n\nPlease reply with these details:\n- Vehicle "
     ) in draft.body
+    # Details for the first vehicle only: the other four are asked for one by one.
+    assert "\n- Vehicle 2: Vehicle owner" in draft.body
+    assert "\n- Vehicle 5: Vehicle owner" in draft.body
     assert "scooters" not in draft_call(wired) and "1 free" not in draft_call(wired)

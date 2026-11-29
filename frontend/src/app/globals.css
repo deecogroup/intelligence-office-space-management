@@ -203,6 +203,13 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-checklist li { padding: 2px 8px; font-size: 12px; font-weight: 600; }
 .sr-found { background: #ddf0e3; color: #1f5a33; }
 .sr-missing { background: #fbe4e1; color: #7a2018; }
+.sr-vehicles { width: 100%; border-collapse: collapse; font-size: 13px; }
+.sr-vehicles th, .sr-vehicles td { padding: 4px 6px; border-bottom: 1px solid #e6e2da; text-align: left; vertical-align: top; }
+.sr-vehicles th { font-size: 12px; color: #6b6458; font-weight: 600; }
+.sr-vehicles .sr-missing { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.sr-files { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; }
+.sr-files li { overflow-wrap: anywhere; }
+.ap-vehicle-pick { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
 .sr-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; background: #fff0d1; color: #6b4200; }
 .sr-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 20px; }
 .sr-panel .sr-acts { margin-top: 12px; }
@@ -449,3 +456,5 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .waitlist-offer { margin: 4px 0 12px; padding: 12px 14px; background: #e4eef1; color: #1f5568; font-weight: 600; }
 .waitlist-actions { display: flex; flex-direction: column; gap: 10px; }
 .waitlist-actions .ops-note { margin: -4px 0 0; }
+.ap-all td { vertical-align: top; }
+.ap-card-code { width: 120px; }

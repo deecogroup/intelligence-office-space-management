@@ -43,7 +43,8 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
 - Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
-  what a request approved.
+  what a request approved. `next_card_codes(count)` (read only) gives the lowest codes in
+  stock, one per vehicle when Channels approves several at once (DC-41).
 - Waitlist (US-08, US-11): one queue per vehicle type, shared by new-space (`kind = 'new'`)
   and swap (`kind = 'swap'`, `join_swap_waitlist`) entries. The position is derived, never
   stored (`_waitlist_read`): rank among `waiting` and `offered` entries by

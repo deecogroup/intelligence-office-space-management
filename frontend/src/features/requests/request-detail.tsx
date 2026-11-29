@@ -34,6 +34,7 @@ import {
 } from "./chips";
 import {
   ASK_INSTRUCTIONS,
+  type Attachment,
   AVAILABILITY_TRIGGER_NAMES,
   DRAFT_LANGUAGE_NAMES,
   DRAFT_TRIGGER_NAMES,
@@ -47,6 +48,7 @@ import {
   STATUS_NAMES,
   type StallAction,
   TYPE_NAMES,
+  type VehicleDetails,
   formatAge,
   formatDate,
   formatDateTime,
@@ -191,8 +193,12 @@ export function RequestDetailPanel({
       )}
       {detail.assigned_group === "accounting" && (
         <div className="ap-banner ap-amber" role="status">
-          With accounting: the holding reply was sent and accounting were emailed. They set the
-          outcome on the <Link href={`/requests/fee-check?request=${detail.id}`}>Fee check</Link>.
+          With accounting: the holding reply was sent and accounting were
+          emailed. They set the outcome on the{" "}
+          <Link href={`/requests/fee-check?request=${detail.id}`}>
+            Fee check
+          </Link>
+          .
         </div>
       )}
       {!detail.assigned_group && detail.handback_note && (
@@ -201,6 +207,7 @@ export function RequestDetailPanel({
         </div>
       )}
       <ApprovedPanel detail={detail} />
+      <AttachmentsBanner detail={detail} />
 
       <Conversation detail={detail} />
 
@@ -293,6 +300,7 @@ function Conversation({ detail }: { detail: RequestDetail }) {
                 <span className="sr-bubble-subject">{m.subject}</span>
               )}
               <MessageText message={m} />
+              <AttachmentList files={m.attachments ?? []} />
               {out && (
                 <span className="sr-bubble-status">
                   {m.sent_by ? "✓ Sent from the app" : "✓ Sent from Gmail"}
@@ -310,6 +318,47 @@ function Conversation({ detail }: { detail: RequestDetail }) {
       </ol>
     </section>
   );
+}
+
+/**
+ * The customer sent files (an Excel list of vehicles, a driving licence, vehicle papers).
+ * The app keeps only their names: staff open them in Gmail.
+ */
+function AttachmentsBanner({ detail }: { detail: RequestDetail }) {
+  const files = detail.messages
+    .filter((m) => m.direction === "in")
+    .flatMap((m) => m.attachments ?? []);
+  if (files.length === 0) return null;
+  return (
+    <div className="ap-banner ap-amber" role="status">
+      <b>
+        📎 The customer sent {files.length}{" "}
+        {files.length === 1 ? "attachment" : "attachments"}
+      </b>{" "}
+      ({files.map((f) => f.name).join(", ")}). The AI does not read files yet:
+      open the email in Gmail to check them.
+    </div>
+  );
+}
+
+function AttachmentList({ files }: { files: Attachment[] }) {
+  if (files.length === 0) return null;
+  return (
+    <ul className="sr-files" aria-label="Attachments">
+      {files.map((f, i) => (
+        <li key={`${f.name}-${i}`}>
+          <span aria-hidden>📎</span> {f.name}{" "}
+          <span className="sr-note">· {formatSize(f.size)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /**
@@ -554,6 +603,11 @@ function DateText({ date }: { date: DateValue | null }) {
           Suggested by the AI, check it
         </span>
       )}
+      {date.source === "period" && (
+        <span className="sr-flag sr-tone-blue">
+          Read from a part of the month: the draft asks the customer to confirm
+        </span>
+      )}
     </>
   );
 }
@@ -605,9 +659,67 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
   );
 }
 
+/** A request for several vehicles: one row each, with what it still lacks. */
+function VehicleTable({
+  vehicles,
+  duplicates,
+}: {
+  vehicles: VehicleDetails[];
+  duplicates: string[];
+}) {
+  const missing = <span className="sr-missing">✗ missing</span>;
+  return (
+    <table className="sr-vehicles">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>{FIELD_NAMES.vehicle_owner}</th>
+          <th>Plate</th>
+          <th>{FIELD_NAMES.vehicle_model}</th>
+          <th>Type</th>
+        </tr>
+      </thead>
+      <tbody>
+        {vehicles.map((v, i) => (
+          <tr key={i}>
+            <td>{i + 1}</td>
+            <td>{v.vehicle_owner ?? missing}</td>
+            <td>
+              {v.plate ? (
+                <>
+                  {formatPlate(v.plate.normalized)}
+                  {duplicates.includes(v.plate.normalized) && (
+                    <span className="sr-flag sr-tone-amber">
+                      Same plate as another vehicle
+                    </span>
+                  )}
+                  {!v.plate.verified && (
+                    <span className="sr-flag sr-tone-amber">Unverified</span>
+                  )}
+                </>
+              ) : (
+                missing
+              )}
+            </td>
+            <td>{v.vehicle_model ?? missing}</td>
+            <td>
+              {v.vehicle_type === "car"
+                ? "Car"
+                : v.vehicle_type === "scooter"
+                  ? "Scooter"
+                  : missing}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 /** The full "What the AI read" box: summaries, facts, checklist and warnings. */
 function AiReadDetails({ detail }: { detail: RequestDetail }) {
   const e = detail.extracted;
+  const vehicles = e?.vehicles ?? [];
   const missing = new Set(detail.details_missing);
   const notFound = <span className="sr-note">Not found</span>;
   return (
@@ -630,34 +742,50 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
               </span>
             )}
           </dd>
-          <dt>{FIELD_NAMES.vehicle_owner}</dt>
-          <dd>{e.vehicle_owner ?? notFound}</dd>
-          <dt>Plate</dt>
-          <dd>
-            {e.plate ? (
-              <>
-                {formatPlate(e.plate.normalized)}{" "}
-                <span className="sr-note">&ldquo;{e.plate.text}&rdquo;</span>
-                {!e.plate.verified && (
-                  <span className="sr-flag sr-tone-amber">
-                    Unverified: not a Vietnamese plate format
-                  </span>
+          {vehicles.length > 0 ? (
+            <>
+              <dt>Vehicles</dt>
+              <dd>
+                <VehicleTable
+                  vehicles={vehicles}
+                  duplicates={e.duplicate_plates ?? []}
+                />
+              </dd>
+            </>
+          ) : (
+            <>
+              <dt>{FIELD_NAMES.vehicle_owner}</dt>
+              <dd>{e.vehicle_owner ?? notFound}</dd>
+              <dt>Plate</dt>
+              <dd>
+                {e.plate ? (
+                  <>
+                    {formatPlate(e.plate.normalized)}{" "}
+                    <span className="sr-note">
+                      &ldquo;{e.plate.text}&rdquo;
+                    </span>
+                    {!e.plate.verified && (
+                      <span className="sr-flag sr-tone-amber">
+                        Unverified: not a Vietnamese plate format
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  notFound
                 )}
-              </>
-            ) : (
-              notFound
-            )}
-          </dd>
-          <dt>{FIELD_NAMES.vehicle_model}</dt>
-          <dd>{e.vehicle_model ?? notFound}</dd>
-          <dt>{FIELD_NAMES.vehicle_type}</dt>
-          <dd>
-            {e.vehicle_type === "car"
-              ? "Car"
-              : e.vehicle_type === "scooter"
-                ? "Scooter"
-                : notFound}
-          </dd>
+              </dd>
+              <dt>{FIELD_NAMES.vehicle_model}</dt>
+              <dd>{e.vehicle_model ?? notFound}</dd>
+              <dt>{FIELD_NAMES.vehicle_type}</dt>
+              <dd>
+                {e.vehicle_type === "car"
+                  ? "Car"
+                  : e.vehicle_type === "scooter"
+                    ? "Scooter"
+                    : notFound}
+              </dd>
+            </>
+          )}
           <dt>Start date</dt>
           <dd>
             <DateText date={e.start_date} />
@@ -692,6 +820,15 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
             ))}
           </ul>
         </div>
+      )}
+      {(e?.duplicate_plates ?? []).length > 0 && (
+        <Alert
+          className="sr-mt"
+          type="warning"
+          showIcon
+          title="The same plate is written for two vehicles"
+          description="The draft asks the customer to check each vehicle's plate. Approval waits until the plates are corrected."
+        />
       )}
       {e?.start_date_too_soon && (
         <Alert
