@@ -75,4 +75,9 @@ run "staging_plan" {
     condition     = alltrue([for s in azurerm_container_app.api.secret : s.key_vault_secret_id != null && s.value == null])
     error_message = "Container app secrets must be Key Vault references, never values in Terraform."
   }
+
+  assert {
+    condition     = azurerm_container_app_job.migrate.template[0].container[0].command == tolist(["alembic", "upgrade", "head"]) && length(azurerm_container_app_job.migrate.name) <= 32
+    error_message = "The migration job must run alembic upgrade head and have a name of at most 32 characters."
+  }
 }

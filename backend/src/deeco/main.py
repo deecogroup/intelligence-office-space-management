@@ -61,7 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable"
             ) from None
-        return {"status": "ready"}
+        # The deploy workflow checks the version to confirm the new build is serving.
+        return {"status": "ready", "version": settings.app_version}
 
     # One router per module that has endpoints; add new module routers here.
     app.include_router(platform_router, prefix="/api/v1")

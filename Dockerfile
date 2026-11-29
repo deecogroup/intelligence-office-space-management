@@ -30,6 +30,10 @@ COPY --from=deps /app/.venv /app/.venv
 COPY backend/alembic.ini ./
 COPY backend/model-db-sync ./model-db-sync
 COPY --from=web /web/out /app/static
+# Commit SHA, passed by deploy-staging.yml (docker build --build-arg APP_VERSION=...);
+# /health/ready reports it.
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
 ENV PATH="/app/.venv/bin:$PATH" \
     APP_ENV=production \
     STATIC_DIR=/app/static \

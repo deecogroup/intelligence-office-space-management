@@ -77,3 +77,8 @@ output "worker_app_name" {
   description = "Worker container app, for deploy-staging.yml."
   value       = azurerm_container_app.worker.name
 }
+
+output "migrate_job_name" {
+  description = "Container Apps job that runs alembic upgrade head, for deploy-staging.yml."
+  value       = azurerm_container_app_job.migrate.name
+}

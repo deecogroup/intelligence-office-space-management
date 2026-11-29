@@ -193,6 +193,71 @@ resource "azurerm_container_app" "worker" {
   }
 }
 
+# Database migrations (spec #19 section 5.3): a manually triggered job in the same environment,
+# so it reaches the database through the VNet. deploy-staging.yml sets the image and starts it
+# before the apps get the new image; a failed migration stops the deploy. Same identity and
+# database-url as the apps until #67 gives migrations their own sign-in.
+resource "azurerm_container_app_job" "migrate" {
+  name                         = "caj-mig-${local.name_suffix}"
+  location                     = var.location
+  resource_group_name          = azurerm_resource_group.main.name
+  container_app_environment_id = module.app_environment.id
+  workload_profile_name        = "Consumption"
+  replica_timeout_in_seconds   = 600
+  replica_retry_limit          = 0
+  tags                         = local.tags
+
+  manual_trigger_config {
+    parallelism              = 1
+    replica_completion_count = 1
+  }
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [module.identity.app_identity_id]
+  }
+
+  registry {
+    server   = module.registry.login_server
+    identity = module.identity.app_identity_id
+  }
+
+  dynamic "secret" {
+    for_each = local.key_vault_secret_ids
+
+    content {
+      name                = secret.key
+      key_vault_secret_id = secret.value
+      identity            = module.identity.app_identity_id
+    }
+  }
+
+  template {
+    container {
+      name    = "migrate"
+      image   = local.initial_image
+      command = ["alembic", "upgrade", "head"]
+      cpu     = 0.25
+      memory  = "0.5Gi"
+
+      env {
+        name  = "APP_ENV"
+        value = "staging"
+      }
+
+      env {
+        name        = "DATABASE_URL"
+        secret_name = "database-url"
+      }
+    }
+  }
+
+  lifecycle {
+    # deploy-staging.yml sets the image of each run (tagged with the commit SHA).
+    ignore_changes = [template[0].container[0].image]
+  }
+}
+
 # Container restarts (spec #18 section 4.2): the one alert the observability module leaves to #19.
 # One alert per app: Azure does not support multi-resource metric alerts for container apps.
 resource "azurerm_monitor_metric_alert" "container_restarts" {
