@@ -50,11 +50,14 @@ echo "Region checks for $display_name ($location), subscription $subscription"
 echo "Run at $(date -u '+%Y-%m-%d %H:%M UTC') with az $(az version --query '"azure-cli"' -o tsv)"
 echo
 
+# Output is captured first and matched with a here-string: piping into `grep -q` can end the
+# writer early (SIGPIPE), which pipefail would report as a failed check.
 offered() {
   # $1 provider namespace, $2 resource type
-  az provider show --namespace "$1" \
-    --query "resourceTypes[?resourceType=='$2'].locations[]" -o tsv |
-    tr -d '\r' | grep -qix "$display_name"
+  local locations
+  locations=$(az provider show --namespace "$1" \
+    --query "resourceTypes[?resourceType=='$2'].locations[]" -o tsv | tr -d '\r')
+  grep -qix "$display_name" <<<"$locations"
 }
 
 check_offered() {
@@ -66,25 +69,48 @@ check_offered Microsoft.DBforPostgreSQL flexibleServers
 check_offered Microsoft.KeyVault vaults
 check_offered Microsoft.ContainerRegistry registries
 
-skus=$(az postgres flexible-server list-skus --location "$location" -o json 2>/dev/null)
-if [ -z "$skus" ]; then
-  fail "PostgreSQL SKU list could not be read"
+# PostgreSQL capabilities for this subscription and region, asked one value at a time.
+pg_query() {
+  az postgres flexible-server list-skus --location "$location" --only-show-errors \
+    --query "$1" -o tsv 2>/dev/null | tr -d '\r'
+}
+
+sku_ha_modes() {
+  # $1 server size; prints its supported high-availability modes, one per line
+  pg_query "[0].supportedServerEditions[].supportedServerSkus[?name=='$1'].supportedHaMode[][]"
+}
+
+if [ -z "$(pg_query '[0].name')" ]; then
+  fail "PostgreSQL capabilities could not be read"
 else
-  if echo "$skus" | grep -q '"Standard_B1ms"'; then
+  if grep -qx "16" <<<"$(pg_query '[0].supportedServerVersions[].name')"; then
+    pass "PostgreSQL 16 offered"
+  else
+    fail "PostgreSQL 16 not offered"
+  fi
+
+  if [ -n "$(pg_query "[0].supportedServerEditions[].supportedServerSkus[?name=='Standard_B1ms'].name[]")" ]; then
     pass "PostgreSQL Burstable Standard_B1ms offered (staging)"
   else
     fail "PostgreSQL Burstable Standard_B1ms not offered (staging)"
   fi
-  if echo "$skus" | grep -q '"Standard_D2ds_v5"'; then
+
+  if [ -n "$(pg_query "[0].supportedServerEditions[].supportedServerSkus[?name=='Standard_D2ds_v5'].name[]")" ]; then
     pass "PostgreSQL General Purpose Standard_D2ds_v5 offered (production)"
   else
     fail "PostgreSQL General Purpose Standard_D2ds_v5 not offered (production)"
   fi
-  if echo "$skus" | grep -q '"ZoneRedundant"'; then
-    pass "PostgreSQL zone-redundant high availability offered (production)"
+
+  if grep -qx "ZoneRedundant" <<<"$(sku_ha_modes Standard_D2ds_v5)"; then
+    pass "PostgreSQL zone-redundant high availability offered for Standard_D2ds_v5 (production)"
   else
-    fail "PostgreSQL zone-redundant high availability not offered (production)"
+    fail "PostgreSQL zone-redundant high availability not offered for Standard_D2ds_v5 (production)"
   fi
+
+  # Informational: region-wide flags, which Azure reports separately from the per-size list.
+  echo "INFO  zoneRedundantHaSupported=$(pg_query '[0].zoneRedundantHaSupported')," \
+    "zoneRedundantHaAndGeoBackupSupported=$(pg_query '[0].zoneRedundantHaAndGeoBackupSupported')," \
+    "geoBackupSupported=$(pg_query '[0].geoBackupSupported')"
 fi
 
 if [ "$with_environment" = true ]; then
