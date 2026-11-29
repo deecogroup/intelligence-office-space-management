@@ -38,3 +38,35 @@ variable "owner" {
   description = "Owner tag on every resource."
   type        = string
 }
+
+variable "address_space" {
+  description = "VNet address space. Staging and production must not overlap (see infra/README.md)."
+  type        = string
+}
+
+variable "app_subnet_prefix" {
+  description = "App subnet for the Container Apps environment."
+  type        = string
+}
+
+variable "database_subnet_prefix" {
+  description = "Database subnet for PostgreSQL Flexible Server."
+  type        = string
+}
+
+variable "database" {
+  description = "PostgreSQL settings that differ between staging and production."
+  type = object({
+    sku_name                     = string
+    storage_mb                   = number
+    zone                         = optional(string)
+    high_availability_enabled    = bool
+    geo_redundant_backup_enabled = bool
+  })
+}
+
+variable "database_name" {
+  description = "Application database."
+  type        = string
+  default     = "office_space_mng"
+}
