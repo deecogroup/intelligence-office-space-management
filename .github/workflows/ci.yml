@@ -179,13 +179,17 @@ jobs:
             terraform -chdir="$dir" test
             echo "::endgroup::"
           done
+      # tflint and the scan also run when an earlier check failed, so one run reports every
+      # problem; the job still fails if any step failed.
       - name: tflint
+        if: success() || failure()
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           tflint --init --config "$PWD/.tflint.hcl"
           tflint --recursive --config "$PWD/.tflint.hcl" --format compact
       - name: Security scan (trivy)
+        if: success() || failure()
         # Uses the checks built into the pinned trivy version, so results do not change between
         # runs. Accepted findings carry a trivy:ignore comment with the reason next to the code.
         run: trivy config --exit-code 1 --skip-check-update --skip-dirs "**/.terraform" .
