@@ -16,3 +16,6 @@ database = {
   high_availability_enabled    = false
   geo_redundant_backup_enabled = false
 }
+
+# Basic registry (spec #18 section 4.3).
+registry_sku = "Basic"

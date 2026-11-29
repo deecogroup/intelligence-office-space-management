@@ -5,10 +5,12 @@ mock_provider "azurerm" {
   mock_data "azurerm_client_config" {
     defaults = {
       tenant_id = "00000000-0000-0000-0000-000000000001"
+      object_id = "00000000-0000-0000-0000-000000000002"
     }
   }
 }
 mock_provider "random" {}
+mock_provider "time" {}
 
 # Until the production subscription is named, terraform.tfvars holds a placeholder that
 # must be refused.

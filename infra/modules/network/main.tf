@@ -17,6 +17,9 @@ resource "azurerm_subnet" "app" {
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = [var.app_subnet_prefix]
 
+  # Lets the Key Vault firewall admit traffic from this subnet (keyvault module).
+  service_endpoints = ["Microsoft.KeyVault"]
+
   delegation {
     name = "container-apps"
 

@@ -27,8 +27,11 @@ infra/
   modules/
     network/                     VNet, app and database subnets, database NSG
     database/                    PostgreSQL 16 Flexible Server, private DNS zone, app database
-                                 (identity, keyvault, registry, observability, app-environment and
-                                 backup-storage follow in #18 tasks 3 to 5)
+    registry/                    Container Registry, admin user off
+    keyvault/                    Key Vault (RBAC, purge protection, firewall)
+    identity/                    app managed identity with AcrPull and Key Vault Secrets User
+                                 (observability, app-environment and backup-storage follow in
+                                 #18 tasks 4 and 5)
   envs/
     staging/                     root for the staging subscription
     production/                  root for the production subscription (not named yet)
@@ -89,6 +92,28 @@ rebuild.
 To really delete a database (only with the owner's approval): remove the lock in the portal or
 with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, then apply.
 
+## Identity, Key Vault and registry
+
+| Resource | Staging | Production |
+| --- | --- | --- |
+| App identity (API and worker) | `id-app-office-space-mng-sea-stg` | `id-app-office-space-mng-sea-prd` |
+| Key Vault | `kv-ofcspcmng-sea-stg` | `kv-ofcspcmng-sea-prd` |
+| Container Registry | `crofficespacemngseastg`, Basic | `crofficespacemngseaprd`, Standard |
+
+- **App identity:** one user-assigned managed identity for both container apps, with exactly two
+  roles: `AcrPull` on the registry and `Key Vault Secrets User` on the vault. The CI identity
+  (`AcrPush`) and GitHub sign-in are #19; Azure AD sign-in to the database is #67.
+- **Key Vault:** RBAC mode, soft delete for 90 days, purge protection on (a deleted vault cannot
+  be purged early, so its name stays taken for 90 days). The firewall refuses every request
+  except from the app subnet (service endpoint), trusted Azure services and the addresses in
+  `key_vault_allowed_ip_ranges`. Terraform writes one secret, `database-admin-password`, and
+  gives whoever runs it the `Key Vault Secrets Officer` role for that. The application secrets
+  (`database-url`, `anthropic-api-key`, `gmail-oauth`, `auth-google`, `auth-entra`) are set by
+  hand or by #19, never by Terraform.
+- **Registry:** admin user and anonymous pull off; images are pulled with the app identity.
+  Basic and Standard cannot limit network access (Premium only), so the registry accepts Azure
+  AD sign-in from anywhere.
+
 ## Tools
 
 - Terraform 1.17 (`winget install Hashicorp.Terraform`, or `brew install terraform`).
@@ -134,8 +159,17 @@ placeholder subscription.
 ```bash
 cd infra/envs/staging
 terraform init -backend-config=backend.hcl
+
+# Terraform reads and writes a Key Vault secret, so let your public address through the vault
+# firewall for this run (not committed):
+export TF_VAR_key_vault_allowed_ip_ranges="[\"$(curl -s https://api.ipify.org)/32\"]"
+
 terraform plan -out=staging.tfplan
 ```
+
+A runner in GitHub Actions (#19) has a different address on every run: it must add its address
+to the vault firewall for the run (or run inside the VNet), otherwise `plan` cannot read the
+secret.
 
 Plan files (`*.tfplan`) and local state are git-ignored. Production plans stop at the
 `subscription_id` check until the production subscription is named.

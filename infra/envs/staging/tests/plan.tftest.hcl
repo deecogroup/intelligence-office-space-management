@@ -6,10 +6,12 @@ mock_provider "azurerm" {
   mock_data "azurerm_client_config" {
     defaults = {
       tenant_id = "00000000-0000-0000-0000-000000000001"
+      object_id = "00000000-0000-0000-0000-000000000002"
     }
   }
 }
 mock_provider "random" {}
+mock_provider "time" {}
 
 run "staging_plan" {
   command = plan
@@ -22,6 +24,16 @@ run "staging_plan" {
   assert {
     condition     = output.database_name == "office_space_mng"
     error_message = "Unexpected application database name."
+  }
+
+  assert {
+    condition     = module.keyvault.name == "kv-ofcspcmng-sea-stg"
+    error_message = "Key Vault name does not follow kv-ofcspcmng-<region>-<env>."
+  }
+
+  assert {
+    condition     = azurerm_key_vault_secret.database_admin_password.name == "database-admin-password"
+    error_message = "The database administrator password must be stored in Key Vault."
   }
 
   assert {

@@ -17,3 +17,23 @@ output "database_name" {
   description = "Application database."
   value       = module.database.database_name
 }
+
+output "registry_login_server" {
+  description = "Registry host name for image references."
+  value       = module.registry.login_server
+}
+
+output "key_vault_uri" {
+  description = "Key Vault address for secret references."
+  value       = module.keyvault.vault_uri
+}
+
+output "app_identity_id" {
+  description = "Managed identity for the API and worker container apps."
+  value       = module.identity.app_identity_id
+}
+
+output "app_identity_client_id" {
+  description = "Client id of the app identity (AZURE_CLIENT_ID inside the containers)."
+  value       = module.identity.app_identity_client_id
+}

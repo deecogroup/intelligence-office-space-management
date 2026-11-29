@@ -9,6 +9,9 @@ locals {
   }
   name_suffix = "office-space-mng-${local.region_codes[var.location]}-${var.environment}"
 
+  # Key Vault names are limited to 24 characters, so the vault uses a short form.
+  key_vault_name = "kv-ofcspcmng-${local.region_codes[var.location]}-${var.environment}"
+
   tags = {
     product     = "office-space-mng"
     environment = var.environment
@@ -35,7 +38,8 @@ module "network" {
 }
 
 # The administrator password lives in state (state access is limited, spec #18 decision 4)
-# and is written to Key Vault by the keyvault module (#18 task 3); it never appears in code or output.
+# and in Key Vault (database-admin-password); it never appears in code or output.
+# #67 removes it once the app signs in with Azure AD tokens.
 # Letters and digits only, so it can go into a database URL without escaping.
 resource "random_password" "database_admin" {
   length  = 40
@@ -58,4 +62,47 @@ module "database" {
   administrator_password       = random_password.database_admin.result
   database_name                = var.database_name
   tags                         = local.tags
+}
+
+module "registry" {
+  source = "../../modules/registry"
+
+  name_suffix         = local.name_suffix
+  location            = var.location
+  resource_group_name = azurerm_resource_group.main.name
+  sku                 = var.registry_sku
+  tags                = local.tags
+}
+
+module "keyvault" {
+  source = "../../modules/keyvault"
+
+  name                = local.key_vault_name
+  location            = var.location
+  resource_group_name = azurerm_resource_group.main.name
+  allowed_subnet_ids  = [module.network.app_subnet_id]
+  allowed_ip_ranges   = var.key_vault_allowed_ip_ranges
+  tags                = local.tags
+}
+
+module "identity" {
+  source = "../../modules/identity"
+
+  name_suffix         = local.name_suffix
+  location            = var.location
+  resource_group_name = azurerm_resource_group.main.name
+  registry_id         = module.registry.id
+  key_vault_id        = module.keyvault.id
+  tags                = local.tags
+}
+
+resource "azurerm_key_vault_secret" "database_admin_password" {
+  name         = "database-admin-password"
+  value        = random_password.database_admin.result
+  key_vault_id = module.keyvault.id
+  content_type = "text/plain"
+  tags         = local.tags
+
+  # Waits for Terraform's own Key Vault Secrets Officer role to apply.
+  depends_on = [module.keyvault]
 }

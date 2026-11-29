@@ -28,6 +28,11 @@ run "subnets_and_nsg" {
   }
 
   assert {
+    condition     = contains(azurerm_subnet.app.service_endpoints, "Microsoft.KeyVault")
+    error_message = "App subnet needs the Key Vault service endpoint for the vault firewall."
+  }
+
+  assert {
     condition     = azurerm_subnet.database.delegation[0].service_delegation[0].name == "Microsoft.DBforPostgreSQL/flexibleServers"
     error_message = "Database subnet must be delegated to PostgreSQL Flexible Server."
   }

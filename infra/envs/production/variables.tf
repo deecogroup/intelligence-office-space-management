@@ -70,3 +70,18 @@ variable "database_name" {
   type        = string
   default     = "office_space_mng"
 }
+
+variable "registry_sku" {
+  description = "Container Registry tier: Basic for staging, Standard for production."
+  type        = string
+}
+
+variable "key_vault_allowed_ip_ranges" {
+  description = <<-EOT
+    Public addresses allowed through the Key Vault firewall, as CIDR (e.g. 203.0.113.7/32).
+    Terraform reads and writes a secret, so the address it runs from must be here. Pass it at
+    plan time instead of committing it: TF_VAR_key_vault_allowed_ip_ranges='["203.0.113.7/32"]'.
+  EOT
+  type        = list(string)
+  default     = []
+}

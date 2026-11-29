@@ -15,5 +15,14 @@ provider "azurerm" {
     "Microsoft.OperationalInsights",
   ]
 
-  features {}
+  features {
+    key_vault {
+      # Never purge a deleted vault or secret on destroy (purge protection forbids it anyway);
+      # recover a soft-deleted vault or secret with the same name instead of failing.
+      purge_soft_delete_on_destroy          = false
+      purge_soft_deleted_secrets_on_destroy = false
+      recover_soft_deleted_key_vaults       = true
+      recover_soft_deleted_secrets          = true
+    }
+  }
 }
