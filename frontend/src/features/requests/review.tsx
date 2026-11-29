@@ -1,9 +1,10 @@
 "use client";
 
 import { formatPlate } from "@/lib/plate";
-import { App, Button, Spin } from "antd";
+import { App, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
+import { CancelSpacePanel } from "@/features/parking/space-cancel";
 import { SpaceSwapPanel } from "@/features/parking/space-swap";
 import { StatusChip } from "./chips";
 import { ReplyPanel } from "./request-detail";
@@ -179,13 +180,6 @@ function ReviewChange(props: ScreenProps) {
     });
   }, [tenantId, detail.company_id]);
 
-  const primary = {
-    vehicle: "Approve change and send reply",
-    adjust: "Approve new space and send reply",
-    cancel: "Approve cancel and send reply",
-  }[tab];
-  const story = { vehicle: "US-10", adjust: "US-11", cancel: "US-12" }[tab];
-
   const allocationPicker = (legend: string) =>
     !detail.company_id ? (
       <p className="sr-missing-text">The sender is not matched to a company, so their allocations are unknown.</p>
@@ -222,13 +216,9 @@ function ReviewChange(props: ScreenProps) {
         <ReplyAndDecision
           {...props}
           decisions={
-            // Change vehicle (US-10) and Adjust space (US-11) are approved in their own
-            // panels; Cancel space waits for US-12.
-            tab === "cancel" ? (
-              <Button type="primary" disabled>
-                {primary}
-              </Button>
-            ) : null
+            // Change vehicle (US-10), Adjust space (US-11) and Cancel space (US-12) are
+            // approved in their own panels; the reply is sent here.
+            null
           }
           blockedNote={
             tab === "vehicle" ? (
@@ -243,8 +233,7 @@ function ReviewChange(props: ScreenProps) {
               </>
             ) : (
               <>
-                Changing the allocation from the request comes with {story}. For now make the
-                change under <b>Parking → Parking registration</b>, then send the reply here.
+                Approve the cancel in the <b>Cancel space</b> section, then send the reply here.
               </>
             )
           }
@@ -321,16 +310,17 @@ function ReviewChange(props: ScreenProps) {
 
       {tab === "cancel" && (
         <Section label="Cancel space" title="Cancel a space">
-          <p className="sr-note">The allocation gets an end date; the space is free after it.</p>
-          {allocationPicker("Which allocation?")}
-          <dl className="sr-facts sr-mt">
-            <dt>End date</dt>
-            <dd>{e?.end_date?.value ? formatDate(e.end_date.value) : <span className="sr-missing-text">Missing</span>}</dd>
-          </dl>
-          <p className="sr-note sr-mt">
-            If the end date is on or before the 15th, the last month is charged as half. Remind the
-            customer to return the card to the front desk.
-          </p>
+          <p className="sr-note">The allocation gets a last day of use; the space is free after it.</p>
+          {!detail.company_id || !allocations?.length ? (
+            allocationPicker("Which allocation?")
+          ) : (
+            <CancelSpacePanel
+              tenantId={tenantId}
+              companyId={detail.company_id}
+              allocations={allocations}
+              askedEnd={e?.end_date?.value ?? null}
+            />
+          )}
         </Section>
       )}
     </Frame>

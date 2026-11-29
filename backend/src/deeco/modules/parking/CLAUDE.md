@@ -3,6 +3,7 @@
 Owner: Thuy. Zones, spaces, allocations and cards (#28), card replacement (#65, US-23),
 waitlist for a new space (#49, US-08, Vy).
 Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change-vehicle.md`.
+Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel-space.md`.
 
 ## Owns
 
@@ -36,6 +37,11 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
+- Cancel a space (US-12): `preview_cancel` and `cancel_allocation` (company check, a reason
+  for a past last day, `end_reason='cancelled'`, bilingual `cancel_draft`) share `_end_on`
+  with `end_allocation`. The final month is half when the last day is on or before the 15th
+  (same as billing). The day after the last day, the daily pass (`daily.py`,
+  `process_ended_allocations`, US-09) locks the card and offers the space to the queue.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `daily.py`.
 - Lease limit: `_check_space_limit` refuses an allocation past the company's limit;
   `company_space_use` (read only, `SpaceUse`) gives the same count for Channels' free-space

@@ -38,9 +38,9 @@ class Availability(BaseModel):
     checked_at: datetime
 
 
-# How much of a month is billed (BeBee rule, 23 Nov 2026; day 15 counts as "after"):
-# start before the 15th -> full month, from the 15th -> half; end before the 15th -> half,
-# from the 15th -> full.
+# How much of a month is billed (BeBee rule, confirmed 26 Nov 2026, same as billing):
+# start before the 15th -> full month, from the 15th -> half; end on or before the 15th ->
+# half, after the 15th -> full (DC-53 decision 3).
 MonthBasis = Literal["full", "half"]
 
 
@@ -430,6 +430,40 @@ class ConfirmationDraft(BaseModel):
     language: Language
     subject: str
     body: str
+
+
+# Cancel a space (US-12, #53)
+
+
+class AllocationCancel(BaseModel):
+    """The customer's last day of use, confirmed by staff."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    end_date: date
+    # The company of the request; an allocation of another company is refused.
+    company_id: uuid.UUID | None = None
+    # Required when the last day of use has already passed.
+    reason: Reason | None = None
+
+
+class CancelPreview(BaseModel):
+    """What approving the cancel would do, for the review screen."""
+
+    allocation: ParkedVehicle
+    end_date: date
+    # How the final month is billed.
+    last_month: MonthBasis
+    # The card works through the last day of use and is locked from the next day.
+    card_locked_from: date
+    reason_required: bool
+
+
+class CancelRead(BaseModel):
+    allocation: ParkedVehicle
+    card_locked_from: date
+    # The confirmation for staff to send, the customer's language first.
+    drafts: list[ConfirmationDraft]
 
 
 class CardReplacementRead(BaseModel):

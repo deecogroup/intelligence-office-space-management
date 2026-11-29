@@ -1,4 +1,5 @@
-"""BeBee fee basis and card notice rules (23 Nov 2026): the 15th counts as "after"."""
+"""BeBee fee basis and card notice rules: a start on the 15th is "after" (23 Nov 2026), an
+end on the 15th is "on or before" (26 Nov 2026, the same rule as billing; DC-53)."""
 
 from datetime import date
 
@@ -19,9 +20,9 @@ def test_registering_before_the_15th_is_a_full_month(day: int, basis: str) -> No
 
 
 @pytest.mark.parametrize(
-    ("day", "basis"), [(1, "half"), (14, "half"), (15, "full"), (16, "full"), (31, "full")]
+    ("day", "basis"), [(1, "half"), (14, "half"), (15, "half"), (16, "full"), (31, "full")]
 )
-def test_cancelling_before_the_15th_is_half_a_month(day: int, basis: str) -> None:
+def test_cancelling_on_or_before_the_15th_is_half_a_month(day: int, basis: str) -> None:
     assert last_month_basis(date(2026, 12, day)) == basis
 
 

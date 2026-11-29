@@ -8,11 +8,14 @@ from deeco.core.database import SessionDep
 from deeco.core.tenancy import STAFF_ACTOR, TenantIdDep
 from deeco.modules.parking import service
 from deeco.modules.parking.schemas import (
+    AllocationCancel,
     AllocationCreate,
     AllocationEnd,
     AllocationUpdate,
     AllocationVoid,
     Availability,
+    CancelPreview,
+    CancelRead,
     CardAction,
     CardBulkCreate,
     CardBulkResult,
@@ -269,6 +272,26 @@ def end_allocation(
     allocation_id: uuid.UUID, data: AllocationEnd, tenant_id: TenantIdDep, session: SessionDep
 ) -> ParkedVehicle:
     return service.end_allocation(session, tenant_id, allocation_id, data, STAFF_ACTOR)
+
+
+@router.get("/allocations/{allocation_id}/cancel")
+def preview_cancel(
+    allocation_id: uuid.UUID,
+    end_date: date,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    company_id: uuid.UUID | None = None,
+) -> CancelPreview:
+    """The cancel review (US-12): final month basis and the day the card is locked."""
+    return service.preview_cancel(session, tenant_id, allocation_id, end_date, company_id)
+
+
+@router.post("/allocations/{allocation_id}/cancel")
+def cancel_allocation(
+    allocation_id: uuid.UUID, data: AllocationCancel, tenant_id: TenantIdDep, session: SessionDep
+) -> CancelRead:
+    """Cancel on the customer's last day of use (US-12), with the confirmation drafts."""
+    return service.cancel_allocation(session, tenant_id, allocation_id, data, STAFF_ACTOR)
 
 
 @router.get("/allocations/{allocation_id}/vehicles")
