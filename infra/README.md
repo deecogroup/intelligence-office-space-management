@@ -30,8 +30,9 @@ infra/
     registry/                    Container Registry, admin user off
     keyvault/                    Key Vault (RBAC, purge protection, firewall)
     identity/                    app managed identity with AcrPull and Key Vault Secrets User
-                                 (observability, app-environment and backup-storage follow in
-                                 #18 tasks 4 and 5)
+    observability/               Log Analytics, Application Insights, action group, alerts, budget
+    app-environment/             Container Apps environment (no apps; those are #19)
+                                 (backup-storage follows in #18 task 5)
   envs/
     staging/                     root for the staging subscription
     production/                  root for the production subscription (not named yet)
@@ -113,6 +114,32 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
 - **Registry:** admin user and anonymous pull off; images are pulled with the app identity.
   Basic and Standard cannot limit network access (Premium only), so the registry accepts Azure
   AD sign-in from anywhere.
+
+## Monitoring, cost and the Container Apps environment
+
+| Setting | Staging | Production |
+| --- | --- | --- |
+| Log Analytics | `log-office-space-mng-sea-stg`, 30 days, capped at 1 GB a day | `log-office-space-mng-sea-prd`, 90 days, no cap |
+| Application Insights | `appi-office-space-mng-sea-stg` | `appi-office-space-mng-sea-prd` |
+| Monthly budget | 60 | 200 |
+| Container Apps environment | `cae-office-space-mng-sea-stg`, scale to zero | `cae-office-space-mng-sea-prd`, zone-redundant |
+
+- **Alerts** go to one action group (`ag-office-space-mng-sea-<env>`): database CPU above 80
+  percent for 15 minutes, database storage above 80 percent, and more than 5 percent of API
+  requests answered with a 5xx status in 15 minutes (at least 20 requests). The container
+  restart alert needs the container apps, so #19 adds it to the same action group.
+- **Budget** on the environment resource group, in the billing currency of the subscription:
+  notices at 50, 80 and 100 percent of actual cost. Amounts follow the architecture estimate
+  (staging $30-50, production $115-170 a month) with headroom; set the final amounts in
+  `terraform.tfvars` (spec open item 6).
+- **Recipients** are `alert_emails` and `alert_phones` in `terraform.tfvars` (spec open item 5).
+  They are empty until named; budget notices also go to the subscription owners, so they are
+  never lost.
+- **Key Vault** sends its audit log and metrics to the workspace.
+- **Container Apps environment:** workload-profiles type with the Consumption profile (needed for
+  the delegated subnet, still pay-per-use), public HTTPS ingress, logs to Log Analytics. Azure
+  keeps its own infrastructure in `rg-office-space-mng-sea-<env>-cae-infra`. Zone redundancy
+  can only be chosen when the environment is created.
 
 ## Tools
 

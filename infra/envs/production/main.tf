@@ -82,7 +82,11 @@ module "keyvault" {
   resource_group_name = azurerm_resource_group.main.name
   allowed_subnet_ids  = [module.network.app_subnet_id]
   allowed_ip_ranges   = var.key_vault_allowed_ip_ranges
-  tags                = local.tags
+
+  diagnostics_enabled        = true
+  log_analytics_workspace_id = module.observability.log_analytics_workspace_id
+
+  tags = local.tags
 }
 
 module "identity" {
@@ -105,4 +109,33 @@ resource "azurerm_key_vault_secret" "database_admin_password" {
 
   # Waits for Terraform's own Key Vault Secrets Officer role to apply.
   depends_on = [module.keyvault]
+}
+
+module "observability" {
+  source = "../../modules/observability"
+
+  name_suffix             = local.name_suffix
+  location                = var.location
+  resource_group_name     = azurerm_resource_group.main.name
+  resource_group_id       = azurerm_resource_group.main.id
+  postgres_server_id      = module.database.server_id
+  log_retention_days      = var.log_retention_days
+  log_daily_quota_gb      = var.log_daily_quota_gb
+  action_group_short_name = "osm-${var.environment}"
+  alert_emails            = var.alert_emails
+  alert_phones            = var.alert_phones
+  budget_amount           = var.budget_amount
+  tags                    = local.tags
+}
+
+module "app_environment" {
+  source = "../../modules/app-environment"
+
+  name_suffix                = local.name_suffix
+  location                   = var.location
+  resource_group_name        = azurerm_resource_group.main.name
+  infrastructure_subnet_id   = module.network.app_subnet_id
+  log_analytics_workspace_id = module.observability.log_analytics_workspace_id
+  zone_redundancy_enabled    = var.app_zone_redundancy_enabled
+  tags                       = local.tags
 }

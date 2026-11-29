@@ -24,3 +24,17 @@ database = {
 
 # Standard registry (spec #18 section 4.3).
 registry_sku = "Standard"
+
+# Monitoring and cost (spec #18 section 4.3). The budget follows the architecture estimate for
+# production ($115-170 a month) with headroom; set it after the pricing-calculator step
+# (spec #18 open item 6).
+log_retention_days = 90
+log_daily_quota_gb = -1
+budget_amount      = 200
+
+# Alert recipients (spec #18 open item 5). Until set, budget notices go to subscription owners.
+alert_emails = []
+alert_phones = []
+
+# Replicas spread over availability zones; can only be set when the environment is created.
+app_zone_redundancy_enabled = true

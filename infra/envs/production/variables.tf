@@ -85,3 +85,38 @@ variable "key_vault_allowed_ip_ranges" {
   type        = list(string)
   default     = []
 }
+
+variable "log_retention_days" {
+  description = "Days Log Analytics keeps logs."
+  type        = number
+}
+
+variable "log_daily_quota_gb" {
+  description = "Daily Log Analytics ingestion cap in GB; -1 for no cap."
+  type        = number
+}
+
+variable "alert_emails" {
+  description = "Email addresses for alerts and budget notices (spec #18 open item 5)."
+  type        = list(string)
+  default     = []
+}
+
+variable "alert_phones" {
+  description = "Phones for alert SMS, e.g. the on-call phone (spec #18 open item 5)."
+  type = list(object({
+    country_code = string
+    phone_number = string
+  }))
+  default = []
+}
+
+variable "budget_amount" {
+  description = "Monthly budget for the environment in the billing currency (spec #18 open item 6)."
+  type        = number
+}
+
+variable "app_zone_redundancy_enabled" {
+  description = "Spread container app replicas over availability zones. Only at creation."
+  type        = bool
+}

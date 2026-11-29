@@ -37,3 +37,23 @@ output "app_identity_client_id" {
   description = "Client id of the app identity (AZURE_CLIENT_ID inside the containers)."
   value       = module.identity.app_identity_client_id
 }
+
+output "container_app_environment_id" {
+  description = "Container Apps environment for the API and worker (#19)."
+  value       = module.app_environment.id
+}
+
+output "container_app_environment_domain" {
+  description = "Default domain; the staff app URL is <app>.<domain>."
+  value       = module.app_environment.default_domain
+}
+
+output "log_analytics_workspace_id" {
+  description = "Log Analytics workspace."
+  value       = module.observability.log_analytics_workspace_id
+}
+
+output "action_group_id" {
+  description = "Action group for alerts added by #19 (container restarts)."
+  value       = module.observability.action_group_id
+}

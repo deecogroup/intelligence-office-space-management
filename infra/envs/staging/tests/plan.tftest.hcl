@@ -37,6 +37,11 @@ run "staging_plan" {
   }
 
   assert {
+    condition     = var.log_daily_quota_gb > 0 && var.budget_amount > 0 && var.app_zone_redundancy_enabled == false
+    error_message = "Staging must cap log ingestion, have a budget and skip zone redundancy (cost)."
+  }
+
+  assert {
     condition     = random_password.database_admin.special == false && random_password.database_admin.length >= 32
     error_message = "The admin password must be long and URL-safe."
   }
