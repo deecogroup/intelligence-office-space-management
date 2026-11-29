@@ -169,7 +169,8 @@ One image, two apps, both running as the app identity:
   leaves the previous revision serving. Liveness uses `/health`.
 - **Secrets:** Key Vault references (versionless, read with the app identity); `DATABASE_URL`
   comes from `database-url`. Terraform never sets their values.
-- **Alert:** more than two restarts of either app in 15 minutes goes to the action group.
+- **Alerts:** one per app (Azure has no multi-resource metric alerts for container apps): more
+  than two restarts in 15 minutes goes to the action group.
 
 Before the first apply that creates the apps, once:
 

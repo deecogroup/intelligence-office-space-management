@@ -194,17 +194,21 @@ resource "azurerm_container_app" "worker" {
 }
 
 # Container restarts (spec #18 section 4.2): the one alert the observability module leaves to #19.
+# One alert per app: Azure does not support multi-resource metric alerts for container apps.
 resource "azurerm_monitor_metric_alert" "container_restarts" {
-  name                     = "alert-ca-restarts-${local.name_suffix}"
-  resource_group_name      = azurerm_resource_group.main.name
-  scopes                   = [azurerm_container_app.api.id, azurerm_container_app.worker.id]
-  target_resource_type     = "Microsoft.App/containerApps"
-  target_resource_location = var.location
-  description              = "A container app restarted more than twice in 15 minutes (crash loop or failing liveness probe)."
-  severity                 = 2
-  frequency                = "PT5M"
-  window_size              = "PT15M"
-  tags                     = local.tags
+  for_each = {
+    api    = azurerm_container_app.api.id
+    worker = azurerm_container_app.worker.id
+  }
+
+  name                = "alert-ca-restarts-${each.key}-${local.name_suffix}"
+  resource_group_name = azurerm_resource_group.main.name
+  scopes              = [each.value]
+  description         = "The ${each.key} container app restarted more than twice in 15 minutes (crash loop or failing liveness probe)."
+  severity            = 2
+  frequency           = "PT5M"
+  window_size         = "PT15M"
+  tags                = local.tags
 
   criteria {
     metric_namespace = "Microsoft.App/containerApps"
