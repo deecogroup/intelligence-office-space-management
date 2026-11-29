@@ -17,6 +17,10 @@
 #         infra/bootstrap/bootstrap-state.sh <stg|prd> <subscription-id> [location]
 set -euo pipefail
 
+# Git Bash on Windows rewrites arguments that start with / (Azure resource ids) into Windows
+# paths; turn that off. No effect on Linux or macOS.
+export MSYS_NO_PATHCONV=1
+
 if [ $# -lt 2 ]; then
   echo "Usage: $0 <stg|prd> <subscription-id> [location]" >&2
   exit 2
@@ -43,6 +47,18 @@ container="tfstate"
 
 az account set --subscription "$subscription"
 echo "Subscription: $(az account show --query '{name:name, id:id}' -o tsv)"
+
+# A new subscription has most resource providers unregistered; Azure then answers
+# "SubscriptionNotFound" when a resource is created. Register the ones the platform uses
+# (free, once per subscription). Matches resource_providers_to_register in envs/*/providers.tf.
+for namespace in Microsoft.Storage Microsoft.Network Microsoft.App Microsoft.DBforPostgreSQL \
+  Microsoft.KeyVault Microsoft.ContainerRegistry Microsoft.OperationalInsights Microsoft.Insights \
+  Microsoft.ManagedIdentity Microsoft.Consumption; do
+  if [ "$(az provider show --namespace "$namespace" --query registrationState -o tsv)" != "Registered" ]; then
+    echo "Registering resource provider $namespace (can take a few minutes)"
+    az provider register --namespace "$namespace" --wait -o none
+  fi
+done
 
 if [ "$(az group exists --name "$resource_group")" != "true" ]; then
   echo "Creating resource group $resource_group in $location"

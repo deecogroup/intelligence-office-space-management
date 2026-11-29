@@ -19,6 +19,10 @@
 #         infra/scripts/check-region.sh <subscription-id> [location] [--with-environment]
 set -uo pipefail
 
+# Git Bash on Windows rewrites arguments that start with / (Azure resource ids) into Windows
+# paths; turn that off. No effect on Linux or macOS.
+export MSYS_NO_PATHCONV=1
+
 if [ $# -lt 1 ]; then
   echo "Usage: $0 <subscription-id> [location] [--with-environment]" >&2
   exit 2
