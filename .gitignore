@@ -15,3 +15,15 @@ build/
 *.egg-info/
 .coverage
 htmlcov/
+
+# Terraform (the .terraform.lock.hcl lock files are committed)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
