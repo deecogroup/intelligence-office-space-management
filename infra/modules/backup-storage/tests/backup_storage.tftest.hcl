@@ -10,6 +10,8 @@ variables {
   resource_group_name = "rg-office-space-mng-sea-stg"
   allowed_subnet_ids  = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vnet/subnets/snet-app"]
   tags                = { product = "office-space-mng" }
+
+  log_analytics_workspace_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/log"
 }
 
 run "storage_settings" {

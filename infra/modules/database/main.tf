@@ -89,8 +89,27 @@ resource "azurerm_management_lock" "server" {
   notes      = "Holds customer data (staging: customer test data). Remove only with the owner's approval."
 }
 
+# TLS required; connections and checkpoints logged; repeated failed logins throttled.
 resource "azurerm_postgresql_flexible_server_configuration" "require_secure_transport" {
   name      = "require_secure_transport"
+  server_id = azurerm_postgresql_flexible_server.main.id
+  value     = "on"
+}
+
+resource "azurerm_postgresql_flexible_server_configuration" "log_connections" {
+  name      = "log_connections"
+  server_id = azurerm_postgresql_flexible_server.main.id
+  value     = "on"
+}
+
+resource "azurerm_postgresql_flexible_server_configuration" "log_checkpoints" {
+  name      = "log_checkpoints"
+  server_id = azurerm_postgresql_flexible_server.main.id
+  value     = "on"
+}
+
+resource "azurerm_postgresql_flexible_server_configuration" "connection_throttling" {
+  name      = "connection_throttle.enable"
   server_id = azurerm_postgresql_flexible_server.main.id
   value     = "on"
 }

@@ -47,6 +47,11 @@ variable "allowed_ip_ranges" {
   default     = []
 }
 
+variable "log_analytics_workspace_id" {
+  description = "Workspace that receives the blob read, write and delete logs."
+  type        = string
+}
+
 variable "tags" {
   description = "Tags for every resource."
   type        = map(string)

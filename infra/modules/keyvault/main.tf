@@ -30,6 +30,11 @@ resource "azurerm_key_vault" "main" {
   }
 
   tags = var.tags
+
+  lifecycle {
+    # Holds the secrets of the environment; never delete it by accident.
+    prevent_destroy = true
+  }
 }
 
 # Whoever runs Terraform manages the secrets Terraform writes (the database administrator

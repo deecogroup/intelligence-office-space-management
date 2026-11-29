@@ -61,6 +61,15 @@ run "staging_settings" {
   }
 
   assert {
+    condition = alltrue([
+      azurerm_postgresql_flexible_server_configuration.log_connections.value == "on",
+      azurerm_postgresql_flexible_server_configuration.log_checkpoints.value == "on",
+      azurerm_postgresql_flexible_server_configuration.connection_throttling.value == "on",
+    ])
+    error_message = "Connection logging, checkpoint logging and connection throttling must be on."
+  }
+
+  assert {
     condition     = contains(split(",", azurerm_postgresql_flexible_server_configuration.extensions[0].value), "BTREE_GIST")
     error_message = "btree_gist must be allow-listed for the parking migration."
   }

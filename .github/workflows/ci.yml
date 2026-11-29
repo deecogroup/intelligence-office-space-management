@@ -24,6 +24,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
       image: ${{ steps.filter.outputs.image }}
+      infra: ${{ steps.filter.outputs.infra }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +46,7 @@ jobs:
           echo "backend=$(match '^backend/|^\.github/workflows/ci\.yml$' && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "frontend=$(match '^frontend/|^\.github/workflows/ci\.yml$' && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "image=$(match '^(backend|frontend)/|^Dockerfile$|^\.dockerignore$|^\.github/workflows/ci\.yml$' && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "infra=$(match '^infra/|^\.github/workflows/ci\.yml$' && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   backend-checks:
     needs: changes
@@ -126,6 +128,67 @@ jobs:
       - run: npm run build
       - name: Static export exists
         run: test -f out/index.html
+
+  # Static checks of the Terraform in infra/ (#18). No Azure sign-in: plan runs locally until #19
+  # adds GitHub-to-Azure OIDC. Tools are pinned by version and checksum, like gitleaks below.
+  infra-checks:
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform-plugin-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Terraform, tflint and trivy (pinned versions, checksums verified)
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin" "$TF_PLUGIN_CACHE_DIR"
+
+          curl --fail --silent --show-error --location --output terraform.zip \
+            "https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip"
+          echo "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  terraform.zip" | sha256sum --check
+          unzip -oq terraform.zip terraform -d "$HOME/.local/bin"
+
+          curl --fail --silent --show-error --location --output tflint.zip \
+            "https://github.com/terraform-linters/tflint/releases/download/v0.66.0/tflint_linux_amd64.zip"
+          echo "22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e  tflint.zip" | sha256sum --check
+          unzip -oq tflint.zip tflint -d "$HOME/.local/bin"
+
+          curl --fail --silent --show-error --location --output trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz"
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  trivy.tar.gz" | sha256sum --check
+          tar -xzf trivy.tar.gz -C "$HOME/.local/bin" trivy
+
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+      - name: terraform validate and test (every module and environment)
+        run: |
+          set -euo pipefail
+          for dir in modules/* envs/*; do
+            echo "::group::$dir"
+            # -lockfile=readonly fails when a provider does not match the committed lock file.
+            terraform -chdir="$dir" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$dir" validate
+            # Plans with mocked providers: names, network rules and security settings.
+            terraform -chdir="$dir" test
+            echo "::endgroup::"
+          done
+      - name: tflint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init --config "$PWD/.tflint.hcl"
+          tflint --recursive --config "$PWD/.tflint.hcl" --format compact
+      - name: Security scan (trivy)
+        # Uses the checks built into the pinned trivy version, so results do not change between
+        # runs. Accepted findings carry a trivy:ignore comment with the reason next to the code.
+        run: trivy config --exit-code 1 --skip-check-update --skip-dirs "**/.terraform" .
 
   image-build:
     needs: changes

@@ -103,6 +103,9 @@ module "identity" {
   tags                = local.tags
 }
 
+# Accepted scanner finding AZU-0017 (no expiry date): an expiry would not rotate the password,
+# only mark it; #67 removes the secret when the app signs in with Azure AD tokens.
+#trivy:ignore:AZU-0017
 resource "azurerm_key_vault_secret" "database_admin_password" {
   name         = "database-admin-password"
   value        = random_password.database_admin.result
@@ -112,6 +115,11 @@ resource "azurerm_key_vault_secret" "database_admin_password" {
 
   # Waits for Terraform's own Key Vault Secrets Officer role to apply.
   depends_on = [module.keyvault]
+
+  lifecycle {
+    # #67 removes this secret on purpose by deleting the block; until then, keep it.
+    prevent_destroy = true
+  }
 }
 
 module "observability" {
@@ -151,6 +159,7 @@ module "backup_storage" {
   resource_group_name = azurerm_resource_group.main.name
   allowed_subnet_ids  = [module.network.app_subnet_id]
   # The storage firewall takes plain addresses, not /32.
-  allowed_ip_ranges = [for r in var.terraform_runner_ip_ranges : trimsuffix(r, "/32")]
-  tags              = local.tags
+  allowed_ip_ranges          = [for r in var.terraform_runner_ip_ranges : trimsuffix(r, "/32")]
+  log_analytics_workspace_id = module.observability.log_analytics_workspace_id
+  tags                       = local.tags
 }
