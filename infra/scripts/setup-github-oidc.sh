@@ -66,21 +66,29 @@ if [ -z "$principal_id" ]; then
   echo "Created service principal"
 fi
 
+# GitHub puts the immutable owner and repository ids into the subject for this organisation
+# (repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<name>), so a renamed or re-created
+# repository cannot take over the trust. The ids come from the GitHub API (needs `gh auth login`).
+owner_id=$(gh api "repos/$repo" --jq .owner.id)
+repo_id=$(gh api "repos/$repo" --jq .id)
+subject="repo:${repo%%/*}@${owner_id}/${repo#*/}@${repo_id}:environment:${github_environment}"
+
 credential="github-environment-${github_environment}"
-subject="repo:${repo}:environment:${github_environment}"
+parameters="{
+  \"name\": \"$credential\",
+  \"issuer\": \"https://token.actions.githubusercontent.com\",
+  \"subject\": \"$subject\",
+  \"audiences\": [\"api://AzureADTokenExchange\"]
+}"
 existing=$(az ad app federated-credential list --id "$app_id" \
   --query "[?name=='$credential'].subject" -o tsv | tr -d '\r')
 if [ -z "$existing" ]; then
-  az ad app federated-credential create --id "$app_id" --parameters "{
-    \"name\": \"$credential\",
-    \"issuer\": \"https://token.actions.githubusercontent.com\",
-    \"subject\": \"$subject\",
-    \"audiences\": [\"api://AzureADTokenExchange\"]
-  }" -o none
+  az ad app federated-credential create --id "$app_id" --parameters "$parameters" -o none
   echo "Created federated credential for $subject"
 elif [ "$existing" != "$subject" ]; then
-  echo "Federated credential $credential has subject $existing, expected $subject" >&2
-  exit 1
+  az ad app federated-credential update --id "$app_id" --federated-credential-id "$credential" \
+    --parameters "$parameters" -o none
+  echo "Updated federated credential from $existing to $subject"
 else
   echo "Federated credential for $subject exists"
 fi
