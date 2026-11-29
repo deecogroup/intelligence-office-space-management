@@ -665,13 +665,22 @@ class SwapRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     new_vehicle_type: VehicleType
+    # The vehicle that parks on the new space: one of the space holder's own vehicles, of
+    # the new type (DC-52 decision 1); a car does not move onto a scooter space.
+    new_vehicle_id: uuid.UUID
     # The specific space to allocate (must be free from effective_date onwards).
     space_id: uuid.UUID
     # First day on the new space; last day on the old space is effective_date - 1 day.
     effective_date: date
-    card_action: CardAction = "keep"
+    # A new zone usually needs another card, so replace is the default (DC-52 decision 2).
+    # Staff may keep the card instead (Ti, 28 Nov 2026; DC-52 question 1).
+    card_action: CardAction = "replace"
     # With `replace`: a card from stock picked by staff; otherwise lowest-numbered.
     new_card_id: uuid.UUID | None = None
+    # A start earlier than tomorrow leaves no day to register the card (as US-07).
+    confirm_short_notice: bool = False
+    # An effective date before today (staff saw the warning).
+    confirm_past_date: bool = False
     source_request_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
@@ -698,7 +707,35 @@ class SwapWaitlistRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     new_vehicle_type: VehicleType
+    # The vehicle of the new type, when the customer already has it in Directory.
+    new_vehicle_id: uuid.UUID | None = None
     source_request_id: uuid.UUID | None = None
+
+
+class SwapPreview(BaseModel):
+    """What a swap to `new_vehicle_type` from `effective_date` would find (US-11). Nothing is
+    saved: approval checks everything again."""
+
+    allocation: ParkedVehicle
+    new_vehicle_type: VehicleType
+    effective_date: date
+    # Free spaces of the new type from the effective date (US-05's check).
+    availability: Availability
+    # Set when the company's lease limit for the new type is reached.
+    limit_reason: str | None
+    # The allocation's card, and how many cards are in stock for a replacement.
+    current_card: str | None
+    in_stock: int
+    # The holder's open swap waitlist entry for this allocation, if any.
+    waiting: WaitlistEntryRead | None
+
+
+class WaitlistWithdraw(BaseModel):
+    """The customer withdraws: the entry leaves the queue, the space they hold is kept."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Reason
 
 
 class SwapWaitlistResult(BaseModel):

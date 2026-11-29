@@ -4,6 +4,7 @@ import { formatPlate } from "@/lib/plate";
 import { App, Button, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
+import { SpaceSwapPanel } from "@/features/parking/space-swap";
 import { StatusChip } from "./chips";
 import { ReplyPanel } from "./request-detail";
 import {
@@ -221,15 +222,31 @@ function ReviewChange(props: ScreenProps) {
         <ReplyAndDecision
           {...props}
           decisions={
-            <Button type="primary" disabled>
-              {primary}
-            </Button>
+            // Change vehicle (US-10) and Adjust space (US-11) are approved in their own
+            // panels; Cancel space waits for US-12.
+            tab === "cancel" ? (
+              <Button type="primary" disabled>
+                {primary}
+              </Button>
+            ) : null
           }
           blockedNote={
-            <>
-              Changing the allocation from the request comes with {story}. For now make the change
-              under <b>Parking → Parking registration</b>, then send the reply here.
-            </>
+            tab === "vehicle" ? (
+              <>
+                Approve the change in the <b>Vehicle change</b> panel of the request, then send
+                the reply here.
+              </>
+            ) : tab === "adjust" ? (
+              <>
+                Approve the new space or join the queue under <b>Adjust spaces</b>, then send the
+                reply here.
+              </>
+            ) : (
+              <>
+                Changing the allocation from the request comes with {story}. For now make the
+                change under <b>Parking → Parking registration</b>, then send the reply here.
+              </>
+            )
           }
         />
       }
@@ -288,6 +305,17 @@ function ReviewChange(props: ScreenProps) {
               {e?.start_date?.value ? ` from ${formatDate(e.start_date.value)}` : ""}
             </dd>
           </dl>
+          {allocations && allocations.length > 0 && (
+            <div className="sr-mt">
+              <SpaceSwapPanel
+                tenantId={tenantId}
+                requestId={detail.id}
+                allocations={allocations}
+                askedType={e?.vehicle_type ?? null}
+                askedDate={e?.start_date?.value ?? null}
+              />
+            </div>
+          )}
         </Section>
       )}
 

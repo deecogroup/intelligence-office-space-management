@@ -295,10 +295,28 @@ def test_the_swap_entry_takes_its_held_space_and_frees_the_old_one(seeded: TestC
     end(seeded, S1_01_ALLOC, YESTERDAY)
     [hold] = holds(seeded)
     assert hold["waitlist_entry_id"] == swap_entry
+    # The new space takes the holder's own scooter (US-11, DC-52 decision 1).
+    with Session(seeded.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        scooter = directory.create_vehicle(
+            session,
+            BEBEE,
+            VehicleCreate(
+                member_id=sid("member:anh"), plate="59-K1 777.88", vehicle_type="scooter"
+            ),
+            "staff",
+        )
     swapped = post(
         seeded,
         f"allocations/{C1_01_ALLOC}/swap",
-        {"new_vehicle_type": "scooter", "space_id": S1_01, "effective_date": str(TODAY)},
+        {
+            "new_vehicle_type": "scooter",
+            "new_vehicle_id": str(scooter.id),
+            "space_id": S1_01,
+            "effective_date": str(TODAY),
+            # Today leaves no day to register the card (US-11 decision 3).
+            "confirm_short_notice": True,
+        },
     )
     assert swapped.status_code == 201, swapped.text
     assert get(seeded, f"holds/{hold['id']}")["status"] == "converted"

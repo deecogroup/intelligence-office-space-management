@@ -463,7 +463,7 @@ function ActionBar({
         ) : detail.status === "waiting_for_reply" ? (
           "Waiting for the customer to reply. Their reply is read automatically."
         ) : detail.type === "fee_dispute" ? (
-          "The fee check comes with US-13 to US-15; reply by hand for now."
+          "Open the fee check to recheck the notice and, on a mismatch, propose a correction."
         ) : (
           "Forward is not built yet."
         )}

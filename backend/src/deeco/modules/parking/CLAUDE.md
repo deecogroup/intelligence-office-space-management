@@ -27,6 +27,12 @@ Change vehicle (#51, US-10, Ti): decisions in `docs/decisions/DC-51-us-10-change
   spans the allocation's dates (create, date fixes, end and void keep it in step). Since 0017
   an allocation may hold one active card plus locked ones of earlier vehicles: an active card
   always carries the allocation's current vehicle. Effective date: today or earlier only.
+- Space type swap (US-11): `swap_allocation` ends the allocation the day before the effective
+  date (`end_reason = 'swapped'`) and starts a new one on a space of the new type for the
+  holder's vehicle of that type; card replaced by default or kept (moved, with an event);
+  company lease limit checked; the holder's swap waitlist entry closes as `allocated`.
+  `preview_swap` (free spaces, limit, card, open entry), `join_swap_waitlist`,
+  `withdraw_waitlist_entry`. Decisions: `docs/decisions/DC-52-us-11-adjust-space.md`.
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
