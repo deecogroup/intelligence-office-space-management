@@ -99,17 +99,23 @@ function monthName(year: number, month: number) {
   });
 }
 
-/** The month's notices (with company, line count and total from the backend), the rate
- * cards and how many more notices may be sent today. */
+/** Fetch notices, rates and quota independently so one failure does not block the others. */
 async function fetchNotices(tenantId: string, year: number, month: number) {
   const query = new URLSearchParams({ year: String(year), month: String(month) });
-  const [notices, rates, quota] = await Promise.all([
+  const [noticesResult, ratesResult, quotaResult] = await Promise.allSettled([
     tenantRequest<Notice[]>(tenantId, `/v1/billing/notices?${query}`),
     tenantRequest<RateCard[]>(tenantId, "/v1/billing/rate-cards"),
     tenantRequest<SendQuota>(tenantId, "/v1/billing/notices/send-quota"),
   ]);
-  const rows = [...notices].sort((a, b) => (a.company_name ?? "").localeCompare(b.company_name ?? ""));
-  return { rows, rates, quota };
+  const notices = noticesResult.status === "fulfilled" ? noticesResult.value : null;
+  const rates = ratesResult.status === "fulfilled" ? ratesResult.value : null;
+  const quota = quotaResult.status === "fulfilled" ? quotaResult.value : null;
+  const rows = notices ? [...notices].sort((a, b) => (a.company_name ?? "").localeCompare(b.company_name ?? "")) : null;
+  const errors: string[] = [];
+  if (!notices) errors.push("notices");
+  if (!rates) errors.push("rate cards");
+  if (!quota) errors.push("send quota");
+  return { rows, rates, quota, errors };
 }
 
 export function PaymentNoticesPage() {
@@ -123,21 +129,31 @@ export function PaymentNoticesPage() {
   const [quota, setQuota] = useState<SendQuota | null>(null);
   const [batch, setBatch] = useState<SendReadyResult | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [year, monthNumber] = month.split("-").map(Number);
 
-  // State is only set in .then, once everything has arrived.
   const fetchData = useCallback(
     () =>
       fetchNotices(tenantId, year, monthNumber)
         .then((data) => {
-          setRows(data.rows);
+          setRows(data.rows ?? []);
           setRates(data.rates);
           setQuota(data.quota);
+          if (data.errors.length > 0) {
+            const msg = `Could not load: ${data.errors.join(", ")}. Other data loaded OK.`;
+            setLoadError(msg);
+            message.warning(msg);
+          } else {
+            setLoadError(null);
+          }
         })
-        .catch(() => message.error("Could not load the payment notices."))
+        .catch(() => {
+          setLoadError("Could not load the payment notices. Check that the backend is running and the database is up to date.");
+          message.error("Could not load the payment notices.");
+        })
         .finally(() => setLoading(false)),
     [tenantId, year, monthNumber, message],
   );
@@ -148,6 +164,7 @@ export function PaymentNoticesPage() {
 
   function reload() {
     setLoading(true);
+    setLoadError(null);
     void fetchData();
   }
 
@@ -308,6 +325,15 @@ export function PaymentNoticesPage() {
         )}
       </div>
 
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={loadError}
+          action={<Button size="small" onClick={reload}>Retry</Button>}
+        />
+      )}
       {missingCarRate && (
         <Alert
           type="warning"
