@@ -21,17 +21,43 @@ locals {
   api_host = coalesce(var.api_custom_domain, "${local.api_app_name}.${module.app_environment.default_domain}")
 
   # Versionless secret ids, so a new secret version is picked up without a Terraform change.
+  # Every secret here must exist in Key Vault before an apply, or the new revision fails to
+  # start (infra/README.md, "Application secrets").
   key_vault_secret_ids = {
-    database-url = "${module.keyvault.vault_uri}secrets/database-url"
+    for name in keys(local.secret_env_vars) : name => "${module.keyvault.vault_uri}secrets/${name}"
+  }
+
+  # Key Vault secret => environment variable, for both apps (backend/src/deeco/core/config.py).
+  # The worker polls Gmail only when the three Gmail secrets and GMAIL_MAILBOX are all set
+  # (docs/gmail-setup.md); the AI runs with the Anthropic key unless MOCK_LLM is on.
+  secret_env_vars = {
+    database-url        = "DATABASE_URL"
+    gmail-client-id     = "GMAIL_CLIENT_ID"
+    gmail-client-secret = "GMAIL_CLIENT_SECRET"
+    gmail-refresh-token = "GMAIL_REFRESH_TOKEN"
+    anthropic-api-key   = "ANTHROPIC_API_KEY"
   }
 
   # Settings shared by both apps (backend/src/deeco/core/config.py).
-  app_env_vars = {
+  base_env_vars = {
     APP_ENV         = "staging"
     AZURE_CLIENT_ID = module.identity.app_identity_client_id
     # Links in billing and request emails.
     APP_BASE_URL = "https://${local.api_host}"
+    # Rule-based answers instead of Claude: no email text leaves the app.
+    MOCK_LLM = var.mock_llm ? "1" : "0"
   }
+
+  # Optional settings; unset ones are left out, so the app's own default applies.
+  optional_env_vars = {
+    GMAIL_MAILBOX         = var.gmail_mailbox
+    CHANNEL_POLL_START_AT = var.channel_poll_start_at
+  }
+
+  app_env_vars = merge(
+    local.base_env_vars,
+    { for name, value in local.optional_env_vars : name => value if value != null },
+  )
 }
 
 resource "azurerm_container_app" "api" {
@@ -101,9 +127,13 @@ resource "azurerm_container_app" "api" {
         }
       }
 
-      env {
-        name        = "DATABASE_URL"
-        secret_name = "database-url"
+      dynamic "env" {
+        for_each = local.secret_env_vars
+
+        content {
+          name        = env.value
+          secret_name = env.key
+        }
       }
 
       liveness_probe {
@@ -202,9 +232,13 @@ resource "azurerm_container_app" "worker" {
         }
       }
 
-      env {
-        name        = "DATABASE_URL"
-        secret_name = "database-url"
+      dynamic "env" {
+        for_each = local.secret_env_vars
+
+        content {
+          name        = env.value
+          secret_name = env.key
+        }
       }
     }
   }
@@ -246,8 +280,9 @@ resource "azurerm_container_app_job" "migrate" {
     identity = module.identity.app_identity_id
   }
 
+  # Migrations need the database only.
   dynamic "secret" {
-    for_each = local.key_vault_secret_ids
+    for_each = { database-url = local.key_vault_secret_ids["database-url"] }
 
     content {
       name                = secret.key

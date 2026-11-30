@@ -142,6 +142,32 @@ variable "worker_min_replicas" {
   }
 }
 
+variable "gmail_mailbox" {
+  description = <<-EOT
+    The parking mailbox the worker polls (docs/gmail-setup.md); null turns polling off. While it
+    is a person's own test mailbox, pass it at plan time instead of committing it:
+    TF_VAR_gmail_mailbox='someone@example.com'. The mailbox also needs a channel account in the
+    database (infra/README.md, "Application secrets").
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "channel_poll_start_at" {
+  description = <<-EOT
+    Mail received before this time is never read, ISO 8601 with a time zone, e.g.
+    2026-11-30T00:00:00+07:00. null: from when the worker first polls.
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "mock_llm" {
+  description = "Rule-based answers instead of Claude, so no email text goes to the AI."
+  type        = bool
+  default     = false
+}
+
 variable "api_custom_domain" {
   description = <<-EOT
     Custom hostname of the API container app (staff app and API), e.g. bebee-staging.deeco.ai;

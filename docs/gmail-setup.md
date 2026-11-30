@@ -95,7 +95,10 @@ Key Vault secrets, passed to the API and worker as environment variables:
 | `gmail-refresh-token` | `GMAIL_REFRESH_TOKEN` |
 
 `GMAIL_MAILBOX` is not secret and can be a plain setting. Set `CHANNEL_POLL_START_AT` to the
-go-live time, so older mail is never read.
+go-live time, so older mail is never read. On staging both are Terraform variables
+(`gmail_mailbox`, `channel_poll_start_at`), and the mailbox is added as a channel account once
+with `python -m deeco.modules.channels.register_mailbox` inside the worker: see
+`infra/README.md`, "Application secrets".
 
 ## Testing mode and go-live
 
