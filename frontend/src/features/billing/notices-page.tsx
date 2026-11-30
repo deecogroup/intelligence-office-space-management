@@ -124,6 +124,7 @@ export function PaymentNoticesPage() {
   const [batch, setBatch] = useState<SendReadyResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [year, monthNumber] = month.split("-").map(Number);
 
@@ -194,6 +195,28 @@ export function PaymentNoticesPage() {
         }
       },
     });
+
+  const exportList = async () => {
+    setExporting(true);
+    try {
+      const query = new URLSearchParams({ year: String(year), month: String(monthNumber) });
+      const res = await fetch(`/api/v1/billing/notices/export?${query}`, {
+        headers: { "X-Tenant-Id": tenantId },
+      });
+      if (!res.ok) throw new Error("Export failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `danh_sach_dang_ky_dau_xe_thang_${String(monthNumber).padStart(2, "0")}_${year}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      message.error("Could not export the parking list.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Sending all ready notices covers every company, so it counts them all.
   const readyRows = rows.filter(isReady);
@@ -276,6 +299,7 @@ export function PaymentNoticesPage() {
           />
         </label>
         <Button onClick={reload}>Reload</Button>
+        <Button loading={exporting} onClick={exportList}>Export</Button>
         {quota && (
           <span className="ops-note">
             {quota.remaining} more notice(s) can be sent in the next 24 hours ({quota.sent_last_24h} of {quota.limit}{" "}

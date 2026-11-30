@@ -1,0 +1,801 @@
+"""Comprehensive US-20 tests: payment notices end-to-end.
+
+Covers every acceptance criterion, the tasks list and additional edge cases.
+Runs on SQLite (default) and PostgreSQL (TEST_DATABASE_URL).
+
+Seed: BeBee, November 2026 — Acme has 2 cars + 2 scooters; Lotus has 2 scooters.
+"""
+
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from deeco.core.tenancy import set_tenant
+from deeco.modules.billing.service import _build_notice_email, calculate_line, fee_basis
+from deeco.modules.channels import service as channels_service
+from deeco.modules.channels.adapters import SendError, SendRateLimited
+from deeco.modules.channels.adapters.fake import FakeMailbox
+from deeco.modules.parking import seed as parking_seed
+
+BEBEE = parking_seed.BEBEE_TENANT_ID
+HEADERS = {"X-Tenant-Id": str(BEBEE)}
+API = "/api/v1/billing"
+NOVEMBER = {"period_year": 2026, "period_month": 11}
+SCOOTER_RATES = [("scooter", "full_month", 250000), ("scooter", "half_month", 125000)]
+CAR_RATES = [("car", "full_month", 1200000), ("car", "half_month", 600000)]
+ALL_RATES = SCOOTER_RATES + CAR_RATES
+
+
+def _set_rates(client: TestClient, rates) -> None:
+    for vehicle_type, unit, amount in rates:
+        r = client.put(
+            f"{API}/rate-cards",
+            json={"vehicle_type": vehicle_type, "billing_unit": unit, "amount": amount},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200, r.text
+
+
+@pytest.fixture
+def seeded(client: TestClient) -> TestClient:
+    with Session(client.app.state.engine) as session:
+        parking_seed.seed(session)
+    return client
+
+
+@pytest.fixture
+def priced(seeded: TestClient) -> TestClient:
+    _set_rates(seeded, ALL_RATES)
+    return seeded
+
+
+@pytest.fixture
+def mailbox(seeded: TestClient) -> FakeMailbox:
+    with Session(seeded.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        channels_service.create_channel_account(
+            session,
+            BEBEE,
+            channel="email",
+            external_id="parking@bebee.example",
+            display_name="BeBee parking",
+            secret_ref=None,
+            actor="system",
+        )
+    box = FakeMailbox()
+    seeded.app.state.mailboxes = lambda account: box
+    return box
+
+
+def _generate(client: TestClient) -> list[dict]:
+    r = client.post(f"{API}/notices/generate", json=NOVEMBER, headers=HEADERS)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _notices(client: TestClient) -> dict[str, dict]:
+    r = client.get(f"{API}/notices", params={"year": 2026, "month": 11}, headers=HEADERS)
+    assert r.status_code == 200
+    return {n["company_name"]: n for n in r.json()}
+
+
+def _detail(client: TestClient, notice_id: str) -> dict:
+    r = client.get(f"{API}/notices/{notice_id}", headers=HEADERS)
+    assert r.status_code == 200
+    return r.json()
+
+
+# =========================================================================
+# AC-1: Notice calculated from allocations + rate card, full/half month rule
+# =========================================================================
+
+
+class TestAC1_Calculation:
+    def test_each_company_gets_one_notice_with_correct_line_count(self, priced: TestClient):
+        _generate(priced)
+        by_company = _notices(priced)
+        acme = next(n for name, n in by_company.items() if "Acme" in name)
+        lotus = next(n for name, n in by_company.items() if "Lotus" in name)
+        assert acme["line_count"] == 4
+        assert lotus["line_count"] == 2
+
+    def test_scooter_full_month_line_amounts(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        detail = _detail(priced, lotus["id"])
+        scooter_lines = [
+            l for l in detail["lines"]
+            if l["vehicle_type"] == "scooter" and l["billing_unit"] == "full_month"
+        ]
+        for line in scooter_lines:
+            assert Decimal(line["amount"]) == Decimal(250000)
+            assert Decimal(line["vat_amount"]) == Decimal(25000)
+            assert Decimal(line["total"]) == Decimal(275000)
+
+    def test_car_full_month_line_amounts(self, priced: TestClient):
+        _generate(priced)
+        acme = next(n for name, n in _notices(priced).items() if "Acme" in name)
+        detail = _detail(priced, acme["id"])
+        car_lines = [
+            l for l in detail["lines"]
+            if l["vehicle_type"] == "car" and l["billing_unit"] == "full_month"
+        ]
+        for line in car_lines:
+            assert Decimal(line["amount"]) == Decimal(1200000)
+            assert Decimal(line["vat_amount"]) == Decimal(120000)
+            assert Decimal(line["total"]) == Decimal(1320000)
+
+    def test_total_equals_sum_of_lines(self, priced: TestClient):
+        _generate(priced)
+        for _, notice in _notices(priced).items():
+            detail = _detail(priced, notice["id"])
+            line_sum = sum(Decimal(l["total"]) for l in detail["lines"])
+            assert Decimal(notice["total"]) == line_sum
+
+
+# =========================================================================
+# AC-2: Snapshot stored; amounts whole VND
+# =========================================================================
+
+
+class TestAC2_SnapshotAndWholeVND:
+    def test_snapshot_stores_rate_card_values(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        detail = _detail(priced, lotus["id"])
+        snapshot = detail["input_snapshot"]
+        assert "rates" in snapshot
+        assert snapshot["rates"]["scooter_full_month"] == "250000.00"
+
+    def test_snapshot_records_missing_rates(self, seeded: TestClient):
+        _set_rates(seeded, SCOOTER_RATES)
+        _generate(seeded)
+        acme = next(n for name, n in _notices(seeded).items() if "Acme" in name)
+        detail = _detail(seeded, acme["id"])
+        assert "missing_rates" in detail["input_snapshot"]
+        assert any("car" in r for r in detail["input_snapshot"]["missing_rates"])
+
+    def test_all_amounts_are_whole_vnd(self, priced: TestClient):
+        _generate(priced)
+        for _, notice in _notices(priced).items():
+            detail = _detail(priced, notice["id"])
+            for line in detail["lines"]:
+                assert Decimal(line["amount"]) == Decimal(line["amount"]).to_integral_value()
+                assert Decimal(line["vat_amount"]) == Decimal(line["vat_amount"]).to_integral_value()
+                assert Decimal(line["total"]) == Decimal(line["total"]).to_integral_value()
+
+    def test_vat_rounding_half_up(self):
+        _, vat, _ = calculate_line(Decimal("33335"))
+        assert vat == Decimal("3334")
+        _, vat, _ = calculate_line(Decimal("33334"))
+        assert vat == Decimal("3333")
+
+
+# =========================================================================
+# AC-3: Staff review and approve before sending
+# =========================================================================
+
+
+class TestAC3_ReviewAndApprove:
+    def test_draft_cannot_be_sent_directly(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        assert r.status_code == 422
+        assert mailbox.sent == []
+
+    def test_approve_sets_status_and_approved_by(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        r = priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        assert r.status_code == 200
+        assert r.json()["status"] == "approved"
+        assert r.json()["approved_by"] is not None
+        assert r.json()["approved_at"] is not None
+
+    def test_held_notice_cannot_be_approved(self, seeded: TestClient):
+        _set_rates(seeded, SCOOTER_RATES)
+        _generate(seeded)
+        acme = next(n for name, n in _notices(seeded).items() if "Acme" in name)
+        assert acme["missing_rates"]
+        r = seeded.post(f"{API}/notices/{acme['id']}/approve", json={}, headers=HEADERS)
+        assert r.status_code == 422
+        assert "held" in r.json()["detail"]
+
+    def test_approve_with_email_override(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        r = priced.post(
+            f"{API}/notices/{lotus['id']}/approve",
+            json={"email_to": "override@lotus.example"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert r.json()["email_to"] == "override@lotus.example"
+
+
+# =========================================================================
+# AC-4: Notices sent by email, batch within daily limit, customer language
+# =========================================================================
+
+
+class TestAC4_EmailAndBatching:
+    def test_send_delivers_email_to_all_company_addresses(
+        self, priced: TestClient, mailbox: FakeMailbox
+    ):
+        _generate(priced)
+        acme = next(n for name, n in _notices(priced).items() if "Acme" in name)
+        priced.post(f"{API}/notices/{acme['id']}/approve", json={}, headers=HEADERS)
+        r = priced.post(f"{API}/notices/{acme['id']}/send", headers=HEADERS)
+        assert r.status_code == 200
+        assert r.json()["status"] == "sent"
+        [(_, _, msg, _)] = mailbox.sent
+        assert "ketoan@acme.example" in msg.to
+        assert "vanphong@acme.example" in msg.to
+
+    def test_email_contains_notice_number_in_subject(
+        self, priced: TestClient, mailbox: FakeMailbox
+    ):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        [(_, _, msg, _)] = mailbox.sent
+        assert lotus["notice_number"] in msg.subject
+
+    def test_email_body_contains_vietnamese_and_english(
+        self, priced: TestClient, mailbox: FakeMailbox
+    ):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        [(_, _, msg, _)] = mailbox.sent
+        assert "Thông báo thanh toán phí đậu xe" in msg.body
+        assert "Parking fee notice" in msg.body
+
+    def test_email_body_has_line_details(
+        self, priced: TestClient, mailbox: FakeMailbox
+    ):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        [(_, _, msg, _)] = mailbox.sent
+        assert "xe máy" in msg.body or "scooter" in msg.body
+        assert "250.000" in msg.body or "250,000" in msg.body
+
+    def test_send_ready_respects_daily_limit(
+        self, priced: TestClient, mailbox: FakeMailbox
+    ):
+        priced.app.state.settings.billing_daily_send_limit = 1
+        _generate(priced)
+        r = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
+        result = r.json()
+        assert len(result["sent"]) == 1
+        assert result["left_over"] == 1
+        assert "daily limit" in result["stopped_reason"]
+        assert result["quota"]["remaining"] == 0
+
+    def test_send_ready_no_mailbox_returns_422(self, priced: TestClient):
+        _generate(priced)
+        r = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
+        assert r.status_code == 422
+        assert "mailbox" in r.json()["detail"]
+
+    def test_send_quota_reports_remaining(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        quota_before = priced.get(f"{API}/notices/send-quota", headers=HEADERS).json()
+        assert quota_before["sent_last_24h"] == 0
+        assert quota_before["remaining"] == quota_before["limit"]
+        priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
+        quota_after = priced.get(f"{API}/notices/send-quota", headers=HEADERS).json()
+        assert quota_after["sent_last_24h"] == 2
+        assert quota_after["remaining"] == quota_after["limit"] - 2
+
+
+# =========================================================================
+# AC-5: Each notice shows sent or failed
+# =========================================================================
+
+
+class TestAC5_SentOrFailed:
+    def test_sent_notice_has_sent_at(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        assert r.json()["status"] == "sent"
+        assert r.json()["sent_at"] is not None
+
+    def test_failed_notice_has_failed_reason(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        mailbox.fail_next = SendError("SMTP error 550")
+        r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        assert r.json()["status"] == "failed"
+        assert r.json()["failed_reason"] is not None
+
+    def test_failed_notice_can_be_sent_again(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        mailbox.fail_next = SendError("refused")
+        priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        assert r.json()["status"] == "sent"
+        assert r.json()["failed_reason"] is None
+
+    def test_sent_notice_cannot_be_sent_twice(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        assert r.status_code == 422
+        assert len(mailbox.sent) == 1
+
+
+# =========================================================================
+# AC-6: Each line shows fee basis, amount, 10% VAT, total
+# =========================================================================
+
+
+class TestAC6_LineDetail:
+    def test_each_allocation_line_has_vehicle_type_and_billing_unit(self, priced: TestClient):
+        _generate(priced)
+        for _, notice in _notices(priced).items():
+            detail = _detail(priced, notice["id"])
+            for line in detail["lines"]:
+                if line["line_type"] == "allocation":
+                    assert line["vehicle_type"] in ("car", "scooter")
+                    assert line["billing_unit"] in ("full_month", "half_month")
+
+    def test_vat_rate_is_10_percent(self, priced: TestClient):
+        _generate(priced)
+        for _, notice in _notices(priced).items():
+            detail = _detail(priced, notice["id"])
+            for line in detail["lines"]:
+                assert Decimal(line["vat_rate"]) == Decimal("0.1000")
+
+    def test_line_total_equals_amount_plus_vat(self, priced: TestClient):
+        _generate(priced)
+        for _, notice in _notices(priced).items():
+            detail = _detail(priced, notice["id"])
+            for line in detail["lines"]:
+                assert Decimal(line["total"]) == Decimal(line["amount"]) + Decimal(
+                    line["vat_amount"]
+                )
+
+
+# =========================================================================
+# AC-7: Export in BeBee's template (tested in test_export.py, additional here)
+# =========================================================================
+
+
+class TestAC7_Export:
+    def test_export_requires_year_and_month(self, priced: TestClient):
+        r = priced.get(f"{API}/notices/export", headers=HEADERS)
+        assert r.status_code == 422
+
+    def test_export_can_filter_by_company(self, priced: TestClient):
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        _generate(priced)
+        acme = next(n for name, n in _notices(priced).items() if "Acme" in name)
+        company_id = acme["company_id"]
+
+        r = priced.get(
+            f"{API}/notices/export",
+            params={"year": 2026, "month": 11, "company_id": company_id},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        wb = load_workbook(BytesIO(r.content), read_only=True, data_only=True)
+        ws = wb.worksheets[0]
+        rows = [list(row) for row in ws.iter_rows(values_only=True)]
+        data_rows = [r for r in rows[4:] if r[0] and str(r[0]).isdigit()]
+        companies = {r[1] for r in data_rows}
+        assert len(companies) <= 1
+        wb.close()
+
+
+# =========================================================================
+# AC-8: Card fee lines (120,000 VND) — no seed data, so test the logic
+# =========================================================================
+
+
+class TestAC8_CardFeeLines:
+    def test_card_fee_line_calculation(self):
+        amt, vat, total = calculate_line(Decimal("120000"))
+        assert amt == Decimal("120000")
+        assert vat == Decimal("12000")
+        assert total == Decimal("132000")
+
+
+# =========================================================================
+# Additional: notice number, idempotency, filters, rate card management
+# =========================================================================
+
+
+class TestNoticeNumber:
+    def test_notices_have_sequential_numbers(self, priced: TestClient):
+        _generate(priced)
+        all_notices = list(_notices(priced).values())
+        numbers = [n["notice_number"] for n in all_notices]
+        assert all(n is not None for n in numbers)
+        assert len(set(numbers)) == len(numbers)
+
+    def test_notice_number_contains_period(self, priced: TestClient):
+        _generate(priced)
+        for _, notice in _notices(priced).items():
+            num = notice["notice_number"]
+            assert "2026" in num
+            assert "11" in num
+
+
+class TestIdempotency:
+    def test_generate_twice_returns_empty_second_time(self, priced: TestClient):
+        first = _generate(priced)
+        assert len(first) > 0
+        second = _generate(priced)
+        assert second == []
+
+    def test_generate_twice_keeps_same_notice_ids(self, priced: TestClient):
+        first_ids = {n["id"] for n in _generate(priced)}
+        _generate(priced)
+        current_ids = {n["id"] for n in _notices(priced).values()}
+        assert first_ids == current_ids
+
+    def test_approved_notice_not_remade(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        _set_rates(priced, [("scooter", "full_month", 999999)])
+        remade = _generate(priced)
+        remade_ids = {n["id"] for n in remade}
+        assert lotus["id"] not in remade_ids
+
+    def test_sent_notice_not_remade(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        _set_rates(priced, [("scooter", "full_month", 999999)])
+        remade = _generate(priced)
+        remade_ids = {n["id"] for n in remade}
+        assert lotus["id"] not in remade_ids
+
+
+class TestDraftRemake:
+    def test_draft_is_updated_when_rate_changes(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        old_total = Decimal(lotus["total"])
+        _set_rates(priced, [("scooter", "full_month", 260000)])
+        remade = _generate(priced)
+        assert any(n["id"] == lotus["id"] for n in remade)
+        new_lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        assert Decimal(new_lotus["total"]) != old_total
+
+    def test_draft_keeps_same_notice_number_after_remake(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        old_number = lotus["notice_number"]
+        _set_rates(priced, [("scooter", "full_month", 260000)])
+        _generate(priced)
+        new_lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        assert new_lotus["notice_number"] == old_number
+
+
+class TestHeldNotice:
+    def test_missing_rate_holds_the_notice(self, seeded: TestClient):
+        _set_rates(seeded, SCOOTER_RATES)
+        _generate(seeded)
+        acme = next(n for name, n in _notices(seeded).items() if "Acme" in name)
+        assert len(acme["missing_rates"]) > 0
+        assert all("car" in r for r in acme["missing_rates"])
+
+    def test_held_notice_unblocked_after_rate_set(self, seeded: TestClient):
+        _set_rates(seeded, SCOOTER_RATES)
+        _generate(seeded)
+        _set_rates(seeded, CAR_RATES)
+        _generate(seeded)
+        acme = next(n for name, n in _notices(seeded).items() if "Acme" in name)
+        assert acme["missing_rates"] == []
+        assert acme["line_count"] == 4
+
+    def test_send_ready_skips_held_notices(self, seeded: TestClient, mailbox: FakeMailbox):
+        _set_rates(seeded, SCOOTER_RATES)
+        _generate(seeded)
+        r = seeded.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
+        result = r.json()
+        assert result["held"] == 1
+        sent_names = [n["company_name"] for n in result["sent"]]
+        assert all("Acme" not in name for name in sent_names)
+
+
+class TestListFilters:
+    def test_filter_by_status(self, priced: TestClient):
+        _generate(priced)
+        r = priced.get(
+            f"{API}/notices", params={"year": 2026, "month": 11, "status": "draft"}, headers=HEADERS
+        )
+        assert r.status_code == 200
+        assert all(n["status"] == "draft" for n in r.json())
+
+    def test_filter_by_company(self, priced: TestClient):
+        _generate(priced)
+        all_notices = list(_notices(priced).values())
+        company_id = all_notices[0]["company_id"]
+        r = priced.get(
+            f"{API}/notices",
+            params={"year": 2026, "month": 11, "company_id": company_id},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert all(n["company_id"] == company_id for n in r.json())
+
+    def test_filter_by_notice_number(self, priced: TestClient):
+        _generate(priced)
+        all_notices = list(_notices(priced).values())
+        number = all_notices[0]["notice_number"]
+        r = priced.get(
+            f"{API}/notices", params={"notice_number": number}, headers=HEADERS
+        )
+        assert r.status_code == 200
+        assert len(r.json()) == 1
+        assert r.json()[0]["notice_number"] == number
+
+    def test_filter_returns_empty_for_wrong_month(self, priced: TestClient):
+        _generate(priced)
+        r = priced.get(
+            f"{API}/notices", params={"year": 2020, "month": 1}, headers=HEADERS
+        )
+        assert r.status_code == 200
+        assert r.json() == []
+
+
+class TestRateCardManagement:
+    def test_list_rate_cards(self, priced: TestClient):
+        r = priced.get(f"{API}/rate-cards", headers=HEADERS)
+        assert r.status_code == 200
+        rates = r.json()
+        assert len(rates) == 4
+        combos = {(rc["vehicle_type"], rc["billing_unit"]) for rc in rates}
+        assert combos == {
+            ("scooter", "full_month"),
+            ("scooter", "half_month"),
+            ("car", "full_month"),
+            ("car", "half_month"),
+        }
+
+    def test_upsert_updates_existing_rate(self, priced: TestClient):
+        r = priced.put(
+            f"{API}/rate-cards",
+            json={"vehicle_type": "scooter", "billing_unit": "full_month", "amount": 300000},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert Decimal(r.json()["amount"]) == Decimal(300000)
+        rates = priced.get(f"{API}/rate-cards", headers=HEADERS).json()
+        scooter_full = next(
+            rc for rc in rates
+            if rc["vehicle_type"] == "scooter" and rc["billing_unit"] == "full_month"
+        )
+        assert Decimal(scooter_full["amount"]) == Decimal(300000)
+        assert len(rates) == 4
+
+    def test_rate_card_requires_auth(self, seeded: TestClient):
+        r = seeded.get(f"{API}/rate-cards")
+        assert r.status_code in (401, 422)
+
+
+class TestNoEmailCompany:
+    def test_company_without_email_in_send_ready(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        r = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
+        result = r.json()
+        total_handled = len(result["sent"]) + len(result["failed"]) + result["no_email"] + result["held"]
+        assert total_handled >= 2
+
+
+class TestGmailRateLimit:
+    def test_rate_limit_stops_sending_with_reason(
+        self, priced: TestClient, mailbox: FakeMailbox
+    ):
+        _generate(priced)
+        mailbox.fail_next = SendRateLimited()
+        r = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
+        result = r.json()
+        assert result["sent"] == []
+        assert len(result["failed"]) > 0
+        assert "Gmail" in result["stopped_reason"]
+
+
+# =========================================================================
+# Half-month rule — additional edge cases beyond test_fee_basis.py
+# =========================================================================
+
+
+class TestFeeBasisEdgeCases:
+    def test_start_day_1_full_month(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 11, 1), None) == "full"
+
+    def test_start_day_14_full_month(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 11, 14), None) == "full"
+
+    def test_start_day_15_half_month(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 11, 15), None) == "half"
+
+    def test_start_day_16_half_month(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 11, 16), None) == "half"
+
+    def test_end_day_15_half_month(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 11, 1), date(2026, 11, 15)) == "half"
+
+    def test_end_day_16_full_month(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 11, 1), date(2026, 11, 16)) == "full"
+
+    def test_started_previous_month_still_running_full(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 9, 1), None) == "full"
+
+    def test_started_previous_month_ended_before_15_half(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 10, 1), date(2026, 11, 10)) == "half"
+
+    def test_started_and_ended_before_15_half(self):
+        assert fee_basis(date(2026, 11, 1), date(2026, 11, 3), date(2026, 11, 12)) == "half"
+
+    def test_february_28_as_billing_month(self):
+        assert fee_basis(date(2027, 2, 1), date(2027, 2, 1), None) == "full"
+        assert fee_basis(date(2027, 2, 1), date(2027, 2, 15), None) == "half"
+        assert fee_basis(date(2027, 2, 1), date(2027, 2, 1), date(2027, 2, 15)) == "half"
+        assert fee_basis(date(2027, 2, 1), date(2027, 2, 1), date(2027, 2, 16)) == "full"
+
+
+# =========================================================================
+# Email template unit tests (no network, no DB)
+# =========================================================================
+
+
+class TestEmailTemplate:
+    @staticmethod
+    def _make_detail():
+        """A minimal NoticeDetail for email tests."""
+        from deeco.modules.billing.schemas import NoticeDetail, NoticeLineRead
+
+        line = NoticeLineRead(
+            id="00000000-0000-0000-0000-000000000001",
+            line_type="allocation",
+            vehicle_type="scooter",
+            billing_unit="full_month",
+            description=None,
+            amount=Decimal("250000"),
+            vat_rate=Decimal("0.1000"),
+            vat_amount=Decimal("25000"),
+            total=Decimal("275000"),
+        )
+        return NoticeDetail(
+            id="00000000-0000-0000-0000-000000000002",
+            company_id=None,
+            period_year=2026,
+            period_month=11,
+            notice_number="BEE-2026-11-001",
+            status="approved",
+            approved_by="staff",
+            approved_at="2026-11-28T10:00:00+07:00",
+            sent_at=None,
+            failed_reason=None,
+            email_to="test@example.com",
+            corrects_notice_id=None,
+            created_at="2026-11-28T10:00:00+07:00",
+            lines=[line],
+            input_snapshot={"rates": {"scooter_full_month": "250000.00"}},
+        )
+
+    def test_subject_contains_notice_number(self):
+        detail = self._make_detail()
+        subject, _ = _build_notice_email(detail)
+        assert "BEE-2026-11-001" in subject
+        assert "11/2026" in subject
+
+    def test_body_has_vn_and_en_sections(self):
+        detail = self._make_detail()
+        _, body = _build_notice_email(detail)
+        assert "Thông báo thanh toán phí đậu xe" in body
+        assert "Parking fee notice" in body
+
+    def test_body_has_payment_deadline(self):
+        detail = self._make_detail()
+        _, body = _build_notice_email(detail)
+        assert "ngày 15" in body
+        assert "15th" in body
+
+    def test_body_has_line_amounts(self):
+        detail = self._make_detail()
+        _, body = _build_notice_email(detail)
+        assert "250.000" in body
+        assert "25.000" in body
+        assert "275.000" in body
+
+    def test_body_has_total(self):
+        detail = self._make_detail()
+        _, body = _build_notice_email(detail)
+        assert "275.000" in body
+        assert "275,000" in body
+
+    def test_body_mentions_reply_with_notice_number(self):
+        detail = self._make_detail()
+        _, body = _build_notice_email(detail)
+        assert "số phiếu" in body or "notice number" in body
+
+
+# =========================================================================
+# Auth and tenant isolation
+# =========================================================================
+
+
+class TestAuthAndTenant:
+    def test_generate_requires_tenant_header(self, priced: TestClient):
+        r = priced.post(f"{API}/notices/generate", json=NOVEMBER)
+        assert r.status_code in (401, 422)
+
+    def test_list_requires_tenant_header(self, priced: TestClient):
+        r = priced.get(f"{API}/notices", params={"year": 2026, "month": 11})
+        assert r.status_code in (401, 422)
+
+    def test_export_requires_tenant_header(self, priced: TestClient):
+        r = priced.get(f"{API}/notices/export", params={"year": 2026, "month": 11})
+        assert r.status_code in (401, 422)
+
+    def test_detail_requires_tenant_header(self, priced: TestClient):
+        _generate(priced)
+        notice = list(_notices(priced).values())[0]
+        r = priced.get(f"{API}/notices/{notice['id']}")
+        assert r.status_code in (401, 422)
+
+
+# =========================================================================
+# Validation
+# =========================================================================
+
+
+class TestValidation:
+    def test_generate_far_future_month_returns_empty(self, priced: TestClient):
+        r = priced.post(
+            f"{API}/notices/generate",
+            json={"period_year": 2020, "period_month": 1},
+            headers=HEADERS,
+        )
+        assert r.status_code == 201
+        assert r.json() == []
+
+    def test_export_invalid_month_422(self, priced: TestClient):
+        r = priced.get(
+            f"{API}/notices/export",
+            params={"year": 2026, "month": 0},
+            headers=HEADERS,
+        )
+        assert r.status_code == 422
+
+    def test_export_invalid_month_13_422(self, priced: TestClient):
+        r = priced.get(
+            f"{API}/notices/export",
+            params={"year": 2026, "month": 13},
+            headers=HEADERS,
+        )
+        assert r.status_code == 422
+
+    def test_rate_card_invalid_vehicle_type_rejected(self, seeded: TestClient):
+        with pytest.raises(Exception):
+            seeded.put(
+                f"{API}/rate-cards",
+                json={"vehicle_type": "bicycle", "billing_unit": "full_month", "amount": 100000},
+                headers=HEADERS,
+            )

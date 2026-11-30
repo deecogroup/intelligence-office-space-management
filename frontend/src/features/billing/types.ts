@@ -144,5 +144,6 @@ export function lineLabel(line: {
   if (line.line_type !== "allocation") return line.description ?? "Card fee";
   const vehicle = line.vehicle_type === "car" ? "Car" : "Scooter";
   const unit = line.billing_unit === "half_month" ? "half month" : "full month";
-  return `${vehicle}, ${unit}`;
+  const base = `${vehicle}, ${unit}`;
+  return line.description ? `${base} — ${line.description}` : base;
 }

@@ -501,6 +501,9 @@ def _add_lines(
             continue
 
         amt, vat_amt, total = calculate_line(rates[rate_key])
+        desc = f"{v.plate} ({v.member_name})"
+        if getattr(v, "space_number", None):
+            desc += f" · {v.space_number}"
         session.add(
             NoticeLine(
                 tenant_id=tenant_id,
@@ -508,6 +511,7 @@ def _add_lines(
                 line_type="allocation",
                 vehicle_type=v.vehicle_type,
                 billing_unit=billing_unit,
+                description=desc,
                 amount=amt,
                 vat_rate=_VAT_RATE,
                 vat_amount=vat_amt,
@@ -1600,3 +1604,159 @@ def _accounting_email(
         base = app_base_url.rstrip("/")
         lines += ["", f"Open the fee check: {base}/requests/fee-check?request={request.id}"]
     return subject, "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Monthly parking list export (US-20)
+# ---------------------------------------------------------------------------
+
+
+def export_monthly_list(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID | None = None,
+) -> bytes:
+    """Export the monthly parking registration list as an XLSX file in BeBee's template.
+
+    Columns match BeBee's "Danh sách đăng ký đậu xe tháng" template (DC-26 import).
+    Each row is one vehicle holding a space in the billing period, with the fee basis,
+    amount, VAT and total calculated from the current rate cards.
+    When company_id is given, only that company's rows are exported.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    import deeco.modules.parking.service as parking
+
+    billing_month = date(year, month, 1)
+    last_day = date(year, month, monthrange(year, month)[1])
+
+    rates: dict[tuple[str, str], Decimal] = {
+        (rc.vehicle_type, rc.billing_unit): rc.amount
+        for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
+    }
+
+    vehicles = parking.list_vehicles(
+        session, tenant_id, on_date=billing_month, to_date=last_day,
+        company_id=company_id, limit=10_000,
+    )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = f"Tháng {month:02d}-{year}"
+
+    header_font = Font(bold=True, size=11)
+    title_font = Font(bold=True, size=14)
+    border = Border(
+        left=Side(style="thin"), right=Side(style="thin"),
+        top=Side(style="thin"), bottom=Side(style="thin"),
+    )
+    header_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    right_align = Alignment(horizontal="right", vertical="center")
+
+    ws.merge_cells("A1:P1")
+    ws["A1"] = f"DANH SÁCH ĐĂNG KÝ ĐẬU XE THÁNG {month:02d}/{year}"
+    ws["A1"].font = title_font
+    ws["A1"].alignment = Alignment(horizontal="center")
+
+    headers_row1 = [
+        "STT", "Tên CTY", "Mã Thẻ\n(Tòa nhà cấp)", "Chủ xe", "Số xe",
+        "Loại nhãn hiệu xe", "Xe 04 bánh", "Xe 02 bánh", "Ngày bắt đầu",
+        "Ngày kết thúc", "Tính Phí", "", "Thành tiền", "Thuế (10%)",
+        "Tổng cộng", "Ghi chú",
+    ]
+    sub_headers = {11: "1 Tháng", 12: "1/2 Tháng"}
+
+    for col_idx, text in enumerate(headers_row1, 1):
+        cell = ws.cell(row=3, column=col_idx, value=text)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.border = border
+        cell.alignment = center
+    ws.merge_cells("K3:L3")
+
+    for col_idx, text in sub_headers.items():
+        cell = ws.cell(row=4, column=col_idx, value=text)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.border = border
+        cell.alignment = center
+    for col_idx in range(1, 17):
+        if col_idx not in sub_headers:
+            ws.merge_cells(
+                start_row=3, start_column=col_idx, end_row=4, end_column=col_idx
+            )
+            ws.cell(row=4, column=col_idx).border = border
+
+    row_num = 5
+    total_amount = Decimal(0)
+    total_vat = Decimal(0)
+    total_all = Decimal(0)
+
+    for idx, v in enumerate(vehicles, 1):
+        basis = fee_basis(billing_month, v.start_date, v.end_date)
+        billing_unit = "full_month" if basis == "full" else "half_month"
+        rate_key = (v.vehicle_type, billing_unit)
+        rate = rates.get(rate_key)
+
+        if rate is not None:
+            amt, vat_amt, line_total = calculate_line(rate)
+        else:
+            amt = vat_amt = line_total = Decimal(0)
+
+        total_amount += amt
+        total_vat += vat_amt
+        total_all += line_total
+
+        values = [
+            idx,
+            v.company_name,
+            v.card_code or "",
+            v.member_name,
+            v.plate,
+            v.brand_model or "",
+            "✓" if v.vehicle_type == "car" else "",
+            "✓" if v.vehicle_type == "scooter" else "",
+            v.start_date.strftime("%d/%m/%Y"),
+            v.end_date.strftime("%d/%m/%Y") if v.end_date else "",
+            "✓" if basis == "full" else "",
+            "✓" if basis == "half" else "",
+            int(amt),
+            int(vat_amt),
+            int(line_total),
+            "Chưa có giá" if rate is None else "",
+        ]
+        for col_idx, val in enumerate(values, 1):
+            cell = ws.cell(row=row_num, column=col_idx, value=val)
+            cell.border = border
+            if col_idx >= 13 and col_idx <= 15:
+                cell.alignment = right_align
+                cell.number_format = "#,##0"
+            elif col_idx in (7, 8, 11, 12):
+                cell.alignment = center
+        row_num += 1
+
+    ws.cell(row=row_num, column=1, value="TỔNG").font = header_font
+    ws.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=12)
+    for col_idx, val in [(13, int(total_amount)), (14, int(total_vat)), (15, int(total_all))]:
+        cell = ws.cell(row=row_num, column=col_idx, value=val)
+        cell.font = header_font
+        cell.border = border
+        cell.alignment = right_align
+        cell.number_format = "#,##0"
+    for col_idx in range(1, 17):
+        ws.cell(row=row_num, column=col_idx).border = border
+
+    col_widths = [5, 20, 15, 18, 14, 18, 10, 10, 12, 12, 10, 10, 14, 14, 14, 14]
+    for i, w in enumerate(col_widths, 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+
+    from io import BytesIO
+
+    output = BytesIO()
+    wb.save(output)
+    return output.getvalue()

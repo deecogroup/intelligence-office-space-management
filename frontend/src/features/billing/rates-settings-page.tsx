@@ -63,6 +63,13 @@ export function RatesSettingsPage() {
   );
   const missing = rates !== null && rows.some((r) => r.amount === null);
 
+  // Half-month default: full month / 2 when the half-month rate is not set yet.
+  const halfDefault =
+    editing && editing.billing_unit === "half_month" && editing.amount === null
+      ? (rows.find((r) => r.vehicle_type === editing.vehicle_type && r.billing_unit === "full_month")?.amount ?? null)
+      : null;
+  const editInitial = editing?.amount ?? (halfDefault !== null ? Math.round(halfDefault / 2) : null);
+
   const columns: TableColumnsType<Row> = [
     {
       title: "Item",
@@ -126,7 +133,7 @@ export function RatesSettingsPage() {
       <AmountModal
         title={editing ? `${VEHICLES[editing.vehicle_type]}, ${UNITS[editing.billing_unit]}` : ""}
         open={editing !== null}
-        initial={editing?.amount ?? null}
+        initial={editInitial}
         label="Amount in VND, before VAT"
         min={1}
         onClose={() => setEditing(null)}
