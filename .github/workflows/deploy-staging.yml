@@ -115,14 +115,19 @@ jobs:
           az containerapp update -g "$RESOURCE_GROUP" -n "$WORKER_APP" --image "$IMAGE" \
             --revision-suffix "$SUFFIX" --only-show-errors -o none
           for _ in $(seq 1 30); do
-            read -r provisioning running < <(az containerapp revision show -g "$RESOURCE_GROUP" \
-              -n "$WORKER_APP" --revision "$revision" \
-              --query "[properties.provisioningState, properties.runningState]" -o tsv --only-show-errors)
-            echo "Revision $revision: $provisioning, $running"
-            case "$provisioning/$running" in
-              Provisioned/Running*) exit 0 ;;
-              Failed/* | */Failed | */Degraded)
-                echo "::error::Worker revision $revision is $provisioning/$running; the previous revision keeps running."
+            # JSON, not tsv: tsv prints each value on its own line, which `read` cannot split.
+            state=$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$WORKER_APP" \
+              --revision "$revision" --only-show-errors -o json \
+              --query "{provisioning: properties.provisioningState, running: properties.runningState, health: properties.healthState}")
+            provisioning=$(jq -r '.provisioning // ""' <<< "$state")
+            running=$(jq -r '.running // ""' <<< "$state")
+            health=$(jq -r '.health // ""' <<< "$state")
+            echo "Revision $revision: $provisioning, $running, $health"
+            # Running or RunningAtMaxScale (the worker has one replica at most).
+            case "$provisioning/$running/$health" in
+              Provisioned/Running*/Healthy) exit 0 ;;
+              Failed/* | */Failed/* | */Degraded/* | */*/Unhealthy)
+                echo "::error::Worker revision $revision is $provisioning/$running/$health; the previous revision keeps running."
                 exit 1 ;;
             esac
             sleep 10
