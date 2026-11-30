@@ -141,3 +141,20 @@ variable "worker_min_replicas" {
     error_message = "worker_min_replicas must be 0 (off) or 1 (on); the worker runs as a single replica."
   }
 }
+
+variable "auth_staff_tenant_id" {
+  description = "Tenant whose staff users may sign in (until #20). Null keeps sign-in off. Needs the Key Vault secret auth-session-key."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.auth_staff_tenant_id == null || can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.auth_staff_tenant_id))
+    error_message = "auth_staff_tenant_id must be a lower-case UUID."
+  }
+}
+
+variable "auth_google_client_id" {
+  description = "Google OAuth client id (web application) for staff sign-in. Null keeps Google sign-in off. Needs the Key Vault secret auth-google (the client secret)."
+  type        = string
+  default     = null
+}

@@ -39,3 +39,9 @@ app_zone_redundancy_enabled = false
 # reminders, so it stays on (0 turns it off and saves its share of the cost).
 api_max_replicas    = 2
 worker_min_replicas = 1
+
+# Staff sign-in (#19), API only. The staff tenant is BeBee's seed tenant until #20 brings
+# tenant context (needs the Key Vault secret auth-session-key). Set the Google OAuth client id
+# once the client exists (needs the Key Vault secret auth-google, the client secret).
+auth_staff_tenant_id  = "b7ac05db-664e-5fad-af7b-6e3812e93557"
+auth_google_client_id = null
