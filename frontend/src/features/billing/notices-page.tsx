@@ -5,6 +5,7 @@ import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
+import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import {
@@ -115,6 +116,7 @@ export function PaymentNoticesPage() {
   const { message, modal } = App.useApp();
   // BeBee's sample tenant until sign-in gives the tenant (the tenant box left in #64).
   const [tenantId] = useDevTenant();
+  const { company } = useOpsCompany();
   const [month, setMonth] = useState(thisMonth);
   const [rows, setRows] = useState<Notice[]>([]);
   const [rates, setRates] = useState<RateCard[] | null>(null);
@@ -193,6 +195,7 @@ export function PaymentNoticesPage() {
       },
     });
 
+  // Sending all ready notices covers every company, so it counts them all.
   const readyRows = rows.filter(isReady);
   const sendAllReady = () =>
     modal.confirm({
@@ -219,7 +222,9 @@ export function PaymentNoticesPage() {
       },
     });
 
-  const count = (test: (n: Notice) => boolean) => rows.filter(test).length;
+  // The company chosen in the Ops Hub sidebar narrows the tiles and the table only.
+  const shown = company ? rows.filter((n) => n.company_id === company.id) : rows;
+  const count = (test: (n: Notice) => boolean) => shown.filter(test).length;
   const missingCarRate =
     rates !== null && !["full_month", "half_month"].every((u) => rates.some((r) => r.vehicle_type === "car" && r.billing_unit === u));
   const selected = rows.find((r) => r.id === selectedId) ?? null;
@@ -237,7 +242,8 @@ export function PaymentNoticesPage() {
         lead="Check each notice, then approve. Approved notices are sent by email. Use the snapshot to recheck a notice later."
         extra={
           <Button loading={busy} disabled={batchBlocked !== null} title={batchBlocked ?? undefined} onClick={sendAllReady}>
-            Approve and send all ready ({readyRows.length})
+            {company ? "Approve and send all ready, all companies" : "Approve and send all ready"} (
+            {readyRows.length})
           </Button>
         }
         addLabel="Make notices"
@@ -290,12 +296,12 @@ export function PaymentNoticesPage() {
       {batch && <BatchResult result={batch} onClose={() => setBatch(null)} />}
 
       <div className="cards-layout">
-        <ListCard title="Notices" toolbar={<span className="ops-note">{rows.length} shown</span>}>
+        <ListCard title="Notices" toolbar={<span className="ops-note">{shown.length} shown</span>}>
           <Table<Notice>
             className="cards-table"
             rowKey="id"
             loading={loading}
-            dataSource={rows}
+            dataSource={shown}
             columns={COLUMNS}
             pagination={{ pageSize: 50, hideOnSinglePage: true }}
             scroll={{ x: 680 }}

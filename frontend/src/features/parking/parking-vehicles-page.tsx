@@ -1,18 +1,19 @@
 "use client";
 
 import { formatPlate } from "@/lib/plate";
-import { App, Button, Dropdown, Input, Select, Table, Typography } from "antd";
+import { App, Button, Dropdown, Input, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
+import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import {
   EditAllocationModal,
   EndAllocationModal,
   VoidAllocationModal,
 } from "./allocation-modals";
-import { type CompanyVehicles, type ParkedVehicle, formatDate, localToday } from "./types";
+import { type ParkedVehicle, formatDate, localToday } from "./types";
 import { ChangeVehicleModal } from "./vehicle-change";
 
 /** Fee columns stay empty until Billing (#33) provides `calculate_line`. */
@@ -136,11 +137,11 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
 export function ParkingVehiclesPage() {
   const { message } = App.useApp();
   const [tenantId] = useDevTenant();
-  const [companyId, setCompanyId] = useState<string | undefined>();
+  // The company chosen in the Ops Hub sidebar.
+  const companyId = useOpsCompany().company?.id;
   const [onDate, setOnDate] = useState(localToday);
   const [toDate, setToDate] = useState("");
   const [vehicles, setVehicles] = useState<ParkedVehicle[]>([]);
-  const [companies, setCompanies] = useState<CompanyVehicles[]>([]);
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<{ kind: Action; row: ParkedVehicle } | null>(null);
 
@@ -150,14 +151,8 @@ export function ParkingVehiclesPage() {
     const query = new URLSearchParams(period);
     query.set("limit", "500");
     if (companyId) query.set("company_id", companyId);
-    return Promise.all([
-      tenantRequest<ParkedVehicle[]>(tenantId, `/v1/parking/vehicles?${query}`),
-      tenantRequest<CompanyVehicles[]>(tenantId, `/v1/parking/companies?${period}`),
-    ])
-      .then(([vehicleRows, companyRows]) => {
-        setVehicles(vehicleRows);
-        setCompanies(companyRows);
-      })
+    return tenantRequest<ParkedVehicle[]>(tenantId, `/v1/parking/vehicles?${query}`)
+      .then(setVehicles)
       .catch(() => message.error("Could not load the vehicle list."))
       .finally(() => setLoading(false));
   }, [tenantId, companyId, onDate, toDate, message]);
@@ -200,24 +195,6 @@ export function ParkingVehiclesPage() {
       />
 
       <div className="filter-bar">
-        <label className="filter-field">
-          <Typography.Text type="secondary">Company</Typography.Text>
-          <Select
-            aria-label="Company"
-            style={{ width: 220 }}
-            allowClear
-            placeholder="All companies"
-            value={companyId}
-            onChange={(value) => {
-              startLoading();
-              setCompanyId(value);
-            }}
-            options={companies.map((c) => ({
-              value: c.company_id,
-              label: `${c.company_name} (${c.vehicle_count} vehicles)`,
-            }))}
-          />
-        </label>
         <label className="filter-field">
           <Typography.Text type="secondary">From date</Typography.Text>
           <Input

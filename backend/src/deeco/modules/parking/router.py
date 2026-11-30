@@ -142,11 +142,18 @@ def list_spaces(
     status: SpaceStatus | None = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
     on_date: date | None = None,
+    company_id: uuid.UUID | None = None,
 ) -> list[SpaceRead]:
     """Spaces with who holds each on `on_date` (default today), its plate and card.
     `search` matches the space number, company, member or plate."""
     return service.list_spaces(
-        session, tenant_id, zone_id=zone_id, status=status, search=search, on_date=on_date
+        session,
+        tenant_id,
+        zone_id=zone_id,
+        status=status,
+        search=search,
+        on_date=on_date,
+        company_id=company_id,
     )
 
 
@@ -199,12 +206,19 @@ def list_cards(
     session: SessionDep,
     status: CardStatus | None = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
+    company_id: uuid.UUID | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> list[CardRead]:
     """Cards by code; `search` matches the card code, plate, owner or company."""
     return service.list_cards(
-        session, tenant_id, status=status, search=search, offset=offset, limit=limit
+        session,
+        tenant_id,
+        status=status,
+        search=search,
+        company_id=company_id,
+        offset=offset,
+        limit=limit,
     )
 
 

@@ -346,16 +346,20 @@ def list_spaces(
     status: str | None = None,
     search: str | None = None,
     on_date: date | None = None,
+    company_id: uuid.UUID | None = None,
 ) -> list[SpaceRead]:
     """Spaces by zone and number, each with who holds it on `on_date` (default today):
     member, company, plate and card. `search` matches the space number, company, member or
-    plate."""
+    plate; `company_id` keeps the spaces that company holds on the day (Ops Hub's company
+    picker)."""
     conditions = []
     if zone_id is not None:
         conditions.append(Space.zone_id == zone_id)
     if status is not None:
         conditions.append(Space.status == status)
     spaces = _spaces(session, tenant_id, on_date or tenant_today(), *conditions)
+    if company_id is not None:
+        spaces = [s for s in spaces if s.holder is not None and s.holder.company_id == company_id]
     if search and search.strip():
         spaces = [s for s in spaces if _space_matches(s, search.strip())]
     return spaces
@@ -1504,16 +1508,20 @@ def list_cards(
     *,
     status: str | None = None,
     search: str | None = None,
+    company_id: uuid.UUID | None = None,
     offset: int = 0,
     limit: int = 100,
 ) -> list[CardRead]:
-    """Cards by code, optionally of one status and matching `search` in the card code, the
-    plate, the owner or the company. Holder names come from Directory, so matching and
+    """Cards by code, optionally of one status, of one holder company (`company_id`, Ops
+    Hub's company picker) and matching `search` in the card code, the plate, the owner or
+    the company. Holder names come from Directory, so matching and
     paging happen here; a tenant has hundreds of cards, not millions."""
     query = select(Card).where(Card.tenant_id == tenant_id)
     if status is not None:
         query = query.where(Card.status == status)
     rows = _card_reads(session, tenant_id, session.scalars(query).all())
+    if company_id is not None:
+        rows = [r for r in rows if r.company_id == company_id]
     if search and search.strip():
         rows = [r for r in rows if _card_matches(r, search)]
     rows.sort(key=lambda r: (len(r.code), r.code))

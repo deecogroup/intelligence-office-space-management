@@ -20,9 +20,15 @@ function readDetail(body: ErrorBody): string {
   return "";
 }
 
+/** Sent on `window` when the API answers 401: the session ended, so the app shows sign-in. */
+export const SIGNED_OUT_EVENT = "deeco:signed-out";
+
 /** Browser requests use the same-origin Next.js proxy. */
 export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, init);
+  if (response.status === 401 && typeof window !== "undefined") {
+    window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
+  }
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as ErrorBody;
     throw new ApiError(response.status, readDetail(body), body.code);

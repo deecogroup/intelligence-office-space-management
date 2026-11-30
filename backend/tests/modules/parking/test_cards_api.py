@@ -90,6 +90,15 @@ def test_search_by_code_plate_or_company(seeded: TestClient, search: str, codes:
     assert [r["code"] for r in get(seeded, "cards", search=search).json()] == codes
 
 
+def test_company_filter_keeps_that_companys_cards(seeded: TestClient) -> None:
+    rows = get(seeded, "cards").json()
+    acme = next(r["company_id"] for r in rows if r["company_name"] == "Công ty TNHH Acme")
+    cards = get(seeded, "cards", company_id=acme).json()
+    assert [r["code"] for r in cards] == ["0001", "0002", "0004", "0008"]
+    # Cards in stock have no company, so they never show under one.
+    assert all(r["company_id"] == acme for r in cards)
+
+
 def test_add_one_card(seeded: TestClient) -> None:
     response = post(seeded, "cards", {"code": " a-100 "})
     assert response.status_code == 201

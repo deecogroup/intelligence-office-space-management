@@ -15,7 +15,9 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
   `list_zones` counts each zone's spaces on a day (held, free by the `check_availability`
   rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder
-  with plate and card (from `list_vehicles`). `add_space` refuses a number the zone already
+  with plate and card (from `list_vehicles`). `list_spaces` and `list_cards` take
+  `company_id` (Ops Hub's company picker): spaces that company holds on the day, cards its
+  vehicles hold. `add_space` refuses a number the zone already
   has (case-insensitive). `disable_space` needs a reason and is refused while a registration
   runs on the space or starts later; it locks the space row like `create_allocation`, and
   `update_allocation` refuses to stretch a registration onto a disabled space.

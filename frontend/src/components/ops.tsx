@@ -1,7 +1,8 @@
 "use client";
 
 import { Button } from "antd";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useEffect } from "react";
 
 /**
@@ -126,3 +127,36 @@ export function RedirectTo({ href }: { href: string }) {
   useEffect(() => router.replace(href), [router, href]);
   return null;
 }
+
+/**
+ * Tabs across the top of an Ops Hub page whose views are separate routes (for example
+ * Parking spaces: Spaces, Usage, Registration). Each tab is a link; the open one is marked.
+ */
+export function PageTabs({ label, tabs }: { label: string; tabs: { href: string; label: string }[] }) {
+  const pathname = usePathname();
+  return (
+    <nav aria-label={label} className="page-tabs">
+      {tabs.map((tab) => (
+        <Link key={tab.href} href={tab.href} aria-current={pathname.startsWith(tab.href) ? "page" : undefined}>
+          {tab.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+export const SPACES_TABS = [
+  { href: "/admin/spaces", label: "Spaces" },
+  { href: "/admin/usage", label: "Usage by day" },
+  { href: "/admin/registration", label: "Registration" },
+];
+
+export const IMPORT_TABS = [
+  { href: "/admin/import", label: "Monthly parking list" },
+  { href: "/admin/member-import", label: "Members with emails" },
+];
+
+export const SETTINGS_TABS = [
+  { href: "/admin/settings", label: "Rates and offers" },
+  { href: "/admin/staff-notifications", label: "Staff notifications" },
+];
