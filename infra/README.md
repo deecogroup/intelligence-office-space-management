@@ -300,6 +300,48 @@ az containerapp delete -g $rg -n ca-psql-tmp --yes
 
 Staging holds synthetic data only (spec #19 decision 9).
 
+## Staff sign-in (staging)
+
+Staff sign in with Google (Microsoft Entra follows). The backend issues its own session cookie
+(`__Host-deeco_session`, HttpOnly, Secure, SameSite=Lax, 8 hours); provider tokens are used
+once and dropped. Only emails on the allowed list (`staff_users`) can sign in. Code:
+`backend/src/deeco/modules/platform/` (its `CLAUDE.md` describes it).
+
+Turn it on, once:
+
+1. **Session key.** A random value of at least 32 characters in Key Vault, never on screen:
+
+   ```bash
+   az keyvault secret set --vault-name kv-ofcspcmng-myw-stg --name auth-session-key      --value "$(openssl rand -base64 48)" --content-type text/plain -o none
+   ```
+
+   `auth_staff_tenant_id` in `envs/staging/terraform.tfvars` turns sign-in on and references
+   this secret, so set the secret before that apply.
+2. **Google OAuth client** (Google Cloud console, project of the Dee & Co account): OAuth
+   consent screen, then Credentials, OAuth client ID, type "Web application", authorised
+   redirect URI `https://bebee-staging.deeco.ai/api/v1/auth/callback/google` (the redirect URI is
+   built from `APP_BASE_URL`, the custom domain since #69).
+   Put the client secret in Key Vault as `auth-google` (as above, `--value` read from a file
+   or prompt, not typed into a shared shell), and the client id in `terraform.tfvars` as
+   `auth_google_client_id`. Plan and apply.
+3. **Allowed list.** Add each staff user by email, in the worker container (it reaches the
+   database through the VNet):
+
+   ```bash
+   az containerapp exec -g rg-office-space-mng-myw-stg -n ca-wrk-office-space-mng-myw-stg      --command "python -m deeco.modules.platform.staff_admin add an@example.com 'An Nguyen'"
+   ```
+
+   `list`, `deactivate EMAIL` and `activate EMAIL` work the same way. A deactivated user
+   loses the session at the next request.
+
+Sign-in starts at `/api/v1/auth/login/google`. A refused sign-in lands on
+`/?sign_in_error=<reason>` (`not_allowed`, `email_unverified`, `state_mismatch`,
+`invalid_token`, `provider_error`, `provider_unavailable`); the login screen comes with #30.
+
+Rotating the session key: the backend accepts `AUTH_SESSION_PREVIOUS_KEY`, so old cookies stay
+valid while a new key signs. `apps.tf` does not wire that second secret yet; until it does, a
+new `auth-session-key` signs everyone out (they sign in again).
+
 ## Backup storage
 
 `stofficespacemngbkmywstg` (staging) and `stofficespacemngbkmywprd` (production): the Azure-side

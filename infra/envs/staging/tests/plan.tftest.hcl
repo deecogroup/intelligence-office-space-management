@@ -110,6 +110,21 @@ run "staging_plan" {
     condition     = output.api_url == "https://bebee-staging.deeco.ai"
     error_message = "api_url must use the custom domain when it is set."
   }
+
+  assert {
+    condition     = contains([for e in azurerm_container_app.api.template[0].container[0].env : e.name], "AUTH_STAFF_TENANT_ID") && contains([for e in azurerm_container_app.api.template[0].container[0].env : e.name], "AUTH_SESSION_KEY")
+    error_message = "With a staff tenant set, the API must get the staff tenant and the session key."
+  }
+
+  assert {
+    condition     = !contains([for e in azurerm_container_app.api.template[0].container[0].env : e.name], "AUTH_GOOGLE_CLIENT_SECRET") && !contains([for s in azurerm_container_app.api.secret : s.name], "auth-google")
+    error_message = "Without a Google client id, the API must not reference the auth-google secret (it may not exist yet)."
+  }
+
+  assert {
+    condition     = !contains([for e in azurerm_container_app.worker.template[0].container[0].env : e.name], "AUTH_SESSION_KEY")
+    error_message = "Only the API gets the sign-in settings."
+  }
 }
 
 # api_custom_domain unset: no custom domain, and the default Azure name everywhere.
@@ -139,4 +154,22 @@ run "custom_domain_rejects_url" {
   }
 
   expect_failures = [var.api_custom_domain]
+}
+
+run "staging_plan_with_google_sign_in" {
+  command = plan
+
+  variables {
+    auth_google_client_id = "client-123.apps.googleusercontent.com"
+  }
+
+  assert {
+    condition     = contains([for e in azurerm_container_app.api.template[0].container[0].env : e.name], "AUTH_GOOGLE_CLIENT_ID") && contains([for s in azurerm_container_app.api.secret : s.name], "auth-google")
+    error_message = "With a Google client id, the API gets the client id and the auth-google secret."
+  }
+
+  assert {
+    condition     = alltrue([for e in azurerm_container_app.api.template[0].container[0].env : e.name != "AUTH_GOOGLE_CLIENT_SECRET" || e.secret_name == "auth-google"])
+    error_message = "The Google client secret must come from Key Vault, never a value."
+  }
 }
