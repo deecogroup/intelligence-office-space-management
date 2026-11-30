@@ -275,7 +275,7 @@ def _lease_checks(
                     level="block",
                     text=f"{company} uses {lease} on {replies.format_date(use.day)}, so only "
                     f"{use.room} more fit, not {count}. Approve fewer {name}s, tell the "
-                    "customer, or ask BeBee to change the lease limit in Admin.",
+                    "customer, or ask BeBee to change the lease limit in Ops Hub.",
                 )
             )
         else:

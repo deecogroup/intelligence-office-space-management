@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { AppNav } from "./app-nav";
 import { AppUser } from "./app-user";
 
+/** The 52px navy top bar of the UI/UX template, fixed at the top of every page. */
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="app-shell">
@@ -11,7 +12,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           BeBee <span>Operations</span>
         </Link>
         <AppNav />
-        <div className="app-header-spacer" />
         <AppUser />
       </header>
       <main className="app-content">{children}</main>

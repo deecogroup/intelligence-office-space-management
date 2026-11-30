@@ -2,7 +2,16 @@
 
 import { App } from "antd";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { AccountingChip, AiCheckingChip, OverdueChip, StatusChip, TypeChip } from "./chips";
 import {
@@ -31,8 +40,10 @@ const PAGE = 100;
 const QUEUE_AI_POLL_MS = 10000;
 
 /**
- * Service requests (ui-guide.md): one list, filtered, newest customer message first, with
- * the selected request beside it. The open request is in the URL (`?request=`), so a link
+ * Service requests (ui-guide.md; the "Service requests" board of ui-ux-template.html): the
+ * filter bar across the top, then one list, newest customer message first, with the selected
+ * request beside it. The page fills the window and the list and the request scroll on their
+ * own; the bar between them resizes the list. The open request is in the URL (`?request=`), so a link
  * from a staff email (US-16) opens it; `?group=` (older links) starts the status filter on
  * that group's statuses.
  */
@@ -60,6 +71,7 @@ export function RequestsPage() {
   const [rows, setRows] = useState<RequestListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
+  const [listWidth, setListWidth] = useListWidth();
 
   // Search waits until typing pauses, so each key press is not a call.
   useEffect(() => {
@@ -173,61 +185,52 @@ export function RequestsPage() {
   }
 
   return (
-    <div className="sr-layout">
+    <div className="sr-page">
+      <QueueFilters
+        filter={filter}
+        counts={counts}
+        onChange={(next) => {
+          setFilter(next);
+          select(null);
+        }}
+        search={search}
+        onSearch={setSearch}
+        onClear={() => {
+          reset();
+          select(null);
+        }}
+        summary={
+          loading
+            ? "Loading…"
+            : `Showing ${shown} of ${total} requests, newest customer message first.${
+                shown > rows.length ? ` The first ${rows.length} are listed.` : ""
+              } Counts in the lists show what the other filter leaves.`
+        }
+      />
+
+      <div className="sr-split" style={{ "--sr-list-w": `${listWidth}px` } as CSSProperties}>
       <section className="sr-listpane" aria-label="Request list">
-        {/* Title, tenant and filters stay at the top; only the list below scrolls. */}
-        <div className="sr-listhead">
-          <div className="sr-lhead">
-            <h1>Service requests</h1>
-            <button
-              type="button"
-              className="sr-reload"
-              aria-label="Reload the requests"
-              title="Reload the requests"
-              aria-busy={reloading}
-              onClick={reload}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path
-                  d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-          </div>
-
-          <QueueFilters
-            filter={filter}
-            counts={counts}
-            onChange={(next) => {
-              setFilter(next);
-              select(null);
-            }}
-          />
-
-          {/* Search sits under the filter box, so it stays visible when the filters are hidden. */}
-          <div className="sr-search">
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search request number, sender or company"
-              aria-label="Search requests"
-              maxLength={100}
-            />
-          </div>
-
-          <div className="sr-count" role="status">
-            {loading
-              ? "Loading…"
-              : `${shown} of ${total} requests shown · newest customer message first${
-                  shown > rows.length ? ` · first ${rows.length} listed` : ""
-                }`}
-          </div>
+        <div className="sr-lhead">
+          <h1>Service requests</h1>
+          <button
+            type="button"
+            className="sr-reload"
+            aria-label="Reload the requests"
+            title="Reload the requests"
+            aria-busy={reloading}
+            onClick={reload}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path
+                d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
         </div>
 
         <div className="sr-list">
@@ -262,7 +265,9 @@ export function RequestsPage() {
         </div>
       </section>
 
-      <main className="sr-detail">
+      <ListResizer width={listWidth} onChange={setListWidth} />
+
+      <div className="sr-detail" role="region" aria-label="Request detail">
         {openId ? (
           <RequestDetailPanel
             key={`${tenantId}:${openId}`}
@@ -272,9 +277,89 @@ export function RequestsPage() {
             onReview={() => select(openId, true, true)}
           />
         ) : (
-          !loading && empty
+          !loading && (
+            <div className="sr-noselect" role="status">
+              {total === 0 && !query ? (
+                <b>No requests yet.</b>
+              ) : (
+                <>
+                  <b>No details to show</b>
+                  <span>No requests match these filters, so there is nothing to open.</span>
+                  <button type="button" className="sr-btn" onClick={reset}>
+                    Clear filters
+                  </button>
+                </>
+              )}
+            </div>
+          )
         )}
-      </main>
+      </div>
+      </div>
     </div>
+  );
+}
+
+const LIST_MIN = 320;
+const LIST_MAX = 820;
+const LIST_DEFAULT = 520;
+const LIST_KEY = "sr-list-width";
+const clampWidth = (w: number) => Math.max(LIST_MIN, Math.min(LIST_MAX, Math.round(w)));
+
+/** The list's width: what this staff member last dragged it to, kept in this browser. */
+function useListWidth(): [number, (w: number) => void] {
+  const [width, setWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(LIST_KEY));
+      return saved ? clampWidth(saved) : LIST_DEFAULT;
+    } catch {
+      // No storage (private window, or the static build): the default width.
+      return LIST_DEFAULT;
+    }
+  });
+  const change = useCallback((w: number) => {
+    const next = clampWidth(w);
+    setWidth(next);
+    try {
+      localStorage.setItem(LIST_KEY, String(next));
+    } catch {
+      // Not kept; the width still changes for now.
+    }
+  }, []);
+  return [width, change];
+}
+
+/** The bar between the list and the detail: drag it, or use the left and right arrow keys. */
+function ListResizer({ width, onChange }: { width: number; onChange: (w: number) => void }) {
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = width;
+    const move = (ev: PointerEvent) => onChange(w0 + ev.clientX - x0);
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    onChange(width + (e.key === "ArrowRight" ? 20 : -20));
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the request list. Drag, or use the left and right arrow keys."
+      aria-valuenow={width}
+      aria-valuemin={LIST_MIN}
+      aria-valuemax={LIST_MAX}
+      tabIndex={0}
+      title="Drag to resize the list and the detail"
+      className="sr-resizer"
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+    />
   );
 }

@@ -26,7 +26,7 @@ export function newKey() {
   return `approve-${crypto.randomUUID()}`;
 }
 
-/** The plate is new: the vehicle approving adds to the company in Admin, from the email. */
+/** The plate is new: the vehicle approving adds to the company in Ops Hub, from the email. */
 export function NewVehicleBox({
   suggestion,
   company,
@@ -72,14 +72,14 @@ export function NewVehicleBox({
         onChange={(e) => onModel(e.target.value)}
       />
       <span className="sr-note">
-        Approving adds it to {company ?? "the company"} in Admin, for the
+        Approving adds it to {company ?? "the company"} in Ops Hub, for the
         sender.
       </span>
     </div>
   );
 }
 
-/** The plate is already in Admin: whose vehicle it is, to compare with the email. */
+/** The plate is already in Ops Hub: whose vehicle it is, to compare with the email. */
 export function RegisteredBox({ registered }: { registered: RegisteredPlate }) {
   return (
     <Alert
@@ -88,7 +88,7 @@ export function RegisteredBox({ registered }: { registered: RegisteredPlate }) {
       showIcon
       title={
         registered.same_company
-          ? `${formatPlate(registered.plate)} is already in Admin`
+          ? `${formatPlate(registered.plate)} is already in Ops Hub`
           : `${formatPlate(registered.plate)} is already registered to another company`
       }
       description={

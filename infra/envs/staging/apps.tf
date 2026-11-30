@@ -16,6 +16,10 @@ locals {
   initial_image = "${module.registry.login_server}/deeco:initial"
   api_port      = 8000
 
+  # Host staff use: the custom domain when set (#69), else the default Azure name. Built from the
+  # app name, not the app's own output, to avoid a cycle.
+  api_host = coalesce(var.api_custom_domain, "${local.api_app_name}.${module.app_environment.default_domain}")
+
   # Versionless secret ids, so a new secret version is picked up without a Terraform change.
   key_vault_secret_ids = {
     database-url = "${module.keyvault.vault_uri}secrets/database-url"
@@ -25,8 +29,8 @@ locals {
   app_env_vars = {
     APP_ENV         = "staging"
     AZURE_CLIENT_ID = module.identity.app_identity_client_id
-    # Built from the app name, not the app's own output, to avoid a cycle.
-    APP_BASE_URL = "https://${local.api_app_name}.${module.app_environment.default_domain}"
+    # Links in billing and request emails.
+    APP_BASE_URL = "https://${local.api_host}"
   }
 
   # Staff sign-in (#19), API only. On when the staff tenant is set: then `auth-session-key` must
@@ -151,6 +155,26 @@ resource "azurerm_container_app" "api" {
     ignore_changes = [
       template[0].container[0].image,
       template[0].revision_suffix,
+    ]
+  }
+}
+
+# Custom hostname for the API (#69). Azure checks the CNAME to the app's default name and the
+# TXT asuid.<host> = custom_domain_verification_id before it accepts the domain, so create both
+# records first. Terraform adds the hostname unbound; the one-time
+# `az containerapp hostname bind --validation-method CNAME` (infra/README.md, "Custom domain")
+# issues a free managed certificate and binds it, and Azure renews it. The provider cannot manage
+# a managed certificate, so the binding fields that the bind sets are ignored.
+resource "azurerm_container_app_custom_domain" "api" {
+  count = var.api_custom_domain == null ? 0 : 1
+
+  name             = var.api_custom_domain
+  container_app_id = azurerm_container_app.api.id
+
+  lifecycle {
+    ignore_changes = [
+      certificate_binding_type,
+      container_app_environment_certificate_id,
     ]
   }
 }

@@ -1,28 +1,32 @@
 "use client";
 
-import { type ReactNode, useState } from "react";
-import { AccountingChip, OverdueChip, StatusChip } from "./chips";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { StatusChip, TypeChip } from "./chips";
 import {
   ALL_STATUSES,
+  GROUP_STATUSES,
   NO_TYPE,
-  QUICK_VIEWS,
   type RequestCount,
+  STALLED,
   STATUSES,
+  STATUS_NAMES,
   TYPE_FILTERS,
   typeName,
 } from "./types";
 
 /**
- * The queue's two filters (ui-guide.md, Service requests > Filters). The rules:
- * - Choosing request types sets the statuses to those that have requests of those types;
- *   back to All types selects every status again. Choosing statuses never changes types.
+ * The queue's filter bar, as the "Service requests" board of ui-ux-design/ui-ux-template.html:
+ * search, then a Request type and a Request status list, Overdue only, With accounting only
+ * and Clear filters, across the top of the page. The rules:
+ * - Types and statuses are separate filters; choosing one never changes the other.
  * - Each count follows the other filter: a type's count is its requests in the selected
  *   statuses, a status's count its requests of the selected types.
- * - A quick view is a shortcut that ticks statuses; it lights up when the ticks match it.
+ * - A quick view is a shortcut that ticks several boxes at once; it lights up when all of its
+ *   boxes are ticked, and pressing a lit one unticks them again.
  * Counts come from `GET /requests/counts` (requests per status and type), so they cover
  * every request, not only the rows loaded.
- * - "Overdue only" (US-18) narrows both filters to requests flagged Overdue.
- * - "With accounting only" (US-15) narrows both filters to requests assigned to accounting.
+ * - "Overdue only" (US-18) narrows both lists to requests flagged Overdue.
+ * - "With accounting only" (US-15) narrows both lists to requests assigned to accounting.
  */
 
 const same = (set: Set<string>, list: string[]) =>
@@ -44,6 +48,25 @@ export const ALL_FILTER: QueueFilter = {
   accounting: false,
 };
 
+type View = { name: string; values: string[] };
+
+/** Status shortcuts, in the template's order. "All" ticks every status. */
+const STATUS_VIEWS: View[] = [
+  { name: "All", values: ALL_STATUSES },
+  { name: "Needs staff", values: GROUP_STATUSES.needs_staff },
+  { name: "Waiting on customer", values: GROUP_STATUSES.waiting_on_customer },
+  { name: "Closed", values: GROUP_STATUSES.closed },
+  { name: "Stalled", values: STALLED },
+];
+
+/** Type shortcuts, as in the template. "All types" ticks every type. */
+const TYPE_VIEWS: View[] = [
+  { name: "All types", values: TYPE_FILTERS },
+  { name: "Space requests", values: ["new_space", "change_vehicle", "adjust_space", "cancel_space"] },
+  { name: "Billing and cards", values: ["fee_dispute", "card_replacement"] },
+  { name: "Not labelled", values: ["other", NO_TYPE] },
+];
+
 /** The count rows the Overdue and With accounting switches let through. */
 const flagged = (filter: QueueFilter, counts: RequestCount[]) =>
   counts.filter(
@@ -60,10 +83,6 @@ export function allStatuses(filter: QueueFilter) {
   return filter.statuses.size === ALL_STATUSES.length;
 }
 
-export function quickViewName(filter: QueueFilter): string | null {
-  return QUICK_VIEWS.find((q) => same(filter.statuses, q.statuses))?.name ?? null;
-}
-
 /** The number of requests the filter shows. */
 export function shownCount(filter: QueueFilter, counts: RequestCount[]) {
   return flagged(filter, counts)
@@ -71,226 +90,259 @@ export function shownCount(filter: QueueFilter, counts: RequestCount[]) {
     .reduce((n, c) => n + c.count, 0);
 }
 
-function chooseType(filter: QueueFilter, type: string, counts: RequestCount[]): QueueFilter {
-  let types: Set<string>;
-  if (type === "ALL") types = new Set(TYPE_FILTERS);
-  // From All, a click picks just that type; after that, clicks add or remove types.
-  else if (allTypes(filter)) types = new Set([type]);
-  else {
-    types = new Set(filter.types);
-    if (types.has(type)) types.delete(type);
-    else types.add(type);
-    if (types.size === 0) types = new Set(TYPE_FILTERS);
-  }
-  const statuses =
-    types.size === TYPE_FILTERS.length
-      ? new Set(ALL_STATUSES)
-      : new Set(counts.filter((c) => types.has(typeOf(c))).map((c) => c.status));
-  return { ...filter, types, statuses };
+/** Whether a shortcut is lit: every box of it is ticked (the "all" one only when all are). */
+function viewOn(selected: Set<string>, all: string[], view: View) {
+  const isAll = selected.size === all.length;
+  if (view.values === all) return isAll;
+  return !isAll && view.values.every((v) => selected.has(v));
 }
 
-function chooseQuickView(filter: QueueFilter, name: string): QueueFilter {
-  const view = QUICK_VIEWS.find((q) => q.name === name)!;
-  // Pressing the lit quick view again turns it off (back to every status).
-  const off = quickViewName(filter) === name && name !== "All";
-  return { ...filter, statuses: new Set(off ? ALL_STATUSES : view.statuses) };
+/** Press a shortcut: from "all" it picks just its boxes; after that it adds or removes them. */
+function pickView(selected: Set<string>, all: string[], view: View): Set<string> {
+  if (view.values === all) return new Set(all);
+  const on = viewOn(selected, all, view);
+  const next = new Set(selected.size === all.length ? [] : selected);
+  view.values.forEach((v) => (on ? next.delete(v) : next.add(v)));
+  return next.size === 0 ? new Set(all) : next;
 }
 
-function toggleStatus(filter: QueueFilter, status: string): QueueFilter {
-  const statuses = new Set(filter.statuses);
-  if (statuses.has(status)) statuses.delete(status);
-  else statuses.add(status);
-  return { ...filter, statuses };
+function toggle(selected: Set<string>, value: string): Set<string> {
+  const next = new Set(selected);
+  if (next.has(value)) next.delete(value);
+  else next.add(value);
+  return next;
+}
+
+/** The closed list's button text: a shortcut's name, the one choice, or "n of N". */
+function choiceText(
+  selected: Set<string>,
+  views: View[],
+  name: (v: string) => string,
+  total: number,
+  noun: string,
+) {
+  const view = views.find((v) => same(selected, v.values));
+  if (view) return view.name === "All" ? `All ${noun}` : view.name;
+  if (selected.size === 1) return name([...selected][0]!);
+  return `${selected.size} of ${total} ${noun}`;
 }
 
 type Props = {
   filter: QueueFilter;
   counts: RequestCount[];
   onChange: (next: QueueFilter) => void;
+  search: string;
+  onSearch: (value: string) => void;
+  /** Back to every request: all filters and the search cleared. */
+  onClear: () => void;
+  /** The line under the filters: how many requests are shown. */
+  summary: ReactNode;
 };
 
-export function QueueFilters({ filter, counts, onChange }: Props) {
-  // Hidden at first, so the list has the room; the header still shows the current selection.
-  const [open, setOpen] = useState(false);
-  const [typesOpen, setTypesOpen] = useState(true);
-  const [statusesOpen, setStatusesOpen] = useState(true);
+export function QueueFilters({ filter, counts, onChange, search, onSearch, onClear, summary }: Props) {
+  const [menu, setMenu] = useState<"type" | "status" | null>(null);
 
   const shown = flagged(filter, counts);
-  const typeCount = (type: string) =>
+  const typeCount = (types: string[]) =>
     shown
-      .filter((c) => typeOf(c) === type && filter.statuses.has(c.status))
+      .filter((c) => types.includes(typeOf(c)) && filter.statuses.has(c.status))
       .reduce((n, c) => n + c.count, 0);
   const statusCount = (statuses: string[]) =>
     shown
       .filter((c) => statuses.includes(c.status) && filter.types.has(typeOf(c)))
       .reduce((n, c) => n + c.count, 0);
-  const inStatuses = shown
-    .filter((c) => filter.statuses.has(c.status))
-    .reduce((n, c) => n + c.count, 0);
-  const overdueCount = counts
-    .filter(
-      (c) =>
-        c.overdue &&
-        (!filter.accounting || c.assigned_group === "accounting") &&
-        filter.types.has(typeOf(c)) &&
-        filter.statuses.has(c.status),
-    )
-    .reduce((n, c) => n + c.count, 0);
-  const accountingCount = counts
-    .filter(
-      (c) =>
-        c.assigned_group === "accounting" &&
-        (!filter.overdue || c.overdue) &&
-        filter.types.has(typeOf(c)) &&
-        filter.statuses.has(c.status),
-    )
-    .reduce((n, c) => n + c.count, 0);
-
-  const quick = quickViewName(filter);
-  const typeHead = allTypes(filter) ? "All" : `${filter.types.size} of ${TYPE_FILTERS.length}`;
-  const statusHead = quick ?? `${filter.statuses.size} of ${ALL_STATUSES.length}`;
 
   return (
-    <section className="sr-filters" aria-label="Filters">
-      <div className="sr-fhead">
-        <span>
-          <b>Filters</b> · Status: {statusHead} · Type: {typeHead}
-          {filter.overdue && " · Overdue only"}
-          {filter.accounting && " · With accounting only"}
-        </span>
-        <Toggle open={open} onClick={() => setOpen(!open)} label="filters" />
+    <section className="sr-filterbar" aria-label="Filters">
+      <div className="sr-fbar">
+        <label className="sr-field sr-field-search">
+          Search
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => onSearch(e.target.value)}
+            placeholder="Number, sender or company"
+            maxLength={100}
+          />
+        </label>
+
+        <FilterMenu
+          label="Request type"
+          groupLabel="Request types"
+          buttonText={choiceText(filter.types, TYPE_VIEWS, typeName, TYPE_FILTERS.length, "types")}
+          open={menu === "type"}
+          onOpen={(open) => setMenu(open ? "type" : null)}
+          views={TYPE_VIEWS.map((view) => ({
+            name: view.name,
+            on: viewOn(filter.types, TYPE_FILTERS, view),
+            count: typeCount(view.values),
+            pick: () => onChange({ ...filter, types: pickView(filter.types, TYPE_FILTERS, view) }),
+          }))}
+          pickText="Or tick several types"
+          options={TYPE_FILTERS.map((type) => ({
+            key: type,
+            chip: <TypeChip type={type === NO_TYPE ? null : type} />,
+            on: filter.types.has(type),
+            count: typeCount([type]),
+            toggle: () => onChange({ ...filter, types: toggle(filter.types, type) }),
+          }))}
+        />
+
+        <FilterMenu
+          label="Request status"
+          groupLabel="Request statuses"
+          buttonText={choiceText(
+            filter.statuses,
+            STATUS_VIEWS,
+            (s) => STATUS_NAMES[s] ?? s,
+            ALL_STATUSES.length,
+            "statuses",
+          )}
+          open={menu === "status"}
+          onOpen={(open) => setMenu(open ? "status" : null)}
+          views={STATUS_VIEWS.map((view) => ({
+            name: view.name,
+            on: viewOn(filter.statuses, ALL_STATUSES, view),
+            count: statusCount(view.values),
+            pick: () =>
+              onChange({ ...filter, statuses: pickView(filter.statuses, ALL_STATUSES, view) }),
+          }))}
+          pickText="Or tick several statuses"
+          options={STATUSES.map(([status]) => ({
+            key: status,
+            chip: <StatusChip status={status} />,
+            on: filter.statuses.has(status),
+            count: statusCount([status]),
+            toggle: () => onChange({ ...filter, statuses: toggle(filter.statuses, status) }),
+          }))}
+        />
+
+        <label className="sr-check">
+          <input
+            type="checkbox"
+            checked={filter.overdue}
+            onChange={() => onChange({ ...filter, overdue: !filter.overdue })}
+          />
+          Overdue only
+        </label>
+        <label className="sr-check">
+          <input
+            type="checkbox"
+            checked={filter.accounting}
+            onChange={() => onChange({ ...filter, accounting: !filter.accounting })}
+          />
+          With accounting only
+        </label>
+        <button type="button" className="sr-clear" onClick={onClear}>
+          Clear filters
+        </button>
       </div>
-      {open && (
-        <div className="sr-fbody">
-          <div className="sr-box">
-            <div className="sr-boxhead">
-              <span>
-                Request type<em>{typeHead}</em>
-              </span>
-              <Toggle open={typesOpen} onClick={() => setTypesOpen(!typesOpen)} label="request types" />
-            </div>
-            {typesOpen && (
-              <div className="sr-boxbody">
-                <div className="sr-fbtns">
-                  <FilterButton
-                    pressed={allTypes(filter)}
-                    onClick={() => onChange(chooseType(filter, "ALL", counts))}
-                    count={inStatuses}
-                  >
-                    All
-                  </FilterButton>
-                  {TYPE_FILTERS.map((type) => (
-                    <FilterButton
-                      key={type}
-                      pressed={filter.types.has(type)}
-                      onClick={() => onChange(chooseType(filter, type, counts))}
-                      count={typeCount(type)}
-                    >
-                      {typeName(type)}
-                    </FilterButton>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="sr-box sr-box-status">
-            <div className="sr-boxhead">
-              <span>
-                Request status<em>{statusHead}</em>
-              </span>
-              <Toggle
-                open={statusesOpen}
-                onClick={() => setStatusesOpen(!statusesOpen)}
-                label="request statuses"
-              />
-            </div>
-            {statusesOpen && (
-              <div className="sr-boxbody">
-                <div className="sr-fbtns">
-                  {QUICK_VIEWS.map((view) => (
-                    <FilterButton
-                      key={view.name}
-                      pressed={quick === view.name}
-                      onClick={() => onChange(chooseQuickView(filter, view.name))}
-                      count={statusCount(view.statuses)}
-                    >
-                      {view.name}
-                    </FilterButton>
-                  ))}
-                </div>
-                <div className="sr-sub">Requests no one acted on after two reminders</div>
-                <div className="sr-fbtns">
-                  <FilterButton
-                    pressed={filter.overdue}
-                    onClick={() => onChange({ ...filter, overdue: !filter.overdue })}
-                    count={overdueCount}
-                  >
-                    <OverdueChip /> only
-                  </FilterButton>
-                </div>
-                <div className="sr-sub">Fee disputes waiting for accounting</div>
-                <div className="sr-fbtns">
-                  <FilterButton
-                    pressed={filter.accounting}
-                    onClick={() => onChange({ ...filter, accounting: !filter.accounting })}
-                    count={accountingCount}
-                  >
-                    <AccountingChip /> only
-                  </FilterButton>
-                </div>
-                <div className="sr-sub">Or pick statuses</div>
-                <div className="sr-checks">
-                  {STATUSES.map(([status]) => (
-                    <label key={status}>
-                      <input
-                        type="checkbox"
-                        checked={filter.statuses.has(status)}
-                        onChange={() => onChange(toggleStatus(filter, status))}
-                      />
-                      <StatusChip status={status} />
-                      <span className="sr-n">{statusCount([status])}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-        </div>
-      )}
+      <p className="sr-shown" role="status">
+        {summary}
+      </p>
     </section>
   );
 }
 
-function Toggle({ open, onClick, label }: { open: boolean; onClick: () => void; label: string }) {
-  return (
-    <button
-      type="button"
-      className="sr-toggle"
-      aria-expanded={open}
-      aria-label={`${open ? "Hide" : "Show"} ${label}`}
-      onClick={onClick}
-    >
-      {open ? "Hide" : "Show"}
-    </button>
-  );
-}
+type MenuView = { name: string; on: boolean; count: number; pick: () => void };
+type MenuOption = { key: string; chip: ReactNode; on: boolean; count: number; toggle: () => void };
 
-function FilterButton({
-  pressed,
-  onClick,
-  count,
-  children,
+/** A filter list: a button showing the choice, opening quick views and one box per value. */
+function FilterMenu({
+  label,
+  groupLabel,
+  buttonText,
+  open,
+  onOpen,
+  views,
+  pickText,
+  options,
 }: {
-  pressed: boolean;
-  onClick: () => void;
-  count: number;
-  children: ReactNode;
+  label: string;
+  groupLabel: string;
+  buttonText: string;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  views: MenuView[];
+  pickText: string;
+  options: MenuOption[];
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+
+  // A click outside or Escape closes the list; Escape puts focus back on its button.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) onOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      onOpen(false);
+      button.current?.focus();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, onOpen]);
+
   return (
-    <button type="button" className="sr-fb" aria-pressed={pressed} onClick={onClick}>
-      {children} <b>{count}</b>
-    </button>
+    <div ref={box} className="sr-field sr-menu">
+      <span>{label}</span>
+      <button
+        ref={button}
+        type="button"
+        className="sr-menu-btn"
+        aria-expanded={open}
+        aria-haspopup="true"
+        onClick={() => onOpen(!open)}
+      >
+        <span>{buttonText}</span>
+        <span aria-hidden>▾</span>
+      </button>
+      {open && (
+        <div role="group" aria-label={groupLabel} className="sr-menu-pop">
+          <div className="sr-menu-sub">Quick views (pick one or more)</div>
+          <div className="sr-menu-views">
+            {views.map((view) => (
+              <button
+                key={view.name}
+                type="button"
+                className="sr-view"
+                aria-pressed={view.on}
+                onClick={view.pick}
+              >
+                {view.name} <span>{view.count}</span>
+              </button>
+            ))}
+          </div>
+          <div className="sr-menu-sub sr-menu-sep">{pickText}</div>
+          <div className="sr-menu-opts">
+            {options.map((o) => (
+              <label key={o.key}>
+                <input type="checkbox" checked={o.on} onChange={o.toggle} />
+                <span className="sr-menu-chip">{o.chip}</span>
+                <span className="sr-n">{o.count}</span>
+              </label>
+            ))}
+          </div>
+          <div className="sr-menu-foot">
+            <button
+              type="button"
+              className="sr-done"
+              onClick={() => {
+                onOpen(false);
+                button.current?.focus();
+              }}
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

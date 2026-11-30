@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
-// Admin left menu of the staff app UI/UX mock (ui-guide.md, Look), built screens only.
+// Ops Hub left menu of the staff app UI/UX mock (ui-guide.md, Look), built screens only.
 export const ADMIN_GROUPS = [
   {
     label: "Customers",
@@ -39,7 +39,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   return (
     <div className="admin-layout">
-      <aside aria-label="Admin sections" className="admin-side">
+      <aside aria-label="Ops Hub sections" className="admin-side">
         {ADMIN_GROUPS.map((group) => (
           <nav key={group.label} aria-label={group.label} className="admin-side-group">
             <span className="admin-side-label">{group.label}</span>

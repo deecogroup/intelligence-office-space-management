@@ -518,9 +518,9 @@ export type ApprovalProposal = {
   vehicle_type: "car" | "scooter" | null;
   vehicle: ApprovalVehicle | null;
   vehicles: ApprovalVehicle[];
-  /** The plate is new: approving adds this vehicle to the company in Admin. */
+  /** The plate is new: approving adds this vehicle to the company in Ops Hub. */
   vehicle_to_create: NewVehicleSuggestion | null;
-  /** The plate is already in Admin: whose vehicle it is. */
+  /** The plate is already in Ops Hub: whose vehicle it is. */
   plate_registered: RegisteredPlate | null;
   start_date: string;
   start_date_source: "requested" | "earliest" | "staff";
