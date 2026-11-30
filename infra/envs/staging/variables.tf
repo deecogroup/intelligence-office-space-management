@@ -182,3 +182,20 @@ variable "api_custom_domain" {
     error_message = "api_custom_domain must be a lowercase hostname without scheme or path, e.g. bebee-staging.deeco.ai."
   }
 }
+
+variable "auth_staff_tenant_id" {
+  description = "Tenant whose staff users may sign in (until #20). Null keeps sign-in off. Needs the Key Vault secret auth-session-key."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.auth_staff_tenant_id == null || can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.auth_staff_tenant_id))
+    error_message = "auth_staff_tenant_id must be a lower-case UUID."
+  }
+}
+
+variable "auth_google_client_id" {
+  description = "Google OAuth client id (web application) for staff sign-in. Null keeps Google sign-in off. Needs the Key Vault secret auth-google (the client secret)."
+  type        = string
+  default     = null
+}

@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime, time
 
 from pydantic import SecretStr
@@ -16,6 +17,23 @@ class Settings(BaseSettings):
     # Commit the image was built from, set at build time (Dockerfile ARG APP_VERSION) and
     # reported by /health/ready so a deploy can confirm which build is serving.
     app_version: str = "dev"
+
+    # Staff sign-in (#19, modules/platform). Outside APP_ENV=local, staff sign in with Google
+    # (and later Microsoft Entra) and get a signed session cookie. Secrets come from Key
+    # Vault in Azure and `.env` locally; they are never logged.
+    # Key that signs the session cookie; the previous key still verifies cookies while a
+    # rotation runs (set the old key here, a new one above, then drop it after a session
+    # lifetime). Without a key nobody can sign in.
+    auth_session_key: SecretStr | None = None
+    auth_session_previous_key: SecretStr | None = None
+    auth_session_hours: int = 8
+    # The tenant whose allowed list is used until #20 brings tenant context: BeBee's seed
+    # tenant in staging. Unset means nobody can sign in.
+    auth_staff_tenant_id: uuid.UUID | None = None
+    # Google OAuth client (web application) in the Google Cloud console. Unset turns Google
+    # sign-in off. Redirect URI: <APP_BASE_URL>/api/v1/auth/callback/google.
+    auth_google_client_id: str | None = None
+    auth_google_client_secret: SecretStr | None = None
 
     # Mailbox polling (#41, US-01). The start time applies to an account's first run only;
     # set it to go-live so older mail is never read.

@@ -58,6 +58,29 @@ locals {
     local.base_env_vars,
     { for name, value in local.optional_env_vars : name => value if value != null },
   )
+
+  # Staff sign-in (#19), API only. On when the staff tenant is set: then `auth-session-key` must
+  # exist in Key Vault. Google on when its client id is set: then `auth-google` (the client
+  # secret) must exist too. Set the secrets before the apply that turns each on.
+  sign_in_enabled = var.auth_staff_tenant_id != null
+  google_enabled  = local.sign_in_enabled && var.auth_google_client_id != null
+
+  api_secret_ids = merge(
+    local.key_vault_secret_ids,
+    local.sign_in_enabled ? { auth-session-key = "${module.keyvault.vault_uri}secrets/auth-session-key" } : {},
+    local.google_enabled ? { auth-google = "${module.keyvault.vault_uri}secrets/auth-google" } : {},
+  )
+  api_env_vars = merge(
+    local.app_env_vars,
+    local.sign_in_enabled ? { AUTH_STAFF_TENANT_ID = var.auth_staff_tenant_id } : {},
+    local.google_enabled ? { AUTH_GOOGLE_CLIENT_ID = var.auth_google_client_id } : {},
+  )
+  # Environment variable => Key Vault secret name: the shared secrets, then sign-in's.
+  api_secret_env = merge(
+    { for name, env in local.secret_env_vars : env => name },
+    local.sign_in_enabled ? { AUTH_SESSION_KEY = "auth-session-key" } : {},
+    local.google_enabled ? { AUTH_GOOGLE_CLIENT_SECRET = "auth-google" } : {},
+  )
 }
 
 resource "azurerm_container_app" "api" {
@@ -81,7 +104,7 @@ resource "azurerm_container_app" "api" {
   }
 
   dynamic "secret" {
-    for_each = local.key_vault_secret_ids
+    for_each = local.api_secret_ids
 
     content {
       name                = secret.key
@@ -119,7 +142,7 @@ resource "azurerm_container_app" "api" {
       memory = "1Gi"
 
       dynamic "env" {
-        for_each = local.app_env_vars
+        for_each = local.api_env_vars
 
         content {
           name  = env.key
@@ -128,11 +151,11 @@ resource "azurerm_container_app" "api" {
       }
 
       dynamic "env" {
-        for_each = local.secret_env_vars
+        for_each = local.api_secret_env
 
         content {
-          name        = env.value
-          secret_name = env.key
+          name        = env.key
+          secret_name = env.value
         }
       }
 

@@ -1,0 +1,7 @@
+# False positives of the secret scan (gitleaks), one fingerprint per line, each with a reason.
+# Prefer an inline `gitleaks:allow` comment on the line itself; list a fingerprint here only for
+# a commit already pushed without one.
+
+# Public seed tenant id in infra/envs/staging/terraform.tfvars (generic-api-key rule matched
+# "auth_..._id = <uuid>"); the line now carries gitleaks:allow (PR #81).
+568d39f4d6156a607071be632c9d4ab28b14eb19:infra/envs/staging/terraform.tfvars:generic-api-key:46
