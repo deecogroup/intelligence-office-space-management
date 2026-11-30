@@ -91,25 +91,8 @@ run "staging_plan" {
     error_message = "The migration job must run alembic upgrade head and have a name of at most 32 characters."
   }
 
-  assert {
-    condition     = length(azurerm_container_app_custom_domain.api) == 0
-    error_message = "Without api_custom_domain the plan must create no custom domain (#69)."
-  }
-
-  assert {
-    condition     = local.app_env_vars.APP_BASE_URL == "https://ca-api-office-space-mng-myw-stg.example-1234.malaysiawest.azurecontainerapps.io"
-    error_message = "Without api_custom_domain, APP_BASE_URL must be the default Azure name."
-  }
-}
-
-# Custom domain set (#69): the hostname is added to the API, and email links and api_url use it.
-run "staging_plan_with_custom_domain" {
-  command = plan
-
-  variables {
-    api_custom_domain = "bebee-staging.deeco.ai"
-  }
-
+  # Custom domain from terraform.tfvars (#69): the hostname is added to the API, and email links
+  # and api_url use it.
   assert {
     condition     = length(azurerm_container_app_custom_domain.api) == 1 && azurerm_container_app_custom_domain.api[0].name == "bebee-staging.deeco.ai"
     error_message = "api_custom_domain must add exactly that hostname to the API."
@@ -126,6 +109,25 @@ run "staging_plan_with_custom_domain" {
   assert {
     condition     = output.api_url == "https://bebee-staging.deeco.ai"
     error_message = "api_url must use the custom domain when it is set."
+  }
+}
+
+# api_custom_domain unset: no custom domain, and the default Azure name everywhere.
+run "staging_plan_without_custom_domain" {
+  command = plan
+
+  variables {
+    api_custom_domain = null
+  }
+
+  assert {
+    condition     = length(azurerm_container_app_custom_domain.api) == 0
+    error_message = "Without api_custom_domain the plan must create no custom domain (#69)."
+  }
+
+  assert {
+    condition     = local.app_env_vars.APP_BASE_URL == "https://ca-api-office-space-mng-myw-stg.example-1234.malaysiawest.azurecontainerapps.io"
+    error_message = "Without api_custom_domain, APP_BASE_URL must be the default Azure name."
   }
 }
 
