@@ -120,8 +120,9 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
   except from the app subnet (service endpoint), trusted Azure services and the addresses in
   `terraform_runner_ip_ranges`. Terraform writes one secret, `database-admin-password`, and
   gives whoever runs it the `Key Vault Secrets Officer` role for that. The application secrets
-  (`database-url`, `anthropic-api-key`, `gmail-oauth`, `auth-google`, `auth-entra`) are set by
-  hand or by #19, never by Terraform.
+  (`database-url`, `gmail-client-id`, `gmail-client-secret`, `gmail-refresh-token`,
+  `anthropic-api-key`; later `auth-google`, `auth-entra`) are set by hand, never by Terraform
+  (see "Application secrets" below).
 - **Registry:** admin user and anonymous pull off; images are pulled with the app identity.
   Basic and Standard cannot limit network access (Premium only), so the registry accepts Azure
   AD sign-in from anywhere.
@@ -167,8 +168,21 @@ One image, two apps, both running as the app identity:
   revision suffix; `deploy-staging.yml` rolls out each commit as a new revision. Revision mode
   is Single: a new revision gets traffic only when `/health/ready` answers, so a failing one
   leaves the previous revision serving. Liveness uses `/health`.
-- **Secrets:** Key Vault references (versionless, read with the app identity); `DATABASE_URL`
-  comes from `database-url`. Terraform never sets their values.
+- **Secrets:** Key Vault references (versionless, read with the app identity), passed to both
+  apps as environment variables (`secret_env_vars` in `apps.tf`); the migration job gets
+  `database-url` only. Terraform never sets their values.
+
+  | Key Vault secret | Environment variable |
+  | --- | --- |
+  | `database-url` | `DATABASE_URL` |
+  | `gmail-client-id` | `GMAIL_CLIENT_ID` |
+  | `gmail-client-secret` | `GMAIL_CLIENT_SECRET` |
+  | `gmail-refresh-token` | `GMAIL_REFRESH_TOKEN` |
+  | `anthropic-api-key` | `ANTHROPIC_API_KEY` |
+
+- **Settings:** `gmail_mailbox` (`GMAIL_MAILBOX`; null turns mailbox polling off),
+  `channel_poll_start_at` (`CHANNEL_POLL_START_AT`) and `mock_llm` (`MOCK_LLM`) are variables.
+  Pass a person's test mailbox at plan time (`TF_VAR_gmail_mailbox`), never in `terraform.tfvars`.
 - **Alerts:** one per app (Azure has no multi-resource metric alerts for container apps): more
   than two restarts in 15 minutes goes to the action group.
 
@@ -185,6 +199,42 @@ Before the first apply that creates the apps, once:
    docker build -t "$registry/deeco:initial" .
    docker push "$registry/deeco:initial"
    ```
+
+### Application secrets (Gmail and the AI key)
+
+Every secret in `secret_env_vars` must exist in Key Vault before an apply: an app that refers
+to a missing secret does not start. The vault firewall lets only listed addresses in, so add
+yours while you set them, then take it out again:
+
+```bash
+az keyvault network-rule add --name kv-ofcspcmng-myw-stg --ip-address "$(curl -s https://api.ipify.org)/32"
+az keyvault secret set --vault-name kv-ofcspcmng-myw-stg --name gmail-client-id --value "..."
+# gmail-client-secret, gmail-refresh-token (docs/gmail-setup.md, step 3 with --print),
+# anthropic-api-key the same way
+az keyvault network-rule remove --name kv-ofcspcmng-myw-stg --ip-address "<the same address>/32"
+```
+
+Setting secrets needs the `Key Vault Secrets Officer` role on the vault.
+
+Then plan and apply with the mailbox (see "Plan for staging"):
+
+```bash
+export TF_VAR_gmail_mailbox='parking@example.com'
+export TF_VAR_channel_poll_start_at='2026-11-30T00:00:00+07:00'   # mail before this is never read
+terraform plan -out=staging.tfplan && terraform apply staging.tfplan
+```
+
+The worker reads only mailboxes that are channel accounts in the database. Add the mailbox once,
+inside the worker (it uses the app's own `DATABASE_URL` and `GMAIL_MAILBOX`):
+
+```bash
+az containerapp exec --name ca-wrk-office-space-mng-myw-stg \
+  --resource-group rg-office-space-mng-myw-stg \
+  --command "python -m deeco.modules.channels.register_mailbox"
+```
+
+Running it again changes nothing. The worker log then shows `mailbox polling=True` and one
+`poll account=...` line per pass (Log Analytics, `ContainerAppConsoleLogs_CL`).
 
 ## Custom domain
 
