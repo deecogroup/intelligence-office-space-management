@@ -141,3 +141,18 @@ variable "worker_min_replicas" {
     error_message = "worker_min_replicas must be 0 (off) or 1 (on); the worker runs as a single replica."
   }
 }
+
+variable "api_custom_domain" {
+  description = <<-EOT
+    Custom hostname of the API container app (staff app and API), e.g. bebee-staging.deeco.ai;
+    null keeps the default Azure name. Set it only after the CNAME and asuid TXT records exist
+    (infra/README.md, "Custom domain"), or Azure rejects the domain.
+  EOT
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.api_custom_domain == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,}$", var.api_custom_domain))
+    error_message = "api_custom_domain must be a lowercase hostname without scheme or path, e.g. bebee-staging.deeco.ai."
+  }
+}
