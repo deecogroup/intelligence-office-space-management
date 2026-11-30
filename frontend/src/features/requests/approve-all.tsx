@@ -541,7 +541,7 @@ function LineRow({
                 disabled: v.has_space,
                 label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
               }))}
-              notFoundContent="No vehicles for this company in Admin."
+              notFoundContent="No vehicles for this company in Ops Hub."
             />
             {!q.vehicle && q.vehicle_to_create && (
               <NewVehicleBox
