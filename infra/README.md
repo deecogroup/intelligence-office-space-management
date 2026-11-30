@@ -186,6 +186,66 @@ Before the first apply that creates the apps, once:
    docker push "$registry/deeco:initial"
    ```
 
+## Custom domain
+
+The API container app (staff app and API) gets a `deeco.ai` hostname with a free Azure-managed
+TLS certificate (#69):
+
+| Environment | Hostname | Status |
+| --- | --- | --- |
+| Staging | `bebee-staging.deeco.ai` | set `api_custom_domain` in `envs/staging/terraform.tfvars` |
+| Production | `bebee.deeco.ai` | once the production container apps exist |
+
+With `api_custom_domain` set, `APP_BASE_URL` (links in billing and request emails, in both apps)
+and `terraform output api_url` use it; unset (`null`), nothing is created and the default Azure
+name stays in use. The default name keeps working after the bind; `deploy-staging.yml` checks
+health on it.
+
+The provider cannot manage a managed certificate, so Terraform adds the hostname and a one-time
+`az` command issues and binds the certificate. Steps, in this order (staging shown):
+
+1. DNS records for `deeco.ai`. The domain is registered at Namecheap, but its name servers are
+   Cloudflare's, so the records go in the Cloudflare dashboard (records added in Namecheap have
+   no effect). Set the CNAME to **DNS only** (grey cloud): a proxied record hides the CNAME from
+   Azure, and the certificate is not issued. Values from `terraform output -raw api_default_fqdn`
+   and `terraform output -raw custom_domain_verification_id`:
+
+   | Type | Name | Value |
+   | --- | --- | --- |
+   | CNAME | `bebee-staging` | the API's default name, `ca-api-office-space-mng-myw-stg.<env>.malaysiawest.azurecontainerapps.io` |
+   | TXT | `asuid.bebee-staging` | the verification id |
+
+   If the zone has CAA records, one must allow `digicert.com` (Azure's managed certificates come
+   from DigiCert). Check both records resolve: `nslookup -type=CNAME bebee-staging.deeco.ai` and
+   `nslookup -type=TXT asuid.bebee-staging.deeco.ai`.
+2. Set `api_custom_domain = "bebee-staging.deeco.ai"` in `terraform.tfvars` (in a PR), plan and
+   apply: Terraform adds the hostname without a certificate and changes `APP_BASE_URL`, which
+   rolls out a new revision of both apps with the image they already run. Azure rejects the
+   hostname if the TXT record is missing.
+3. Issue and bind the certificate, once (takes a few minutes):
+
+   ```bash
+   az containerapp hostname bind -g rg-office-space-mng-myw-stg -n ca-api-office-space-mng-myw-stg \
+     --environment cae-office-space-mng-myw-stg --hostname bebee-staging.deeco.ai --validation-method CNAME
+   ```
+
+   If the command times out, the certificate request usually still goes on in Azure. Wait until
+   `az containerapp env certificate list -g <rg> -n <environment> --managed-certificates-only -o table`
+   shows it `Succeeded`, then bind it by name: the same command with
+   `--certificate <certificate name>` instead of `--validation-method CNAME`.
+
+4. Check: `curl -sI https://bebee-staging.deeco.ai/health/ready` answers 200 with a valid
+   certificate, `http://` gets a redirect to `https://` (insecure connections are off), and
+   `terraform plan` shows no changes (the binding fields set by the bind are ignored).
+5. Add `https://bebee-staging.deeco.ai` to the Google and Entra redirect URLs for staging.
+
+**Renewal.** Azure renews the managed certificate before it expires, as long as the CNAME still
+points at the app. Do not remove or repoint the CNAME while the hostname is in use.
+
+**Removing the hostname.** Set `api_custom_domain` back to `null` and apply; then delete the
+managed certificate left in the environment (`az containerapp env certificate list` and
+`az containerapp env certificate delete`) and the DNS records.
+
 ## Deploys and operations (staging)
 
 **Staging URL:** https://ca-api-office-space-mng-myw-stg.delightfulriver-af6a52fc.malaysiawest.azurecontainerapps.io

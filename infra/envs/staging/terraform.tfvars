@@ -39,3 +39,7 @@ app_zone_redundancy_enabled = false
 # reminders, so it stays on (0 turns it off and saves its share of the cost).
 api_max_replicas    = 2
 worker_min_replicas = 1
+
+# Custom hostname of the API (#69). The CNAME and asuid TXT records are in Cloudflare (deeco.ai
+# name servers); the certificate is bound once with az (infra/README.md, "Custom domain").
+api_custom_domain = "bebee-staging.deeco.ai"

@@ -64,8 +64,21 @@ output "backup_storage_blob_endpoint" {
 }
 
 output "api_url" {
-  description = "Staging URL of the staff app and API."
-  value       = "https://${azurerm_container_app.api.ingress[0].fqdn}"
+  description = "Staging URL of the staff app and API (the custom domain when api_custom_domain is set)."
+  value       = var.api_custom_domain == null ? "https://${azurerm_container_app.api.ingress[0].fqdn}" : "https://${azurerm_container_app_custom_domain.api[0].name}"
+}
+
+output "api_default_fqdn" {
+  description = "Default Azure name of the API; the CNAME for the custom domain points here."
+  value       = azurerm_container_app.api.ingress[0].fqdn
+}
+
+output "custom_domain_verification_id" {
+  description = "Value of the TXT record asuid.<custom domain> that Azure checks before it accepts the domain."
+  value       = azurerm_container_app.api.custom_domain_verification_id
+  # Marked sensitive by the provider; not a secret (it is published in DNS). Read it with
+  # terraform output -raw custom_domain_verification_id.
+  sensitive = true
 }
 
 output "api_app_name" {

@@ -13,6 +13,16 @@ mock_provider "azurerm" {
 mock_provider "random" {}
 mock_provider "time" {}
 
+# Known at plan time, so the URL checks below can compare whole strings.
+override_resource {
+  target          = module.app_environment.azurerm_container_app_environment.main
+  override_during = plan
+  values = {
+    id             = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-office-space-mng-myw-stg/providers/Microsoft.App/managedEnvironments/cae-office-space-mng-myw-stg"
+    default_domain = "example-1234.malaysiawest.azurecontainerapps.io"
+  }
+}
+
 run "staging_plan" {
   command = plan
 
@@ -80,4 +90,51 @@ run "staging_plan" {
     condition     = azurerm_container_app_job.migrate.template[0].container[0].command == tolist(["alembic", "upgrade", "head"]) && length(azurerm_container_app_job.migrate.name) <= 32
     error_message = "The migration job must run alembic upgrade head and have a name of at most 32 characters."
   }
+
+  assert {
+    condition     = length(azurerm_container_app_custom_domain.api) == 0
+    error_message = "Without api_custom_domain the plan must create no custom domain (#69)."
+  }
+
+  assert {
+    condition     = local.app_env_vars.APP_BASE_URL == "https://ca-api-office-space-mng-myw-stg.example-1234.malaysiawest.azurecontainerapps.io"
+    error_message = "Without api_custom_domain, APP_BASE_URL must be the default Azure name."
+  }
+}
+
+# Custom domain set (#69): the hostname is added to the API, and email links and api_url use it.
+run "staging_plan_with_custom_domain" {
+  command = plan
+
+  variables {
+    api_custom_domain = "bebee-staging.deeco.ai"
+  }
+
+  assert {
+    condition     = length(azurerm_container_app_custom_domain.api) == 1 && azurerm_container_app_custom_domain.api[0].name == "bebee-staging.deeco.ai"
+    error_message = "api_custom_domain must add exactly that hostname to the API."
+  }
+
+  assert {
+    condition = alltrue([
+      for app in [azurerm_container_app.api, azurerm_container_app.worker] :
+      one([for e in app.template[0].container[0].env : e.value if e.name == "APP_BASE_URL"]) == "https://bebee-staging.deeco.ai"
+    ])
+    error_message = "APP_BASE_URL must use the custom domain in the API and the worker (email links)."
+  }
+
+  assert {
+    condition     = output.api_url == "https://bebee-staging.deeco.ai"
+    error_message = "api_url must use the custom domain when it is set."
+  }
+}
+
+run "custom_domain_rejects_url" {
+  command = plan
+
+  variables {
+    api_custom_domain = "https://bebee-staging.deeco.ai/"
+  }
+
+  expect_failures = [var.api_custom_domain]
 }
