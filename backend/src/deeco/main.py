@@ -17,6 +17,8 @@ from deeco.modules.channels.adapters import gmail_http
 from deeco.modules.channels.router import router as channels_router
 from deeco.modules.directory.router import router as directory_router
 from deeco.modules.parking.router import router as parking_router
+from deeco.modules.platform.auth import build_sign_in
+from deeco.modules.platform.router import auth_router
 from deeco.modules.platform.router import router as platform_router
 from deeco.modules.users.router import router as users_router
 from deeco.modules.workspaces.router import router as workspaces_router
@@ -46,6 +48,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.state.settings = settings
+    app.state.sign_in = build_sign_in(settings)
     register_exception_handlers(app)
 
     @app.get("/health", tags=["health"])
@@ -66,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # One router per module that has endpoints; add new module routers here.
     app.include_router(platform_router, prefix="/api/v1")
+    app.include_router(auth_router, prefix="/api/v1")
     app.include_router(workspaces_router, prefix="/api/v1")
     app.include_router(users_router, prefix="/api/v1")
     app.include_router(directory_router, prefix="/api/v1")

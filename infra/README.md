@@ -120,8 +120,9 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
   except from the app subnet (service endpoint), trusted Azure services and the addresses in
   `terraform_runner_ip_ranges`. Terraform writes one secret, `database-admin-password`, and
   gives whoever runs it the `Key Vault Secrets Officer` role for that. The application secrets
-  (`database-url`, `anthropic-api-key`, `gmail-oauth`, `auth-google`, `auth-entra`) are set by
-  hand or by #19, never by Terraform.
+  (`database-url`, `gmail-client-id`, `gmail-client-secret`, `gmail-refresh-token`,
+  `anthropic-api-key`; later `auth-google`, `auth-entra`) are set by hand, never by Terraform
+  (see "Application secrets" below).
 - **Registry:** admin user and anonymous pull off; images are pulled with the app identity.
   Basic and Standard cannot limit network access (Premium only), so the registry accepts Azure
   AD sign-in from anywhere.
@@ -167,8 +168,21 @@ One image, two apps, both running as the app identity:
   revision suffix; `deploy-staging.yml` rolls out each commit as a new revision. Revision mode
   is Single: a new revision gets traffic only when `/health/ready` answers, so a failing one
   leaves the previous revision serving. Liveness uses `/health`.
-- **Secrets:** Key Vault references (versionless, read with the app identity); `DATABASE_URL`
-  comes from `database-url`. Terraform never sets their values.
+- **Secrets:** Key Vault references (versionless, read with the app identity), passed to both
+  apps as environment variables (`secret_env_vars` in `apps.tf`); the migration job gets
+  `database-url` only. Terraform never sets their values.
+
+  | Key Vault secret | Environment variable |
+  | --- | --- |
+  | `database-url` | `DATABASE_URL` |
+  | `gmail-client-id` | `GMAIL_CLIENT_ID` |
+  | `gmail-client-secret` | `GMAIL_CLIENT_SECRET` |
+  | `gmail-refresh-token` | `GMAIL_REFRESH_TOKEN` |
+  | `anthropic-api-key` | `ANTHROPIC_API_KEY` |
+
+- **Settings:** `gmail_mailbox` (`GMAIL_MAILBOX`; null turns mailbox polling off),
+  `channel_poll_start_at` (`CHANNEL_POLL_START_AT`) and `mock_llm` (`MOCK_LLM`) are variables.
+  Pass a person's test mailbox at plan time (`TF_VAR_gmail_mailbox`), never in `terraform.tfvars`.
 - **Alerts:** one per app (Azure has no multi-resource metric alerts for container apps): more
   than two restarts in 15 minutes goes to the action group.
 
@@ -185,6 +199,42 @@ Before the first apply that creates the apps, once:
    docker build -t "$registry/deeco:initial" .
    docker push "$registry/deeco:initial"
    ```
+
+### Application secrets (Gmail and the AI key)
+
+Every secret in `secret_env_vars` must exist in Key Vault before an apply: an app that refers
+to a missing secret does not start. The vault firewall lets only listed addresses in, so add
+yours while you set them, then take it out again:
+
+```bash
+az keyvault network-rule add --name kv-ofcspcmng-myw-stg --ip-address "$(curl -s https://api.ipify.org)/32"
+az keyvault secret set --vault-name kv-ofcspcmng-myw-stg --name gmail-client-id --value "..."
+# gmail-client-secret, gmail-refresh-token (docs/gmail-setup.md, step 3 with --print),
+# anthropic-api-key the same way
+az keyvault network-rule remove --name kv-ofcspcmng-myw-stg --ip-address "<the same address>/32"
+```
+
+Setting secrets needs the `Key Vault Secrets Officer` role on the vault.
+
+Then plan and apply with the mailbox (see "Plan for staging"):
+
+```bash
+export TF_VAR_gmail_mailbox='parking@example.com'
+export TF_VAR_channel_poll_start_at='2026-11-30T00:00:00+07:00'   # mail before this is never read
+terraform plan -out=staging.tfplan && terraform apply staging.tfplan
+```
+
+The worker reads only mailboxes that are channel accounts in the database. Add the mailbox once,
+inside the worker (it uses the app's own `DATABASE_URL` and `GMAIL_MAILBOX`):
+
+```bash
+az containerapp exec --name ca-wrk-office-space-mng-myw-stg \
+  --resource-group rg-office-space-mng-myw-stg \
+  --command "python -m deeco.modules.channels.register_mailbox"
+```
+
+Running it again changes nothing. The worker log then shows `mailbox polling=True` and one
+`poll account=...` line per pass (Log Analytics, `ContainerAppConsoleLogs_CL`).
 
 ## Custom domain
 
@@ -299,6 +349,48 @@ az containerapp delete -g $rg -n ca-psql-tmp --yes
 ```
 
 Staging holds synthetic data only (spec #19 decision 9).
+
+## Staff sign-in (staging)
+
+Staff sign in with Google (Microsoft Entra follows). The backend issues its own session cookie
+(`__Host-deeco_session`, HttpOnly, Secure, SameSite=Lax, 8 hours); provider tokens are used
+once and dropped. Only emails on the allowed list (`staff_users`) can sign in. Code:
+`backend/src/deeco/modules/platform/` (its `CLAUDE.md` describes it).
+
+Turn it on, once:
+
+1. **Session key.** A random value of at least 32 characters in Key Vault, never on screen:
+
+   ```bash
+   az keyvault secret set --vault-name kv-ofcspcmng-myw-stg --name auth-session-key      --value "$(openssl rand -base64 48)" --content-type text/plain -o none
+   ```
+
+   `auth_staff_tenant_id` in `envs/staging/terraform.tfvars` turns sign-in on and references
+   this secret, so set the secret before that apply.
+2. **Google OAuth client** (Google Cloud console, project of the Dee & Co account): OAuth
+   consent screen, then Credentials, OAuth client ID, type "Web application", authorised
+   redirect URI `https://bebee-staging.deeco.ai/api/v1/auth/callback/google` (the redirect URI is
+   built from `APP_BASE_URL`, the custom domain since #69).
+   Put the client secret in Key Vault as `auth-google` (as above, `--value` read from a file
+   or prompt, not typed into a shared shell), and the client id in `terraform.tfvars` as
+   `auth_google_client_id`. Plan and apply.
+3. **Allowed list.** Add each staff user by email, in the worker container (it reaches the
+   database through the VNet):
+
+   ```bash
+   az containerapp exec -g rg-office-space-mng-myw-stg -n ca-wrk-office-space-mng-myw-stg      --command "python -m deeco.modules.platform.staff_admin add an@example.com 'An Nguyen'"
+   ```
+
+   `list`, `deactivate EMAIL` and `activate EMAIL` work the same way. A deactivated user
+   loses the session at the next request.
+
+Sign-in starts at `/api/v1/auth/login/google`. A refused sign-in lands on
+`/?sign_in_error=<reason>` (`not_allowed`, `email_unverified`, `state_mismatch`,
+`invalid_token`, `provider_error`, `provider_unavailable`); the login screen comes with #30.
+
+Rotating the session key: the backend accepts `AUTH_SESSION_PREVIOUS_KEY`, so old cookies stay
+valid while a new key signs. `apps.tf` does not wire that second secret yet; until it does, a
+new `auth-session-key` signs everyone out (they sign in again).
 
 ## Backup storage
 

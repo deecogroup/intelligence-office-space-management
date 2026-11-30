@@ -34,7 +34,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   never connected), `SendRateLimited` and `SendOutcomeUnknown` (timeout after sending, 5xx).
   `scripts/gmail_authorize.py` gets the refresh token (the owner signs in once in the
   browser; the password is never used). The worker polls only when Gmail is configured, and
-  `adapter_for` skips any other account (demo mailboxes).
+  `adapter_for` skips any other account (demo mailboxes). On Azure the mailbox is added as a
+  channel account once with `python -m deeco.modules.channels.register_mailbox` inside the
+  worker (`register_mailbox.py`, #19; `infra/README.md`, "Application secrets").
 - `poller.poll_account` reads one account; `service.ingest` stores one message. Dedupe key is
   `(channel_account_id, external_message_id)`; the cursor is saved after each batch.
 - Queue (staff app Service requests, `frontend/ui-ux-design/ui-guide.md`): `list_requests` takes

@@ -142,6 +142,32 @@ variable "worker_min_replicas" {
   }
 }
 
+variable "gmail_mailbox" {
+  description = <<-EOT
+    The parking mailbox the worker polls (docs/gmail-setup.md); null turns polling off. While it
+    is a person's own test mailbox, pass it at plan time instead of committing it:
+    TF_VAR_gmail_mailbox='someone@example.com'. The mailbox also needs a channel account in the
+    database (infra/README.md, "Application secrets").
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "channel_poll_start_at" {
+  description = <<-EOT
+    Mail received before this time is never read, ISO 8601 with a time zone, e.g.
+    2026-11-30T00:00:00+07:00. null: from when the worker first polls.
+  EOT
+  type        = string
+  default     = null
+}
+
+variable "mock_llm" {
+  description = "Rule-based answers instead of Claude, so no email text goes to the AI."
+  type        = bool
+  default     = false
+}
+
 variable "api_custom_domain" {
   description = <<-EOT
     Custom hostname of the API container app (staff app and API), e.g. bebee-staging.deeco.ai;
@@ -155,4 +181,21 @@ variable "api_custom_domain" {
     condition     = var.api_custom_domain == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,}$", var.api_custom_domain))
     error_message = "api_custom_domain must be a lowercase hostname without scheme or path, e.g. bebee-staging.deeco.ai."
   }
+}
+
+variable "auth_staff_tenant_id" {
+  description = "Tenant whose staff users may sign in (until #20). Null keeps sign-in off. Needs the Key Vault secret auth-session-key."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.auth_staff_tenant_id == null || can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.auth_staff_tenant_id))
+    error_message = "auth_staff_tenant_id must be a lower-case UUID."
+  }
+}
+
+variable "auth_google_client_id" {
+  description = "Google OAuth client id (web application) for staff sign-in. Null keeps Google sign-in off. Needs the Key Vault secret auth-google (the client secret)."
+  type        = string
+  default     = null
 }
