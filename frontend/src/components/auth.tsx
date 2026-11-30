@@ -42,7 +42,40 @@ type State =
   | { kind: "signed-out"; notice: SignInNotice | null }
   | { kind: "unreachable" };
 
+/**
+ * The sign-in page is off until staff sign-in is live (#19 task 5, PR #81): build with
+ * `NEXT_PUBLIC_SIGN_IN_PAGE=on` to turn it on. While it is off the app always shows, and the
+ * account menu appears only when the API knows the user (the dev user locally).
+ */
+const SIGN_IN_PAGE = process.env.NEXT_PUBLIC_SIGN_IN_PAGE === "on";
+
 export function AuthGate({ children }: { children: ReactNode }) {
+  return SIGN_IN_PAGE ? <SignInGate>{children}</SignInGate> : <OpenGate>{children}</OpenGate>;
+}
+
+/** Sign-in page off: no gate; the user, when there is one, fills the account menu. */
+function OpenGate({ children }: { children: ReactNode }) {
+  const router = useRouter();
+  const [user, setUser] = useState<StaffUser | null>(null);
+
+  useEffect(() => {
+    apiRequest<StaffUser>("/v1/platform/me")
+      .then(setUser)
+      .catch(() => setUser(null));
+  }, []);
+
+  const signOut = useCallback(async () => {
+    await apiRequest<void>("/v1/auth/logout", { method: "POST" });
+    setUser(null);
+    router.replace("/");
+  }, [router]);
+
+  return (
+    <AuthContext.Provider value={user ? { user, signOut } : null}>{children}</AuthContext.Provider>
+  );
+}
+
+function SignInGate({ children }: { children: ReactNode }) {
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
