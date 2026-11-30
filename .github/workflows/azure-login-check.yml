@@ -1,0 +1,37 @@
+name: Azure login check
+
+# Proves that GitHub can sign in to Azure for staging with OIDC and no stored secret (spec #19
+# section 5.2, criterion 3). Manual dispatch once this file is on the default branch; it also
+# runs on pull requests that change this file, so the sign-in can be checked before merge.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/azure-login-check.yml
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for azure/login
+
+jobs:
+  azure-login-check:
+    runs-on: ubuntu-latest
+    # The federated credential trusts only jobs in this environment; its variables hold the ids.
+    environment: staging
+    timeout-minutes: 10
+    steps:
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Show the subscription and the staging resource group
+        run: |
+          az account show --query "{subscription: id, name: name}" -o table
+          az group show --name rg-office-space-mng-myw-stg --query "{group: name, location: location}" -o table
+          {
+            echo "### Azure login check"
+            echo "Signed in with OIDC to subscription \`$(az account show --query id -o tsv)\`."
+          } >> "$GITHUB_STEP_SUMMARY"

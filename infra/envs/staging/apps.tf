@@ -1,0 +1,289 @@
+# API and worker container apps (#19, spec decision 4): one image, two apps. The API serves the
+# staff app at / and the API under /api/v1; the worker runs the same image with `deeco-worker`.
+#
+# Terraform creates the apps once; deploy-staging.yml owns the image and revision suffix after
+# that (new revision per commit), so those are ignored here. The first image must exist before
+# the apps are created: push it once as `deeco:initial` (infra/README.md, "Container apps").
+#
+# Secrets are Key Vault references read with the app identity; Terraform never sets their values.
+# Set `database-url` in Key Vault before the first apply of this file, or the revision fails.
+
+locals {
+  # Container app names are limited to 32 characters.
+  api_app_name    = "ca-api-${local.name_suffix}"
+  worker_app_name = "ca-wrk-${local.name_suffix}"
+
+  initial_image = "${module.registry.login_server}/deeco:initial"
+  api_port      = 8000
+
+  # Versionless secret ids, so a new secret version is picked up without a Terraform change.
+  key_vault_secret_ids = {
+    database-url = "${module.keyvault.vault_uri}secrets/database-url"
+  }
+
+  # Settings shared by both apps (backend/src/deeco/core/config.py).
+  app_env_vars = {
+    APP_ENV         = "staging"
+    AZURE_CLIENT_ID = module.identity.app_identity_client_id
+    # Built from the app name, not the app's own output, to avoid a cycle.
+    APP_BASE_URL = "https://${local.api_app_name}.${module.app_environment.default_domain}"
+  }
+}
+
+resource "azurerm_container_app" "api" {
+  name                         = local.api_app_name
+  resource_group_name          = azurerm_resource_group.main.name
+  container_app_environment_id = module.app_environment.id
+  # Single: a new revision gets traffic only once it is ready; a failing one leaves the
+  # previous revision serving (spec decision 5).
+  revision_mode         = "Single"
+  workload_profile_name = "Consumption"
+  tags                  = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [module.identity.app_identity_id]
+  }
+
+  registry {
+    server   = module.registry.login_server
+    identity = module.identity.app_identity_id
+  }
+
+  dynamic "secret" {
+    for_each = local.key_vault_secret_ids
+
+    content {
+      name                = secret.key
+      key_vault_secret_id = secret.value
+      identity            = module.identity.app_identity_id
+    }
+  }
+
+  ingress {
+    external_enabled           = true
+    target_port                = local.api_port
+    transport                  = "auto"
+    allow_insecure_connections = false
+
+    traffic_weight {
+      latest_revision = true
+      percentage      = 100
+    }
+  }
+
+  template {
+    # Scale to zero when idle (spec #19 criterion 12); HTTP requests wake it.
+    min_replicas = 0
+    max_replicas = var.api_max_replicas
+
+    http_scale_rule {
+      name                = "http"
+      concurrent_requests = "50"
+    }
+
+    container {
+      name   = "api"
+      image  = local.initial_image
+      cpu    = 0.5
+      memory = "1Gi"
+
+      dynamic "env" {
+        for_each = local.app_env_vars
+
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      env {
+        name        = "DATABASE_URL"
+        secret_name = "database-url"
+      }
+
+      liveness_probe {
+        transport        = "HTTP"
+        port             = local.api_port
+        path             = "/health"
+        initial_delay    = 5
+        interval_seconds = 30
+      }
+
+      readiness_probe {
+        transport        = "HTTP"
+        port             = local.api_port
+        path             = "/health/ready"
+        interval_seconds = 10
+      }
+    }
+  }
+
+  lifecycle {
+    # deploy-staging.yml sets the image (tagged with the commit SHA) and the revision suffix.
+    ignore_changes = [
+      template[0].container[0].image,
+      template[0].revision_suffix,
+    ]
+  }
+}
+
+resource "azurerm_container_app" "worker" {
+  name                         = local.worker_app_name
+  resource_group_name          = azurerm_resource_group.main.name
+  container_app_environment_id = module.app_environment.id
+  revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
+  tags                         = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [module.identity.app_identity_id]
+  }
+
+  registry {
+    server   = module.registry.login_server
+    identity = module.identity.app_identity_id
+  }
+
+  dynamic "secret" {
+    for_each = local.key_vault_secret_ids
+
+    content {
+      name                = secret.key
+      key_vault_secret_id = secret.value
+      identity            = module.identity.app_identity_id
+    }
+  }
+
+  # No ingress: the worker polls (mailbox, reminders, parking pass) and serves no HTTP.
+  template {
+    # Without ingress nothing wakes a worker at zero replicas: 0 turns the worker off.
+    min_replicas = var.worker_min_replicas
+    max_replicas = 1
+
+    container {
+      name    = "worker"
+      image   = local.initial_image
+      command = ["deeco-worker"]
+      cpu     = 0.25
+      memory  = "0.5Gi"
+
+      dynamic "env" {
+        for_each = local.app_env_vars
+
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      env {
+        name        = "DATABASE_URL"
+        secret_name = "database-url"
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      template[0].container[0].image,
+      template[0].revision_suffix,
+    ]
+  }
+}
+
+# Database migrations (spec #19 section 5.3): a manually triggered job in the same environment,
+# so it reaches the database through the VNet. deploy-staging.yml sets the image and starts it
+# before the apps get the new image; a failed migration stops the deploy. Same identity and
+# database-url as the apps until #67 gives migrations their own sign-in.
+resource "azurerm_container_app_job" "migrate" {
+  name                         = "caj-mig-${local.name_suffix}"
+  location                     = var.location
+  resource_group_name          = azurerm_resource_group.main.name
+  container_app_environment_id = module.app_environment.id
+  workload_profile_name        = "Consumption"
+  replica_timeout_in_seconds   = 600
+  replica_retry_limit          = 0
+  tags                         = local.tags
+
+  manual_trigger_config {
+    parallelism              = 1
+    replica_completion_count = 1
+  }
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [module.identity.app_identity_id]
+  }
+
+  registry {
+    server   = module.registry.login_server
+    identity = module.identity.app_identity_id
+  }
+
+  dynamic "secret" {
+    for_each = local.key_vault_secret_ids
+
+    content {
+      name                = secret.key
+      key_vault_secret_id = secret.value
+      identity            = module.identity.app_identity_id
+    }
+  }
+
+  template {
+    container {
+      name    = "migrate"
+      image   = local.initial_image
+      command = ["alembic", "upgrade", "head"]
+      cpu     = 0.25
+      memory  = "0.5Gi"
+
+      env {
+        name  = "APP_ENV"
+        value = "staging"
+      }
+
+      env {
+        name        = "DATABASE_URL"
+        secret_name = "database-url"
+      }
+    }
+  }
+
+  lifecycle {
+    # deploy-staging.yml sets the image of each run (tagged with the commit SHA).
+    ignore_changes = [template[0].container[0].image]
+  }
+}
+
+# Container restarts (spec #18 section 4.2): the one alert the observability module leaves to #19.
+# One alert per app: Azure does not support multi-resource metric alerts for container apps.
+resource "azurerm_monitor_metric_alert" "container_restarts" {
+  for_each = {
+    api    = azurerm_container_app.api.id
+    worker = azurerm_container_app.worker.id
+  }
+
+  name                = "alert-ca-restarts-${each.key}-${local.name_suffix}"
+  resource_group_name = azurerm_resource_group.main.name
+  scopes              = [each.value]
+  description         = "The ${each.key} container app restarted more than twice in 15 minutes (crash loop or failing liveness probe)."
+  severity            = 2
+  frequency           = "PT5M"
+  window_size         = "PT15M"
+  tags                = local.tags
+
+  criteria {
+    metric_namespace = "Microsoft.App/containerApps"
+    metric_name      = "RestartCount"
+    aggregation      = "Total"
+    operator         = "GreaterThan"
+    threshold        = 2
+  }
+
+  action {
+    action_group_id = module.observability.action_group_id
+  }
+}

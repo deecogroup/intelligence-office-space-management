@@ -34,3 +34,8 @@ alert_phones = []
 
 # Scale to zero; no zone redundancy (spec #18 section 4.3).
 app_zone_redundancy_enabled = false
+
+# Container apps (#19). The API scales to zero; the worker polls the test mailbox and sends
+# reminders, so it stays on (0 turns it off and saves its share of the cost).
+api_max_replicas    = 2
+worker_min_replicas = 1

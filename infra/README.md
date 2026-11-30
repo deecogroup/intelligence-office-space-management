@@ -152,6 +152,94 @@ with `az lock delete`, take out `prevent_destroy` in a reviewed pull request, th
   keeps its own infrastructure in `rg-office-space-mng-<region>-<env>-cae-infra`. Zone redundancy
   can only be chosen when the environment is created.
 
+## Container apps
+
+Staging only for now (`envs/staging/apps.tf`, #19); production gets the same when it is set up.
+One image, two apps, both running as the app identity:
+
+| App | Name | What it runs |
+| --- | --- | --- |
+| API | `ca-api-office-space-mng-myw-stg` | `uvicorn` on port 8000: staff app at `/`, API at `/api/v1`. Public HTTPS only, scales to zero when idle, at most `api_max_replicas` |
+| Worker | `ca-wrk-office-space-mng-myw-stg` | `deeco-worker` (mailbox polling, reminders, parking pass). No ingress; `worker_min_replicas = 1` keeps it running, `0` turns it off |
+
+- **Staging URL:** `terraform output api_url`.
+- **Images:** Terraform creates the apps from `deeco:initial` and then ignores the image and the
+  revision suffix; `deploy-staging.yml` rolls out each commit as a new revision. Revision mode
+  is Single: a new revision gets traffic only when `/health/ready` answers, so a failing one
+  leaves the previous revision serving. Liveness uses `/health`.
+- **Secrets:** Key Vault references (versionless, read with the app identity); `DATABASE_URL`
+  comes from `database-url`. Terraform never sets their values.
+- **Alerts:** one per app (Azure has no multi-resource metric alerts for container apps): more
+  than two restarts in 15 minutes goes to the action group.
+
+Before the first apply that creates the apps, once:
+
+1. Set `database-url` in Key Vault (`postgresql+psycopg://...` with the admin user and the
+   `database-admin-password` secret, host `terraform output -raw database_fqdn`,
+   `?sslmode=require`). Do not paste it into a shell history that is shared or logged.
+2. Build and push the first image, from the repository root:
+
+   ```bash
+   registry=$(terraform -chdir=infra/envs/staging output -raw registry_login_server)
+   az acr login --name "${registry%%.*}"
+   docker build -t "$registry/deeco:initial" .
+   docker push "$registry/deeco:initial"
+   ```
+
+## Deploys and operations (staging)
+
+**Staging URL:** https://ca-api-office-space-mng-myw-stg.delightfulriver-af6a52fc.malaysiawest.azurecontainerapps.io
+(`terraform output api_url`). The API scales to zero, so the first request after a quiet spell
+takes about 30 seconds.
+
+**GitHub sign-in to Azure (OIDC, spec #19 section 5.2).** No Azure password is stored anywhere.
+`scripts/setup-github-oidc.sh` creates the app registration `github-deploy-office-space-mng-myw-stg`
+with a federated credential that trusts only jobs in the GitHub Environment `staging`, and gives
+it Contributor on `rg-office-space-mng-myw-stg` and AcrPush on the registry. It is not in the
+Terraform state, so CI cannot change its own rights. The Environment `staging` holds
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` as variables (no secrets).
+`.github/workflows/azure-login-check.yml` signs in and prints the subscription id.
+
+**Deploy on merge.** `.github/workflows/deploy-staging.yml` runs on every push to `develop`:
+build and push `deeco:<commit SHA>`, run `alembic upgrade head` in the job
+`caj-mig-office-space-mng-myw-stg` (inside the VNet), give the API and worker a new revision,
+then wait until `/health/ready` reports the commit SHA. One deploy at a time; a later merge waits.
+
+**Deploy by hand.** Re-run the latest "Deploy staging" run in GitHub Actions. Once the workflow
+file is on the default branch (`main`), `gh workflow run deploy-staging.yml --ref develop` also
+works.
+
+**Roll back.** Revision mode is Single, so a revision that fails its health check never gets
+traffic and the previous one keeps serving. To go back to an earlier build on purpose, deploy
+its image again (tags are commit SHAs):
+
+```bash
+rg=rg-office-space-mng-myw-stg
+az acr repository show-tags --name crofficespacemngmywstg --repository deeco --orderby time_desc -o tsv
+image=crofficespacemngmywstg.azurecr.io/deeco:<previous-sha>
+az containerapp update -g $rg -n ca-api-office-space-mng-myw-stg --image $image --revision-suffix rollback-$(date +%s)
+az containerapp update -g $rg -n ca-wrk-office-space-mng-myw-stg --image $image --revision-suffix rollback-$(date +%s)
+```
+
+Migrations are not rolled back by this; a migration that must be undone needs its own
+`alembic downgrade` run (reviewed first).
+
+**Database session (through the VNet).** The database has no public endpoint. Start a temporary
+container app with `psql` in the same environment, open a shell in it, and delete it afterwards:
+
+```bash
+rg=rg-office-space-mng-myw-stg
+az containerapp create -g $rg -n ca-psql-tmp --environment cae-office-space-mng-myw-stg \
+  --image docker.io/library/postgres:16 --command sleep --args infinity \
+  --min-replicas 1 --max-replicas 1 --cpu 0.25 --memory 0.5Gi
+az containerapp exec -g $rg -n ca-psql-tmp --command \
+  "psql host=psql-office-space-mng-myw-stg.postgres.database.azure.com user=psqladmin dbname=office_space_mng sslmode=require"
+# password: database-admin-password in Key Vault (the vault firewall admits only listed addresses)
+az containerapp delete -g $rg -n ca-psql-tmp --yes
+```
+
+Staging holds synthetic data only (spec #19 decision 9).
+
 ## Backup storage
 
 `stofficespacemngbkmywstg` (staging) and `stofficespacemngbkmywprd` (production): the Azure-side

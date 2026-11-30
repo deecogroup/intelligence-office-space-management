@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./deeco.db"
     # Folder with the exported frontend. Set in the container image; unset when developing.
     static_dir: str | None = None
+    # Commit the image was built from, set at build time (Dockerfile ARG APP_VERSION) and
+    # reported by /health/ready so a deploy can confirm which build is serving.
+    app_version: str = "dev"
 
     # Mailbox polling (#41, US-01). The start time applies to an account's first run only;
     # set it to go-live so older mail is never read.

@@ -1,0 +1,141 @@
+name: Deploy staging
+
+# Every merge to develop goes to staging (spec #19 section 5.3):
+#   1. build the image (same Dockerfile as the image-build check), tag it with the commit SHA, push
+#   2. run `alembic upgrade head` as a Container Apps job inside the VNet; stop if it fails
+#   3. give the API and the worker a new revision with the new image
+#   4. wait until /health/ready on the staging URL reports this commit; otherwise fail
+# The apps use revision mode Single: a new revision gets traffic only once it is ready, so a
+# failed health check leaves the previous revision serving (criterion 5).
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for azure/login
+
+# Two merges never deploy at once; the later one waits (never cancelled half-way).
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  RESOURCE_GROUP: rg-office-space-mng-myw-stg
+  REGISTRY: crofficespacemngmywstg
+  API_APP: ca-api-office-space-mng-myw-stg
+  WORKER_APP: ca-wrk-office-space-mng-myw-stg
+  MIGRATE_JOB: caj-mig-office-space-mng-myw-stg
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Prepare the Azure CLI
+        run: az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors
+
+      - name: Build and push the image
+        run: |
+          image="$REGISTRY.azurecr.io/deeco:$GITHUB_SHA"
+          az acr login --name "$REGISTRY" --only-show-errors
+          docker build --build-arg APP_VERSION="$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          docker push "$image"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          # Lowercase letters, digits and hyphens; unique per run so a re-run gets a new revision.
+          echo "SUFFIX=r${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
+      - name: Run database migrations
+        run: |
+          az containerapp job update -g "$RESOURCE_GROUP" -n "$MIGRATE_JOB" --image "$IMAGE" \
+            --only-show-errors -o none
+          execution=$(az containerapp job start -g "$RESOURCE_GROUP" -n "$MIGRATE_JOB" \
+            --query name -o tsv --only-show-errors)
+          echo "Migration execution: $execution"
+          for _ in $(seq 1 60); do
+            state=$(az containerapp job execution show -g "$RESOURCE_GROUP" -n "$MIGRATE_JOB" \
+              --job-execution-name "$execution" --query properties.status -o tsv --only-show-errors)
+            echo "Migration status: $state"
+            case "$state" in
+              Succeeded) exit 0 ;;
+              Failed | Stopped | Degraded)
+                echo "::error::Migration $execution ended as $state; the apps were not changed."
+                echo "Logs: Log Analytics, ContainerAppConsoleLogs_CL where ContainerJobName_s == '$MIGRATE_JOB'."
+                exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Migration $execution did not finish in 10 minutes."
+          exit 1
+
+      - name: Deploy the API
+        run: |
+          az containerapp update -g "$RESOURCE_GROUP" -n "$API_APP" --image "$IMAGE" \
+            --revision-suffix "$SUFFIX" --only-show-errors -o none
+          fqdn=$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP" \
+            --query properties.configuration.ingress.fqdn -o tsv --only-show-errors)
+          echo "API_URL=https://$fqdn" >> "$GITHUB_ENV"
+
+      - name: Wait until the new API revision serves this commit
+        run: |
+          revision="$API_APP--$SUFFIX"
+          for _ in $(seq 1 40); do
+            provisioning=$(az containerapp revision show -g "$RESOURCE_GROUP" -n "$API_APP" \
+              --revision "$revision" --query properties.provisioningState -o tsv --only-show-errors)
+            if [ "$provisioning" = "Failed" ]; then
+              echo "::error::Revision $revision failed to provision; the previous revision keeps serving."
+              exit 1
+            fi
+            # Scale to zero: the request also wakes the app, so allow for a cold start.
+            version=$(curl -fsS --max-time 60 "$API_URL/health/ready" | jq -r .version || true)
+            echo "Revision $revision: $provisioning; /health/ready version: ${version:-none}"
+            if [ "$version" = "$GITHUB_SHA" ]; then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::$API_URL/health/ready did not report $GITHUB_SHA in 10 minutes; the previous revision keeps serving."
+          exit 1
+
+      - name: Deploy the worker
+        run: |
+          revision="$WORKER_APP--$SUFFIX"
+          az containerapp update -g "$RESOURCE_GROUP" -n "$WORKER_APP" --image "$IMAGE" \
+            --revision-suffix "$SUFFIX" --only-show-errors -o none
+          for _ in $(seq 1 30); do
+            read -r provisioning running < <(az containerapp revision show -g "$RESOURCE_GROUP" \
+              -n "$WORKER_APP" --revision "$revision" \
+              --query "[properties.provisioningState, properties.runningState]" -o tsv --only-show-errors)
+            echo "Revision $revision: $provisioning, $running"
+            case "$provisioning/$running" in
+              Provisioned/Running*) exit 0 ;;
+              Failed/* | */Failed | */Degraded)
+                echo "::error::Worker revision $revision is $provisioning/$running; the previous revision keeps running."
+                exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Worker revision $revision did not start in 5 minutes."
+          exit 1
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Staging deploy"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Image: \`${IMAGE:-not built}\`"
+            echo "- URL: ${API_URL:-not deployed}"
+          } >> "$GITHUB_STEP_SUMMARY"
