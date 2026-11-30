@@ -832,7 +832,7 @@ def _checks(
             add(
                 "vehicle_model",
                 "note",
-                f"The email says {email_model}; Admin has {registered.brand_model} for "
+                f"The email says {email_model}; Ops Hub has {registered.brand_model} for "
                 f"{vehicle.plate}. Check it is the same vehicle.",
             )
         if vehicle.has_space:
@@ -843,7 +843,7 @@ def _checks(
         add(
             "vehicle",
             "note",
-            f"Plate {to_create.plate} is new: approving adds it to {company} in Admin, for "
+            f"Plate {to_create.plate} is new: approving adds it to {company} in Ops Hub, for "
             "the sender. Check the vehicle below, or pick another one.",
         )
         if not to_create.plate_verified:
@@ -868,7 +868,7 @@ def _checks(
         add(
             "vehicle",
             "block",
-            f"Plate {plate_text} is not a vehicle of {company} in Admin. "
+            f"Plate {plate_text} is not a vehicle of {company} in Ops Hub. "
             "Pick one of this company's vehicles below.",
         )
     else:
@@ -908,7 +908,7 @@ def _checks(
                 "block",
                 f"{company} already uses {lease} on "
                 f"{replies.format_date(space_use.day)}. Approving another is refused: "
-                "tell the customer, or ask BeBee to change the lease limit in Admin.",
+                "tell the customer, or ask BeBee to change the lease limit in Ops Hub.",
             )
         else:
             add("space_limit", "ok", f"{company} uses {lease}")

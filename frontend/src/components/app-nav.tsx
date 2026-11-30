@@ -3,12 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-// Top navigation of the staff app UI/UX mock (ui-guide.md, Look). Admin covers every page
+// Top navigation of the staff app UI/UX mock (ui-guide.md, Look). Ops Hub covers every page
 // under /admin.
 const ITEMS = [
   { href: "/requests", label: "Service requests" },
   { href: "/waitlist", label: "Waitlist" },
-  { href: "/admin", label: "Admin" },
+  { href: "/admin", label: "Ops Hub" },
 ];
 
 export function AppNav() {
