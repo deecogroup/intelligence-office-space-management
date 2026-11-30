@@ -12,7 +12,7 @@ import { type OpsCompany, OpsCompanyProvider, useOpsCompany } from "./ops-compan
  * `also` lists the pages shown as tabs of an item, so the item stays lit on them.
  */
 type Item = { href: string; label: string; also?: string[]; count?: CountKey };
-type CountKey = "companies" | "members" | "vehicles" | "spaces";
+type CountKey = "companies" | "members" | "vehicles" | "spaces" | "cards";
 type Count = { text: string; title: string };
 
 export const OPERATION_ITEMS: Item[] = [
@@ -31,7 +31,7 @@ export const CUSTOMER_ITEMS: Item[] = [
     also: ["/admin/usage", "/admin/registration"],
     count: "spaces",
   },
-  { href: "/admin/cards", label: "Parking cards" },
+  { href: "/admin/cards", label: "Parking cards", count: "cards" },
   { href: "/admin/notices", label: "Payment notices" },
 ];
 
@@ -45,8 +45,8 @@ const carsAndScooters = (cars: number, scooters: number, where: string): Count =
 });
 
 /**
- * The numbers beside the menu items, as in the template: companies, then members, vehicles
- * and car + scooter spaces, of the chosen company when there is one. Read again on every
+ * The numbers beside the menu items, as in the template: companies, then members, vehicles,
+ * car + scooter spaces and active cards, of the chosen company when there is one. Read again on every
  * page change, so a member added on one page shows on the next.
  */
 function useMenuCounts(company: OpsCompany | null, companies: OpsCompany[]) {
@@ -75,13 +75,25 @@ function useMenuCounts(company: OpsCompany | null, companies: OpsCompany[]) {
             zones.filter((z) => z.vehicle_type === type).reduce((n, z) => n + z.space_count, 0);
           return carsAndScooters(sum("car"), sum("scooter"), "in all zones");
         });
-    Promise.all([count(`/v1/directory/members${scope}`), count(`/v1/directory/vehicles${scope}`), spaceCount])
-      .then(([members, vehicles, held]) => {
+    // Active cards: issued and in use (cards in stock belong to no company).
+    const activeCards = company
+      ? count(`/v1/parking/cards?${new URLSearchParams({ company_id: company.id, status: "active", limit: "1000" })}`)
+      : tenantRequest<{ counts: { active: number } }>(tenantId, "/v1/parking/cards/summary").then(
+          (summary) => summary.counts.active,
+        );
+    Promise.all([
+      count(`/v1/directory/members${scope}`),
+      count(`/v1/directory/vehicles${scope}`),
+      spaceCount,
+      activeCards,
+    ])
+      .then(([members, vehicles, held, cards]) => {
         if (!live) return;
         setCounts({
           members: plain(members, "member", "members"),
           vehicles: plain(vehicles, "vehicle", "vehicles"),
           spaces: held,
+          cards: plain(cards, "active card", "active cards"),
         });
       })
       // No numbers rather than wrong ones.
