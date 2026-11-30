@@ -6,6 +6,7 @@ import type { TableColumnsType } from "antd";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ListCard, SectionHeader, StatTile } from "@/components/ops";
+import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { ReplaceCardModal } from "./card-replacement";
@@ -103,6 +104,8 @@ export function ParkingCardsPage() {
   const { message } = App.useApp();
   const [tenantId] = useDevTenant();
   const [status, setStatus] = useState<CardStatus | undefined>();
+  // The company chosen in the Ops Hub sidebar: only the cards its vehicles hold.
+  const companyId = useOpsCompany().company?.id;
   // `?card=0001` (links from Parking spaces and usage, US-21) searches for that card and opens it.
   const linked = useSearchParams().get("card");
   const openLinked = useRef(linked);
@@ -123,6 +126,7 @@ export function ParkingCardsPage() {
     const query = new URLSearchParams({ limit: "1000" });
     if (status) query.set("status", status);
     if (search.trim()) query.set("search", search.trim());
+    if (companyId) query.set("company_id", companyId);
     return Promise.all([
       tenantRequest<ParkingCard[]>(tenantId, `/v1/parking/cards?${query}`),
       tenantRequest<{ counts: Record<CardStatus, number> }>(tenantId, "/v1/parking/cards/summary"),
@@ -136,7 +140,7 @@ export function ParkingCardsPage() {
       })
       .catch(() => message.error("Could not load the card list."))
       .finally(() => setLoading(false));
-  }, [tenantId, status, search, message]);
+  }, [tenantId, status, search, companyId, message]);
 
   useEffect(() => {
     void fetchData();

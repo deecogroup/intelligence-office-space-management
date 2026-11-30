@@ -111,6 +111,21 @@ def test_search_matches_number_company_member_and_plate(seeded: TestClient) -> N
     assert numbers(plate.lower().replace("-", " ")) == ["C1-01"]
 
 
+def test_company_filter_keeps_the_spaces_that_company_holds_on_the_day(
+    seeded: TestClient,
+) -> None:
+    lotus = next(
+        s["holder"]["company_id"]
+        for s in get(seeded, "spaces", on_date=DAY)
+        if s["holder"] and s["holder"]["company_name"] == "Công ty CP Lotus"
+    )
+    held = get(seeded, "spaces", company_id=lotus, on_date=DAY)
+    assert [s["number"] for s in held] == ["S1-02", "S1-03"]
+    # Its booking from January shows on a January day only.
+    later = get(seeded, "spaces", company_id=lotus, on_date="2027-01-15")
+    assert "C1-03" in [s["number"] for s in later]
+
+
 def test_adding_a_space_makes_it_free(seeded: TestClient, caplog) -> None:
     before = car_free(seeded)
     with caplog.at_level(logging.INFO, logger="deeco.audit"):
