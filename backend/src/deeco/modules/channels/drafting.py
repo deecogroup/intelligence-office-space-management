@@ -37,6 +37,7 @@ from deeco.modules.channels import (
     analysis,
     availability,
     events,
+    holds,
     llm,
     replies,
     service,
@@ -51,6 +52,7 @@ from deeco.modules.channels.models import (
 )
 from deeco.modules.channels.replies import ReplyLanguage
 from deeco.modules.channels.schemas import RequestRead
+from deeco.modules.parking import service as parking
 
 logger = logging.getLogger("deeco.channels.drafting")
 
@@ -90,6 +92,12 @@ def draft_request(
     if language is not None and language not in replies.REPLY_LANGUAGES:
         raise BusinessRuleError("Drafts are written in Vietnamese or English.")
     automatic = trigger in ("auto", "reply")
+    if trigger == "reply":
+        # US-24: a reply to spaces held for the customer is read first, so the draft
+        # follows the answer (it is read once per email; the listener may have read it).
+        holds.read_answer(
+            session, tenant_id, request_id, settings=settings, transport=transport, sleep=sleep
+        )
     request = _request(session, tenant_id, request_id)
     problem = _cannot_draft(session, request)
     if problem is None and trigger == "auto" and _current(session, request) is not None:
@@ -122,11 +130,51 @@ def draft_request(
     extra: dict[str, str] = {}
     if instruction in replies.ASK_INSTRUCTIONS:
         extra["missing_details"] = replies.questions(extracted, request.type, target)
-    if request.type == availability.CHECKED_TYPE and analysis.requested_vehicles(extracted):
+    # US-24: spaces held already, or to hold now (every detail in, free spaces, a fee).
+    held = parking.get_request_holds(session, tenant_id, request_id)
+    # Parking is asked once for the free spaces: for the hold and for the paragraph.
+    checked = (
+        availability.free_spaces(session, tenant_id, extracted, request.company_id)
+        if not held
+        and request.type == availability.CHECKED_TYPE
+        and extracted is not None
+        and analysis.requested_vehicles(extracted)
+        else None
+    )
+    hold_plan = None
+    if held:
+        if instruction == replies.CONFIRM_HOLD:
+            hold_plan = holds.plan_from_held(session, tenant_id, held)
+            if hold_plan is None:
+                instruction = replies.DEFAULT_INSTRUCTION
+        elif instruction == replies.DEFAULT_INSTRUCTION and request.hold_answer == "confirm":
+            instruction = replies.HOLD_CONFIRMED
+    elif automatic and settings.auto_send_ai_replies and instruction == replies.DEFAULT_INSTRUCTION:
+        # The hold starts with the email that tells the customer, so only when it is sent
+        # without staff (DC-41).
+        hold_plan = holds.plan(
+            session, tenant_id, request, extracted, found=checked[0] if checked else None
+        )
+        if hold_plan is not None:
+            instruction = replies.CONFIRM_HOLD
+    elif instruction == replies.CONFIRM_HOLD:
+        # Staff redraft a hold email after the hold ended: the plain acknowledgement.
+        instruction = replies.DEFAULT_INSTRUCTION
+    if instruction == replies.CONFIRM_HOLD and hold_plan is not None:
+        extra["hold_details"] = holds.details(hold_plan, target)
+    # The spaces held for the customer would read as taken in the free-space paragraph.
+    hold_paragraph = "hold_details" in extra or bool(held)
+    if (
+        not hold_paragraph
+        and request.type == availability.CHECKED_TYPE
+        and analysis.requested_vehicles(extracted)
+    ):
         # US-05: code tells the customer whether there are enough free spaces per type; the
         # model only places the paragraph, before anything the draft asks for.
         assert extracted is not None
-        found, start = availability.free_spaces(session, tenant_id, extracted, request.company_id)
+        found, start = checked or availability.free_spaces(
+            session, tenant_id, extracted, request.company_id
+        )
         extra["free_spaces"] = replies.availability_sentence(found, start, target)
     free_spaces = "free_spaces" in extra
     facts = replies.facts_for(request.request_number, extracted, target, extra)
@@ -182,6 +230,17 @@ def draft_request(
         return row
 
     assert result is not None
+    if hold_plan is not None and not held:
+        try:
+            with session.begin_nested():
+                holds.place(session, request, hold_plan, actor=actor)
+        except BusinessRuleError as exc:
+            # A space was taken while the AI was writing: the text no longer fits.
+            row.status, row.reason, row.error_type = "failed", "hold_failed", "hold_failed"
+            session.add(row)
+            session.commit()
+            logger.info("draft failed request=%s reason=hold_failed error=%s", request_id, exc)
+            return row
     current = _current(session, request)
     if current is not None:
         current.status = "replaced"

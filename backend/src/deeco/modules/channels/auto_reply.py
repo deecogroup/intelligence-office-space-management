@@ -6,6 +6,9 @@ same path as a staff send (`replying.send_staff_reply`, actor `system`):
 
 - a draft asking for details (US-06) moves the request to `needs_info`, waiting for the
   customer;
+- a draft telling the customer that spaces are held for them (US-24 #70, `holds.py`) moves
+  it to `space_held`, waiting for the customer's confirmation; it is sent only while the
+  hold is still active;
 - any other draft (acknowledge, with the free-space paragraph for New space) moves it to
   `needs_review`: the request stays with staff, and the reminder clock keeps running,
   until staff take the step that changes data (approve the allocation, the vehicle change,
@@ -41,6 +44,7 @@ from deeco.modules.channels import events, replies, replying, service, statuses,
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import OutboundMessage, ReplyDraft, Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelAccountRead
+from deeco.modules.parking import service as parking
 
 logger = logging.getLogger("deeco.channels.auto_reply")
 
@@ -73,7 +77,11 @@ def send_draft(
         session.rollback()
         return None
     outcome: replying.ReplyOutcome = (
-        "waiting_for_reply" if draft.instruction in _ASKS else "needs_review"
+        "waiting_for_reply"
+        if draft.instruction in _ASKS
+        else "space_held"
+        if draft.instruction == replies.CONFIRM_HOLD
+        else "needs_review"
     )
     body = templates.with_ai_notice(draft.body or "", draft.language)
     session.rollback()
@@ -202,6 +210,11 @@ def _sendable(
     )
     if answered is not None:
         # One automatic reply per customer email; a later draft for it is staff's.
+        return None
+    if draft.instruction == replies.CONFIRM_HOLD and not parking.get_request_holds(
+        session, tenant_id, request_id
+    ):
+        # US-24: the hold ended before the email went out; it would promise spaces.
         return None
     return draft
 

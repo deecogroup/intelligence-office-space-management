@@ -66,6 +66,10 @@ class ChannelAccount(TenantRow, Base):
     secret_ref: Mapped[str | None] = mapped_column(Text)
 
 
+# US-24: what the customer said to the spaces held for them.
+HOLD_ANSWERS = ("confirm", "decline", "unclear")
+
+
 class Request(TenantRow, Base):
     __tablename__ = "requests"
     __table_args__ = (
@@ -75,6 +79,9 @@ class Request(TenantRow, Base):
         CheckConstraint(
             f"assigned_group IS NULL OR {_in('assigned_group', ASSIGNED_GROUPS)}",
             name="assigned_group",
+        ),
+        CheckConstraint(
+            f"hold_answer IS NULL OR {_in('hold_answer', HOLD_ANSWERS)}", name="hold_answer"
         ),
         Index("ix_requests_tenant_id_status", "tenant_id", "status"),
         Index("ix_requests_tenant_id_assigned_group", "tenant_id", "assigned_group"),
@@ -116,6 +123,13 @@ class Request(TenantRow, Base):
     # US-08: the Parking waitlist entry this request joined, or found when the customer
     # was already waiting. A plain uuid; Parking owns the entry.
     waitlist_entry_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # US-24: the customer's answer to the spaces held for them (`confirm`, `decline`,
+    # `unclear`), who gave it (`ai`: read from their email; otherwise the staff member who
+    # marked it), when, and the email it was read from. Cleared when a new hold starts.
+    hold_answer: Mapped[str | None] = mapped_column(Text)
+    hold_answered_by: Mapped[str | None] = mapped_column(Text)
+    hold_answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    hold_answer_message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
 
 
 class RequestMessage(TenantRow, Base):

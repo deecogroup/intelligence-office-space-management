@@ -13,6 +13,7 @@ from deeco.modules.channels import (
     availability,
     catch_up,
     drafting,
+    holds,
     labelling,
     notifications,
     offers,
@@ -53,6 +54,8 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
         unsubscribers.append(notifications.register(engine, adapter_for, settings))
         # US-09: held spaces from the daily pass email the customer and staff.
         unsubscribers.append(offers.register(engine, adapter_for, settings))
+        # US-24: replies to held spaces are read; a release at the end emails the customer.
+        unsubscribers.append(holds.register(engine, adapter_for, settings))
     polling = _start_poller(engine, settings, stop)
     # Stale request reminders (US-18) on their own thread until the job queue (#21).
     reminding = _start_reminders(engine, settings, stop)
@@ -60,6 +63,8 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     auto_reply_retry = _start_auto_reply_retry(engine, settings, stop)
     staff_retry = _start_staff_notification_retry(engine, settings, stop)
     offer_retry = _start_offer_retry(engine, settings, stop)
+    # US-24: reminders before a request's hold ends, and its release at the end.
+    hold_pass = _start_holds(engine, settings, stop)
     # Ended allocations and expired waitlist holds (US-12 contract, US-09) until #21.
     parking_pass = _start_parking_daily(engine, settings, stop)
     # AI steps whose event was raised in the API, where nothing listens (#21 replaces it).
@@ -87,6 +92,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
             auto_reply_retry,
             staff_retry,
             offer_retry,
+            hold_pass,
             parking_pass,
             catching_up,
         )
@@ -164,6 +170,22 @@ def _start_auto_reply_retry(
         args=(engine, gmail_http.adapter_for(settings), settings),
         kwargs={"stop": stop},
         name="ai-reply-retry",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_holds(engine, settings: Settings, stop: threading.Event) -> threading.Thread | None:
+    """Remind the customer before spaces held for a request are released, and release them
+    at the end (US-24); the job queue (#21) replaces it."""
+    if not gmail_http.gmail_configured(settings):
+        return None
+    thread = threading.Thread(
+        target=holds.run_worker,
+        args=(engine, gmail_http.adapter_for(settings), settings),
+        kwargs={"stop": stop},
+        name="request-holds",
         daemon=True,
     )
     thread.start()

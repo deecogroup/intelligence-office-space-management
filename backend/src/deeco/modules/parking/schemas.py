@@ -84,14 +84,16 @@ HoldStatus = Literal["offered", "confirmed", "converted", "expired", "declined",
 
 
 class SpaceHoldRead(BaseModel):
-    """US-09: a freed space held for one waitlist entry."""
+    """US-09: a freed space held for one waitlist entry; US-24: a space held for a service
+    request until the customer confirms (`request_id`)."""
 
     id: uuid.UUID
     space_id: uuid.UUID
     space_number: str
     zone_name: str
     vehicle_type: VehicleType
-    waitlist_entry_id: uuid.UUID
+    waitlist_entry_id: uuid.UUID | None
+    request_id: uuid.UUID | None = None
     # First day the space is free for this customer.
     held_from: date
     # End of the last day to confirm, in the tenant's time zone.
@@ -99,6 +101,8 @@ class SpaceHoldRead(BaseModel):
     status: HoldStatus
     status_reason: str | None
     allocation_id: uuid.UUID | None
+    # When the hold was made (UTC).
+    created_at: datetime | None = None
 
 
 # Zones, spaces and usage (US-21 #62). Counts are worked out for one day, never stored.

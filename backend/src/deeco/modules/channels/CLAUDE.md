@@ -203,6 +203,25 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (draft again, switch language) are staff's to send. A failed send leaves the draft for
   staff; `run_worker` retries it for two days (5 attempts). `AUTO_SEND_AI_REPLIES=false`
   turns it off.
+- Hold until confirmed (US-24 #70, `holds.py`, `working_hours.py`): an automatic draft
+  (with `AUTO_SEND_AI_REPLIES` on) for a New space request with every detail, free spaces
+  and lease room for every vehicle, and a billing rate card for the fee, holds one space per
+  vehicle in Parking (`parking.hold_spaces_for_request`, in the draft's transaction) and is
+  the `confirm_hold` instruction with `{{hold_details}}` (code: spaces, monthly fee + VAT
+  from `billing.list_rate_cards`, the half first month, 8 working hours and the end time,
+  confirm or be released). Sent, the request is `space_held` (Waiting on customer; status
+  and `requests.hold_answer*` in 0029). Working hours: Vietnam time, Mon-Fri 08-12 and
+  13-17, `working_hours.DAYS_OFF` (Vietnamese holidays, CONFIRM with BeBee each year). The
+  customer's reply is read once per email by `llm.read_hold_answer` (`confirm`, `decline`,
+  `unclear`; drafting reads it first, a `RequestMessageAdded` listener too); `confirm`
+  confirms the hold in Parking, and the next draft is `hold_confirmed`. Staff `POST
+  /requests/{id}/hold/confirm` and `/hold/release` (reason). Approval (one and all) is
+  blocked (`hold_not_confirmed`) until confirmed, proposes the held spaces, and releases
+  unused ones once every vehicle is approved. Closing the request (`handle_manually`)
+  releases its held spaces, confirmed or not; the staff app has no Release spaces
+  button once the customer confirmed, and Customer confirmed opens Approve allocation. `run_worker`: a friendly reminder 4 working
+  hours before the end (`hold-reminder:`), Parking's `expire_holds` at the end, then
+  `templates.hold_released` (`hold-released:`) and `closed_no_reply` if still `space_held`.
 - Approve allocation (US-07 #48, `approval.py`): starts on Service requests from a New space
   request ("Review and approve", page `/requests/approve?request=`). `GET
   /requests/{id}/approval` is the screen, worked out by code: the company's vehicle matched by
@@ -254,8 +273,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `service.STAFF_EMAIL_KEYS`. Customer notices (US-20) use other keys, so a reply to one is
   still a request. A new kind of staff email: add its key prefix there.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
-  `service.waitlist_email` (US-08) and `service.space_held_email` (US-09), except the
-  automatic AI reply (DC-41, `auto_reply.py`).
+  `service.waitlist_email` (US-08), `service.space_held_email` (US-09) and `holds.py` (US-24
+  reminder and release), except the automatic AI reply (DC-41, `auto_reply.py`).
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
   one email per idempotency key (`outbound_messages`). The key is claimed and committed
   before the provider call; `sent` is final, `failed` may be sent again, `unknown` (answer

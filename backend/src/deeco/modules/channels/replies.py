@@ -45,6 +45,19 @@ VEHICLE_NAMES: dict[str, dict[str, str]] = {
 _VEHICLE_PLURAL_EN = {"car": "cars", "scooter": "scooters"}
 
 
+def spaces_text(counts: list[tuple[str, int]], language: ReplyLanguage) -> str:
+    """`1 car space and 2 scooter spaces` / `1 chỗ ô tô và 2 chỗ xe máy` (US-24)."""
+    parts = []
+    for vehicle_type, count in counts:
+        name = VEHICLE_NAMES[vehicle_type][language]
+        if language == "vi":
+            parts.append(f"{count} chỗ {name}")
+        else:
+            parts.append(f"{count} {name} space{'' if count == 1 else 's'}")
+    joiner = " và " if language == "vi" else " and "
+    return ", ".join(parts[:-1]) + joiner + parts[-1] if len(parts) > 1 else parts[0]
+
+
 def availability_sentence(found: list[tuple], start: date | None, language: ReplyLanguage) -> str:
     """Whether there are enough free spaces, per vehicle type: `found` is (vehicle type,
     how many asked for, free count) from Parking, and optionally the company's lease use
@@ -161,6 +174,12 @@ PLACEHOLDERS: dict[str, str] = {
     "missing_details": "the list of details the customer still needs to send, one per line",
     # US-05: made by code (`availability_sentence`), whether BeBee has free spaces.
     "free_spaces": "whether BeBee has free spaces for the vehicles asked for, a paragraph",
+    # US-24: made by code (`holds.details`): the spaces BeBee holds, the price, until when,
+    # and that the customer must reply to confirm or the spaces are released.
+    "hold_details": (
+        "the spaces BeBee holds for the customer, the monthly price, until when, and that "
+        "they must reply to confirm or the spaces are released, a paragraph"
+    ),
     # Filled by the stories that decide them (US-07, US-13); listed here so the format is
     # fixed in one place.
     "amount": "an amount of money in VND, already formatted",
@@ -337,7 +356,23 @@ INSTRUCTIONS: dict[str, str] = {
         "or refuse anything."
     ),
 }
+# US-24 (#70): every detail is in and there are free spaces, so code held them.
+INSTRUCTIONS["confirm_hold"] = (
+    "Thank the customer and confirm in one sentence what they asked for. Put "
+    "{{hold_details}} on its own lines, exactly once, right after that sentence; it already "
+    "says which spaces BeBee holds, the price, until when and that the customer must reply "
+    "to confirm, so do not repeat any of it yourself. Ask for nothing else, and do not "
+    "promise, approve or refuse anything beyond it."
+)
+# US-24: the customer confirmed the spaces held for them.
+INSTRUCTIONS["hold_confirmed"] = (
+    "Thank the customer for confirming, in one sentence. Say that BeBee staff will now "
+    "finish the registration and send the confirmation with the space and the parking card. "
+    "Ask for nothing, and do not promise anything else."
+)
 DEFAULT_INSTRUCTION = "acknowledge"
+CONFIRM_HOLD = "confirm_hold"
+HOLD_CONFIRMED = "hold_confirmed"
 ASK_MISSING_DETAILS = "ask_missing_details"
 ASK_REMAINING_DETAILS = "ask_remaining_details"
 ASK_VEHICLE_TYPE = "ask_vehicle_type"
@@ -376,6 +411,8 @@ def task_for(instruction: str, *, free_spaces: bool) -> str:
 def required_placeholders(instruction: str, *, free_spaces: bool = False) -> list[str]:
     """Placeholders the reply must contain for the instruction to be met."""
     required = ["free_spaces"] if free_spaces else []
+    if instruction == CONFIRM_HOLD:
+        required.append("hold_details")
     if instruction in ASK_INSTRUCTIONS:
         required.append("missing_details")
     return required
@@ -444,6 +481,8 @@ class DraftOutput(BaseModel):
         order = [m for m in _PLACEHOLDER.findall(body) if m in ("free_spaces", "missing_details")]
         if order.count("free_spaces") > 1:
             raise ValueError("free_spaces more than once")
+        if _PLACEHOLDER.findall(body).count("hold_details") > 1:
+            raise ValueError("hold_details more than once")
         if "free_spaces" in order and "missing_details" in order[: order.index("free_spaces")]:
             # The customer reads whether there is space before what is still needed.
             raise ValueError("free_spaces after missing_details")

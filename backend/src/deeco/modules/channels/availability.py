@@ -76,8 +76,9 @@ def check_request(
     start_date, source = _start_date(extracted, today or parking.tenant_today())
     rows: list[RequestAvailabilityCheck] = []
     for vehicle_type, count in wanted:
+        # US-24: spaces held for this request are its own, not taken.
         result = parking.check_availability(
-            session, tenant_id, VehicleType(vehicle_type), start_date
+            session, tenant_id, VehicleType(vehicle_type), start_date, for_request_id=request_id
         )
         row = RequestAvailabilityCheck(
             tenant_id=tenant_id,
@@ -241,7 +242,12 @@ def _at_limit(session: Session, request: Request, row: RequestAvailabilityCheck)
     if request.company_id is None:
         return False
     use = parking.company_space_use(
-        session, request.tenant_id, request.company_id, row.vehicle_type, row.start_date
+        session,
+        request.tenant_id,
+        request.company_id,
+        row.vehicle_type,
+        row.start_date,
+        ignore_request_id=request.id,
     )
     return use is not None and use.room == 0
 
@@ -262,6 +268,7 @@ def free_spaces(
     extracted: Extracted,
     company_id: uuid.UUID | None = None,
     today: date | None = None,
+    request_id: uuid.UUID | None = None,
 ) -> tuple[list[tuple[str, int, int, SpaceUse | None]], date | None]:
     """For the draft: (vehicle type, how many asked for, free count, the company's lease use
     or None without a limit) per requested type, and the start date asked for (None when
@@ -273,9 +280,11 @@ def free_spaces(
             vehicle_type,
             count,
             parking.check_availability(
-                session, tenant_id, VehicleType(vehicle_type), start
+                session, tenant_id, VehicleType(vehicle_type), start, for_request_id=request_id
             ).free_count,
-            parking.company_space_use(session, tenant_id, company_id, vehicle_type, start)
+            parking.company_space_use(
+                session, tenant_id, company_id, vehicle_type, start, ignore_request_id=request_id
+            )
             if company_id
             else None,
         )

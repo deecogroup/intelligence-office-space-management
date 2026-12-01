@@ -513,12 +513,15 @@ class WaitlistEntry(TenantRow, Base):
 
 
 class SpaceHold(TenantRow, Base):
-    """A freed space held for the first customer in its vehicle type's queue (US-09).
+    """A space held for one customer: the first in its vehicle type's queue (US-09,
+    `waitlist_entry_id`), or a service request whose details are complete (US-24,
+    `request_id` and `company_id`, plain ids: Channels owns the request).
 
-    `held_from` is the first day the space is free (the day after an allocation ends).
-    While the hold is `offered` or `confirmed` the space is not free for anyone else; one
-    active hold per space and per waitlist entry. `converted` links the allocation staff
-    approved; `declined`, `expired` and `released` hand the space to the next in line.
+    `held_from` is the first day the space is free (the day after an allocation ends, or
+    the request's start date). While the hold is `offered` or `confirmed` the space is not
+    free for anyone else; one active hold per space and per waitlist entry (a request may
+    hold one space per vehicle). `converted` links the allocation staff approved;
+    `declined`, `expired` and `released` hand the space to the next in line.
     """
 
     __tablename__ = "parking_space_holds"
@@ -551,7 +554,12 @@ class SpaceHold(TenantRow, Base):
         CheckConstraint(
             "(status = 'converted') = (allocation_id IS NOT NULL)", name="converted_allocation"
         ),
+        CheckConstraint(
+            "(waitlist_entry_id IS NULL) <> (request_id IS NULL)", name="entry_or_request"
+        ),
+        CheckConstraint("request_id IS NULL OR company_id IS NOT NULL", name="request_company"),
         Index("ix_parking_space_holds_expires_at", "expires_at"),
+        Index("ix_parking_space_holds_request_id", "tenant_id", "request_id"),
         Index(
             "uq_parking_space_holds_space_active",
             "tenant_id",
@@ -571,7 +579,10 @@ class SpaceHold(TenantRow, Base):
     )
 
     space_id: Mapped[uuid.UUID] = mapped_column(Uuid)
-    waitlist_entry_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    waitlist_entry_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # US-24: the service request the space is held for, and its company (lease count).
+    request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    company_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     # First day the space is free for this customer.
     held_from: Mapped[date] = mapped_column(Date)
     # End of the last day to confirm (tenant time zone); the daily pass expires it after.

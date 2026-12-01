@@ -211,14 +211,16 @@ export function monthsBetween(from: string, to: string) {
 /** Waitlist (US-08, US-11, US-21): one queue per vehicle type, new-space and swap entries. */
 export type WaitlistStatus = "waiting" | "offered" | "allocated" | "declined" | "expired" | "withdrawn" | "removed";
 
-/** US-09: a freed space held for the first customer in the queue. */
+/** US-09: a freed space held for the first customer in the queue; US-24: a space held for
+ * a service request until the customer confirms (`request_id`). */
 export type SpaceHold = {
   id: string;
   space_id: string;
   space_number: string;
   zone_name: string;
   vehicle_type: VehicleType;
-  waitlist_entry_id: string;
+  waitlist_entry_id: string | null;
+  request_id: string | null;
   held_from: string;
   /** End of the last day to confirm (UTC). */
   expires_at: string;

@@ -1,4 +1,4 @@
-import type { ParkedVehicle } from "@/features/parking/types";
+import type { ParkedVehicle, SpaceHold } from "@/features/parking/types";
 
 export type StatusGroup = "needs_staff" | "waiting_on_customer" | "closed";
 
@@ -57,7 +57,7 @@ export const GROUP_NAMES: Record<StatusGroup, string> = {
   closed: "Closed",
 };
 
-/** The 14 statuses agreed on 21 Nov (#38). */
+/** The 14 statuses agreed on 21 Nov (#38), and "Space held" (US-24 #70). */
 export const STATUS_NAMES: Record<string, string> = {
   new: "New",
   no_text: "No text",
@@ -68,6 +68,7 @@ export const STATUS_NAMES: Record<string, string> = {
   ai_draft_ready: "AI draft ready",
   needs_info: "Needs info",
   waiting_for_reply: "Waiting for reply",
+  space_held: "Space held",
   sent: "Sent",
   handled_manually: "Handled manually",
   closed_no_reply: "Closed, no reply",
@@ -86,7 +87,7 @@ export const GROUP_STATUSES: Record<StatusGroup, string[]> = {
     "needs_review",
     "ai_draft_ready",
   ],
-  waiting_on_customer: ["needs_info", "waiting_for_reply"],
+  waiting_on_customer: ["needs_info", "waiting_for_reply", "space_held"],
   closed: [
     "sent",
     "handled_manually",
@@ -110,6 +111,7 @@ export const STATUSES: [status: string, tone: Tone][] = [
   ["ai_draft_ready", "teal"],
   ["needs_info", "blue"],
   ["waiting_for_reply", "blue"],
+  ["space_held", "teal"],
   ["sent", "green"],
   ["handled_manually", "grey"],
   ["closed_no_reply", "grey"],
@@ -133,6 +135,7 @@ export const QUICK_VIEWS: { name: string; statuses: string[] }[] = [
   { name: "Waiting on customer", statuses: GROUP_STATUSES.waiting_on_customer },
   { name: "Closed", statuses: GROUP_STATUSES.closed },
   { name: "Stalled", statuses: STALLED },
+  { name: "Space held", statuses: ["space_held"] },
   { name: "All", statuses: ALL_STATUSES },
 ];
 
@@ -366,6 +369,24 @@ export type RequestDetail = {
   deactivated_sender: DeactivatedSender | null;
   /** US-07: allocations approved from this request. */
   allocations: ParkedVehicle[];
+  /** US-24: spaces held for this request until the customer confirms. */
+  hold: RequestHold | null;
+};
+
+/**
+ * US-24 (#70): the spaces held for a request. Approval is blocked until `confirmed`: the AI
+ * read a confirmation in the customer's reply, or staff marked it. Times are UTC.
+ */
+export type RequestHold = {
+  spaces: SpaceHold[];
+  expires_at: string;
+  /** The friendly reminder to the customer, 4 working hours before the end. */
+  reminder_at: string;
+  confirmed: boolean;
+  answer: "confirm" | "decline" | "unclear" | null;
+  /** "ai", or the staff member who marked it. */
+  answered_by: string | null;
+  answered_at: string | null;
 };
 
 /** A button on the stall guide: an existing endpoint under `/v1/requests/{id}`. */

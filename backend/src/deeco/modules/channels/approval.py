@@ -165,6 +165,9 @@ def proposal(
     if request.waitlist is not None and request.waitlist.position is not None:
         hold = parking.get_entry_hold(session, tenant_id, request.waitlist.id)
     entry_id = hold.waitlist_entry_id if hold else None
+    # US-24: spaces held for this request until the customer confirms are theirs too.
+    request_holds = request.hold.spaces if request.hold else []
+    for_request_id = request.id if request_holds else None
 
     spaces, free_count, chosen_space, space_taken = [], 0, None, False
     if vehicle_type is not None:
@@ -175,18 +178,21 @@ def proposal(
             start,
             limit=parking.MAX_CANDIDATES,
             for_entry_id=entry_id,
+            for_request_id=for_request_id,
         )
         spaces, free_count = found.candidates, found.free_count
         if space_id is not None:
             chosen_space = next((c for c in spaces if c.space_id == space_id), None)
             if chosen_space is None and not _is_free(
-                session, tenant_id, vehicle_type, start, space_id, entry_id
+                session, tenant_id, vehicle_type, start, space_id, entry_id, for_request_id
             ):
                 space_taken = True
         open_spaces = [c for c in spaces if c.space_id not in taken_spaces]
         if chosen_space is None and not space_taken and open_spaces:
-            held = hold.space_id if hold else None
-            chosen_space = next((c for c in open_spaces if c.space_id == held), open_spaces[0])
+            preferred = {h.space_id for h in request_holds if h.vehicle_type == vehicle_type}
+            if hold:
+                preferred.add(hold.space_id)
+            chosen_space = next((c for c in open_spaces if c.space_id in preferred), open_spaces[0])
 
     stock = parking.card_stock(session, tenant_id)
     typed = (card_code or "").strip().upper() or None
@@ -200,7 +206,14 @@ def proposal(
     card_source = "staff" if typed else ("stock" if code else None)
 
     space_use = (
-        parking.company_space_use(session, tenant_id, request.company_id, vehicle_type, start)
+        parking.company_space_use(
+            session,
+            tenant_id,
+            request.company_id,
+            vehicle_type,
+            start,
+            ignore_request_id=request.id,
+        )
         if request.company_id and vehicle_type
         else None
     )
@@ -293,6 +306,9 @@ def proposal(
                 ),
             )
         )
+    held_check = hold_check(request)
+    if held_check is not None:
+        checks.append(held_check)
     reply = None
     plate = vehicle.plate if vehicle else (to_create.plate if to_create else None)
     if plate and vehicle_type and chosen_space and code and latest is not None:
@@ -416,6 +432,7 @@ def approve(
         raise BusinessRuleError("This request is stopped. Follow the guide on the request first.")
     if request.member_id is None or request.company_id is None:
         raise BusinessRuleError("The sender is not matched to a member company.")
+    check_hold_confirmed(request)
 
     allocation, created = _allocate(
         session,
@@ -430,8 +447,11 @@ def approve(
         actor=actor,
         actor_name=actor_name,
     )
+    outcome = _outcome(request, listed, allocation, data.vehicle_index)
     if created:
         _leave_waitlist(session, tenant_id, request, actor)
+        if outcome == "sent":
+            release_unused_holds(session, tenant_id, request, actor)
         service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
 
@@ -441,7 +461,7 @@ def approve(
             tenant_id,
             request.id,
             body=data.reply_body,
-            outcome=_outcome(request, listed, allocation, data.vehicle_index),
+            outcome=outcome,
             idempotency_key=data.idempotency_key,
             actor=actor,
             adapter_for=adapter_for,
@@ -548,6 +568,55 @@ def _allocate(
         },
     )
     return allocation, True
+
+
+def hold_check(request: RequestRead) -> ApprovalCheck | None:
+    """US-24: the spaces held for the request block approval until the customer confirms
+    (read by the AI from their reply, or marked by staff)."""
+    held = request.hold
+    if held is None:
+        return None
+    numbers = ", ".join(h.space_number for h in held.spaces)
+    if held.confirmed:
+        return ApprovalCheck(
+            key="hold_confirmed",
+            level="ok",
+            text=f"Space {numbers} is held for this request and the customer confirmed",
+        )
+    until = held.expires_at.astimezone(parking.TENANT_TIME_ZONE)
+    answers = {
+        "decline": " Their reply reads as a no: release the spaces on the request.",
+        "unclear": " Their reply does not clearly confirm: read it on the request.",
+    }
+    return ApprovalCheck(
+        key="hold_not_confirmed",
+        level="block",
+        text=f"Space {numbers} is held for this request until {until:%H:%M %d/%m/%Y}, waiting "
+        "for the customer to confirm by email."
+        + answers.get(held.answer or "", "")
+        + " If they confirmed another way, mark it on the request.",
+    )
+
+
+def check_hold_confirmed(request: RequestRead) -> None:
+    """Refuse an approval while the customer has not confirmed the held spaces (US-24)."""
+    check = hold_check(request)
+    if check is not None and check.level == "block":
+        raise BusinessRuleError(
+            "The customer has not confirmed the spaces held for them yet. Wait for their "
+            "confirmation, or mark it on the request if they confirmed another way."
+        )
+
+
+def release_unused_holds(
+    session: Session, tenant_id: uuid.UUID, request: RequestRead, actor: str
+) -> None:
+    """Every vehicle is approved: spaces still held for the request (staff picked other
+    ones) are free again (US-24). Flushes; the caller commits."""
+    if request.hold is not None:
+        parking.release_request_holds(
+            session, tenant_id, request.id, "Approved on other spaces.", actor
+        )
 
 
 def _leave_waitlist(
@@ -767,11 +836,18 @@ def _is_free(
     start: date,
     space_id: uuid.UUID,
     entry_id: uuid.UUID | None = None,
+    request_id: uuid.UUID | None = None,
 ) -> bool:
     """Whether a space beyond the first candidates shown is still free (a space held for
-    the request's waitlist entry counts as free for it)."""
+    the request's waitlist entry, or for the request itself, counts as free for it)."""
     found = parking.check_availability(
-        session, tenant_id, VehicleType(vehicle_type), start, limit=500, for_entry_id=entry_id
+        session,
+        tenant_id,
+        VehicleType(vehicle_type),
+        start,
+        limit=500,
+        for_entry_id=entry_id,
+        for_request_id=request_id,
     )
     return any(c.space_id == space_id for c in found.candidates)
 
