@@ -188,6 +188,16 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   and `edited_from_draft`. A failed send changes nothing. The API gets the mailbox client from
   `router._mailboxes` (Gmail when configured; tests set `app.state.mailboxes`).
   `handle_manually` closes a request with a required note (`handled_note`).
+- Automatic replies (DC-41, `auto_reply.py`): an automatic draft (trigger `auto` or `reply`)
+  raises `DraftWritten` after commit; the worker sends it with `replying.send_staff_reply`
+  (actor `system`, key `ai-reply:<draft id>`), with the fixed notice
+  `templates.AI_NOTICE` (en, vi) added by code under the text. An ask draft moves the
+  request to `needs_info`; any other to `needs_review`, so it stays with staff until they approve the
+  allocation (or the other change). Only while the request is `ai_draft_ready`, the draft
+  answers the latest customer email, and no reply to that email was sent yet. Staff drafts
+  (draft again, switch language) are staff's to send. A failed send leaves the draft for
+  staff; `run_worker` retries it for two days (5 attempts). `AUTO_SEND_AI_REPLIES=false`
+  turns it off.
 - Approve allocation (US-07 #48, `approval.py`): starts on Service requests from a New space
   request ("Review and approve", page `/requests/approve?request=`). `GET
   /requests/{id}/approval` is the screen, worked out by code: the company's vehicle matched by
@@ -239,7 +249,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `service.STAFF_EMAIL_KEYS`. Customer notices (US-20) use other keys, so a reply to one is
   still a request. A new kind of staff email: add its key prefix there.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
-  `service.waitlist_email` (US-08) and `service.space_held_email` (US-09); no AI wording.
+  `service.waitlist_email` (US-08) and `service.space_held_email` (US-09), except the
+  automatic AI reply (DC-41, `auto_reply.py`).
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
   one email per idempotency key (`outbound_messages`). The key is claimed and committed
   before the provider call; `sent` is final, `failed` may be sent again, `unknown` (answer
@@ -271,7 +282,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 ## Rules
 
 - The AI returns suggestions only. It never writes data and never calls a write service; code
-  applies a change after staff approve it.
+  applies a change after staff approve it. Its reply text is sent without review
+  (`auto_reply.py`, DC-41); the values in it are still filled by code.
 - Money and dates in a reply are calculated in code and passed in, never produced by the AI.
 - Customer-facing replies exist in English and Vietnamese.
 - Keep personal data out of prompts and logs beyond what the feature needs (PDPL). No secrets in

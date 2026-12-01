@@ -14,8 +14,9 @@ waits in `needs_info` (`mark_details_requested`, called by sending in US-17). Th
 reply reopens it, labelling merges the details, and the draft is written again: a shorter
 follow-up while details are still missing, otherwise the next step.
 
-The AI only suggests text: these functions are the code that writes, and staff send.
-Sending is US-17 (#58).
+The AI only writes text: these functions are the code that stores it. An automatic draft
+(`auto`, `reply`) is sent to the customer without staff (`auto_reply.py`, DC-41); a draft
+staff ask for is sent by staff (US-17 #58).
 """
 
 import logging
@@ -207,6 +208,9 @@ def draft_request(
         },
     )
     session.commit()
+    if automatic:
+        # DC-41: the worker sends an automatic draft to the customer (`auto_reply.py`).
+        events.publish(events.DraftWritten(tenant_id, request_id, row.id))
     return row
 
 

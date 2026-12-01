@@ -18,6 +18,24 @@ SIGN_OFF = {
     "vi": "Trân trọng,\nBan quản lý bãi xe BeBee",
 }
 GREETING = {"en": "Dear customer,", "vi": "Kính gửi Quý khách,"}
+# DC-41: added by code under every AI reply sent without staff review (`auto_reply.py`).
+AI_NOTICE = {
+    "en": (
+        "This email was written and sent automatically by BeBee's AI assistant. BeBee staff "
+        "will confirm any change."
+    ),
+    "vi": (
+        "Thư này do trợ lý AI của BeBee soạn và gửi tự động. Nhân viên BeBee sẽ xác nhận mọi "
+        "thay đổi."
+    ),
+}
+
+
+def with_ai_notice(body: str, language: str) -> str:
+    """The AI reply with the fixed notice under it, in the reply's language (English for
+    anything but Vietnamese)."""
+    notice = AI_NOTICE["vi" if language == "vi" else "en"]
+    return f"{body.rstrip()}\n\n---\n{notice}"
 
 
 @dataclass(frozen=True)

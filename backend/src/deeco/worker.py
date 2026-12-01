@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.modules.channels import (
+    auto_reply,
     availability,
     catch_up,
     drafting,
@@ -46,6 +47,8 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     # Staff emails (US-16) on new requests and follow-ups go out through Gmail as well.
     if gmail_http.gmail_configured(settings):
         adapter_for = gmail_http.adapter_for(settings)
+        # DC-41: automatic drafts go to the customer without staff review.
+        unsubscribers.append(auto_reply.register(engine, adapter_for, settings))
         unsubscribers.append(waitlist.register(engine, adapter_for, settings))
         unsubscribers.append(notifications.register(engine, adapter_for, settings))
         # US-09: held spaces from the daily pass email the customer and staff.
@@ -54,6 +57,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     # Stale request reminders (US-18) on their own thread until the job queue (#21).
     reminding = _start_reminders(engine, settings, stop)
     waitlist_retry = _start_waitlist_retry(engine, settings, stop)
+    auto_reply_retry = _start_auto_reply_retry(engine, settings, stop)
     staff_retry = _start_staff_notification_retry(engine, settings, stop)
     offer_retry = _start_offer_retry(engine, settings, stop)
     # Ended allocations and expired waitlist holds (US-12 contract, US-09) until #21.
@@ -80,6 +84,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
             polling,
             reminding,
             waitlist_retry,
+            auto_reply_retry,
             staff_retry,
             offer_retry,
             parking_pass,
@@ -141,6 +146,24 @@ def _start_waitlist_retry(
         args=(engine, gmail_http.adapter_for(settings), settings),
         kwargs={"stop": stop},
         name="waitlist-retry",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_auto_reply_retry(
+    engine, settings: Settings, stop: threading.Event
+) -> threading.Thread | None:
+    """Send again the automatic AI replies (DC-41) that failed; the job queue (#21) replaces
+    it."""
+    if not gmail_http.gmail_configured(settings) or not settings.auto_send_ai_replies:
+        return None
+    thread = threading.Thread(
+        target=auto_reply.run_worker,
+        args=(engine, gmail_http.adapter_for(settings), settings),
+        kwargs={"stop": stop},
+        name="ai-reply-retry",
         daemon=True,
     )
     thread.start()

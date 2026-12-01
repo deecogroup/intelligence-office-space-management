@@ -14,6 +14,8 @@ removed when the first real module replaces them.
 
 - Every table has `tenant_id` and every query filters by it.
 - The AI never writes data. It returns suggestions; code makes the change after staff approve.
+  Its reply text is the exception: code sends it to the customer without review (DC-41,
+  `AUTO_SEND_AI_REPLIES`); approving an allocation or any other change stays with staff.
 - Money and dates are calculated in code, never by the AI. VND amounts are integers.
 - All customer-facing text exists in English and Vietnamese.
 - No secrets in code, logs or prompts. No customer personal data in logs or prompts beyond what
