@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, time
 
-from pydantic import SecretStr
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     # sign-in off. Redirect URI: <APP_BASE_URL>/api/v1/auth/callback/google.
     auth_google_client_id: str | None = None
     auth_google_client_secret: SecretStr | None = None
+    # Staging only, for testing before sign-in is set up: a request with no valid session
+    # acts as a fixed "Staging tester". Only safe while the staging address answers listed IP
+    # addresses alone (infra `api_allowed_ip_ranges`). Any other APP_ENV refuses to start.
+    staging_test_user: bool = False
 
     # Mailbox polling (#41, US-01). The start time applies to an account's first run only;
     # set it to go-live so older mail is never read.
@@ -78,6 +82,13 @@ class Settings(BaseSettings):
     gmail_client_id: str | None = None
     gmail_client_secret: SecretStr | None = None
     gmail_refresh_token: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _staging_test_user_only_in_staging(self) -> "Settings":
+        if self.staging_test_user and self.app_env != "staging":
+            raise ValueError("STAGING_TEST_USER may only be set with APP_ENV=staging.")
+        return self
+
     gmail_timeout_seconds: float = 30.0
 
     # Claude calls through `modules/channels/llm.py` (#41). The key comes from Key Vault in

@@ -122,6 +122,16 @@ variable "app_zone_redundancy_enabled" {
   type        = bool
 }
 
+variable "api_min_replicas" {
+  description = "Replicas of the API container app kept running: 0 scales to zero when idle (cold start about 30 s), 1 keeps one warm."
+  type        = number
+
+  validation {
+    condition     = var.api_min_replicas >= 0 && var.api_min_replicas <= var.api_max_replicas
+    error_message = "api_min_replicas must be between 0 and api_max_replicas."
+  }
+}
+
 variable "api_max_replicas" {
   description = "Most replicas of the API container app (it scales to zero when idle)."
   type        = number
@@ -180,6 +190,28 @@ variable "api_custom_domain" {
   validation {
     condition     = var.api_custom_domain == null || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,}$", var.api_custom_domain))
     error_message = "api_custom_domain must be a lowercase hostname without scheme or path, e.g. bebee-staging.deeco.ai."
+  }
+}
+
+variable "api_allowed_ip_ranges" {
+  description = "Addresses (CIDR) that may reach the staging API and staff app. Empty: open to the internet. Seeds the list on the first apply only; later changes are made in the portal."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for r in var.api_allowed_ip_ranges : can(cidrhost(r, 0))])
+    error_message = "api_allowed_ip_ranges must be CIDR ranges, for example 203.0.113.7/32."
+  }
+}
+
+variable "staging_test_user" {
+  description = "Requests without a session act as a fixed staging tester (testing before sign-in). Needs api_allowed_ip_ranges."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.staging_test_user || length(var.api_allowed_ip_ranges) > 0
+    error_message = "staging_test_user needs api_allowed_ip_ranges, so staging is not open to the internet without sign-in."
   }
 }
 

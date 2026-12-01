@@ -3,6 +3,9 @@
 - `APP_ENV=local`: the fixed dev user, so local work needs no provider. Never anywhere else.
 - Elsewhere: the signed session cookie set by the sign-in callback (`router.py`). No cookie,
   a bad or expired cookie, or a deactivated user answers 401.
+- Staging with `STAGING_TEST_USER` on: where that 401 would be, the fixed staging tester
+  instead (testing before sign-in is set up; the staging address is limited to listed IPs).
+  A real session still wins. Settings refuse the switch outside staging.
 
 Routes keep depending on `StaffUserDep`; they do not change.
 
@@ -31,6 +34,10 @@ logger = logging.getLogger("deeco.platform.auth")
 
 # Fixed identity for local development only.
 DEV_STAFF_USER = StaffUser(id="dev-staff", email="dev@example.com", full_name="Local Developer")
+# Fixed identity for staging tests without sign-in (`STAGING_TEST_USER`).
+STAGING_TEST_USER = StaffUser(
+    id="staging-test", email="staging-test@bebee.invalid", full_name="Staging tester"
+)
 
 # `__Host-`: the browser accepts it only with Secure, Path=/ and no Domain.
 SESSION_COOKIE = "__Host-deeco_session"
@@ -96,8 +103,26 @@ def _unauthenticated() -> HTTPException:
 
 
 def current_staff_user(request: Request) -> StaffUser:
-    if request.app.state.settings.app_env == "local":
+    settings = request.app.state.settings
+    if settings.app_env == "local":
         return DEV_STAFF_USER
+    try:
+        return _session_user(request)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED and _staging_tester_on(settings):
+            # The session check may stop before its Origin check (no key set), so run it here.
+            check_origin(request)
+            return STAGING_TEST_USER
+        raise
+
+
+def _staging_tester_on(settings: Settings) -> bool:
+    # Settings already refuse the switch elsewhere; checked again so a mistake fails closed.
+    return settings.staging_test_user and settings.app_env == "staging"
+
+
+def _session_user(request: Request) -> StaffUser:
+    """The user of a valid session cookie; 401 without one, 403 for a cross-site write."""
     config = sign_in_config(request)
     if config.signer is None:
         raise _unauthenticated()
