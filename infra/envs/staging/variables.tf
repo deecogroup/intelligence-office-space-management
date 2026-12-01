@@ -194,7 +194,7 @@ variable "api_custom_domain" {
 }
 
 variable "api_allowed_ip_ranges" {
-  description = "Addresses (CIDR) that may reach the staging API and staff app. Empty: open to the internet."
+  description = "Addresses (CIDR) that may reach the staging API and staff app. Empty: open to the internet. Seeds the list on the first apply only; later changes are made in the portal."
   type        = list(string)
   default     = []
 

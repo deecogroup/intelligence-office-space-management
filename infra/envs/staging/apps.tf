@@ -122,6 +122,7 @@ resource "azurerm_container_app" "api" {
 
     # Empty: open to the internet. Listed: only these addresses (any other gets 403). The
     # deploy workflow adds its runner's address for its health check and removes it after.
+    # Only the first apply sets the list; after that it is kept in the portal (see lifecycle).
     dynamic "ip_security_restriction" {
       for_each = var.api_allowed_ip_ranges
 
@@ -193,9 +194,12 @@ resource "azurerm_container_app" "api" {
 
   lifecycle {
     # deploy-staging.yml sets the image (tagged with the commit SHA) and the revision suffix.
+    # The IP allow list is kept in the portal after the first apply (Ingress > IP Security
+    # Restrictions), so testers can be added without a Terraform run.
     ignore_changes = [
       template[0].container[0].image,
       template[0].revision_suffix,
+      ingress[0].ip_security_restriction,
     ]
   }
 }
