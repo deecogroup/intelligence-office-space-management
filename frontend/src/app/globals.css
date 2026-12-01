@@ -32,21 +32,61 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .app-user summary:hover { color: #fff; }
 .app-user-initials { display: grid; place-items: center; width: 24px; height: 24px; background: var(--ops-accent); color: #fff; font-size: 11px; font-weight: 700; }
 .app-user-caret { font-size: 11px; }
-.app-user-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 70; width: 260px; padding: 12px 14px; background: #fff; border: 1px solid #c9d3db; box-shadow: 0 8px 24px rgba(26, 43, 60, 0.22); color: var(--ops-text); }
+.app-user-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 70; width: 260px; background: #fff; border: 1px solid #c9d3db; box-shadow: 0 8px 24px rgba(26, 43, 60, 0.22); color: var(--ops-text); }
+.app-user-who { padding: 12px 14px; border-bottom: 1px solid var(--ops-border); }
 .app-user-name { font-size: 14px; font-weight: 600; }
 .app-user-email { color: var(--ops-muted); font-size: 12px; overflow-wrap: anywhere; }
+.app-user-role { display: inline-block; margin-top: 6px; padding: 2px 8px; background: #e4eef1; color: #1f5568; font-size: 12px; font-weight: 600; }
+.app-user-signout { display: block; width: 100%; padding: 11px 14px; border: 0; background: #fff; color: #a8342a; font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
+.app-user-signout:hover { background: #fbe4e1; }
+.app-user-signout:disabled { color: var(--ops-muted); cursor: default; }
+
+/* Sign in, as the Login boards of ui-ux-template.html. */
+.auth-loading { min-height: 100vh; background: var(--ops-bg); }
+.signin { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; min-height: 100vh; padding: 48px 24px; background: var(--ops-bg); font-size: 15px; }
+.signin-brand { display: flex; align-items: baseline; gap: 10px; }
+.signin-brand span:first-child { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
+.signin-brand span:last-child { color: var(--ops-muted); font-size: 14px; }
+.signin-card { width: 100%; max-width: 420px; padding: 32px; background: #fff; border: 1px solid var(--ops-border); }
+.signin-card h1 { margin: 0 0 8px; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
+.signin-lead { margin: 0 0 24px; color: #3e4e5c; }
+.signin-banner { margin: 0 0 20px; padding: 12px 14px; font-size: 14px; }
+.signin-banner-info { background: #e4eef1; color: #1f5568; }
+.signin-banner-error { background: #fbe4e1; color: #7a2018; }
+.signin-buttons { display: flex; flex-direction: column; gap: 12px; }
+.signin-buttons a { display: flex; align-items: center; justify-content: center; height: 44px; padding: 0 12px; border-radius: 4px; background: #fff; text-decoration: none; }
+.signin-ms { gap: 12px; border: 1px solid #8c8c8c; color: #5e5e5e; font-family: "Segoe UI", system-ui, sans-serif; font-size: 15px; font-weight: 600; }
+.signin-ms img { flex: none; width: 21px; height: 21px; }
+.signin-google { gap: 10px; border: 1px solid #747775; color: #1f1f1f; font-family: "Google Sans", Roboto, Arial, sans-serif; font-size: 14px; font-weight: 500; line-height: 20px; }
+.signin-google-mark { flex: none; width: 20px; height: 20px; border: 1px dashed #747775; }
+.signin-buttons a:hover { background: #f5f8fa; }
+.signin-foot { margin: 24px 0 0; color: var(--ops-muted); font-size: 13px; }
+.signin-help { margin: 0; color: var(--ops-muted); font-size: 13px; text-align: center; }
 .app-content { display: flex; flex-direction: column; gap: 20px; padding: 28px 32px 40px; }
 .app-content:has(.admin-layout) { padding: 0; }
 
 /* Ops Hub: sidebar + main, as the mock's Ops Hub page */
 .admin-layout { display: flex; flex-wrap: wrap; align-items: stretch; min-height: calc(100vh - var(--ops-header-h)); }
 .admin-side { flex: 1 1 210px; max-width: 250px; display: flex; flex-direction: column; gap: 4px; padding: 24px 16px 24px 24px; border-right: 1px solid var(--ops-border); background: #fff; }
-.admin-side-label { padding: 0 10px 6px; color: var(--ops-accent); font-size: 11px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
+.admin-side-title { padding: 0 10px 2px; color: var(--ops-navy); font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+.admin-side-sub { padding: 0 10px 4px; color: var(--ops-muted); font-size: 12px; }
 .admin-side-group { display: flex; flex-direction: column; gap: 4px; }
-.admin-side-group + .admin-side-group .admin-side-label { padding-top: 18px; }
-.admin-side a { display: flex; align-items: center; min-height: 40px; padding: 8px 10px; color: #3e4e5c; font-size: 14px; font-weight: 500; text-decoration: none; }
+/* Customers: a navy rule, then the company picker that scopes the links under it. */
+.admin-side-customers { display: flex; flex-direction: column; gap: 6px; margin: 16px 0 4px; padding-top: 16px; border-top: 2px solid var(--ops-navy); }
+.admin-side-customers .admin-side-title { padding-left: 0; }
+.admin-side-pick { display: flex; flex-direction: column; gap: 4px; color: var(--ops-muted); font-size: 12px; }
+.admin-side-pick select { width: 100%; padding: 8px 10px; border: 1px solid var(--ops-accent); background: #fff; color: var(--ops-text); font: inherit; font-size: 14px; font-weight: 500; }
+.admin-side-note { padding: 8px 10px; background: #e4eef1; color: #3e4e5c; font-size: 12px; }
+.admin-side-note button { padding: 0; border: 0; background: transparent; color: #2a6478; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+/* Tabs of one Ops Hub item whose views are separate pages. */
+.page-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: -8px; border-bottom: 1px solid var(--ops-border); }
+.page-tabs a { margin-bottom: -1px; padding: 8px 14px; border-bottom: 2px solid transparent; color: #3e4e5c; font-size: 14px; font-weight: 500; text-decoration: none; }
+.page-tabs a:hover { color: var(--ops-text); }
+.page-tabs a[aria-current="page"] { border-bottom-color: var(--ops-accent); color: var(--ops-text); font-weight: 600; }
+.admin-side a { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 8px 10px; color: #3e4e5c; font-size: 14px; font-weight: 500; text-decoration: none; }
 .admin-side a:hover { background: var(--ops-bg); color: var(--ops-text); }
 .admin-side a[aria-current="page"] { background: #e4eef1; color: var(--ops-text); font-weight: 600; }
+.admin-side-count { flex: none; color: var(--ops-muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .admin-main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 20px; padding: 28px 32px 40px; }
 .section-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
 .section-header h1 { margin: 0; font-size: 26px; font-weight: 600; letter-spacing: -0.01em; }
@@ -466,3 +506,4 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .waitlist-actions .ops-note { margin: -4px 0 0; }
 .ap-all td { vertical-align: top; }
 .ap-card-code { width: 120px; }
+.ops-alert-warn { padding: 12px 14px; background: #fff0d1; color: #6b4200; }

@@ -19,6 +19,7 @@ import {
 import type { TableColumnsType } from "antd";
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader } from "@/components/ops";
+import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { ApiError, errorMessage } from "@/lib/api";
@@ -486,7 +487,8 @@ function useCompanyOptions(tenantId: string) {
 }
 
 function MembersTab({ tenantId }: { tenantId: string }) {
-  const [companyId, setCompanyId] = useState<string | undefined>();
+  // The company chosen in the Ops Hub sidebar.
+  const companyId = useOpsCompany().company?.id;
   const { rows, loading, reload, toolbar } = useDirectoryList<MemberListItem>(
     tenantId,
     "members",
@@ -577,20 +579,7 @@ function MembersTab({ tenantId }: { tenantId: string }) {
       >
         <ListCard
           title={`${rows.length} members`}
-          toolbar={
-            <Space wrap>
-              <Select
-                aria-label="Filter by company"
-                allowClear
-                placeholder="All companies"
-                style={{ width: 220 }}
-                value={companyId}
-                onChange={setCompanyId}
-                options={companies}
-              />
-              {toolbar}
-            </Space>
-          }
+          toolbar={toolbar}
         >
           <Table<MemberListItem>
             rowKey="id"
@@ -677,9 +666,12 @@ type VehicleForm = {
 };
 
 function VehiclesTab({ tenantId }: { tenantId: string }) {
+  // The company chosen in the Ops Hub sidebar.
+  const companyId = useOpsCompany().company?.id;
   const { rows, loading, reload, toolbar } = useDirectoryList<VehicleListItem>(
     tenantId,
     "vehicles",
+    companyId ? `company_id=${companyId}` : "",
   );
   const { deactivate, reactivate } = useRowActions(tenantId, "vehicles", reload);
   const [editing, setEditing] = useState<VehicleListItem | "new" | null>(null);
