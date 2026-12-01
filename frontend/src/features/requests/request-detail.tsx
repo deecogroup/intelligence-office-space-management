@@ -22,6 +22,7 @@ import {
   useState,
 } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
+import { MemberModal } from "@/features/directory/directory-page";
 import { VehicleChangeCard } from "@/features/parking/vehicle-change";
 import { errorMessage } from "@/lib/api";
 import {
@@ -515,14 +516,53 @@ function StallPanel({
   detail: RequestDetail;
   onChanged: Changed;
 }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [busy, setBusy] = useState<string | null>(null);
+  const [addMember, setAddMember] = useState<StallAction | null>(null);
   const stall = detail.stall!;
   const reason =
     (detail.status_reason && stall.reasons[detail.status_reason]) || null;
+  const senderName =
+    detail.messages.find((m) => m.direction === "in")?.sender_name ?? undefined;
+  const deactivated = detail.deactivated_sender;
+  // A deactivated company is reactivated in Directory, not from a request.
+  const actions = stall.actions.filter(
+    (a) =>
+      a.key !== "reactivate_member" ||
+      (deactivated && !deactivated.company_deactivated),
+  );
 
   const run = (action: StallAction) => {
-    if (action.needs_input) {
+    if (action.key === "add_member") {
+      setAddMember(action);
+      return;
+    }
+    if (action.key === "reactivate_member" && deactivated) {
+      modal.confirm({
+        title: `Reactivate ${deactivated.full_name}?`,
+        content: `${deactivated.full_name} at ${deactivated.company_name} becomes an active member again, so emails from this address are recognised.`,
+        okText: "Reactivate",
+        cancelText: "Cancel",
+        onOk: () =>
+          tenantRequest(
+            tenantId,
+            `/v1/directory/members/${deactivated.member_id}/reactivate`,
+            "POST",
+          )
+            .then(() => send(action))
+            .catch((error) =>
+              message.error(
+                errorMessage(error, "Could not reactivate the member."),
+              ),
+            ),
+      });
+      return;
+    }
+    send(action);
+  };
+
+  const send = (action: StallAction) => {
+    if (action.key === "relabel") {
       document
         .getElementById("sr-relabel")
         ?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -557,9 +597,17 @@ function StallPanel({
     >
       {reason && <p className="sr-reason">{reason}</p>}
       <p>{stall.guide}</p>
-      {stall.actions.length > 0 && (
+      {deactivated?.company_deactivated && (
+        <p className="sr-note">
+          This address belongs to {deactivated.full_name}, but their company{" "}
+          {deactivated.company_name} is deactivated. Reactivate the company in{" "}
+          <Link href="/admin/companies">Customer companies</Link> first if it
+          is a customer again.
+        </p>
+      )}
+      {actions.length > 0 && (
         <div className="sr-acts">
-          {stall.actions.map((action, i) => (
+          {actions.map((action, i) => (
             <Button
               key={action.key}
               type={i === 0 ? "primary" : "default"}
@@ -576,6 +624,18 @@ function StallPanel({
           When the cause is fixed, the request continues by itself.
         </p>
       )}
+      {/* Unknown sender: the Directory's Add member form with the sender filled in. Once
+          saved, check the sender so the request continues straight away. */}
+      <MemberModal
+        tenantId={tenantId}
+        open={addMember !== null}
+        member={null}
+        initial={{ full_name: senderName, email: detail.sender_external_id }}
+        onClose={() => setAddMember(null)}
+        onSaved={() => {
+          if (addMember) send(addMember);
+        }}
+      />
     </Panel>
   );
 }

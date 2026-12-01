@@ -314,6 +314,9 @@ class RequestRead(BaseModel):
     # #38: the stall guide when processing stopped (no text, unknown sender, not labelled,
     # not authorised); `status_reason` says which of its `reasons` applies.
     stall: "StallGuide | None" = None
+    # Unknown sender: the Directory member the address belongs to when that member or their
+    # company is deactivated, so staff can reactivate them; empty otherwise.
+    deactivated_sender: "DeactivatedSender | None" = None
     # US-07: allocations staff approved from this request (Approve allocation screen).
     allocations: list[ParkedVehicle] = Field(default_factory=list)
     # US-08: the waitlist entry the request joined (or found the customer on), with the
@@ -343,6 +346,19 @@ class StallAction(BaseModel):
     path: str
     # True when the button needs input first (for example the type and a reason).
     needs_input: bool = False
+    # The `status_reason` values the button is for; empty: every reason.
+    reasons: list[str] = Field(default_factory=list)
+
+
+class DeactivatedSender(BaseModel):
+    """The deactivated member an unknown sender's address belongs to (Directory)."""
+
+    member_id: uuid.UUID
+    full_name: str
+    company_id: uuid.UUID
+    company_name: str
+    member_deactivated: bool
+    company_deactivated: bool
 
 
 class StallGuide(BaseModel):
