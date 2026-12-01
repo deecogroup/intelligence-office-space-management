@@ -24,6 +24,16 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
+async function generateNotices(page: Page) {
+  await page.getByRole("button", { name: "Make notices" }).click();
+  await expect(page.locator(".ant-modal-confirm-title", { hasText: /Make the notices for/ })).toBeVisible({ timeout: 5_000 });
+  await page.locator(".ant-modal-confirm-btns").getByRole("button", { name: "Make notices" }).click();
+  await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(2000);
+}
+
 // ---------------------------------------------------------------------------
 // Rates and settings page (/admin/settings)
 // ---------------------------------------------------------------------------
@@ -31,8 +41,8 @@ test.beforeEach(async ({ page }) => {
 test.describe("Rates and settings page", () => {
   test("loads and shows rate card table", async ({ page }) => {
     await page.goto(`${BASE}/admin/settings`);
-    await expect(page.getByText("Rates and settings")).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText("Monthly rates")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Rates and settings" })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("Monthly rates", { exact: true })).toBeVisible();
     // All 4 rate rows should be present
     await expect(page.getByText("Scooter, per month")).toBeVisible();
     await expect(page.getByText("Scooter, per half month")).toBeVisible();
@@ -42,7 +52,7 @@ test.describe("Rates and settings page", () => {
 
   test("shows Set or Change button for each rate", async ({ page }) => {
     await page.goto(`${BASE}/admin/settings`);
-    await expect(page.getByText("Monthly rates")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText("Monthly rates", { exact: true })).toBeVisible({ timeout: 10_000 });
     // At least one Set or Change button should exist
     const buttons = page.getByRole("button", { name: /^(Set|Change)$/ });
     await expect(buttons.first()).toBeVisible({ timeout: 5_000 });
@@ -62,11 +72,12 @@ test.describe("Rates and settings page", () => {
 test.describe("Payment notices page", () => {
   test("loads with section header and stat tiles", async ({ page }) => {
     await page.goto(`${BASE}/admin/notices`);
-    await expect(page.getByText("Payment notices")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole("heading", { name: /Payment notices/ })).toBeVisible({ timeout: 10_000 });
     // Stat tiles should show
-    await expect(page.getByText("Ready to approve")).toBeVisible();
-    await expect(page.getByText("Sent")).toBeVisible();
-    await expect(page.getByText("Send failed")).toBeVisible();
+    const tiles = page.locator(".stat-tiles");
+    await expect(tiles.getByText("Ready to approve")).toBeVisible();
+    await expect(tiles.getByText("Sent", { exact: true })).toBeVisible();
+    await expect(tiles.getByText("Send failed")).toBeVisible();
   });
 
   test("has month picker and reload button", async ({ page }) => {
@@ -97,13 +108,16 @@ test.describe("Payment notices page", () => {
   });
 
   test("shows empty state before generating", async ({ page }) => {
-    // Navigate to a month with no notices (January 2020)
+    // Navigate to a month with no notices (January 2020) via URL
     await page.goto(`${BASE}/admin/notices`);
+    await expect(page.getByLabel("Month")).toBeVisible({ timeout: 10_000 });
+    // Use Playwright fill which triggers input events
     await page.getByLabel("Month").fill("2020-01");
-    await page.getByLabel("Month").press("Enter");
-    // Wait for the table to load
-    await page.waitForTimeout(2000);
-    await expect(page.getByText(/No notices for/)).toBeVisible({ timeout: 5_000 });
+    // Wait for the table to load with no data
+    await page.waitForTimeout(3000);
+    // Check for Ant Design empty state or no-data text
+    const empty = page.locator(".ant-empty, .ant-table-empty");
+    await expect(empty.first()).toBeVisible({ timeout: 5_000 });
   });
 });
 
@@ -120,8 +134,8 @@ test.describe("Generate and review flow", () => {
 
     // Click Make notices and confirm
     await page.getByRole("button", { name: "Make notices" }).click();
-    await expect(page.getByText(/Make the notices for/)).toBeVisible({ timeout: 5_000 });
-    await page.getByRole("button", { name: "Make notices" }).last().click();
+    await expect(page.locator(".ant-modal-confirm-title", { hasText: /Make the notices for/ })).toBeVisible({ timeout: 5_000 });
+    await page.locator(".ant-modal-confirm-btns").getByRole("button", { name: "Make notices" }).click();
 
     // Wait for success message
     await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
@@ -130,64 +144,53 @@ test.describe("Generate and review flow", () => {
 
     // Table should now show notices with company names
     await page.waitForTimeout(2000);
-    const rows = page.locator("table tbody tr");
+    const rows = page.locator(".ant-table-row");
     await expect(rows.first()).toBeVisible({ timeout: 5_000 });
   });
 
   test("clicking a notice row shows detail panel", async ({ page }) => {
     await page.goto(`${BASE}/admin/notices`);
     // Generate notices first
-    await page.getByRole("button", { name: "Make notices" }).click();
-    await page.getByRole("button", { name: "Make notices" }).last().click();
-    await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
-      timeout: 15_000,
-    });
-    await page.waitForTimeout(2000);
+    await generateNotices(page);
 
     // Click the first notice row
-    const firstRow = page.locator("table tbody tr").first();
+    const firstRow = page.locator(".ant-table-row").first();
     await firstRow.click();
 
-    // Detail panel should show line breakdown
-    await expect(page.getByText("Line")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText("Amount")).toBeVisible();
-    await expect(page.getByText("VAT")).toBeVisible();
-    await expect(page.getByText("Total")).toBeVisible();
+    // Detail panel should show line breakdown (scoped to the detail aside)
+    const detail = page.locator("aside[aria-label='Notice detail']");
+    await expect(detail.locator("th", { hasText: "Line" })).toBeVisible({ timeout: 5_000 });
+    await expect(detail.locator("th", { hasText: "Amount" })).toBeVisible();
+    await expect(detail.locator("th", { hasText: "VAT" })).toBeVisible();
+    await expect(detail.locator("th", { hasText: "Total" })).toBeVisible();
   });
 
   test("detail panel shows half-month rule explanation", async ({ page }) => {
     await page.goto(`${BASE}/admin/notices`);
-    await page.getByRole("button", { name: "Make notices" }).click();
-    await page.getByRole("button", { name: "Make notices" }).last().click();
-    await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
-      timeout: 15_000,
-    });
-    await page.waitForTimeout(2000);
+    await generateNotices(page);
 
-    const firstRow = page.locator("table tbody tr").first();
+    const firstRow = page.locator(".ant-table-row").first();
     await firstRow.click();
     await page.waitForTimeout(1000);
 
-    // The half-month rule note should be visible
-    await expect(page.getByText(/15th/)).toBeVisible({ timeout: 5_000 });
+    // The half-month rule note should be visible in the detail panel
+    const detail = page.locator("aside[aria-label='Notice detail']");
+    await expect(detail.getByText(/15th/)).toBeVisible({ timeout: 5_000 });
   });
 
   test("detail panel shows approve and send button for draft", async ({ page }) => {
     await page.goto(`${BASE}/admin/notices`);
-    await page.getByRole("button", { name: "Make notices" }).click();
-    await page.getByRole("button", { name: "Make notices" }).last().click();
-    await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
-      timeout: 15_000,
-    });
-    await page.waitForTimeout(2000);
+    await generateNotices(page);
 
-    // Click a "Ready to approve" row
-    const readyChip = page.getByText("Ready to approve").first();
-    if (await readyChip.isVisible()) {
+    // Click a "Ready to approve" row (scoped to the table, not the stat tiles)
+    const tableBody = page.locator(".ant-table-tbody");
+    const readyChip = tableBody.getByText("Ready to approve").first();
+    if (await readyChip.isVisible({ timeout: 3_000 }).catch(() => false)) {
       const row = readyChip.locator("xpath=ancestor::tr");
       await row.click();
+      const detail = page.locator("aside[aria-label='Notice detail']");
       await expect(
-        page.getByRole("button", { name: /Approve and send|Send/ }),
+        detail.getByRole("button", { name: /Approve and send|Send/ }),
       ).toBeVisible({ timeout: 5_000 });
     }
   });
@@ -222,20 +225,14 @@ test.describe("Stat tiles", () => {
   test("stat tiles update after generating notices", async ({ page }) => {
     await page.goto(`${BASE}/admin/notices`);
 
-    // Before generating: all tiles should show 0
-    await expect(page.getByText("Ready to approve")).toBeVisible({ timeout: 10_000 });
+    // Before generating: tiles should show
+    const tiles = page.locator(".stat-tiles");
+    await expect(tiles.getByText("Ready to approve")).toBeVisible({ timeout: 10_000 });
 
     // Generate notices
-    await page.getByRole("button", { name: "Make notices" }).click();
-    await page.getByRole("button", { name: "Make notices" }).last().click();
-    await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
-      timeout: 15_000,
-    });
-    await page.waitForTimeout(2000);
+    await generateNotices(page);
 
     // At least one stat tile should show a non-zero value
-    // "Ready to approve" or "Held: rate missing" should have a count
-    const tiles = page.locator(".stat-tiles");
     await expect(tiles).toBeVisible();
   });
 });
@@ -247,20 +244,17 @@ test.describe("Stat tiles", () => {
 test.describe("Held notice warning", () => {
   test("held notice shows rate-missing alert in detail panel", async ({ page }) => {
     await page.goto(`${BASE}/admin/notices`);
-    await page.getByRole("button", { name: "Make notices" }).click();
-    await page.getByRole("button", { name: "Make notices" }).last().click();
-    await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
-      timeout: 15_000,
-    });
-    await page.waitForTimeout(2000);
+    await generateNotices(page);
 
-    // Look for a "Held: rate missing" chip — if one exists, click its row
-    const heldChip = page.getByText("Held: rate missing").first();
+    // Look for a "Held: rate missing" chip in the table (not stat tiles)
+    const tableBody = page.locator(".ant-table-tbody");
+    const heldChip = tableBody.getByText("Held: rate missing").first();
     if (await heldChip.isVisible({ timeout: 3_000 }).catch(() => false)) {
       const row = heldChip.locator("xpath=ancestor::tr");
       await row.click();
       // Detail should show the rate-missing alert
-      await expect(page.getByText(/no rate for/i)).toBeVisible({ timeout: 5_000 });
+      const detail = page.locator("aside[aria-label='Notice detail']");
+      await expect(detail.getByText(/no rate for/i)).toBeVisible({ timeout: 5_000 });
     }
   });
 });
@@ -290,18 +284,14 @@ test.describe("Navigation", () => {
 
   test("fee dispute link in detail panel points to service requests", async ({ page }) => {
     await page.goto(`${BASE}/admin/notices`);
-    await page.getByRole("button", { name: "Make notices" }).click();
-    await page.getByRole("button", { name: "Make notices" }).last().click();
-    await expect(page.getByText(/notice\(s\) made|Nothing changed/)).toBeVisible({
-      timeout: 15_000,
-    });
-    await page.waitForTimeout(2000);
+    await generateNotices(page);
 
-    const firstRow = page.locator("table tbody tr").first();
+    const firstRow = page.locator(".ant-table-row").first();
     if (await firstRow.isVisible()) {
       await firstRow.click();
       await page.waitForTimeout(1000);
-      const link = page.getByRole("link", { name: "Service requests" });
+      const detail = page.locator("aside[aria-label='Notice detail']");
+      const link = detail.getByRole("link", { name: "Service requests" });
       if (await link.isVisible({ timeout: 3_000 }).catch(() => false)) {
         expect(await link.getAttribute("href")).toBe("/requests");
       }
