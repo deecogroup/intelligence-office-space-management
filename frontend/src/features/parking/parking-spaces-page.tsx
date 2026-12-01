@@ -5,6 +5,7 @@ import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, SectionHeader } from "@/components/ops";
+import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
@@ -75,11 +76,16 @@ export function ParkingSpacesPage() {
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [blocking, setBlocking] = useState<ParkingSpace | null>(null);
+  // The company chosen in the Ops Hub sidebar: only the spaces it holds today.
+  const companyId = useOpsCompany().company?.id;
 
   const fetchData = useCallback(() => {
+    const spacesPath = companyId
+      ? `/v1/parking/spaces?${new URLSearchParams({ company_id: companyId })}`
+      : "/v1/parking/spaces";
     return Promise.all([
       tenantRequest<Zone[]>(tenantId, "/v1/parking/zones"),
-      tenantRequest<ParkingSpace[]>(tenantId, "/v1/parking/spaces"),
+      tenantRequest<ParkingSpace[]>(tenantId, spacesPath),
     ])
       .then(([zoneRows, spaceRows]) => {
         setZones(zoneRows);
@@ -90,7 +96,7 @@ export function ParkingSpacesPage() {
       })
       .catch(() => message.error("Could not load the parking spaces."))
       .finally(() => setLoading(false));
-  }, [tenantId, message]);
+  }, [tenantId, companyId, message]);
 
   useEffect(() => {
     void fetchData();

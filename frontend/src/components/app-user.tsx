@@ -1,9 +1,8 @@
 "use client";
 
+import { App } from "antd";
 import { useEffect, useRef, useState } from "react";
-import { apiRequest } from "@/lib/api";
-
-type StaffUser = { id: string; email: string; full_name: string };
+import { useStaffUser } from "./auth";
 
 function initials(name: string) {
   const words = name.trim().split(/\s+/).filter(Boolean);
@@ -11,20 +10,18 @@ function initials(name: string) {
   return letters.map((w) => w[0]!.toUpperCase()).join("");
 }
 
+const roleName = (role: string) => role.charAt(0).toUpperCase() + role.slice(1).replace(/_/g, " ");
+
 /**
- * The account menu, top right of the header (UI/UX template): initials and name; opening it
- * shows the name and email. Role, the sign-in provider and Sign out join it with staff sign-in
- * (#19 task 5); the API does not return them yet.
+ * The account menu, top right of the header (UI/UX template): initials, name and role;
+ * opening it shows the email, the role and Sign out. "Signed in with" joins it when the API
+ * says which provider was used.
  */
 export function AppUser() {
-  const [user, setUser] = useState<StaffUser | null>(null);
+  const auth = useStaffUser();
+  const { message } = App.useApp();
   const menu = useRef<HTMLDetailsElement>(null);
-
-  useEffect(() => {
-    apiRequest<StaffUser>("/v1/platform/me")
-      .then(setUser)
-      .catch(() => setUser(null));
-  }, []);
+  const [signingOut, setSigningOut] = useState(false);
 
   // A click elsewhere or Escape closes the menu, as for any menu.
   useEffect(() => {
@@ -47,22 +44,44 @@ export function AppUser() {
     };
   }, []);
 
-  if (!user) return null;
+  if (!auth) return null;
+  const { user, signOut } = auth;
   const name = user.full_name || user.email;
+  const role = user.role ? roleName(user.role) : null;
   return (
     <details ref={menu} className="app-user">
       <summary aria-label={`Account menu for ${name}`}>
         <span aria-hidden className="app-user-initials">
           {initials(name)}
         </span>
-        {name}
+        {role ? `${name} · ${role}` : name}
         <span aria-hidden className="app-user-caret">
           ▾
         </span>
       </summary>
-      <div className="app-user-menu">
-        <div className="app-user-name">{name}</div>
-        {user.full_name && <div className="app-user-email">{user.email}</div>}
+      <div className="app-user-menu" role="menu">
+        <div className="app-user-who">
+          <div className="app-user-name">{name}</div>
+          {user.full_name && <div className="app-user-email">{user.email}</div>}
+          {role && <span className="app-user-role">Role: {role}</span>}
+        </div>
+        <button
+          type="button"
+          role="menuitem"
+          className="app-user-signout"
+          disabled={signingOut}
+          onClick={async () => {
+            setSigningOut(true);
+            try {
+              await signOut();
+            } catch {
+              message.error("Could not sign out. Please try again.");
+              setSigningOut(false);
+            }
+          }}
+        >
+          {signingOut ? "Signing out…" : "Sign out"}
+        </button>
       </div>
     </details>
   );
