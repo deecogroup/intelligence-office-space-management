@@ -126,8 +126,9 @@ resource "azurerm_container_app" "api" {
   }
 
   template {
-    # Scale to zero when idle (spec #19 criterion 12); HTTP requests wake it.
-    min_replicas = 0
+    # 0 scales to zero when idle (spec #19 criterion 12) and HTTP requests wake it, after a
+    # cold start of about 30 seconds; 1 keeps one replica running so the staff app answers at once.
+    min_replicas = var.api_min_replicas
     max_replicas = var.api_max_replicas
 
     http_scale_rule {

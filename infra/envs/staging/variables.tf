@@ -122,6 +122,16 @@ variable "app_zone_redundancy_enabled" {
   type        = bool
 }
 
+variable "api_min_replicas" {
+  description = "Replicas of the API container app kept running: 0 scales to zero when idle (cold start about 30 s), 1 keeps one warm."
+  type        = number
+
+  validation {
+    condition     = var.api_min_replicas >= 0 && var.api_min_replicas <= var.api_max_replicas
+    error_message = "api_min_replicas must be between 0 and api_max_replicas."
+  }
+}
+
 variable "api_max_replicas" {
   description = "Most replicas of the API container app (it scales to zero when idle)."
   type        = number
