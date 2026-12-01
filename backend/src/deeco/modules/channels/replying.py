@@ -15,7 +15,8 @@ The draft it started from is marked `sent`; the message keeps the text actually 
 nothing on the request. A reply to an unknown sender (US-02) is allowed: staff decide.
 
 `handle_manually` closes a request dealt with outside the app; the note is required.
-The AI never sends anything: these run only from a staff action.
+Staff actions call these; an automatic AI draft is sent through `send_staff_reply` too
+(`auto_reply.py`, DC-41, actor `system`).
 """
 
 import uuid

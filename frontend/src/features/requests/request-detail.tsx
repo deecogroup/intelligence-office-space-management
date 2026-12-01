@@ -289,8 +289,10 @@ function Conversation({ detail }: { detail: RequestDetail }) {
               <span className="sr-bubble-meta">
                 <b>
                   {out
-                    ? m.sent_by
-                      ? `BeBee · ${m.sent_by}`
+                    ? m.sent_by === "system"
+                      ? "BeBee · sent automatically"
+                      : m.sent_by
+                        ? `BeBee · ${m.sent_by}`
                       : "BeBee"
                     : (m.sender_name ?? m.sender_external_id)}
                 </b>{" "}
@@ -303,8 +305,15 @@ function Conversation({ detail }: { detail: RequestDetail }) {
               <AttachmentList files={m.attachments ?? []} />
               {out && (
                 <span className="sr-bubble-status">
-                  {m.sent_by ? "✓ Sent from the app" : "✓ Sent from Gmail"}
+                  {m.sent_by === "system"
+                    ? m.reply_draft_id === null
+                      ? "✓ Sent automatically"
+                      : "✓ Sent automatically · the AI draft"
+                    : m.sent_by
+                      ? "✓ Sent from the app"
+                      : "✓ Sent from Gmail"}
                   {m.sent_by &&
+                    m.sent_by !== "system" &&
                     (m.reply_draft_id === null
                       ? " · written by staff"
                       : m.edited_from_draft
