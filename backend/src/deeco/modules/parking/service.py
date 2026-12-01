@@ -91,7 +91,9 @@ from deeco.modules.parking.schemas import (
     WaitlistEntryRead,
     WaitlistJoin,
     WaitlistRow,
+    ZoneCreate,
     ZoneRead,
+    ZoneUpdate,
 )
 
 MAX_CANDIDATES = 10
@@ -336,6 +338,128 @@ def list_zones(
         )
         for zone in zones
     ]
+
+
+def add_zone(session: Session, tenant_id: uuid.UUID, data: ZoneCreate, actor: str) -> ZoneRead:
+    """DC-70: add an empty, active zone; refused when the tenant already has a zone of that
+    name (case-insensitive)."""
+    existing = session.scalar(
+        select(Zone.name).where(
+            Zone.tenant_id == tenant_id, func.lower(Zone.name) == data.name.lower()
+        )
+    )
+    if existing is not None:
+        raise ConflictError(f"Đã có khu {existing}.")
+    taken = ConflictError(f"Đã có khu {data.name}.")
+    zone = Zone(
+        tenant_id=tenant_id,
+        name=data.name,
+        vehicle_type=data.vehicle_type.value,
+        created_by=actor,
+    )
+    try:
+        with session.begin_nested():
+            session.add(zone)
+            session.flush()
+    except IntegrityError:
+        # Added by someone else at the same moment.
+        raise taken from None
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="create",
+        entity="zone",
+        entity_id=zone.id,
+        changes={"name": zone.name, "vehicle_type": zone.vehicle_type},
+    )
+    session.commit()
+    return _zone_read(session, tenant_id, zone.id)
+
+
+def _zone_read(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID) -> ZoneRead:
+    return next(z for z in list_zones(session, tenant_id) if z.id == zone_id)
+
+
+def _get_zone(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID, *, lock=False) -> Zone:
+    query = select(Zone).where(Zone.tenant_id == tenant_id, Zone.id == zone_id)
+    zone = session.scalar(query.with_for_update() if lock else query)
+    if zone is None:
+        raise NotFoundError("Không tìm thấy khu vực.")
+    return zone
+
+
+def _zone_space_count(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID) -> int:
+    return session.scalar(
+        select(func.count()).where(Space.tenant_id == tenant_id, Space.zone_id == zone_id)
+    )
+
+
+def update_zone(
+    session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID, data: ZoneUpdate, actor: str
+) -> ZoneRead:
+    """DC-70: rename a zone, or change its vehicle type while it has no spaces (its spaces,
+    registrations and queue all follow the zone's type)."""
+    zone = _get_zone(session, tenant_id, zone_id, lock=True)
+    changes: dict[str, object] = {}
+    if data.name is not None and data.name != zone.name:
+        existing = session.scalar(
+            select(Zone.name).where(
+                Zone.tenant_id == tenant_id,
+                Zone.id != zone.id,
+                func.lower(Zone.name) == data.name.lower(),
+            )
+        )
+        if existing is not None:
+            raise ConflictError(f"Đã có khu {existing}.")
+        changes["name"] = {"from": zone.name, "to": data.name}
+        zone.name = data.name
+    if data.vehicle_type is not None and data.vehicle_type.value != zone.vehicle_type:
+        if _zone_space_count(session, tenant_id, zone.id):
+            raise BusinessRuleError(
+                f"Khu {zone.name} đã có chỗ đậu nên không đổi được loại xe. "
+                "Hãy tạo khu mới cho loại xe kia."
+            )
+        changes["vehicle_type"] = {"from": zone.vehicle_type, "to": data.vehicle_type.value}
+        zone.vehicle_type = data.vehicle_type.value
+    if changes:
+        try:
+            with session.begin_nested():
+                session.flush()
+        except IntegrityError:
+            # Renamed to the same name by someone else at the same moment.
+            raise ConflictError(f"Đã có khu {data.name}.") from None
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="update",
+            entity="zone",
+            entity_id=zone.id,
+            changes=changes,
+        )
+    session.commit()
+    return _zone_read(session, tenant_id, zone.id)
+
+
+def delete_zone(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID, actor: str) -> None:
+    """DC-70: delete a zone made by mistake. Only an empty zone: a zone with spaces keeps
+    its history for parking and billing."""
+    # The row lock makes a space added at the same moment wait for this delete (its foreign
+    # key takes a key-share lock on the zone), then fail as "zone not found".
+    zone = _get_zone(session, tenant_id, zone_id, lock=True)
+    if _zone_space_count(session, tenant_id, zone.id):
+        raise BusinessRuleError(f"Khu {zone.name} đã có chỗ đậu nên không xoá được.")
+    changes = {"name": zone.name, "vehicle_type": zone.vehicle_type}
+    session.delete(zone)
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="delete",
+        entity="zone",
+        entity_id=zone_id,
+        changes=changes,
+    )
+    session.commit()
 
 
 def list_spaces(

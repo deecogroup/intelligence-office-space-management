@@ -126,6 +126,119 @@ def test_company_filter_keeps_the_spaces_that_company_holds_on_the_day(
     assert "C1-03" in [s["number"] for s in later]
 
 
+def test_adding_a_zone_lists_it_empty(seeded: TestClient, caplog) -> None:
+    with caplog.at_level(logging.INFO, logger="deeco.audit"):
+        response = post(seeded, "zones", {"name": "  Basement   B2 ", "vehicle_type": "scooter"})
+    assert response.status_code == 201, response.text
+    zone = response.json()
+    assert (zone["name"], zone["vehicle_type"], zone["status"], zone["space_count"]) == (
+        "Basement B2",
+        "scooter",
+        "active",
+        0,
+    )
+    assert counts(zones_by_name(seeded)["Basement B2"]) == (0, 0, 0, 0, 0)
+    audit = [r.getMessage() for r in caplog.records if r.name == "deeco.audit"]
+    assert any("action=create entity=zone" in m for m in audit)
+    # Spaces can be added to it straight away and take its vehicle type.
+    space = post(seeded, "spaces", {"zone_id": zone["id"], "number": "B2-01"})
+    assert space.status_code == 201, space.text
+    assert space.json()["vehicle_type"] == "scooter"
+
+
+def test_a_duplicate_zone_name_is_refused(seeded: TestClient) -> None:
+    response = post(seeded, "zones", {"name": "c1", "vehicle_type": "car"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Đã có khu C1."
+    # The name is unique per tenant: another tenant may add the same one.
+    body = {"name": "Roof R1", "vehicle_type": "car"}
+    ours = post(seeded, "zones", body)
+    theirs = seeded.post(f"{API}/zones", json=body, headers=OTHER)
+    assert (ours.status_code, theirs.status_code) == (201, 201), theirs.text
+    # Each tenant sees only its own zone.
+    assert [z["id"] for z in get(seeded, "zones") if z["name"] == "Roof R1"] == [ours.json()["id"]]
+    other_ids = [z["id"] for z in get(seeded, "zones", headers=OTHER) if z["name"] == "Roof R1"]
+    assert other_ids == [theirs.json()["id"]]
+
+
+def test_adding_a_zone_needs_a_name_and_a_known_vehicle_type(seeded: TestClient) -> None:
+    assert post(seeded, "zones", {"name": "  ", "vehicle_type": "car"}).status_code == 422
+    assert post(seeded, "zones", {"name": "X" * 51, "vehicle_type": "car"}).status_code == 422
+    assert post(seeded, "zones", {"name": "T1", "vehicle_type": "truck"}).status_code == 422
+    assert post(seeded, "zones", {"name": "T1"}).status_code == 422
+
+
+def new_zone(client: TestClient, name: str = "Roof R1", vehicle_type: str = "car") -> dict:
+    response = post(client, "zones", {"name": name, "vehicle_type": vehicle_type})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def patch(client: TestClient, path: str, body: dict, headers=HEADERS):
+    return client.patch(f"{API}/{path}", json=body, headers=headers)
+
+
+def test_an_empty_zone_can_be_renamed_and_change_type(seeded: TestClient, caplog) -> None:
+    zone = new_zone(seeded)
+    with caplog.at_level(logging.INFO, logger="deeco.audit"):
+        response = patch(
+            seeded, f"zones/{zone['id']}", {"name": " Roof  R2 ", "vehicle_type": "scooter"}
+        )
+    assert response.status_code == 200, response.text
+    assert (response.json()["name"], response.json()["vehicle_type"]) == ("Roof R2", "scooter")
+    assert zones_by_name(seeded)["Roof R2"]["vehicle_type"] == "scooter"
+    audit = [r.getMessage() for r in caplog.records if r.name == "deeco.audit"]
+    assert any("action=update entity=zone" in m for m in audit)
+    # Same name in other capitals is a rename of itself, not a clash.
+    assert patch(seeded, f"zones/{zone['id']}", {"name": "ROOF R2"}).status_code == 200
+
+
+def test_a_zone_with_spaces_keeps_its_type_but_can_be_renamed(seeded: TestClient) -> None:
+    response = patch(seeded, f"zones/{C1}", {"vehicle_type": "scooter"})
+    assert response.status_code == 422
+    assert "không đổi được loại xe" in response.json()["detail"]
+    renamed = patch(seeded, f"zones/{C1}", {"name": "C1 North"})
+    assert renamed.status_code == 200, renamed.text
+    assert (renamed.json()["name"], renamed.json()["space_count"]) == ("C1 North", 5)
+    space = get(seeded, f"spaces/{C1_01}")
+    assert space["zone_name"] == "C1 North"
+
+
+def test_renaming_to_a_taken_name_or_an_unknown_zone_is_refused(seeded: TestClient) -> None:
+    zone = new_zone(seeded)
+    response = patch(seeded, f"zones/{zone['id']}", {"name": "s1"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Đã có khu S1."
+    assert patch(seeded, f"zones/{zone['id']}", {"name": "  "}).status_code == 422
+    assert patch(seeded, f"zones/{EM_CAR}", {"name": "X"}).status_code == 404
+    # Another tenant's zone is not found.
+    assert patch(seeded, f"zones/{zone['id']}", {"name": "X"}, headers=OTHER).status_code == 404
+
+
+def test_an_empty_zone_can_be_deleted(seeded: TestClient, caplog) -> None:
+    zone = new_zone(seeded)
+    assert seeded.delete(f"{API}/zones/{zone['id']}", headers=OTHER).status_code == 404
+    with caplog.at_level(logging.INFO, logger="deeco.audit"):
+        response = seeded.delete(f"{API}/zones/{zone['id']}", headers=HEADERS)
+    assert response.status_code == 204, response.text
+    assert "Roof R1" not in zones_by_name(seeded)
+    audit = [r.getMessage() for r in caplog.records if r.name == "deeco.audit"]
+    assert any("action=delete entity=zone" in m for m in audit)
+    assert seeded.delete(f"{API}/zones/{zone['id']}", headers=HEADERS).status_code == 404
+    # The name is free again.
+    new_zone(seeded)
+
+
+def test_a_zone_with_spaces_cannot_be_deleted(seeded: TestClient) -> None:
+    zone = new_zone(seeded)
+    assert post(seeded, "spaces", {"zone_id": zone["id"], "number": "R1-01"}).status_code == 201
+    for zone_id in (zone["id"], C1):
+        response = seeded.delete(f"{API}/zones/{zone_id}", headers=HEADERS)
+        assert response.status_code == 422
+        assert "không xoá được" in response.json()["detail"]
+    assert {"Roof R1", "C1"} <= set(zones_by_name(seeded))
+
+
 def test_adding_a_space_makes_it_free(seeded: TestClient, caplog) -> None:
     before = car_free(seeded)
     with caplog.at_level(logging.INFO, logger="deeco.audit"):

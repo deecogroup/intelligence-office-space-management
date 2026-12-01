@@ -28,7 +28,7 @@ export const CUSTOMER_ITEMS: Item[] = [
   {
     href: "/admin/spaces",
     label: "Parking spaces",
-    also: ["/admin/usage", "/admin/registration"],
+    also: ["/admin/zones", "/admin/usage", "/admin/registration"],
     count: "spaces",
   },
   { href: "/admin/cards", label: "Parking cards", count: "cards" },
