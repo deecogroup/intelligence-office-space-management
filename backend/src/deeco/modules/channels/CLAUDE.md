@@ -52,8 +52,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   and raises `SenderMatched`; labelling listens to it like `RequestCreated`, so the flow
   continues from status `new`. `match_senders_on_directory_changes` (registered in the API
   lifespan, #60) runs `match_senders` after each Directory commit that may have made a
-  sender known (`directory.service.on_sender_known`), so staff need not press "Check the
-  sender again".
+  sender known (`directory.service.on_sender_known`). The reason is `member_deactivated`
+  when `directory.service.find_deactivated_member_by_identity` finds the address on a
+  deactivated member or company, else `no_member_match`; a read works both out again
+  from Directory and fills `RequestRead.deactivated_sender`. Stall buttons carry the
+  `reasons` they are for: "Add as member" (`add_member`, the staff app opens the Add member
+  form with the sender's name and email) or "Reactivate member" (`reactivate_member`,
+  not shown when the company is deactivated); both then call `match-sender`.
 - Stall guide (#38): `stall_guide.STALLS` is the fixed registry for the four stall statuses
   (`no_text`, `unknown_sender`, `not_labelled`, `not_authorised`): staff guide, a line per
   `status_reason`, buttons (existing endpoints) and the events that resolve it. It is

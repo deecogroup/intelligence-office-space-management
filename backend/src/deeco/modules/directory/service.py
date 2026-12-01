@@ -217,8 +217,33 @@ def find_member_by_identity(
     its member is deactivated. Other channels' ids are case-sensitive. Company notice
     addresses never match.
 
-    CONFIRM(#43, Bao): none does not say whether there was no match or a deactivated one.
+    A deactivated match is `find_deactivated_member_by_identity`.
     """
+    row = _identity_row(session, tenant_id, channel, external_id)
+    if row is None:
+        return None
+    member, company = row
+    if member.deactivated_at or company.deactivated_at:
+        return None
+    return _member_detail(member, company)
+
+
+def find_deactivated_member_by_identity(
+    session: Session, tenant_id: uuid.UUID, channel: str, external_id: str
+) -> MemberDetail | None:
+    """The sender's member when the address matches but the member or their company is
+    deactivated (the same match as `find_member_by_identity`); none otherwise. Channels
+    uses it to offer "Reactivate member" on an unknown sender."""
+    row = _identity_row(session, tenant_id, channel, external_id)
+    if row is None:
+        return None
+    member, company = row
+    if member.deactivated_at or company.deactivated_at:
+        return _member_detail(member, company)
+    return None
+
+
+def _identity_row(session: Session, tenant_id: uuid.UUID, channel: str, external_id: str):
     channel, external_id = channel.strip().lower(), external_id.strip()
     members = _members_with_company(tenant_id)
     row = None
@@ -238,12 +263,7 @@ def find_member_by_identity(
             MemberIdentity.status == "active",
         )
         row = session.execute(by_identity).first()
-    if row is None:
-        return None
-    member, company = row
-    if member.deactivated_at or company.deactivated_at:
-        return None
-    return _member_detail(member, company)
+    return row
 
 
 def get_vehicle(

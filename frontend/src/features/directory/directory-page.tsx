@@ -496,7 +496,6 @@ function MembersTab({ tenantId }: { tenantId: string }) {
   );
   const { selected, setSelected, version, refresh, rowProps } = useSelection(reload);
   const { deactivate, reactivate } = useRowActions(tenantId, "members", refresh);
-  const confirmedSend = useConfirmedSend();
 
   // Opened from a company's detail: /admin/members?member=<id>.
   useEffect(() => {
@@ -504,7 +503,6 @@ function MembersTab({ tenantId }: { tenantId: string }) {
     if (member) setSelected(member);
   }, [setSelected]);
   const [editing, setEditing] = useState<MemberListItem | "new" | null>(null);
-  const companies = useCompanyOptions(tenantId);
 
   const columns: TableColumnsType<MemberListItem> = [
     { title: "Name", dataIndex: "full_name", render: (name: string) => <strong style={{ fontWeight: 600 }}>{name}</strong> },
@@ -592,66 +590,99 @@ function MembersTab({ tenantId }: { tenantId: string }) {
           />
         </ListCard>
       </Split>
-      <EditModal<MemberForm>
-        title={current ? `Edit member · ${current.full_name}` : "Add member"}
+      <MemberModal
+        tenantId={tenantId}
         open={editing !== null}
-        initial={current ?? { role: "member", is_company_contact: false, company_id: companyId }}
+        member={current}
+        initial={{ company_id: companyId }}
         onClose={() => setEditing(null)}
-        onSubmit={async (values) => {
-          const body = blanksToNull(values);
-          const saved = await confirmedSend((confirmed) =>
-            current
-              ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", {
-                  ...body,
-                  ...(confirmed && { confirm_no_administrator: true }),
-                })
-              : tenantRequest(tenantId, "/v1/directory/members", "POST", body),
-          );
-          if (!saved) return false;
-          refresh();
-        }}
-      >
-        <Form.Item
-          name="company_id"
-          label="Company"
-          rules={[{ required: true, message: "Choose a company" }]}
-          extra={current ? "Changing the company also moves the vehicles of this member to the new company." : undefined}
-        >
-          <Select showSearch={{ optionFilterProp: "label" }} options={companies} />
-        </Form.Item>
-        <Form.Item
-          name="full_name"
-          label="Full name"
-          rules={[{ required: true, whitespace: true, message: "Enter the full name" }]}
-        >
-          <Input maxLength={120} />
-        </Form.Item>
-        <Form.Item
-          name="email"
-          label="Email"
-          extra="Without an email, emails from this person show as Unknown sender."
-          rules={[{ type: "email", message: "Invalid email" }]}
-        >
-          <Input maxLength={254} />
-        </Form.Item>
-        <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
-          <Form.Item name="phone" label="Phone">
-            <Input maxLength={20} />
-          </Form.Item>
-          <Form.Item name="job_title" label="Job title">
-            <Input maxLength={100} />
-          </Form.Item>
-        </Space>
-        <Form.Item name="role" label="Role">
-          <Select
-            options={Object.entries(ROLE_NAMES).map(([value, label]) => ({ value, label }))}
-          />
-        </Form.Item>
-        <Form.Item name="is_company_contact" valuePropName="checked">
-          <Checkbox>Company contact person</Checkbox>
-        </Form.Item>
-      </EditModal>
+        onSaved={refresh}
+      />
     </>
+  );
+}
+
+/**
+ * Add or edit a member (`member` null: add). Also opened from a request whose sender is
+ * unknown, with the sender's name and email filled in.
+ */
+export function MemberModal({
+  tenantId,
+  open,
+  member: current,
+  initial,
+  onClose,
+  onSaved,
+}: {
+  tenantId: string;
+  open: boolean;
+  member: MemberListItem | null;
+  initial?: Partial<MemberForm>;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const confirmedSend = useConfirmedSend();
+  const companies = useCompanyOptions(tenantId);
+  return (
+    <EditModal<MemberForm>
+      title={current ? `Edit member · ${current.full_name}` : "Add member"}
+      open={open}
+      initial={current ?? { role: "member", is_company_contact: false, ...initial }}
+      onClose={onClose}
+      onSubmit={async (values) => {
+        const body = blanksToNull(values);
+        const saved = await confirmedSend((confirmed) =>
+          current
+            ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", {
+                ...body,
+                ...(confirmed && { confirm_no_administrator: true }),
+              })
+            : tenantRequest(tenantId, "/v1/directory/members", "POST", body),
+        );
+        if (!saved) return false;
+        onSaved();
+      }}
+    >
+      <Form.Item
+        name="company_id"
+        label="Company"
+        rules={[{ required: true, message: "Choose a company" }]}
+        extra={current ? "Changing the company also moves the vehicles of this member to the new company." : undefined}
+      >
+        <Select showSearch={{ optionFilterProp: "label" }} options={companies} />
+      </Form.Item>
+      <Form.Item
+        name="full_name"
+        label="Full name"
+        rules={[{ required: true, whitespace: true, message: "Enter the full name" }]}
+      >
+        <Input maxLength={120} />
+      </Form.Item>
+      <Form.Item
+        name="email"
+        label="Email"
+        extra="Without an email, emails from this person show as Unknown sender."
+        rules={[{ type: "email", message: "Invalid email" }]}
+      >
+        <Input maxLength={254} />
+      </Form.Item>
+      <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
+        <Form.Item name="phone" label="Phone">
+          <Input maxLength={20} />
+        </Form.Item>
+        <Form.Item name="job_title" label="Job title">
+          <Input maxLength={100} />
+        </Form.Item>
+      </Space>
+      <Form.Item name="role" label="Role">
+        <Select
+          options={Object.entries(ROLE_NAMES).map(([value, label]) => ({ value, label }))}
+        />
+      </Form.Item>
+      <Form.Item name="is_company_contact" valuePropName="checked">
+        <Checkbox>Company contact person</Checkbox>
+      </Form.Item>
+    </EditModal>
   );
 }
 
