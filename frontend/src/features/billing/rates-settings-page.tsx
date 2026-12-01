@@ -224,8 +224,8 @@ function AmountModal({
           step={1}
           precision={0}
           style={{ width: 220 }}
-          formatter={(v) => (v === undefined || v === null ? "" : Number(v).toLocaleString("en-US"))}
-          parser={(v) => Number((v ?? "").replace(/[^\d]/g, ""))}
+          formatter={(v) => (v === undefined || v === null ? "" : Math.round(Number(v)).toLocaleString("en-US"))}
+          parser={(v) => Math.round(Number((v ?? "").replace(/,/g, "")) || 0)}
           onChange={setValue}
         />
       </label>
