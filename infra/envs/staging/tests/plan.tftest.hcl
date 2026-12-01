@@ -67,8 +67,13 @@ run "staging_plan" {
   }
 
   assert {
-    condition     = azurerm_container_app.api.template[0].min_replicas == 0
-    error_message = "The staging API must scale to zero (spec #19 criterion 12)."
+    condition     = length(azurerm_container_app.api.ingress[0].ip_security_restriction) == length(var.api_allowed_ip_ranges)
+    error_message = "Every allowed address becomes one ingress allow rule."
+  }
+
+  assert {
+    condition     = azurerm_container_app.api.template[0].min_replicas == var.api_min_replicas
+    error_message = "The staging API keeps api_min_replicas running (0 scales to zero, spec #19 criterion 12)."
   }
 
   assert {

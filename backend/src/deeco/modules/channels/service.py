@@ -46,6 +46,7 @@ from deeco.modules.channels.schemas import (
     AvailabilityCheckRead,
     ChannelAccountRead,
     ChannelMessage,
+    DeactivatedSender,
     IngestResult,
     LabelCorrectionRead,
     MessageRead,
@@ -419,7 +420,12 @@ def _create_request(
     if member is None:
         # The AI acts only for real customers: no labelling or draft until staff link the
         # sender. Checked before "No text", which only matters once the sender is known.
-        reason = statuses.REASON_NO_MEMBER_MATCH
+        deactivated = _deactivated_sender(
+            session, tenant_id, account.channel, message.sender_external_id
+        )
+        reason = (
+            statuses.REASON_MEMBER_DEACTIVATED if deactivated else statuses.REASON_NO_MEMBER_MATCH
+        )
         set_request_status(
             session,
             tenant_id,
@@ -655,14 +661,46 @@ def _match_sender(
     email belongs to the forwarder), never on a name or an address inside the body.
     Directory returns no member when the member or their company is deactivated.
 
-    CONFIRM(#23, Vy): Directory returns None for both "no match" and "deactivated", so
-    every unknown sender gets `no_member_match` for now; `member_deactivated` needs
-    Directory to say which. It also does not return the matched identity's id, so
-    `request_messages.member_identity_id` stays empty.
+    Directory returns no member when the member or their company is deactivated;
+    `_deactivated_sender` finds that one. Directory does not return the matched identity's
+    id, so `request_messages.member_identity_id` stays empty.
     """
     return directory_service.find_member_by_identity(
         session, tenant_id, channel, sender_external_id
     )
+
+
+def _deactivated_sender(
+    session: Session, tenant_id: uuid.UUID, channel: str, sender_external_id: str
+) -> DeactivatedSender | None:
+    member = directory_service.find_deactivated_member_by_identity(
+        session, tenant_id, channel, sender_external_id
+    )
+    if member is None:
+        return None
+    return DeactivatedSender(
+        member_id=member.id,
+        full_name=member.full_name,
+        company_id=member.company_id,
+        company_name=member.company.name,
+        member_deactivated=member.deactivated_at is not None,
+        company_deactivated=member.company.deactivated_at is not None,
+    )
+
+
+def _unknown_sender_now(
+    session: Session, request: Request, messages: list[RequestMessage]
+) -> tuple[str | None, DeactivatedSender | None]:
+    """An unknown sender's reason and deactivated member as Directory has them now, so a
+    member deactivated (or reactivated) since the email arrived shows the right button."""
+    first = next((m for m in messages if m.direction == "in"), None)
+    if request.status != statuses.UNKNOWN_SENDER or first is None:
+        return request.status_reason, None
+    sender = _deactivated_sender(
+        session, request.tenant_id, first.channel, request.sender_external_id
+    )
+    reason = statuses.REASON_MEMBER_DEACTIVATED if sender else statuses.REASON_NO_MEMBER_MATCH
+    return reason, sender
 
 
 def _link_member(request: Request, member: MemberDetail) -> None:
@@ -1042,11 +1080,14 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
     )
     if request is None:
         raise NotFoundError("Request not found.")
-    messages = session.scalars(
-        select(RequestMessage)
-        .where(RequestMessage.tenant_id == tenant_id, RequestMessage.request_id == request_id)
-        .order_by(RequestMessage.received_at, RequestMessage.created_at)
+    messages = list(
+        session.scalars(
+            select(RequestMessage)
+            .where(RequestMessage.tenant_id == tenant_id, RequestMessage.request_id == request_id)
+            .order_by(RequestMessage.received_at, RequestMessage.created_at)
+        )
     )
+    status_reason, deactivated_sender = _unknown_sender_now(session, request, messages)
     history = session.scalars(
         select(RequestStatusHistory)
         .where(
@@ -1094,7 +1135,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         request_number=request.request_number,
         status=request.status,
         status_group=statuses.STATUS_GROUP[request.status],
-        status_reason=request.status_reason,
+        status_reason=status_reason,
         sender_external_id=request.sender_external_id,
         member_id=request.member_id,
         company_id=request.company_id,
@@ -1102,7 +1143,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         handled_note=request.handled_note,
         created_at=request.created_at,
         closed_at=request.closed_at,
-        messages=_messages_read(session, tenant_id, list(messages)),
+        messages=_messages_read(session, tenant_id, messages),
         history=[StatusChange.model_validate(h) for h in history],
         type=request.type,
         type_source=request.type_source,
@@ -1120,7 +1161,8 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         availability_pending=availability_pending(request.type, extracted),  # type: ignore[arg-type]
         details_required=list(analysis.REQUIRED_FIELDS.get(request.type or "", ())),
         details_missing=analysis.missing_required(extracted, request.type),
-        stall=stall_guide.get_stall_guide(request.status),
+        stall=stall_guide.get_stall_guide(request.status, status_reason),
+        deactivated_sender=deactivated_sender,
         allocations=parking.list_request_allocations(session, tenant_id, request.id),
         waitlist=parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
         if request.waitlist_entry_id

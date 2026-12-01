@@ -14,6 +14,8 @@ removed when the first real module replaces them.
 
 - Every table has `tenant_id` and every query filters by it.
 - The AI never writes data. It returns suggestions; code makes the change after staff approve.
+  Its reply text is the exception: code sends it to the customer without review (DC-41,
+  `AUTO_SEND_AI_REPLIES`); approving an allocation or any other change stays with staff.
 - Money and dates are calculated in code, never by the AI. VND amounts are integers.
 - All customer-facing text exists in English and Vietnamese.
 - No secrets in code, logs or prompts. No customer personal data in logs or prompts beyond what
@@ -23,7 +25,9 @@ removed when the first real module replaces them.
 - The outer service owns the transaction. Schema changes are Alembic migrations only; never
   create tables at startup. Keep a single Alembic head.
 - Auth: routes depend on `current_staff_user` (`modules/platform/auth.py`). The dev user works
-  only with `APP_ENV=local`; everywhere else it answers 401.
+  only with `APP_ENV=local`; everywhere else it answers 401. One exception, until staff sign-in
+  is set up on staging: `STAGING_TEST_USER` (APP_ENV=staging only, refused elsewhere) answers
+  as a fixed tester, and only while the staging address is limited to listed IP addresses.
 
 ## Commands
 

@@ -98,8 +98,66 @@ def test_deactivated_member_is_treated_as_unknown(
     result = service.ingest(session, account, make_message(sender_external_id=member.email))
     request = service.get_request(session, account.tenant_id, result.request_id)
     assert request.status == statuses.UNKNOWN_SENDER
+    assert request.status_reason == statuses.REASON_MEMBER_DEACTIVATED
     assert request.member_id is None
-    assert len(_of(published, events.SenderUnknown)) == 1
+    unknown = _of(published, events.SenderUnknown)
+    assert [e.reason for e in unknown] == [statuses.REASON_MEMBER_DEACTIVATED]
+    # Staff are offered to reactivate the member, not to add a new one.
+    sender = request.deactivated_sender
+    assert sender is not None
+    assert (sender.member_id, sender.company_name) == (member.id, "Acme")
+    assert (sender.member_deactivated, sender.company_deactivated) == (True, False)
+    assert request.stall is not None
+    assert [a.key for a in request.stall.actions] == ["reactivate_member"]
+
+
+def test_unknown_address_is_offered_add_as_member(account, session, make_message) -> None:
+    result = service.ingest(session, account, make_message(sender_external_id=STRANGER))
+    request = service.get_request(session, account.tenant_id, result.request_id)
+    assert request.deactivated_sender is None
+    assert request.stall is not None
+    assert [a.key for a in request.stall.actions] == ["add_member"]
+
+
+def test_member_of_a_deactivated_company_is_named(
+    account, session, make_message, add_member
+) -> None:
+    member = add_member(session, account.tenant_id, "Acme", "em@acme.example")
+    directory.deactivate_member(session, account.tenant_id, member.id, "Lease ended", "test")
+    directory.deactivate_company(
+        session, account.tenant_id, member.company_id, "Lease ended", "test"
+    )
+    result = service.ingest(session, account, make_message(sender_external_id=member.email))
+    request = service.get_request(session, account.tenant_id, result.request_id)
+    assert request.status_reason == statuses.REASON_MEMBER_DEACTIVATED
+    assert request.deactivated_sender is not None
+    assert request.deactivated_sender.company_deactivated is True
+
+
+def test_reactivated_member_resumes_the_request(account, session, make_message, add_member) -> None:
+    member = add_member(session, account.tenant_id, "Acme", "giang@acme.example")
+    directory.deactivate_member(session, account.tenant_id, member.id, "Moved out", "test")
+    result = service.ingest(session, account, make_message(sender_external_id=member.email))
+    directory.reactivate_member(session, account.tenant_id, member.id, "test")
+    session.commit()
+    request = service.match_sender(session, account.tenant_id, result.request_id, actor="staff")
+    assert request.status == statuses.NEW
+    assert request.member_id == member.id
+    assert request.deactivated_sender is None
+
+
+def test_reason_follows_the_directory_when_read(account, session, make_message, add_member) -> None:
+    # No member when the email arrived; a deactivated one with the address since: the read
+    # shows the reason and button Directory gives now.
+    result = service.ingest(session, account, make_message(sender_external_id=STRANGER))
+    member = add_member(session, account.tenant_id, "Acme", STRANGER)
+    directory.deactivate_member(session, account.tenant_id, member.id, "Moved out", "test")
+    session.commit()
+    request = service.get_request(session, account.tenant_id, result.request_id)
+    assert request.status == statuses.UNKNOWN_SENDER
+    assert request.status_reason == statuses.REASON_MEMBER_DEACTIVATED
+    assert request.stall is not None
+    assert [a.key for a in request.stall.actions] == ["reactivate_member"]
 
 
 def test_forwarded_email_belongs_to_the_forwarder(account, session, make_message) -> None:

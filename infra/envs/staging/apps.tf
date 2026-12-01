@@ -74,6 +74,7 @@ locals {
     local.app_env_vars,
     local.sign_in_enabled ? { AUTH_STAFF_TENANT_ID = var.auth_staff_tenant_id } : {},
     local.google_enabled ? { AUTH_GOOGLE_CLIENT_ID = var.auth_google_client_id } : {},
+    var.staging_test_user ? { STAGING_TEST_USER = "true" } : {},
   )
   # Environment variable => Key Vault secret name: the shared secrets, then sign-in's.
   api_secret_env = merge(
@@ -119,6 +120,20 @@ resource "azurerm_container_app" "api" {
     transport                  = "auto"
     allow_insecure_connections = false
 
+    # Empty: open to the internet. Listed: only these addresses (any other gets 403). The
+    # deploy workflow adds its runner's address for its health check and removes it after.
+    # Only the first apply sets the list; after that it is kept in the portal (see lifecycle).
+    dynamic "ip_security_restriction" {
+      for_each = var.api_allowed_ip_ranges
+
+      content {
+        name             = "allow-${ip_security_restriction.key}"
+        description      = "Staging testers"
+        action           = "Allow"
+        ip_address_range = ip_security_restriction.value
+      }
+    }
+
     traffic_weight {
       latest_revision = true
       percentage      = 100
@@ -126,8 +141,9 @@ resource "azurerm_container_app" "api" {
   }
 
   template {
-    # Scale to zero when idle (spec #19 criterion 12); HTTP requests wake it.
-    min_replicas = 0
+    # 0 scales to zero when idle (spec #19 criterion 12) and HTTP requests wake it, after a
+    # cold start of about 30 seconds; 1 keeps one replica running so the staff app answers at once.
+    min_replicas = var.api_min_replicas
     max_replicas = var.api_max_replicas
 
     http_scale_rule {
@@ -178,9 +194,12 @@ resource "azurerm_container_app" "api" {
 
   lifecycle {
     # deploy-staging.yml sets the image (tagged with the commit SHA) and the revision suffix.
+    # The IP allow list is kept in the portal after the first apply (Ingress > IP Security
+    # Restrictions), so testers can be added without a Terraform run.
     ignore_changes = [
       template[0].container[0].image,
       template[0].revision_suffix,
+      ingress[0].ip_security_restriction,
     ]
   }
 }

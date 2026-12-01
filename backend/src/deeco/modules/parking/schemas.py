@@ -190,6 +190,48 @@ SPACE_NUMBER = re.compile(r"[A-Z0-9.-]*[0-9][A-Z0-9.-]*")
 SPACE_NUMBER_MAX = 20
 
 
+ZONE_NAME_MAX = 50
+
+
+class ZoneCreate(BaseModel):
+    """DC-70: a new zone with its vehicle type; every space added to it takes that type.
+    The name is trimmed, inner spaces collapsed, and unique per tenant (case-insensitive)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    vehicle_type: VehicleType
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return _zone_name(value)
+
+
+def _zone_name(value: str) -> str:
+    name = " ".join(value.split())
+    if not name:
+        raise ValueError("Cần nhập tên khu.")
+    if len(name) > ZONE_NAME_MAX:
+        raise ValueError(f"Tên khu tối đa {ZONE_NAME_MAX} ký tự.")
+    return name
+
+
+class ZoneUpdate(BaseModel):
+    """DC-70: fix a zone made by mistake. Only the fields sent change. The vehicle type can
+    change only while the zone has no spaces."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    vehicle_type: VehicleType | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return None if value is None else _zone_name(value)
+
+
 class SpaceCreate(BaseModel):
     """US-21: a new space in a zone; the zone gives the vehicle type. The number is saved
     in capitals."""

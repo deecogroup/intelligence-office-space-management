@@ -361,6 +361,9 @@ export type RequestDetail = {
   details_missing: string[];
   /** #38: the fixed guide when processing stopped; `status_reason` picks its line. */
   stall: StallGuide | null;
+  /** Unknown sender: the deactivated member (or member of a deactivated company) the
+   * address belongs to; null otherwise. */
+  deactivated_sender: DeactivatedSender | null;
   /** US-07: allocations approved from this request. */
   allocations: ParkedVehicle[];
 };
@@ -372,6 +375,17 @@ export type StallAction = {
   method: "POST";
   path: string;
   needs_input: boolean;
+  /** The `status_reason` values it is for; empty: every reason. */
+  reasons: string[];
+};
+
+export type DeactivatedSender = {
+  member_id: string;
+  full_name: string;
+  company_id: string;
+  company_name: string;
+  member_deactivated: boolean;
+  company_deactivated: boolean;
 };
 
 export type StallGuide = {

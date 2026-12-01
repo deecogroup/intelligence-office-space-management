@@ -137,6 +137,16 @@ class WaitlistJoined:
     outcome: str
 
 
+@dataclass(frozen=True)
+class DraftWritten:
+    """An automatic draft (trigger `auto` or `reply`) is the request's current draft. The
+    worker sends it to the customer (`auto_reply.py`, DC-41)."""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+    draft_id: uuid.UUID
+
+
 Event = (
     RequestCreated
     | RequestMessageAdded
@@ -148,6 +158,7 @@ Event = (
     | RequestDetailsUpdated
     | AvailabilityChecked
     | WaitlistJoined
+    | DraftWritten
 )
 Handler = Callable[[Event], None]
 

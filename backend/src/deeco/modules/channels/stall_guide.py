@@ -12,11 +12,26 @@ from deeco.modules.channels import statuses
 from deeco.modules.channels.schemas import StallAction, StallGuide
 
 # Buttons. `path` is relative to `/api/v1/requests/{id}`; the staff app fills in the id.
-_CHECK_SENDER = StallAction(
-    key="match_sender",
-    label="Check the sender again",
+# The staff app opens the Add member form with the sender's name and email, saves the
+# member in Directory, then calls the endpoint so the request continues at once.
+_ADD_MEMBER = StallAction(
+    key="add_member",
+    label="Add as member",
     method="POST",
     path="/match-sender",
+    needs_input=True,
+    reasons=[statuses.REASON_NO_MEMBER_MATCH],
+)
+# The address is a deactivated member's: the staff app reactivates the member in Directory
+# (after staff confirm), then calls the endpoint. Not offered when the company is
+# deactivated; reactivating a company is a Directory decision.
+_REACTIVATE_MEMBER = StallAction(
+    key="reactivate_member",
+    label="Reactivate member",
+    method="POST",
+    path="/match-sender",
+    needs_input=True,
+    reasons=[statuses.REASON_MEMBER_DEACTIVATED],
 )
 _RETRY_LABEL = StallAction(
     key="retry_label",
@@ -49,15 +64,16 @@ STALLS: dict[str, StallGuide] = {
         status=statuses.UNKNOWN_SENDER,
         title="Unknown sender",
         guide=(
-            "No active member uses this address, so the AI does not draft a reply. Add the "
-            "address to the member in the Directory, then check again. If the sender is not "
-            "a customer, handle the email yourself."
+            "No active member uses this address, so the AI does not draft a reply. If the "
+            "sender works for a customer company, add them as a member, or reactivate them "
+            "when they were deactivated: the request then continues. If the sender is not a "
+            "customer, handle the email yourself."
         ),
         reasons={
             statuses.REASON_NO_MEMBER_MATCH: "No member has this address.",
             statuses.REASON_MEMBER_DEACTIVATED: "The member or their company is deactivated.",
         },
-        actions=[_CHECK_SENDER],
+        actions=[_ADD_MEMBER, _REACTIVATE_MEMBER],
         # Directory events (#23); Channels resumes, Directory never calls Channels.
         resolved_by=[
             "identity_added",
@@ -94,9 +110,14 @@ STALLS: dict[str, StallGuide] = {
 }
 
 
-def get_stall_guide(status: str) -> StallGuide | None:
-    """The guide for a stall status, or none when the status is not a stall."""
-    return STALLS.get(status)
+def get_stall_guide(status: str, reason: str | None = None) -> StallGuide | None:
+    """The guide for a stall status, or none when the status is not a stall. With a
+    `reason`, only the buttons for that reason."""
+    guide = STALLS.get(status)
+    if guide is None or reason is None:
+        return guide
+    actions = [a for a in guide.actions if not a.reasons or reason in a.reasons]
+    return guide.model_copy(update={"actions": actions})
 
 
 def is_stalled(status: str) -> bool:

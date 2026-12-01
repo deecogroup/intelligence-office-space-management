@@ -1,8 +1,9 @@
 "use client";
 
-import { App, Button, Drawer, Dropdown, Empty, Form, Input, Modal, Select, Table } from "antd";
+import { App, Button, Drawer, Dropdown, Form, Input, Modal, Select, Table } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, SectionHeader } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
@@ -14,14 +15,13 @@ import { type ParkingSpace, type Zone, VEHICLE_TYPE_NAMES, cardHref, formatDate,
 
 /**
  * Parking spaces (US-21 #62), Admin > Parking. Layout of the "Parking spaces" board of the
- * Operations App in ui-ux-template.html, with v1 data: zone tiles, then the spaces of the
- * chosen zone with today's holder and card. Scooter spaces are numbered like car spaces
+ * Operations App in ui-ux-template.html, with v1 data: the spaces with today's holder and
+ * card, narrowed by a searchable zone picker (DC-70; zones themselves are managed on the
+ * Zones tab). Scooter spaces are numbered like car spaces
  * (BeBee confirmed), so there is no capacity-only zone, shared pool or visitor tile. Add
  * opens a side drawer and Block asks for a reason, as on the batch 3 "add parking space"
  * board. Card actions stay on the Parking cards page; the card links there.
  */
-
-const TYPE_LABELS = { car: "Cars", scooter: "Scooters" } as const;
 
 function zoneLine(zone: Zone) {
   const parts = [`${zone.held_count} held`, `${zone.free_count} free`];
@@ -70,7 +70,15 @@ export function ParkingSpacesPage() {
   const { message } = App.useApp();
   const [tenantId] = useDevTenant();
   const [zones, setZones] = useState<Zone[] | null>(null);
-  const [zoneId, setZoneId] = useState<string | null>(null);
+  // `?zone=<id>` (links from the Zones tab) opens the spaces of that zone.
+  const linkedZone = useSearchParams().get("zone");
+  const [zoneId, setZoneId] = useState<string | null>(linkedZone);
+  // Following another zone link (or the plain Spaces tab) while the page is open.
+  const [shownLink, setShownLink] = useState(linkedZone);
+  if (shownLink !== linkedZone) {
+    setShownLink(linkedZone);
+    setZoneId(linkedZone);
+  }
   const [spaces, setSpaces] = useState<ParkingSpace[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -91,7 +99,7 @@ export function ParkingSpacesPage() {
         setZones(zoneRows);
         setSpaces(spaceRows);
         setZoneId((current) =>
-          current && zoneRows.some((z) => z.id === current) ? current : (zoneRows[0]?.id ?? null),
+          current && zoneRows.some((z) => z.id === current) ? current : null,
         );
       })
       .catch(() => message.error("Could not load the parking spaces."))
@@ -121,7 +129,7 @@ export function ParkingSpacesPage() {
   const needle = search.trim().toLowerCase();
   const plateNeedle = needle.replace(/[\s.\-]/g, "");
   const rows = spaces.filter((s) => {
-    if (s.zone_id !== zoneId) return false;
+    if (zoneId && s.zone_id !== zoneId) return false;
     if (!needle) return true;
     const h = s.holder;
     return (
@@ -176,30 +184,26 @@ export function ParkingSpacesPage() {
         onAdd={() => setAdding(true)}
       />
 
-      <div className="spaces-zones" role="group" aria-label="Zones">
-        {(zones ?? []).map((z) => (
-          <button
-            key={z.id}
-            type="button"
-            className="spaces-zone"
-            aria-pressed={z.id === zoneId}
-            onClick={() => {
-              setZoneId(z.id);
-              setSearch("");
-            }}
-          >
-            <span className="spaces-zone-type">{TYPE_LABELS[z.vehicle_type]}</span>
-            <strong>{z.name}</strong>
-            <span>{zoneLine(z)}</span>
-            {z.status === "inactive" && <span className="ops-note">Zone closed: no space here is offered.</span>}
-          </button>
-        ))}
-        {zones?.length === 0 && <Empty description="No zones yet." />}
-      </div>
-
       <div className="list-card">
         <div className="list-card-head">
-          <span>{zone ? `${VEHICLE_TYPE_NAMES[zone.vehicle_type]} spaces, zone ${zone.name}` : "Spaces"}</span>
+          <span>{zone ? `${VEHICLE_TYPE_NAMES[zone.vehicle_type]} spaces, zone ${zone.name}` : "Spaces in all zones"}</span>
+          <Select
+            aria-label="Search zone"
+            style={{ width: 240, marginLeft: "auto" }}
+            showSearch={{ optionFilterProp: "label" }}
+            allowClear
+            placeholder="All zones"
+            value={zoneId ?? undefined}
+            onChange={(value?: string) => {
+              setZoneId(value ?? null);
+              setSearch("");
+            }}
+            options={(zones ?? []).map((z) => ({
+              value: z.id,
+              label: `${z.name} · ${VEHICLE_TYPE_NAMES[z.vehicle_type]}${z.status === "inactive" ? " (closed)" : ""}`,
+            }))}
+            notFoundContent="No zone matches."
+          />
           <Input.Search
             aria-label="Search by space or holder"
             style={{ width: 300 }}
@@ -216,13 +220,12 @@ export function ParkingSpacesPage() {
           columns={columns}
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           scroll={{ x: 760 }}
-          locale={{ emptyText: needle ? "No space matches." : "No spaces in this zone." }}
+          locale={{ emptyText: needle ? "No space matches." : zone ? "No spaces in this zone." : "No spaces yet." }}
         />
-        {zone && (
-          <p className="ops-note spaces-foot">
-            Showing {rows.length} of {zone.space_count} spaces. Holder and card are for today.
-          </p>
-        )}
+        <p className="ops-note spaces-foot">
+          {zone ? `Zone ${zone.name}, ${zoneLine(zone)}. ` : ""}Showing {rows.length} of{" "}
+          {zone ? zone.space_count : spaces.length} spaces. Holder and card are for today.
+        </p>
       </div>
 
       <AddSpaceDrawer
