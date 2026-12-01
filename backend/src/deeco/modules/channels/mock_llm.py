@@ -107,6 +107,8 @@ class MockTransport:
     def create(self, **params: Any) -> MockResponse:
         if params.get("tool_choice", {}).get("name") == "write_reply":
             return _mock_draft(params["messages"][-1]["content"])
+        if params.get("tool_choice", {}).get("name") == "record_hold_answer":
+            return _mock_hold_answer(params["messages"][-1]["content"])
         text = params["messages"][-1]["content"]
         email = text.split("<email>", 1)[-1]
         plain = _ascii(email)
@@ -167,6 +169,11 @@ def _mock_draft(text: str) -> MockResponse:
     follow_up = "still needs" in text
     # US-05: code's free-space paragraph comes first, before anything the reply asks for.
     free = "\n\n{{free_spaces}}\n\n" if "free_spaces" in names else " "
+    # US-24: code's hold paragraph (spaces, price, deadline) when the spaces are held.
+    held = "hold_details" in names
+    if held:
+        free = "\n\n{{hold_details}}"
+    confirmed = "for confirming" in text
     if vietnamese:
         about = " cho xe biển số {{plate}}" if plate else ""
         if ask_details:
@@ -178,6 +185,10 @@ def _mock_draft(text: str) -> MockResponse:
                 about, ref = "", ""
         elif ask_vehicle:
             then = "Xin Quý khách cho biết chỗ đậu dành cho ô tô hay xe máy."
+        elif held:
+            then = ""
+        elif confirmed:
+            then = "Bộ phận quản lý bãi xe sẽ hoàn tất đăng ký và gửi xác nhận cho Quý khách."
         else:
             then = "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
         body = (
@@ -196,6 +207,10 @@ def _mock_draft(text: str) -> MockResponse:
                 about, ref = "", ""
         elif ask_vehicle:
             then = "Could you tell us whether the space is for a car or a scooter?"
+        elif held:
+            then = ""
+        elif confirmed:
+            then = "BeBee staff will finish the registration and send you the confirmation."
         else:
             then = "BeBee staff will check it and reply soon."
         body = (
@@ -204,3 +219,21 @@ def _mock_draft(text: str) -> MockResponse:
             "\n\nKind regards,\nBeBee Parking"
         )
     return tool_response("write_reply", {"body": body}, usage=MockUsage(len(text) // 4, 80))
+
+
+_CONFIRM_WORDS = ("xac nhan", "dong y", "confirm", "yes", "go ahead")
+_DECLINE_WORDS = ("khong can", "huy", "no thanks", "cancel", "not needed")
+
+
+def _mock_hold_answer(text: str) -> MockResponse:
+    """US-24: confirm or decline by keywords in the reply, otherwise unclear."""
+    plain = _ascii(text.split("<email>", 1)[-1])
+    if any(w in plain for w in _DECLINE_WORDS):
+        answer = "decline"
+    elif any(w in plain for w in _CONFIRM_WORDS):
+        answer = "confirm"
+    else:
+        answer = "unclear"
+    return tool_response(
+        "record_hold_answer", {"answer": answer}, usage=MockUsage(len(text) // 4, 10)
+    )

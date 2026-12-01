@@ -14,6 +14,7 @@ from deeco.modules.channels import (
     approval_all,
     availability,
     drafting,
+    holds,
     labelling,
     notifications,
     reminders,
@@ -37,6 +38,7 @@ from deeco.modules.channels.schemas import (
     ChannelAccountRead,
     DraftLanguageInput,
     HandleManuallyInput,
+    HoldReleaseInput,
     RelabelInput,
     ReminderSettingInput,
     ReminderSettingRead,
@@ -300,6 +302,30 @@ def check_availability(
     """Check again for a free space (US-05). The stored result is a snapshot: a space may
     have been taken since the last check."""
     return availability.check_again(session, tenant_id, request_id, actor=user.id)
+
+
+@router.post("/{request_id}/hold/confirm")
+def confirm_hold(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """The customer confirmed the spaces held for them another way (US-24): the hold no
+    longer ends and approval is unblocked."""
+    return holds.confirm(session, tenant_id, request_id, actor=user.id)
+
+
+@router.post("/{request_id}/hold/release")
+def release_hold(
+    request_id: uuid.UUID,
+    data: HoldReleaseInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Release the spaces held for the request (US-24); the reason is kept in the audit."""
+    return holds.release(session, tenant_id, request_id, reason=data.reason, actor=user.id)
 
 
 @router.get("/{request_id}/vehicle-change")

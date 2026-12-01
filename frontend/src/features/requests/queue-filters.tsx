@@ -57,6 +57,8 @@ const STATUS_VIEWS: View[] = [
   { name: "Waiting on customer", values: GROUP_STATUSES.waiting_on_customer },
   { name: "Closed", values: GROUP_STATUSES.closed },
   { name: "Stalled", values: STALLED },
+  // US-24: spaces held until the customer confirms.
+  { name: "Space held", values: ["space_held"] },
 ];
 
 /** Type shortcuts, as in the template. "All types" ticks every type. */

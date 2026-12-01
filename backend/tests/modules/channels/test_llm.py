@@ -306,7 +306,9 @@ def _schema_problems(schema: dict, path: str = "$") -> list[str]:
     return problems
 
 
-@pytest.mark.parametrize("tool", [llm.ANALYZE_TOOL, llm.DRAFT_TOOL], ids=lambda t: t.name)
+@pytest.mark.parametrize(
+    "tool", [llm.ANALYZE_TOOL, llm.DRAFT_TOOL, llm.HOLD_ANSWER_TOOL], ids=lambda t: t.name
+)
 def test_tool_schemas_are_valid_for_strict_tool_use(tool) -> None:
     assert tool.param()["strict"] is True
     assert _schema_problems(tool.input_schema) == []

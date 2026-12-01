@@ -173,6 +173,7 @@ def approve_all(
         raise BusinessRuleError("This request is stopped. Follow the guide on the request first.")
     if request.member_id is None or request.company_id is None:
         raise BusinessRuleError("The sender is not matched to a member company.")
+    approval.check_hold_confirmed(request)
     indexes = [line.index for line in data.lines]
     if len(set(indexes)) != len(indexes) or any(i >= len(listed) for i in indexes):
         raise BusinessRuleError("Each vehicle of the request is approved once.")
@@ -212,11 +213,6 @@ def approve_all(
     except BusinessRuleError as exc:
         session.rollback()
         raise BusinessRuleError(f"Nothing was approved. {exc}") from exc
-    if created_any:
-        approval._leave_waitlist(session, tenant_id, request, actor)
-        service.mark_staff_action(session, tenant_id, request.id)
-        session.commit()
-
     held = {directory.normalize_plate(a.plate) for a in [*request.allocations, *allocations]}
     waiting = [
         v
@@ -224,6 +220,12 @@ def approve_all(
         if v.index not in indexes
         and (v.plate_text is None or directory.normalize_plate(v.plate_text) not in held)
     ]
+    if created_any:
+        approval._leave_waitlist(session, tenant_id, request, actor)
+        if not waiting:
+            approval.release_unused_holds(session, tenant_id, request, actor)
+        service.mark_staff_action(session, tenant_id, request.id)
+        session.commit()
     try:
         read = replying.send_staff_reply(
             session,
@@ -263,7 +265,14 @@ def _lease_checks(
     wanted = Counter(line.proposal.vehicle_type for line in lines if line.proposal.vehicle_type)
     checks = []
     for vehicle_type, count in wanted.items():
-        use = parking.company_space_use(session, tenant_id, request.company_id, vehicle_type, start)
+        use = parking.company_space_use(
+            session,
+            tenant_id,
+            request.company_id,
+            vehicle_type,
+            start,
+            ignore_request_id=request.id,
+        )
         if use is None:
             continue
         name = approval._VEHICLE[vehicle_type]

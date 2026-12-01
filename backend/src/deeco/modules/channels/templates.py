@@ -240,3 +240,52 @@ def allocations_confirmation(
 
 def _wrap(language: ReplyLanguage, text: str) -> str:
     return f"{GREETING[language]}\n\n{text}\n\n{SIGN_OFF[language]}"
+
+
+def hold_reminder(language: str, *, spaces: str, until: str) -> RenderedEmail:
+    """US-24 (#70): the friendly reminder 4 working hours before the spaces held for a
+    request are released. `spaces` ("1 car space") and `until` (time and date) are written
+    by code in the same language."""
+    lang = _language(language)
+    if lang == "vi":
+        subject = "Nhắc nhẹ: BeBee đang giữ chỗ đậu xe cho Quý khách"
+        text = (
+            f"BeBee xin nhắc Quý khách: chúng tôi vẫn đang giữ {spaces} cho Quý khách đến "
+            f"{until}.\n\n"
+            "Nếu Quý khách vẫn muốn đăng ký, xin vui lòng trả lời email này để xác nhận trước "
+            "thời điểm đó. Sau thời điểm này, chỗ đậu sẽ được trả lại cho khách hàng khác.\n\n"
+            "Nếu Quý khách đã xác nhận, xin vui lòng bỏ qua email này. Cảm ơn Quý khách!"
+        )
+    else:
+        subject = "A friendly reminder: your parking spaces are on hold"
+        text = (
+            f"Just a friendly reminder: we are still holding {spaces} for you until "
+            f"{until}.\n\n"
+            "If you would like to go ahead, please reply to this email to confirm before then. "
+            "After that time the spaces will be released for other customers.\n\n"
+            "If you have already confirmed, please ignore this email. Thank you!"
+        )
+    return RenderedEmail(lang, subject, _wrap(lang, text))
+
+
+def hold_released(language: str, *, spaces: str) -> RenderedEmail:
+    """US-24 (#70): the spaces held for a request were released at the end of the hold,
+    unconfirmed. A reply reopens the request."""
+    lang = _language(language)
+    if lang == "vi":
+        subject = "BeBee đã trả lại chỗ đậu xe đang giữ cho Quý khách"
+        text = (
+            f"Do chưa nhận được xác nhận của Quý khách trong thời gian giữ chỗ, BeBee đã trả "
+            f"lại {spaces} đã giữ cho Quý khách.\n\n"
+            "Nếu Quý khách vẫn cần chỗ đậu xe, xin vui lòng trả lời email này; chúng tôi sẽ "
+            "kiểm tra lại chỗ trống cho Quý khách."
+        )
+    else:
+        subject = "Your parking spaces on hold have been released"
+        text = (
+            f"As we did not receive your confirmation in time, we have released the {spaces} "
+            "we were holding for you.\n\n"
+            "If you still need parking, please reply to this email and we will check the free "
+            "spaces for you again."
+        )
+    return RenderedEmail(lang, subject, _wrap(lang, text))

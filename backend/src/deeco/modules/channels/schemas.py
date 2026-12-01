@@ -10,6 +10,7 @@ from deeco.modules.parking.schemas import (
     MonthBasis,
     ParkedVehicle,
     SpaceCandidate,
+    SpaceHoldRead,
     VehicleChangePreview,
     VehicleSummary,
     WaitlistEntryRead,
@@ -322,6 +323,8 @@ class RequestRead(BaseModel):
     # US-08: the waitlist entry the request joined (or found the customer on), with the
     # current place in the queue; `position` is empty once it has left the queue.
     waitlist: WaitlistEntryRead | None = None
+    # US-24: the spaces held for this request until the customer confirms, if any.
+    hold: "RequestHoldRead | None" = None
     # US-18: reminders sent in the current wait on staff; Overdue after the last one.
     overdue: bool = False
     reminder_count: int = 0
@@ -334,6 +337,28 @@ class RequestRead(BaseModel):
     assigned_group: str | None = None
     assigned_at: datetime | None = None
     handback_note: str | None = None
+
+
+class RequestHoldRead(BaseModel):
+    """US-24 (#70): the spaces held for a request. `confirmed`: the customer said yes (read
+    by the AI from their reply, or marked by staff), so the hold no longer ends and staff
+    may approve. Times are UTC; the staff app shows them in Vietnam time."""
+
+    spaces: list[SpaceHoldRead]
+    expires_at: datetime
+    # When the friendly reminder goes out (4 working hours before the end), if unconfirmed.
+    reminder_at: datetime
+    confirmed: bool
+    answer: Literal["confirm", "decline", "unclear"] | None = None
+    # `ai`, or the staff member who marked the answer.
+    answered_by: str | None = None
+    answered_at: datetime | None = None
+
+
+class HoldReleaseInput(BaseModel):
+    """Staff release the spaces held for a request (US-24); the reason goes in the audit."""
+
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class StallAction(BaseModel):

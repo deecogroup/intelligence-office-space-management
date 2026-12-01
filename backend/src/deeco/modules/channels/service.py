@@ -24,6 +24,7 @@ from deeco.modules.channels import (
     stall_guide,
     statuses,
     templates,
+    working_hours,
 )
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
@@ -52,6 +53,7 @@ from deeco.modules.channels.schemas import (
     MessageRead,
     ReplyDraftRead,
     RequestCount,
+    RequestHoldRead,
     RequestListItem,
     RequestRead,
     StatusChange,
@@ -1167,6 +1169,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         waitlist=parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
         if request.waitlist_entry_id
         else None,
+        hold=request_hold(session, request),
         overdue=is_overdue(request),
         reminder_count=request.reminder_count,
         last_reminder_at=request.last_reminder_at,
@@ -1175,6 +1178,29 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         assigned_group=request.assigned_group,
         assigned_at=request.assigned_at,
         handback_note=request.handback_note,
+    )
+
+
+# US-24: spaces held until the customer confirms. Working hours, Vietnam time.
+HOLD_WORKING_HOURS = 8
+HOLD_REMINDER_WORKING_HOURS = 4
+
+
+def request_hold(session: Session, request: Request) -> RequestHoldRead | None:
+    """The spaces held for the request now, with the end, the reminder time and the
+    customer's answer; None when nothing is held."""
+    spaces = parking.get_request_holds(session, request.tenant_id, request.id)
+    if not spaces:
+        return None
+    expires_at = min(h.expires_at for h in spaces)
+    return RequestHoldRead(
+        spaces=spaces,
+        expires_at=expires_at,
+        reminder_at=working_hours.subtract(expires_at, HOLD_REMINDER_WORKING_HOURS),
+        confirmed=all(h.status == "confirmed" for h in spaces),
+        answer=request.hold_answer,  # type: ignore[arg-type]
+        answered_by=request.hold_answered_by,
+        answered_at=request.hold_answered_at,
     )
 
 
