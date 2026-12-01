@@ -194,60 +194,73 @@ def _prices(
 
 
 def details(hold: HoldPlan, language: ReplyLanguage) -> str:
-    """`{{hold_details}}`: every word and value written by code, in the reply language."""
+    """`{{hold_details}}`: every word and value written by code, in the reply language.
+
+    DC-71: one point per paragraph (an empty line between them), the totals, the first
+    month and the end of the hold in bold, the release warning in italic (`rich_text`), and
+    "space" or "spaces" by how many are held."""
     vnd = replies.format_vnd
     spaces = replies.spaces_text(hold.wanted, language)
     start = replies.format_date(hold.start)
     until = working_hours.format_local(hold.expires_at, language)
-    lines: list[str] = []
+    several = sum(count for _, count in hold.wanted) > 1
+    paragraphs: list[str] = []
     if language == "vi":
-        lines.append(f"BeBee đang giữ {spaces} cho Quý khách, bắt đầu từ ngày {start}.")
-        lines.append("Phí gửi xe mỗi tháng cho mỗi chỗ (chưa gồm VAT 10%):")
+        paragraphs.append(f"BeBee đang giữ **{spaces}** cho Quý khách, bắt đầu từ ngày {start}.")
+        fees = ["Phí gửi xe hằng tháng cho mỗi chỗ (đã cộng VAT 10%):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["vi"].capitalize()
-            lines.append(
+            fees.append(
                 f"- {name}: {vnd(p.monthly, 'vi')} + VAT {vnd(p.monthly_vat, 'vi')} = "
-                f"{vnd(p.monthly + p.monthly_vat, 'vi')}"
+                f"**{vnd(p.monthly + p.monthly_vat, 'vi')}/tháng**"
             )
+        paragraphs.append("\n".join(fees))
         if hold.prices[0].first_basis == "half":
-            firsts = "; ".join(
-                f"{replies.VEHICLE_NAMES[p.vehicle_type]['vi']} {vnd(p.first, 'vi')} + VAT "
-                f"{vnd(p.first_vat, 'vi')}"
-                for p in hold.prices
-            )
-            lines.append(
-                f"Tháng đầu tiên tính nửa tháng vì ngày bắt đầu từ ngày 15 trở đi: {firsts}."
-            )
-        lines.append(
-            "BeBee giữ chỗ trong 1 ngày làm việc (8 giờ làm việc), đến "
-            f"{until}. Xin Quý khách vui lòng trả lời email này để xác nhận đăng ký trước thời "
-            "điểm đó. Nếu BeBee không nhận được xác nhận, chỗ đậu sẽ được trả lại."
+            firsts = ["Tháng đầu tiên được tính nửa tháng vì ngày bắt đầu từ ngày 15 trở đi:"]
+            for p in hold.prices:
+                name = replies.VEHICLE_NAMES[p.vehicle_type]["vi"].capitalize()
+                firsts.append(
+                    f"- {name}: {vnd(p.first, 'vi')} + VAT {vnd(p.first_vat, 'vi')} = "
+                    f"**{vnd(p.first + p.first_vat, 'vi')}**"
+                )
+            paragraphs.append("\n".join(firsts))
+        paragraphs.append(
+            "BeBee giữ chỗ trong 1 ngày làm việc (8 giờ làm việc), đến **" + until + "**."
+        )
+        paragraphs.append(
+            "Kính mong Quý khách trả lời email này để xác nhận đăng ký trước thời điểm trên. "
+            "*Nếu BeBee không nhận được xác nhận trong thời gian này, chỗ đỗ xe sẽ được trả "
+            "lại.*"
         )
     else:
-        lines.append(f"BeBee is holding {spaces} for you, starting on {start}.")
-        lines.append("Monthly fee per space (10% VAT added):")
+        it = "the spaces" if several else "the space"
+        paragraphs.append(f"BeBee is holding **{spaces}** for you, starting on {start}.")
+        fees = ["Monthly fee per space (10% VAT added):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["en"].capitalize()
-            lines.append(
+            fees.append(
                 f"- {name}: {vnd(p.monthly, 'en')} + VAT {vnd(p.monthly_vat, 'en')} = "
-                f"{vnd(p.monthly + p.monthly_vat, 'en')}"
+                f"**{vnd(p.monthly + p.monthly_vat, 'en')} per month**"
             )
+        paragraphs.append("\n".join(fees))
         if hold.prices[0].first_basis == "half":
-            firsts = "; ".join(
-                f"{replies.VEHICLE_NAMES[p.vehicle_type]['en']} {vnd(p.first, 'en')} + VAT "
-                f"{vnd(p.first_vat, 'en')}"
-                for p in hold.prices
-            )
-            lines.append(
-                "The first month is billed as half a month, as the space starts on or after "
-                f"the 15th: {firsts}."
-            )
-        lines.append(
-            "We hold the spaces for 1 working day (8 working hours), until "
-            f"{until}. Please reply to this email to confirm the registration before then. If "
-            "we do not receive your confirmation by that time, the spaces will be released."
+            starts = "the spaces start" if several else "the space starts"
+            firsts = [
+                f"The first month is billed as half a month, as {starts} on or after the 15th:"
+            ]
+            for p in hold.prices:
+                name = replies.VEHICLE_NAMES[p.vehicle_type]["en"].capitalize()
+                firsts.append(
+                    f"- {name}: {vnd(p.first, 'en')} + VAT {vnd(p.first_vat, 'en')} = "
+                    f"**{vnd(p.first + p.first_vat, 'en')}**"
+                )
+            paragraphs.append("\n".join(firsts))
+        paragraphs.append(f"We hold {it} for 1 working day (8 working hours), until **{until}**.")
+        paragraphs.append(
+            "Please reply to this email to confirm the registration before then. *If we do "
+            f"not receive your confirmation by that time, {it} will be released.*"
         )
-    return "\n".join(lines)
+    return "\n\n".join(paragraphs)
 
 
 def place(
@@ -440,6 +453,7 @@ def remind_tenant(
             language,
             spaces=replies.spaces_text(_counts(holds), language),  # type: ignore[arg-type]
             until=working_hours.format_local(expires_at, language),
+            several=len(holds) > 1,
         )
         if _send(session, request, adapter_for, email.body, reminder_key(request_id, expires_at)):
             sent += 1
@@ -483,6 +497,7 @@ def notify_released(
     email = templates.hold_released(
         language,
         spaces=replies.spaces_text(_counts(ended or [hold]), language),  # type: ignore[arg-type]
+        several=len(ended) > 1,
     )
     return _send(
         session, request, adapter_for, email.body, released_key(request.id, hold.expires_at)

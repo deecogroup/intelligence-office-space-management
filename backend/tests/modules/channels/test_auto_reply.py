@@ -178,9 +178,9 @@ def test_the_reply_says_the_ai_wrote_and_sent_it(
     _send(session, account, mailbox, request_id, draft_id)
     read = service.get_request(session, account.tenant_id, request_id)
     sent = [m.body_text for m in read.messages if m.direction == "out"]
-    assert sent == [f"{DRAFT}\n\n---\n{templates.AI_NOTICE[language]}"]
+    assert sent == [f"{DRAFT}\n\n*{templates.AI_NOTICE[language]}*"]
 
 
 def test_the_notice_is_english_for_other_languages() -> None:
-    expected = f"Hello\n\n---\n{templates.AI_NOTICE['en']}"
+    expected = f"Hello\n\n*{templates.AI_NOTICE['en']}*"
     assert templates.with_ai_notice("Hello\n", "fr") == expected

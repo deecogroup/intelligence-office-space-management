@@ -45,7 +45,7 @@ NO_PLATE_EMAIL = (
 TWO_MISSING_EMAIL = "Hello, please register a car space for my Toyota Vios from 15/12/2026."
 
 ASK = (
-    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\nTo go "
+    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\nTo go "
     "on, please reply to this email with:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 FOLLOW_UP = (
@@ -53,7 +53,7 @@ FOLLOW_UP = (
     "{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 ACK = (
-    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\nBeBee "
+    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\nBeBee "
     "staff will check it and reply soon.\n\nKind regards,\nBeBee Parking"
 )
 
@@ -267,19 +267,20 @@ def test_details_stored_before_us06_still_read() -> None:
 
 def test_missing_details_are_written_by_code_in_both_languages() -> None:
     fields = ["vehicle_owner", "plate", "vehicle_model", "vehicle_type", "start_date"]
-    assert replies.missing_details(fields, "en").splitlines() == [
-        "- Vehicle owner (the name the vehicle is registered to)",
-        "- Licence plate number",
-        "- Brand and model of the vehicle",
-        "- Car or scooter",
-        "- Start date (dd/mm/yyyy)",
+    # "Label: what to send", an empty line between the lines, no list marks.
+    assert replies.missing_details(fields, "en").split("\n\n") == [
+        "Vehicle owner: The name under which the vehicle is registered",
+        "Licence plate: The plate number as shown on the vehicle registration",
+        "Brand and model: The make and model of the vehicle (for example, Honda Lead)",
+        "Vehicle type: Car or scooter",
+        "Start date: Your requested start date (dd/mm/yyyy)",
     ]
-    assert replies.missing_details(fields, "vi").splitlines() == [
-        "- Chủ xe (họ tên người đứng tên xe)",
-        "- Số xe (biển số)",
-        "- Loại, nhãn hiệu xe",
-        "- Ô tô (xe 4 bánh) hay xe máy (xe 2 bánh)",
-        "- Ngày bắt đầu gửi xe (ngày/tháng/năm)",
+    assert replies.missing_details(fields, "vi").split("\n\n") == [
+        "Chủ xe: Vui lòng cung cấp họ tên người đứng tên đăng ký xe.",
+        "Biển số xe: Vui lòng cung cấp biển số theo giấy đăng ký xe.",
+        "Hãng và dòng xe: Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead).",
+        "Loại phương tiện: Vui lòng cho biết xe là ô tô (xe 4 bánh) hay xe máy (xe 2 bánh).",
+        "Ngày bắt đầu gửi xe: Vui lòng cung cấp ngày cụ thể theo định dạng ngày/tháng/năm.",
     ]
 
 
@@ -288,6 +289,7 @@ def test_every_field_has_a_name_in_both_languages() -> None:
 
     for field in FIELDS:
         assert set(replies.MISSING_DETAIL_NAMES[field]) == {"en", "vi"}
+        assert set(replies.MISSING_DETAIL_HINTS[field]) == {"en", "vi"}
 
 
 def test_the_instruction_follows_what_is_missing() -> None:
@@ -303,7 +305,7 @@ def test_the_instruction_follows_what_is_missing() -> None:
 
 def test_a_question_without_the_list_fails_validation() -> None:
     context = {
-        "placeholders": ["request_number", "missing_details"],
+        "placeholders": ["plate", "missing_details"],
         "required": ["missing_details"],
     }
     with pytest.raises(ValidationError, match="missing placeholders"):
@@ -338,8 +340,9 @@ def test_new_space_without_a_plate_gets_a_draft_asking_for_the_plate_only(
     assert "{{missing_details}}" in draft_call(wired)
     assert "Jane Doe" not in draft_call(wired)
     body = draft.body or ""
-    assert "- Licence plate number" in body
-    assert body.count("\n- ") == 1
+    # The plate line only, between the question and the sign-off.
+    plate = "Licence plate: The plate number as shown on the vehicle registration"
+    assert f"reply to this email with:\n{plate}\n\nKind regards" in body
 
 
 def test_a_vietnamese_question_lists_the_details_in_vietnamese(
@@ -358,9 +361,11 @@ def test_a_vietnamese_question_lists_the_details_in_vietnamese(
     request_id = ingest(session, account, first_message("vi", body))
     draft = current_draft(service.get_request(session, account.tenant_id, request_id))
     assert draft.language == "vi"
-    assert "- Chủ xe (họ tên người đứng tên xe)\n- Số xe (biển số)\n- Loại, nhãn hiệu xe" in (
-        draft.body or ""
-    )
+    assert (
+        "Chủ xe: Vui lòng cung cấp họ tên người đứng tên đăng ký xe.\n\n"
+        "Biển số xe: Vui lòng cung cấp biển số theo giấy đăng ký xe.\n\n"
+        "Hãng và dòng xe: Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead)."
+    ) in (draft.body or "")
 
 
 def test_staff_send_the_question_and_the_request_shows_needs_info(
@@ -429,7 +434,8 @@ def test_a_reply_that_answers_one_of_two_gets_a_shorter_follow_up(
     request_id = ingest(session, account, first)
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.details_missing == ["vehicle_owner", "plate"]
-    assert (current_draft(read).body or "").count("\n- ") == 2
+    both = replies.missing_details(["vehicle_owner", "plate"], "en")
+    assert f"reply to this email with:\n{both}\n\nKind regards" in (current_draft(read).body or "")
     drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")
 
     wired.items += [
@@ -445,8 +451,8 @@ def test_a_reply_that_answers_one_of_two_gets_a_shorter_follow_up(
     assert (draft.trigger, draft.instruction) == ("reply", "ask_remaining_details")
     assert "still needs" in draft_call(wired)
     body = draft.body or ""
-    assert "- Vehicle owner (the name the vehicle is registered to)" in body
-    assert body.count("\n- ") == 1
+    owner = "Vehicle owner: The name under which the vehicle is registered"
+    assert f"BeBee still needs:\n{owner}\n\nKind regards" in body
     # Staff send the follow-up: the request waits in Needs info again.
     read = drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")
     assert read.status == statuses.NEEDS_INFO

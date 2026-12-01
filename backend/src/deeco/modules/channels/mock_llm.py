@@ -214,7 +214,7 @@ def _mock_draft(text: str) -> MockResponse:
         else:
             then = "BeBee staff will check it and reply soon."
         body = (
-            "Dear customer,\n\n"
+            "Dear Customer,\n\n"
             f"Thank you, we have received your request{ref}{about}.{free}{then}"
             "\n\nKind regards,\nBeBee Parking"
         )

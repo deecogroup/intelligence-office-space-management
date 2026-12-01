@@ -501,12 +501,12 @@ def analyze_request(
 # draft_reply (US-04; later US-06, US-07, US-13)
 
 DRAFT_TASK = "draft_reply"
-DRAFT_PROMPT_VERSION = "draft_reply.v2"
+DRAFT_PROMPT_VERSION = "draft_reply.v3"
 
 DRAFT_TOOL = Tool(
     name="write_reply",
     description=(
-        "Write the reply BeBee staff will check and send. Use {{name}} placeholders for "
+        "Write the reply to the customer. Use {{name}} placeholders for "
         "every value; write no digits."
     ),
     input_schema={
@@ -662,7 +662,8 @@ def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str
     request = (
         f"<request>\ntype: {view.request_type} ({replies.type_label(view.request_type)})\n"
         f"summary: {_escape(replies.hide_numbers(view.summary_en or ''))}\n"
-        f"missing details: {missing}\n</request>"
+        f"missing details: {missing}\n"
+        f"spaces asked for: {view.spaces_asked}\n</request>"
     )
     return "\n\n".join(
         [
