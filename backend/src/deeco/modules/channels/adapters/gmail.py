@@ -18,6 +18,7 @@ from email.utils import formataddr, getaddresses, parseaddr
 from html.parser import HTMLParser
 from typing import Protocol
 
+from deeco.modules.channels import rich_text
 from deeco.modules.channels.adapters.email_filter import ignored_reason
 from deeco.modules.channels.schemas import (
     Attachment,
@@ -314,5 +315,11 @@ def build_reply_raw(
     for name, value in (headers or {}).items():
         message[name] = value
     # Quoted-printable keeps the message seven-bit, so no relay can mangle the accents.
-    message.set_content(unicodedata.normalize("NFC", body), charset="utf-8", cte="quoted-printable")
+    # DC-71: a plain part and an HTML part from the same text (`rich_text`), so the mail
+    # client shows bold and italic and the paragraphs fill the window.
+    text = unicodedata.normalize("NFC", body)
+    message.set_content(rich_text.to_plain(text), charset="utf-8", cte="quoted-printable")
+    message.add_alternative(
+        rich_text.to_html(text), subtype="html", charset="utf-8", cte="quoted-printable"
+    )
     return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")

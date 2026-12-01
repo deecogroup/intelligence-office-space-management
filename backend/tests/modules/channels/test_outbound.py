@@ -282,7 +282,8 @@ def test_gmail_reply_keeps_thread_headers_diacritics_and_the_key(account, sessio
     assert message["X-Parking-Send-Key"] == "reply:draft-1"
     assert message["X-Parking-Platform"] is None  # A reply is not a notice.
     # SMTP line endings on the wire; the text and its accents are intact.
-    assert message.get_content().splitlines() == BODY.splitlines()
+    plain = message.get_body(preferencelist=("plain",))
+    assert plain.get_content().splitlines() == BODY.splitlines()
 
 
 def test_gmail_new_message_is_marked_as_our_notice(account, session) -> None:

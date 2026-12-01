@@ -177,7 +177,7 @@ def draft_request(
         )
         extra["free_spaces"] = replies.availability_sentence(found, start, target)
     free_spaces = "free_spaces" in extra
-    facts = replies.facts_for(request.request_number, extracted, target, extra)
+    facts = replies.facts_for(extracted, target, extra)
     view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
     request_type = request.type
     # No lock is held during the call.

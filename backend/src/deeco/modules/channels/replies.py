@@ -78,43 +78,46 @@ def availability_sentence(found: list[tuple], start: date | None, language: Repl
         if language == "vi":
             if free >= wanted:
                 lines.append(
-                    f"Hiện bãi xe còn chỗ trống cho {name}{when}."
+                    f"Hiện tại, bãi xe còn chỗ trống dành cho {name}{when}."
                     if wanted == 1
-                    else f"Hiện bãi xe còn đủ chỗ trống cho {wanted} {name}{when}."
+                    else f"Hiện tại, bãi xe còn đủ {wanted} chỗ trống dành cho {name}{when}."
                 )
             elif free == 0:
-                lines.append(f"Hiện bãi xe không còn chỗ trống cho {name}.")
+                lines.append(f"Hiện tại, bãi xe không còn chỗ trống dành cho {name}.")
             else:
                 lines.append(
-                    f"Với {name}, hiện bãi xe chỉ còn {free} chỗ trống, chưa đủ {wanted} chỗ "
-                    "Quý khách cần."
+                    f"Hiện tại, bãi xe chỉ còn {free} chỗ trống dành cho {name}, chưa đáp ứng "
+                    f"đủ {wanted} chỗ theo yêu cầu của Quý khách."
                 )
         else:
             plural = _VEHICLE_PLURAL_EN[vehicle_type]
             if free >= wanted:
                 lines.append(
-                    f"There is a free {name} space{when_en}."
+                    f"We currently have a {name} parking space available{when_en}."
                     if wanted == 1
-                    else f"There are free spaces for the {wanted} {plural}{when_en}."
+                    else f"We currently have parking spaces available for the {wanted} "
+                    f"{plural}{when_en}."
                 )
             elif free == 0:
                 lines.append(
-                    f"There is no free {name} space at the moment."
+                    f"We currently have no {name} parking space available."
                     if wanted == 1
-                    else f"There are no free {name} spaces at the moment."
+                    else f"We currently have no {name} parking spaces available."
                 )
             else:
                 spaces = "space" if free == 1 else "spaces"
                 lines.append(
-                    f"For {plural}, there {'is' if free == 1 else 'are'} {free} free {spaces} at "
-                    f"the moment, not the {wanted} you asked for."
+                    f"We currently have only {free} {name} parking {spaces} available, which "
+                    f"is not enough for the {wanted} {plural} you requested."
                 )
-    lines.append(
-        "Ban quản lý sẽ xác nhận chỗ đậu khi duyệt yêu cầu."
+    # DC-71: the answer (free space or not) in bold; the staff note after it, plain.
+    answer = " ".join(f"**{line}**" for line in lines)
+    note = (
+        "Việc bố trí chỗ đỗ sẽ được Ban quản lý xác nhận sau khi xem xét và phê duyệt yêu cầu."
         if language == "vi"
-        else "BeBee staff confirm the spaces when they approve the request."
+        else "Please note that all parking requests are subject to confirmation by BeBee staff."
     )
-    return " ".join(lines)
+    return f"{answer} {note}"
 
 
 def _limit_sentence(vehicle_type: str, wanted: int, use, language: ReplyLanguage) -> str:
@@ -123,26 +126,28 @@ def _limit_sentence(vehicle_type: str, wanted: int, use, language: ReplyLanguage
     name = VEHICLE_NAMES[vehicle_type][language]
     if language == "vi":
         said = (
-            f"Theo hợp đồng, công ty Quý khách được dùng {use.limit} chỗ {name} và đã dùng "
-            f"{use.used} chỗ"
+            f"Theo hợp đồng thuê, công ty Quý khách được sử dụng {use.limit} chỗ {name} và "
+            f"hiện đã sử dụng {use.used} chỗ"
         )
         if use.room == 0:
-            return f"{said}, nên BeBee chưa thể đăng ký thêm chỗ {name}."
+            return f"{said}, vì vậy BeBee chưa thể đăng ký thêm chỗ {name} cho Quý khách."
         return (
-            f"{said}, nên BeBee chỉ có thể đăng ký thêm {use.room} chỗ, chưa đủ {wanted} chỗ "
-            "Quý khách cần."
+            f"{said}, vì vậy BeBee chỉ có thể đăng ký thêm {use.room} chỗ, chưa đáp ứng đủ "
+            f"{wanted} chỗ theo yêu cầu của Quý khách."
         )
     plural = _VEHICLE_PLURAL_EN[vehicle_type]
     spaces = f"{use.limit} {name} space" + ("" if use.limit == 1 else "s")
-    in_use = f"{use.used} {'is' if use.used == 1 else 'are'} in use"
+    included = "is" if use.limit == 1 else "are"
+    in_use = f"{use.used} {'is' if use.used == 1 else 'are'} currently in use"
     if use.room == 0:
         return (
-            f"Your company's lease allows {spaces} and {in_use}, so BeBee cannot add another "
-            f"{name} space."
+            f"Under your company's lease, {spaces} {included} included and {in_use}, so we are "
+            f"unable to register an additional {name} space at this time."
         )
     return (
-        f"Your company's lease allows {spaces} and {in_use}, so BeBee can add {use.room} more, "
-        f"not the {wanted} {plural} you asked for."
+        f"Under your company's lease, {spaces} {included} included and {in_use}, so we can "
+        f"register only {use.room} more, which is not enough for the {wanted} {plural} you "
+        "requested."
     )
 
 
@@ -163,15 +168,19 @@ def format_vnd(amount: int, language: ReplyLanguage) -> str:
 
 
 # What each placeholder stands for, told to the model. Values never go to the model.
+# DC-71: no request number; the customer never sees BeBee's internal reference.
 PLACEHOLDERS: dict[str, str] = {
-    "request_number": "BeBee's reference number for this request, digits only",
     "vehicle_type": "the vehicle type, already in the reply language",
     "plate": "the licence plate as the customer wrote it",
+    # DC-71: the brand and model the customer wrote ("Honda Lead"), not personal data.
+    "vehicle_model": "the brand and model of the vehicle as the customer wrote it",
     "start_date": "the start date, dd/mm/yyyy",
     "end_date": "the end date, dd/mm/yyyy",
     "notice_number": "the payment notice number",
     # US-06: made by code from the missing fields, one detail per line, in the reply language.
-    "missing_details": "the list of details the customer still needs to send, one per line",
+    "missing_details": (
+        "the list of details the customer still needs to send, one per line, each with what to send"
+    ),
     # US-05: made by code (`availability_sentence`), whether BeBee has free spaces.
     "free_spaces": "whether BeBee has free spaces for the vehicles asked for, a paragraph",
     # US-24: made by code (`holds.details`): the spaces BeBee holds, the price, until when,
@@ -187,19 +196,20 @@ PLACEHOLDERS: dict[str, str] = {
 
 
 def facts_for(
-    request_number: int,
     extracted: Extracted | None,
     language: ReplyLanguage,
     extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Placeholder values from the request's data. Ambiguous or unread dates and missing
     values are left out, so the model cannot refer to them."""
-    facts = {"request_number": str(request_number)}
+    facts: dict[str, str] = {}
     if extracted is not None:
         if extracted.vehicle_type:
             facts["vehicle_type"] = VEHICLE_NAMES[extracted.vehicle_type][language]
         if extracted.plate:
             facts["plate"] = extracted.plate.text
+        if extracted.vehicle_model:
+            facts["vehicle_model"] = extracted.vehicle_model
         for name in ("start_date", "end_date"):
             value = getattr(extracted, name)
             if value is not None and value.value is not None and not value.ambiguous:
@@ -217,22 +227,57 @@ def facts_for(
 # The details a question asks for (US-06), in the words of BeBee's monthly parking list
 # template. Code writes this list; the model only places it.
 MISSING_DETAIL_NAMES: dict[str, dict[str, str]] = {
-    "vehicle_owner": {
-        "en": "Vehicle owner (the name the vehicle is registered to)",
-        "vi": "Chủ xe (họ tên người đứng tên xe)",
-    },
-    "plate": {"en": "Licence plate number", "vi": "Số xe (biển số)"},
-    "vehicle_model": {"en": "Brand and model of the vehicle", "vi": "Loại, nhãn hiệu xe"},
-    "vehicle_type": {"en": "Car or scooter", "vi": "Ô tô (xe 4 bánh) hay xe máy (xe 2 bánh)"},
-    "start_date": {"en": "Start date (dd/mm/yyyy)", "vi": "Ngày bắt đầu gửi xe (ngày/tháng/năm)"},
-    "end_date": {"en": "End date (dd/mm/yyyy)", "vi": "Ngày kết thúc (ngày/tháng/năm)"},
+    "vehicle_owner": {"en": "Vehicle owner", "vi": "Chủ xe"},
+    "plate": {"en": "Licence plate", "vi": "Biển số xe"},
+    "vehicle_model": {"en": "Brand and model", "vi": "Hãng và dòng xe"},
+    "vehicle_type": {"en": "Vehicle type", "vi": "Loại phương tiện"},
+    "start_date": {"en": "Start date", "vi": "Ngày bắt đầu gửi xe"},
+    "end_date": {"en": "End date", "vi": "Ngày kết thúc"},
     "notice_number": {"en": "Payment notice number", "vi": "Số thông báo phí"},
 }
+# DC-71: what to send for each detail, after its name ("Start date: Your requested ...").
+MISSING_DETAIL_HINTS: dict[str, dict[str, str]] = {
+    "vehicle_owner": {
+        "en": "The name under which the vehicle is registered",
+        "vi": "Vui lòng cung cấp họ tên người đứng tên đăng ký xe.",
+    },
+    "plate": {
+        "en": "The plate number as shown on the vehicle registration",
+        "vi": "Vui lòng cung cấp biển số theo giấy đăng ký xe.",
+    },
+    "vehicle_model": {
+        "en": "The make and model of the vehicle (for example, Honda Lead)",
+        "vi": "Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead).",
+    },
+    "vehicle_type": {
+        "en": "Car or scooter",
+        "vi": "Vui lòng cho biết xe là ô tô (xe 4 bánh) hay xe máy (xe 2 bánh).",
+    },
+    "start_date": {
+        "en": "Your requested start date (dd/mm/yyyy)",
+        "vi": "Vui lòng cung cấp ngày cụ thể theo định dạng ngày/tháng/năm.",
+    },
+    "end_date": {
+        "en": "Your requested end date (dd/mm/yyyy)",
+        "vi": "Vui lòng cung cấp ngày kết thúc theo định dạng ngày/tháng/năm.",
+    },
+    "notice_number": {
+        "en": "The number shown on your payment notice",
+        "vi": "Vui lòng cung cấp số in trên thông báo phí.",
+    },
+}
+# The lines of `{{missing_details}}` are separated by an empty line.
+DETAIL_SEPARATOR = "\n\n"
+
+
+def detail_line(field: str, language: ReplyLanguage) -> str:
+    """`Start date: Your requested start date (dd/mm/yyyy)`."""
+    return f"{MISSING_DETAIL_NAMES[field][language]}: {MISSING_DETAIL_HINTS[field][language]}"
 
 
 def missing_details(fields: list[str], language: ReplyLanguage) -> str:
     """One line per missing detail, in the order given (the template's order)."""
-    return "\n".join(f"- {MISSING_DETAIL_NAMES[f][language]}" for f in fields)
+    return DETAIL_SEPARATOR.join(detail_line(f, language) for f in fields)
 
 
 def questions(
@@ -252,7 +297,7 @@ def questions(
             if vehicle.missing_fields:
                 names = "; ".join(MISSING_DETAIL_NAMES[f][language] for f in vehicle.missing_fields)
                 label = f"Xe số {number}" if language == "vi" else f"Vehicle {number}"
-                lines.append(f"- {label}: {names}")
+                lines.append(f"{label}: {names}")
         missing = [f for f in missing if f not in analysis.VEHICLE_FIELDS]
         for plate in extracted.duplicate_plates if extracted else []:
             numbers = [
@@ -261,29 +306,29 @@ def questions(
                 if v.plate is not None and v.plate.normalized == plate
             ]
             text = next(v.plate.text for v in vehicles if v.plate and v.plate.normalized == plate)
-            lines.append(f"- {_duplicate_line(text, numbers, language)}")
-    lines += [f"- {MISSING_DETAIL_NAMES[f][language]}" for f in missing]
+            lines.append(_duplicate_line(text, numbers, language))
+    lines += [detail_line(f, language) for f in missing]
     unsure = analysis.ambiguous_start(extracted)
     if unsure is not None:
         first, second = (_long_date(d, language) for d in unsure.candidates[:2])
         lines.append(
-            f'- Ngày bắt đầu gửi xe: "{unsure.text}" có thể là {first} hoặc {second}. Quý '
+            f'Ngày bắt đầu gửi xe: "{unsure.text}" có thể là {first} hoặc {second}. Quý '
             "khách vui lòng cho biết đúng ngày nào (ví dụ: ngày 5 tháng 12 năm 2026)."
             if language == "vi"
-            else f'- Start date: "{unsure.text}" could be {first} or {second}. Please tell us '
-            "which one (for example: 5 December 2026)."
+            else f'Start date: "{unsure.text}" could be {first} or {second}. Please let us '
+            "know which one (for example, 5 December 2026)."
         )
     start = analysis.date_to_confirm(extracted)
     if start is not None and start.value is not None:
         day = format_date(start.value)
         lines.append(
-            f'- Ngày bắt đầu gửi xe: BeBee hiểu "{start.text}" là ngày {day}. Quý khách vui '
+            f'Ngày bắt đầu gửi xe: BeBee hiểu "{start.text}" là ngày {day}. Quý khách vui '
             "lòng xác nhận hoặc cho biết ngày cụ thể."
             if language == "vi"
-            else f'- Start date: BeBee reads "{start.text}" as {day}. Please confirm it or '
-            "give the exact date."
+            else f'Start date: we understand "{start.text}" as {day}. Please confirm this '
+            "date or give the exact date."
         )
-    return "\n".join(lines)
+    return DETAIL_SEPARATOR.join(lines)
 
 
 _MONTH_NAMES_EN = (
@@ -327,26 +372,30 @@ def _duplicate_line(plate: str, numbers: list[int], language: ReplyLanguage) -> 
 # What the reply should do. Keys are stored on the draft; the text is ours, not staff's.
 INSTRUCTIONS: dict[str, str] = {
     "acknowledge": (
-        "Thank the customer and confirm in one or two sentences what they asked for. Say "
-        "that BeBee staff will check the request and reply. Do not promise, approve or "
-        "refuse anything, and do not ask for anything."
+        "Thank the customer for their request and confirm in one or two sentences what they "
+        "asked for. Say that BeBee staff will review the request and reply to them. Do not "
+        "promise, approve or refuse anything, and do not ask for anything."
     ),
     # US-06 (#47): ask for every missing template detail in one email.
     "ask_missing_details": (
-        "Thank the customer and confirm in one sentence what they asked for. Say that BeBee "
-        "needs the details below (or needs them checked) to go on with the request and ask "
-        "the customer to reply to this email with them. Put {{missing_details}} on its own "
-        "lines, exactly once; it is the full list, so do not name the details again "
-        "yourself. Ask for nothing else. Do not say yourself whether a space is free, and do "
-        "not promise, approve or refuse anything."
+        "Thank the customer for their request and confirm in one sentence what they asked "
+        "for. Then, in one sentence, ask the customer to confirm or send the information "
+        "below so BeBee can proceed with the request, and "
+        "put {{missing_details}} on its own lines right after it, exactly once; it is the "
+        "full list, so do not name the details again yourself. After the list, ask the "
+        "customer to reply directly to this email with this information, say that BeBee "
+        "staff will then review and confirm the request, and thank them for their "
+        "cooperation. Ask for nothing else. Do not say yourself whether a space is free, and "
+        "do not promise, approve or refuse anything."
     ),
     # US-06: the customer replied but some details are still missing. Shorter than the first.
     "ask_remaining_details": (
-        "Thank the customer for the details they sent, in one sentence. Say that BeBee still "
-        "needs the details below and put {{missing_details}} on its own lines, exactly once; "
-        "it is the full list, so do not name the details again yourself. Keep it to two "
-        "sentences besides the list. Ask for nothing else, and do not promise, approve or "
-        "refuse anything."
+        "Thank the customer for the information they sent, in one sentence. In one sentence, "
+        "say that BeBee still needs the information below to proceed, and put "
+        "{{missing_details}} on its own lines right after it, exactly once; it is the full list,"
+        " so do not name the details again yourself. After the list, ask "
+        "the customer to reply directly to this email with it and thank them for their "
+        "cooperation. Ask for nothing else, and do not promise, approve or refuse anything."
     ),
     # US-05 (#46), before US-06: kept so drafts written with it can be written again.
     "ask_vehicle_type": (
@@ -426,6 +475,20 @@ class ReplyView(BaseModel):
     missing_fields: list[str]
     # Placeholder names the model may use (values stay in code).
     placeholders: list[str]
+    # DC-71: how many spaces were asked for, so the reply says "space" or "spaces"
+    # (`one`, `several`, or `unknown` when the email gives no vehicle or count).
+    spaces_asked: str = "unknown"
+
+
+def spaces_asked(extracted: Extracted | None) -> str:
+    """`one`, `several` or `unknown`: the spaces the request asks for, worked out by code."""
+    total = sum(count for _, count in analysis.requested_vehicles(extracted))
+    if total == 0 and extracted is not None:
+        # Several vehicles listed, none with a type yet.
+        total = len(extracted.vehicles)
+    if total == 0:
+        return "unknown"
+    return "one" if total == 1 else "several"
 
 
 def view_for(
@@ -437,6 +500,7 @@ def view_for(
         # Only what the type needs (US-06): the model is never told to ask for more.
         missing_fields=analysis.missing_required(extracted, request_type),
         placeholders=[p for p in PLACEHOLDERS if p in facts],
+        spaces_asked=spaces_asked(extracted),
     )
 
 

@@ -54,6 +54,7 @@ import {
   formatDate,
   formatDateTime,
 } from "./types";
+import { RichText } from "./rich-text";
 
 /**
  * The selected request, beside the list (ui-guide.md, Service requests > Rest of the
@@ -382,7 +383,9 @@ function MessageText({
   message: RequestDetail["messages"][number];
 }) {
   if (!message.has_text) return <p className="sr-faded">(No text)</p>;
-  return <p>{message.body_new ?? message.body_text}</p>;
+  const text = message.body_new ?? message.body_text ?? "";
+  // Our own emails carry bold and italic marks (DC-71); customer text is shown as written.
+  return <p>{message.direction === "out" ? <RichText text={text} /> : text}</p>;
 }
 
 /** The current AI draft, read-only until staff press "Edit draft". */
@@ -399,7 +402,9 @@ function DraftPreview({ draft }: { draft: ReplyDraft }) {
         </span>
       </div>
       <div className="sr-draft">
-        <p className="sr-body">{draft.body}</p>
+        <p className="sr-body">
+          <RichText text={draft.body ?? ""} />
+        </p>
       </div>
     </section>
   );
