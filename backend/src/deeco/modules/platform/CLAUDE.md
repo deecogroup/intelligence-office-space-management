@@ -22,6 +22,9 @@ No other module. Other modules call platform only through its public dependency 
 ## Rules
 
 - Never let the dev user run outside `APP_ENV=local`. Keep one test for each case.
+- `STAGING_TEST_USER` (staging only; settings refuse it elsewhere) answers as the fixed
+  staging tester where a request has no valid session. Only while staging ingress is limited
+  to listed IPs (infra `api_allowed_ip_ranges`); remove it once sign-in works on staging.
 - A staff user is matched by the provider's verified email only; one user per email whichever
   provider; no self-registration.
 - Provider tokens are used once and dropped. Token checks use Authlib and joserfc, never

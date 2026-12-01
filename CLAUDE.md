@@ -23,7 +23,9 @@ removed when the first real module replaces them.
 - The outer service owns the transaction. Schema changes are Alembic migrations only; never
   create tables at startup. Keep a single Alembic head.
 - Auth: routes depend on `current_staff_user` (`modules/platform/auth.py`). The dev user works
-  only with `APP_ENV=local`; everywhere else it answers 401.
+  only with `APP_ENV=local`; everywhere else it answers 401. One exception, until staff sign-in
+  is set up on staging: `STAGING_TEST_USER` (APP_ENV=staging only, refused elsewhere) answers
+  as a fixed tester, and only while the staging address is limited to listed IP addresses.
 
 ## Commands
 

@@ -193,6 +193,28 @@ variable "api_custom_domain" {
   }
 }
 
+variable "api_allowed_ip_ranges" {
+  description = "Addresses (CIDR) that may reach the staging API and staff app. Empty: open to the internet."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for r in var.api_allowed_ip_ranges : can(cidrhost(r, 0))])
+    error_message = "api_allowed_ip_ranges must be CIDR ranges, for example 203.0.113.7/32."
+  }
+}
+
+variable "staging_test_user" {
+  description = "Requests without a session act as a fixed staging tester (testing before sign-in). Needs api_allowed_ip_ranges."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.staging_test_user || length(var.api_allowed_ip_ranges) > 0
+    error_message = "staging_test_user needs api_allowed_ip_ranges, so staging is not open to the internet without sign-in."
+  }
+}
+
 variable "auth_staff_tenant_id" {
   description = "Tenant whose staff users may sign in (until #20). Null keeps sign-in off. Needs the Key Vault secret auth-session-key."
   type        = string

@@ -88,6 +88,22 @@ jobs:
             --query properties.configuration.ingress.fqdn -o tsv --only-show-errors)
           echo "API_URL=https://$fqdn" >> "$GITHUB_ENV"
 
+      # With an IP allow list on the API (infra `api_allowed_ip_ranges`) this runner is refused
+      # like any other address, so it gets a rule of its own for the health check; the last
+      # step always removes it. Without a list the API is open and nothing is added (an allow
+      # rule on an open app would shut everyone else out).
+      - name: Let this runner reach the API
+        run: |
+          rules=$(az containerapp ingress access-restriction list -g "$RESOURCE_GROUP" -n "$API_APP" \
+            --only-show-errors --query "length(@)" -o tsv)
+          if [ "${rules:-0}" -gt 0 ]; then
+            runner_ip=$(curl -fsS --max-time 30 https://api.ipify.org)
+            az containerapp ingress access-restriction set -g "$RESOURCE_GROUP" -n "$API_APP" \
+              --rule-name github-deploy --ip-address "$runner_ip/32" --action Allow \
+              --description "Deploy health check (removed after the run)" --only-show-errors -o none
+            echo "RUNNER_RULE=github-deploy" >> "$GITHUB_ENV"
+          fi
+
       - name: Wait until the new API revision serves this commit
         run: |
           revision="$API_APP--$SUFFIX"
@@ -144,3 +160,9 @@ jobs:
             echo "- Image: \`${IMAGE:-not built}\`"
             echo "- URL: ${API_URL:-not deployed}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove this runner's access to the API
+        if: always() && env.RUNNER_RULE != ''
+        run: |
+          az containerapp ingress access-restriction remove -g "$RESOURCE_GROUP" -n "$API_APP" \
+            --rule-name "$RUNNER_RULE" --only-show-errors -o none

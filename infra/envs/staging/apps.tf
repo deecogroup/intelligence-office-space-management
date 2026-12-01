@@ -74,6 +74,7 @@ locals {
     local.app_env_vars,
     local.sign_in_enabled ? { AUTH_STAFF_TENANT_ID = var.auth_staff_tenant_id } : {},
     local.google_enabled ? { AUTH_GOOGLE_CLIENT_ID = var.auth_google_client_id } : {},
+    var.staging_test_user ? { STAGING_TEST_USER = "true" } : {},
   )
   # Environment variable => Key Vault secret name: the shared secrets, then sign-in's.
   api_secret_env = merge(
@@ -118,6 +119,19 @@ resource "azurerm_container_app" "api" {
     target_port                = local.api_port
     transport                  = "auto"
     allow_insecure_connections = false
+
+    # Empty: open to the internet. Listed: only these addresses (any other gets 403). The
+    # deploy workflow adds its runner's address for its health check and removes it after.
+    dynamic "ip_security_restriction" {
+      for_each = var.api_allowed_ip_ranges
+
+      content {
+        name             = "allow-${ip_security_restriction.key}"
+        description      = "Staging testers"
+        action           = "Allow"
+        ip_address_range = ip_security_restriction.value
+      }
+    }
 
     traffic_weight {
       latest_revision = true

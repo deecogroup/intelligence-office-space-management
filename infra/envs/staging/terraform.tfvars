@@ -51,3 +51,11 @@ api_custom_domain = "bebee-staging.deeco.ai"
 # once the client exists (needs the Key Vault secret auth-google, the client secret).
 auth_staff_tenant_id  = "b7ac05db-664e-5fad-af7b-6e3812e93557" # gitleaks:allow (public seed tenant id, not a secret)
 auth_google_client_id = null
+
+# Testing before sign-in works (#19): only these addresses reach staging, and requests without
+# a session act as a fixed staging tester. Add each tester's public address as /32. Turn the
+# tester off (and empty the list if staging should be public) once Google sign-in works.
+api_allowed_ip_ranges = [
+  "42.116.76.180/32",
+]
+staging_test_user = true
