@@ -1640,8 +1640,12 @@ def export_monthly_list(
     }
 
     vehicles = parking.list_vehicles(
-        session, tenant_id, on_date=billing_month, to_date=last_day,
-        company_id=company_id, limit=10_000,
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        company_id=company_id,
+        limit=10_000,
     )
 
     wb = Workbook()
@@ -1651,8 +1655,10 @@ def export_monthly_list(
     header_font = Font(bold=True, size=11)
     title_font = Font(bold=True, size=14)
     border = Border(
-        left=Side(style="thin"), right=Side(style="thin"),
-        top=Side(style="thin"), bottom=Side(style="thin"),
+        left=Side(style="thin"),
+        right=Side(style="thin"),
+        top=Side(style="thin"),
+        bottom=Side(style="thin"),
     )
     header_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -1664,10 +1670,22 @@ def export_monthly_list(
     ws["A1"].alignment = Alignment(horizontal="center")
 
     headers_row1 = [
-        "STT", "Tên CTY", "Mã Thẻ\n(Tòa nhà cấp)", "Chủ xe", "Số xe",
-        "Loại nhãn hiệu xe", "Xe 04 bánh", "Xe 02 bánh", "Ngày bắt đầu",
-        "Ngày kết thúc", "Tính Phí", "", "Thành tiền", "Thuế (10%)",
-        "Tổng cộng", "Ghi chú",
+        "STT",
+        "Tên CTY",
+        "Mã Thẻ\n(Tòa nhà cấp)",
+        "Chủ xe",
+        "Số xe",
+        "Loại nhãn hiệu xe",
+        "Xe 04 bánh",
+        "Xe 02 bánh",
+        "Ngày bắt đầu",
+        "Ngày kết thúc",
+        "Tính Phí",
+        "",
+        "Thành tiền",
+        "Thuế (10%)",
+        "Tổng cộng",
+        "Ghi chú",
     ]
     sub_headers = {11: "1 Tháng", 12: "1/2 Tháng"}
 
@@ -1687,9 +1705,7 @@ def export_monthly_list(
         cell.alignment = center
     for col_idx in range(1, 17):
         if col_idx not in sub_headers:
-            ws.merge_cells(
-                start_row=3, start_column=col_idx, end_row=4, end_column=col_idx
-            )
+            ws.merge_cells(start_row=3, start_column=col_idx, end_row=4, end_column=col_idx)
             ws.cell(row=4, column=col_idx).border = border
 
     row_num = 5

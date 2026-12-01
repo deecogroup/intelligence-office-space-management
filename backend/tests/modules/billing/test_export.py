@@ -100,8 +100,10 @@ class TestExportEndpoint:
         """A full-month scooter should cost 250,000 + 25,000 VAT = 275,000."""
         rows = _load(_export(priced))
         scooter_full = [
-            r for r in rows[4:]
-            if r[0] and str(r[0]).isdigit()
+            r
+            for r in rows[4:]
+            if r[0]
+            and str(r[0]).isdigit()
             and r[7] == "✓"  # scooter column
             and r[10] == "✓"  # full month column
         ]
@@ -115,8 +117,10 @@ class TestExportEndpoint:
         """A full-month car should cost 1,200,000 + 120,000 VAT = 1,320,000."""
         rows = _load(_export(priced))
         car_full = [
-            r for r in rows[4:]
-            if r[0] and str(r[0]).isdigit()
+            r
+            for r in rows[4:]
+            if r[0]
+            and str(r[0]).isdigit()
             and r[6] == "✓"  # car column
             and r[10] == "✓"  # full month column
         ]

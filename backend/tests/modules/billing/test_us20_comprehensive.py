@@ -107,8 +107,9 @@ class TestAC1_Calculation:
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         detail = _detail(priced, lotus["id"])
         scooter_lines = [
-            l for l in detail["lines"]
-            if l["vehicle_type"] == "scooter" and l["billing_unit"] == "full_month"
+            ln
+            for ln in detail["lines"]
+            if ln["vehicle_type"] == "scooter" and ln["billing_unit"] == "full_month"
         ]
         for line in scooter_lines:
             assert Decimal(line["amount"]) == Decimal(250000)
@@ -120,8 +121,9 @@ class TestAC1_Calculation:
         acme = next(n for name, n in _notices(priced).items() if "Acme" in name)
         detail = _detail(priced, acme["id"])
         car_lines = [
-            l for l in detail["lines"]
-            if l["vehicle_type"] == "car" and l["billing_unit"] == "full_month"
+            ln
+            for ln in detail["lines"]
+            if ln["vehicle_type"] == "car" and ln["billing_unit"] == "full_month"
         ]
         for line in car_lines:
             assert Decimal(line["amount"]) == Decimal(1200000)
@@ -132,7 +134,7 @@ class TestAC1_Calculation:
         _generate(priced)
         for _, notice in _notices(priced).items():
             detail = _detail(priced, notice["id"])
-            line_sum = sum(Decimal(l["total"]) for l in detail["lines"])
+            line_sum = sum(Decimal(ln["total"]) for ln in detail["lines"])
             assert Decimal(notice["total"]) == line_sum
 
 
@@ -164,7 +166,8 @@ class TestAC2_SnapshotAndWholeVND:
             detail = _detail(priced, notice["id"])
             for line in detail["lines"]:
                 assert Decimal(line["amount"]) == Decimal(line["amount"]).to_integral_value()
-                assert Decimal(line["vat_amount"]) == Decimal(line["vat_amount"]).to_integral_value()
+                vat = Decimal(line["vat_amount"])
+                assert vat == vat.to_integral_value()
                 assert Decimal(line["total"]) == Decimal(line["total"]).to_integral_value()
 
     def test_vat_rounding_half_up(self):
@@ -257,9 +260,7 @@ class TestAC4_EmailAndBatching:
         assert "Thông báo thanh toán phí đậu xe" in msg.body
         assert "Parking fee notice" in msg.body
 
-    def test_email_body_has_line_details(
-        self, priced: TestClient, mailbox: FakeMailbox
-    ):
+    def test_email_body_has_line_details(self, priced: TestClient, mailbox: FakeMailbox):
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
@@ -268,9 +269,7 @@ class TestAC4_EmailAndBatching:
         assert "xe máy" in msg.body or "scooter" in msg.body
         assert "250.000" in msg.body or "250,000" in msg.body
 
-    def test_send_ready_respects_daily_limit(
-        self, priced: TestClient, mailbox: FakeMailbox
-    ):
+    def test_send_ready_respects_daily_limit(self, priced: TestClient, mailbox: FakeMailbox):
         priced.app.state.settings.billing_daily_send_limit = 1
         _generate(priced)
         r = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
@@ -546,18 +545,14 @@ class TestListFilters:
         _generate(priced)
         all_notices = list(_notices(priced).values())
         number = all_notices[0]["notice_number"]
-        r = priced.get(
-            f"{API}/notices", params={"notice_number": number}, headers=HEADERS
-        )
+        r = priced.get(f"{API}/notices", params={"notice_number": number}, headers=HEADERS)
         assert r.status_code == 200
         assert len(r.json()) == 1
         assert r.json()[0]["notice_number"] == number
 
     def test_filter_returns_empty_for_wrong_month(self, priced: TestClient):
         _generate(priced)
-        r = priced.get(
-            f"{API}/notices", params={"year": 2020, "month": 1}, headers=HEADERS
-        )
+        r = priced.get(f"{API}/notices", params={"year": 2020, "month": 1}, headers=HEADERS)
         assert r.status_code == 200
         assert r.json() == []
 
@@ -586,7 +581,8 @@ class TestRateCardManagement:
         assert Decimal(r.json()["amount"]) == Decimal(300000)
         rates = priced.get(f"{API}/rate-cards", headers=HEADERS).json()
         scooter_full = next(
-            rc for rc in rates
+            rc
+            for rc in rates
             if rc["vehicle_type"] == "scooter" and rc["billing_unit"] == "full_month"
         )
         assert Decimal(scooter_full["amount"]) == Decimal(300000)
@@ -602,14 +598,14 @@ class TestNoEmailCompany:
         _generate(priced)
         r = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
         result = r.json()
-        total_handled = len(result["sent"]) + len(result["failed"]) + result["no_email"] + result["held"]
+        total_handled = (
+            len(result["sent"]) + len(result["failed"]) + result["no_email"] + result["held"]
+        )
         assert total_handled >= 2
 
 
 class TestGmailRateLimit:
-    def test_rate_limit_stops_sending_with_reason(
-        self, priced: TestClient, mailbox: FakeMailbox
-    ):
+    def test_rate_limit_stops_sending_with_reason(self, priced: TestClient, mailbox: FakeMailbox):
         _generate(priced)
         mailbox.fail_next = SendRateLimited()
         r = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS)
@@ -793,9 +789,9 @@ class TestValidation:
         assert r.status_code == 422
 
     def test_rate_card_invalid_vehicle_type_rejected(self, seeded: TestClient):
-        with pytest.raises(Exception):
-            seeded.put(
-                f"{API}/rate-cards",
-                json={"vehicle_type": "bicycle", "billing_unit": "full_month", "amount": 100000},
-                headers=HEADERS,
-            )
+        r = seeded.put(
+            f"{API}/rate-cards",
+            json={"vehicle_type": "bicycle", "billing_unit": "full_month", "amount": 100000},
+            headers=HEADERS,
+        )
+        assert r.status_code == 422
