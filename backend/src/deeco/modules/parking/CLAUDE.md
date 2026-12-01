@@ -17,7 +17,12 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder
   with plate and card (from `list_vehicles`). `list_spaces` and `list_cards` take
   `company_id` (Ops Hub's company picker): spaces that company holds on the day, cards its
-  vehicles hold. `add_space` refuses a number the zone already
+  vehicles hold. `add_zone` (DC-70, `POST /parking/zones`)
+  adds an empty, active zone for one vehicle type and refuses a name the tenant already has
+  (case-insensitive; the name is trimmed, inner spaces collapsed). `update_zone` (`PATCH`)
+  renames a zone any time but changes its vehicle type only while it has no spaces;
+  `delete_zone` (`DELETE`, 204) removes only an empty zone (for one added by mistake). Both
+  lock the zone row so a space added at the same moment waits. `add_space` refuses a number the zone already
   has (case-insensitive). `disable_space` needs a reason and is refused while a registration
   runs on the space or starts later; it locks the space row like `create_allocation`, and
   `update_allocation` refuses to stretch a registration onto a disabled space.

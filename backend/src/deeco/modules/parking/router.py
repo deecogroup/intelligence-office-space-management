@@ -56,7 +56,9 @@ from deeco.modules.parking.schemas import (
     WaitlistRemove,
     WaitlistRow,
     WaitlistWithdraw,
+    ZoneCreate,
     ZoneRead,
+    ZoneUpdate,
 )
 
 router = APIRouter(prefix="/parking", tags=["parking"])
@@ -132,6 +134,28 @@ def list_zones(
     """Zones with their spaces counted on `on_date` (default today): held, free, booked
     from a later day, disabled."""
     return service.list_zones(session, tenant_id, on_date=on_date)
+
+
+@router.post("/zones", status_code=status.HTTP_201_CREATED)
+def add_zone(data: ZoneCreate, tenant_id: TenantIdDep, session: SessionDep) -> ZoneRead:
+    """Add an empty zone for one vehicle type; 409 when the tenant already has that name."""
+    return service.add_zone(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.patch("/zones/{zone_id}")
+def update_zone(
+    zone_id: uuid.UUID, data: ZoneUpdate, tenant_id: TenantIdDep, session: SessionDep
+) -> ZoneRead:
+    """Rename a zone (409 when the name is taken), or change its vehicle type while it has
+    no spaces (422 otherwise)."""
+    return service.update_zone(session, tenant_id, zone_id, data, STAFF_ACTOR)
+
+
+@router.delete("/zones/{zone_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_zone(zone_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> Response:
+    """Delete a zone made by mistake; 422 when it already has spaces."""
+    service.delete_zone(session, tenant_id, zone_id, STAFF_ACTOR)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/spaces")

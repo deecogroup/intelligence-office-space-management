@@ -319,6 +319,11 @@ export function formatDay(value: string) {
   });
 }
 
+/** DC-70: the Spaces tab with one zone chosen. */
+export function zoneSpacesHref(zoneId: string) {
+  return `/admin/spaces?zone=${encodeURIComponent(zoneId)}`;
+}
+
 export function cardHref(code: string) {
   return `/admin/cards?card=${encodeURIComponent(code)}`;
 }

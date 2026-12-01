@@ -146,6 +146,7 @@ export function PageTabs({ label, tabs }: { label: string; tabs: { href: string;
 }
 
 export const SPACES_TABS = [
+  { href: "/admin/zones", label: "Zones" },
   { href: "/admin/spaces", label: "Spaces" },
   { href: "/admin/usage", label: "Usage by day" },
   { href: "/admin/registration", label: "Registration" },

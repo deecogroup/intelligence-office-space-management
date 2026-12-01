@@ -22,7 +22,7 @@ export function useDevTenant(): readonly [string] {
 export function tenantRequest<T>(
   tenantId: string,
   path: string,
-  method: "GET" | "POST" | "PATCH" | "PUT" = "GET",
+  method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE" = "GET",
   body?: unknown,
 ): Promise<T> {
   return apiRequest<T>(path, {
