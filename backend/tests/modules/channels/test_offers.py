@@ -68,6 +68,23 @@ def free_a_space(session: Session, tenant_id: uuid.UUID) -> uuid.UUID:
     return space.hold.id
 
 
+def test_the_preview_is_the_email_an_offer_then_sends(
+    session: Session, account, wired, mailbox
+) -> None:
+    """#72: the Waitlist page shows this before staff offer; it saves and sends nothing."""
+    request_id, _ = waiting_customer(session, account, wired)
+    preview = offers.preview_offered(session, account.tenant_id, request_id, VehicleType.SCOOTER)
+    assert preview.to == CUSTOMER
+    assert parking.list_holds(session, account.tenant_id) == []
+    assert not [k for k, _ in sent(mailbox, "reply") if k.startswith("offer-held:")]
+
+    hold_id = free_a_space(session, account.tenant_id)
+    [reply] = [m for k, m in sent(mailbox, "reply") if k == offers.customer_key(hold_id)]
+    assert reply.body == preview.body
+    hold = parking.get_hold(session, account.tenant_id, hold_id)
+    assert preview.hold_until == hold.expires_at.astimezone(parking.TENANT_TIME_ZONE).date()
+
+
 def test_a_held_space_emails_the_customer_and_staff_once(
     session: Session, account, wired, mailbox
 ) -> None:

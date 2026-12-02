@@ -22,6 +22,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
@@ -33,10 +34,10 @@ from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import notifications, outbound, replies, service
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import ChannelAccount, Request, RequestMessage
-from deeco.modules.channels.schemas import ChannelAccountRead
+from deeco.modules.channels.schemas import ChannelAccountRead, OfferEmailPreview
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import SpaceHoldRead, WaitlistEntryRead
+from deeco.modules.parking.schemas import SpaceHoldRead, VehicleType, WaitlistEntryRead
 
 logger = logging.getLogger("deeco.channels.offers")
 
@@ -63,6 +64,28 @@ class OfferNotice:
     # `outbound.SendResult.status` / staff notification status, or "skipped".
     customer: str
     staff: str
+
+
+def preview_offered(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, vehicle_type: VehicleType
+) -> OfferEmailPreview:
+    """The "space held for you" email the customer of `request_id` would get if a space of
+    `vehicle_type` were offered now (#72: the Waitlist page shows it before staff offer). Same
+    template, language and deadline as `notify_offered`; saves and sends nothing."""
+    request = service.get_request(session, tenant_id, request_id)
+    days = parking.get_settings(session, tenant_id).offer_hold_days
+    hold_until = parking.tenant_today() + timedelta(days=days)
+    email = service.space_held_email(
+        service.reply_language(request.language),
+        vehicle_type=VehicleType(vehicle_type).value,
+        hold_until=hold_until,
+    )
+    return OfferEmailPreview(
+        to=request.sender_external_id,
+        language=email.language,
+        body=email.body,
+        hold_until=hold_until,
+    )
 
 
 def notify_offered(

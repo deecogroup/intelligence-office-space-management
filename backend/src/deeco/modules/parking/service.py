@@ -3971,16 +3971,7 @@ def offer_free_space(
     (spaces freed before holds existed, or when staff want to restart an offer)."""
     vehicle_type = VehicleType(vehicle_type)
     type_name = _TYPE_NAMES[vehicle_type.value]
-    waiting = session.scalar(
-        select(
-            exists().where(
-                WaitlistEntry.tenant_id == tenant_id,
-                WaitlistEntry.vehicle_type == vehicle_type.value,
-                WaitlistEntry.status == "waiting",
-            )
-        )
-    )
-    if not waiting:
+    if not _anyone_waiting(session, tenant_id, vehicle_type):
         raise BusinessRuleError(f"Không có ai đang chờ chỗ {type_name}.")
     free = check_availability(session, tenant_id, vehicle_type, tenant_today(), limit=_ALL)
     for candidate in free.candidates:
@@ -3989,6 +3980,47 @@ def offer_free_space(
             session.commit()
             return hold
     raise BusinessRuleError(f"Không có chỗ {type_name} nào trống để mời.")
+
+
+def offer_free_spaces(session: Session, tenant_id: uuid.UUID) -> int:
+    """Daily pass safety net (#72): nobody waits while a space of their type is free.
+
+    The offers above start when something happens to a space (an allocation ends, a space
+    is added or unblocked, a hold ends). A space that became free another way (free before
+    US-09 went live, changed outside this service, or a missed trigger) would otherwise
+    never be offered. For each vehicle type, each space free from today goes to the next
+    `waiting` customer in line through `offer_space_to_queue`, until the queue or the free
+    spaces run out. Commits; returns how many spaces were offered (0 on a second run)."""
+    offered = 0
+    for vehicle_type in VehicleType:
+        if not _anyone_waiting(session, tenant_id, vehicle_type):
+            continue
+        free = check_availability(session, tenant_id, vehicle_type, tenant_today(), limit=_ALL)
+        for candidate in free.candidates:
+            hold = offer_space_to_queue(
+                session, tenant_id, candidate.space_id, tenant_today(), SYSTEM
+            )
+            if hold is not None:
+                offered += 1
+                if not _anyone_waiting(session, tenant_id, vehicle_type):
+                    break
+    session.commit()
+    return offered
+
+
+def _anyone_waiting(session: Session, tenant_id: uuid.UUID, vehicle_type: VehicleType) -> bool:
+    """A customer waits for `vehicle_type` without a space held for them yet."""
+    return bool(
+        session.scalar(
+            select(
+                exists().where(
+                    WaitlistEntry.tenant_id == tenant_id,
+                    WaitlistEntry.vehicle_type == VehicleType(vehicle_type).value,
+                    WaitlistEntry.status == "waiting",
+                )
+            )
+        )
+    )
 
 
 def list_holds(

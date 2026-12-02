@@ -3,8 +3,10 @@
 For each tenant: allocations whose end date has passed get the "allocation ended" handling
 once (the card is locked and the space is offered to the queue from the day after the end),
 then holds the customer did not confirm in time expire and their spaces go to the next in
-line. Both steps are idempotent, so the worker runs the pass every
-`parking_daily_interval_seconds` (hourly) until the job queue (#21) schedules it.
+line, and last any space still free goes to whoever still waits for its type (#72), since
+some spaces become free without an event that offers them. Each step is idempotent, so the
+worker runs the pass every `parking_daily_interval_seconds` (hourly) until the job queue
+(#21) schedules it.
 """
 
 import logging
@@ -25,27 +27,33 @@ logger = logging.getLogger("deeco.parking.daily")
 
 def run_once(
     engine: Engine, tenant_ids: Iterable[uuid.UUID], *, now: datetime | None = None
-) -> dict[uuid.UUID, tuple[int, int]]:
-    """Run the pass for each tenant; returns (allocations processed, holds expired) per tenant.
-    A tenant that fails is logged and skipped; the next pass tries again."""
+) -> dict[uuid.UUID, tuple[int, int, int]]:
+    """Run the pass for each tenant; returns (allocations processed, holds expired, free
+    spaces offered) per tenant. A tenant that fails is logged and skipped; the next pass
+    tries again."""
     now = now or datetime.now(UTC)
     today = now.astimezone(service.TENANT_TIME_ZONE).date()
-    done: dict[uuid.UUID, tuple[int, int]] = {}
+    done: dict[uuid.UUID, tuple[int, int, int]] = {}
     for tenant_id in tenant_ids:
         try:
             with Session(engine) as session:
                 set_tenant(session, tenant_id)
                 ended = service.process_ended_allocations(session, tenant_id, today)
                 expired = service.expire_holds(session, tenant_id, now)
+                offered = service.offer_free_spaces(session, tenant_id)
         except Exception as exc:
             logger.warning(
                 "parking daily pass failed tenant=%s error=%s", tenant_id, type(exc).__name__
             )
             continue
-        done[tenant_id] = (ended, expired)
-        if ended or expired:
+        done[tenant_id] = (ended, expired, offered)
+        if ended or expired or offered:
             logger.info(
-                "parking daily pass tenant=%s ended=%s expired=%s", tenant_id, ended, expired
+                "parking daily pass tenant=%s ended=%s expired=%s offered=%s",
+                tenant_id,
+                ended,
+                expired,
+                offered,
             )
     return done
 

@@ -252,6 +252,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`parking.get_entry_hold`), the screen checks availability `for_entry_id` that entry,
   proposes the held space and adds the "held" check. Approving it converts the hold in
   `create_allocation`.
+  #72: `GET /requests/{id}/offer-email?vehicle_type=` (`offers.preview_offered`) returns
+  the "space held for you" email an offer would send now (same template, language and
+  deadline as `notify_offered`), for the Waitlist page's confirmation. Saves nothing.
 - Stale reminders (US-18 #59, `reminders.py`): a request with staff (group `needs_staff`,
   stalls included) and no staff action for the set time gets a staff email; the same
   time after it a second and last one, and the request is Overdue (`reminder_count` 2,

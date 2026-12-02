@@ -90,9 +90,12 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   ("Offer to next in line now") and `expire_holds` end the entry as `declined`/`expired`
   and offer the next. An entry leaving another way releases its hold. `on_hold_changed`
   tells listeners (channels emails) after each commit. `daily.run_once`
-  (`process_ended_allocations`, then `expire_holds`) runs hourly on a worker thread
-  (`parking_daily_interval_seconds`) until the job queue (#21); it is the US-12 daily job's
-  allocation-ended part too.
+  (`process_ended_allocations`, `expire_holds`, then `offer_free_spaces`) runs hourly on a
+  worker thread (`parking_daily_interval_seconds`) until the job queue (#21); it is the
+  US-12 daily job's allocation-ended part too. `offer_free_spaces` (#72) is the safety net
+  for spaces that became free without an event (free before US-09, rows changed outside
+  this service, a missed trigger): each space free from today goes to the next `waiting`
+  customer of its type until the queue or the spaces run out.
 - Hold for a request (US-24 #70, Channels' `holds.py`): a `parking_space_holds` row has a
   `waitlist_entry_id` or a `request_id` with its `company_id` (0029).
   `hold_spaces_for_request` (flushes) holds the first free spaces per type until the
