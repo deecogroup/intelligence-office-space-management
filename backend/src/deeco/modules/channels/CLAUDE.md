@@ -15,7 +15,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `outbound_messages` (0016); `request_reminder_settings` and
   `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023);
   `staff_notification_recipients` and `staff_notifications` (0025);
-  `requests.assigned_group`, `assigned_at`, `handback_note` (0026).
+  `requests.assigned_group`, `assigned_at`, `handback_note` (0026);
+  `reply_drafts.waitlist_position` (0031).
 - Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
   reply (US-17, one email per key), sets `assigned_group` (`accounting` only), keeps the
   request with staff (`needs_review`, so the US-18 clock runs) and emails the group
@@ -193,7 +194,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   approved, or when the entry has left the queue. `WaitlistJoined` then runs
   `waitlist.notify`: the fixed "you are #N" email (`service.waitlist_email`) as a reply
   in the request's thread, and an English staff notice (to the staff
-  recipient list through `notifications.notify`, US-16). One key per
+  recipient list through `notifications.notify`, US-16). One email to the customer, not
+  two: an automatic draft joins the queue itself (`availability.waitlist_for_draft`,
+  committed before the AI call) and its `{{free_spaces}}` paragraph carries the place
+  (`replies.availability_sentence(waitlist_position=)`, stored on
+  `reply_drafts.waitlist_position`, 0031); the fixed email is then skipped (customer
+  status `in_reply`) when that draft was sent, or is current with `AUTO_SEND_AI_REPLIES`
+  on. With it off the fixed email still goes out at once. One key per
   request each (`waitlist-joined:`, `waitlist-staff:`), so a repeat never sends twice;
   the status is left as it is. `waitlist.run_worker` retries failed sends for two days
   (until #21). `RequestRead.waitlist` is the entry with its position. Approval (US-07)
