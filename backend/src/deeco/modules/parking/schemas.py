@@ -404,6 +404,17 @@ class CardBulkCreate(BaseModel):
     codes: Annotated[list[str], Field(min_length=1, max_length=MAX_BULK_CARDS)]
 
 
+class CardRangeCreate(BaseModel):
+    """First and last code of a run of cards, such as "BB-0413" to "BB-0450".
+
+    Both end in a number and share what comes before it; every code in between is added."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    first: CardCode
+    last: CardCode
+
+
 class CardBulkResult(BaseModel):
     added: list[str]
     # Already in stock or listed twice: skipped, nothing overwritten.

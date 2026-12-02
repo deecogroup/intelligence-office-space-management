@@ -21,6 +21,7 @@ from deeco.modules.parking.schemas import (
     CardBulkResult,
     CardCreate,
     CardDetail,
+    CardRangeCreate,
     CardRead,
     CardReplace,
     CardReplacementRead,
@@ -265,6 +266,14 @@ def add_card(data: CardCreate, tenant_id: TenantIdDep, session: SessionDep) -> C
 def add_cards(data: CardBulkCreate, tenant_id: TenantIdDep, session: SessionDep) -> CardBulkResult:
     """Add many codes to stock; duplicates are skipped and listed, nothing is overwritten."""
     return service.add_cards(session, tenant_id, data.codes, STAFF_ACTOR)
+
+
+@router.post("/cards/range")
+def add_card_range(
+    data: CardRangeCreate, tenant_id: TenantIdDep, session: SessionDep
+) -> CardBulkResult:
+    """Add every code from `first` to `last` (e.g. BB-0413 to BB-0450) to stock."""
+    return service.add_card_range(session, tenant_id, data.first, data.last, STAFF_ACTOR)
 
 
 @router.get("/cards/{card_id}")

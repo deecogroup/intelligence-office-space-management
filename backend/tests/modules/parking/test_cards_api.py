@@ -9,11 +9,11 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from deeco.core.exceptions import ConflictError
+from deeco.core.exceptions import BusinessRuleError, ConflictError
 from deeco.core.tenancy import set_tenant
 from deeco.modules.parking import seed as parking_seed
 from deeco.modules.parking.models import Allocation, Card
-from deeco.modules.parking.service import take_card_from_stock, tenant_today
+from deeco.modules.parking.service import card_range_codes, take_card_from_stock, tenant_today
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
 HEADERS = {"X-Tenant-Id": str(BEBEE)}
@@ -121,6 +121,43 @@ def test_bulk_add_skips_and_reports_duplicates(seeded: TestClient) -> None:
     assert get(seeded, "cards/summary").json()["counts"]["in_stock"] == 6
     # The existing card was not touched.
     assert get(seeded, f"cards/{CARD_0009}").json()["history"][-1]["action"] == "add"
+
+
+def test_card_range_codes_keep_prefix_and_width() -> None:
+    assert card_range_codes("bb-0099", " BB-0102 ") == ["BB-0099", "BB-0100", "BB-0101", "BB-0102"]
+    assert card_range_codes("9", "11") == ["9", "10", "11"]
+    assert card_range_codes("A7", "A7") == ["A7"]
+
+
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [
+        ("BB-01", "BB-0X"),  # last does not end in a number
+        ("AA-01", "BB-05"),  # different prefix
+        ("0010", "0009"),  # backwards
+        ("1", "1001"),  # more than 1000 cards
+    ],
+)
+def test_card_range_codes_refused(first: str, last: str) -> None:
+    with pytest.raises(BusinessRuleError):
+        card_range_codes(first, last)
+
+
+def test_range_add_skips_and_reports_duplicates(seeded: TestClient) -> None:
+    response = post(seeded, "cards/range", {"first": "0011", "last": "0015"})
+    assert response.status_code == 200
+    assert response.json() == {
+        "added": ["0013", "0014", "0015"],
+        "duplicates": ["0011", "0012"],
+        "invalid": [],
+    }
+    assert get(seeded, "cards/summary").json()["counts"]["in_stock"] == 7
+
+
+def test_range_add_refuses_a_bad_range(seeded: TestClient) -> None:
+    response = post(seeded, "cards/range", {"first": "0020", "last": "0015"})
+    assert response.status_code == 422
+    assert get(seeded, "cards/summary").json()["counts"]["in_stock"] == 4
 
 
 def test_added_card_has_history(seeded: TestClient) -> None:

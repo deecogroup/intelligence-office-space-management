@@ -437,6 +437,31 @@ function parseCodes(text: string) {
   return text.split(/[\s,;]+/).filter(Boolean);
 }
 
+const MAX_CARDS_AT_ONCE = 1000;
+
+/**
+ * Codes from `first` to `last` ("BB-0413" to "BB-0450"), the same rule as the backend's
+ * `card_range_codes`: both end in a number after the same prefix, and the number keeps the
+ * first code's width. Here only to show staff what will be added; the backend decides.
+ */
+function rangeCodes(first: string, last: string): { codes: string[] } | { error: string } | null {
+  const a = first.trim().toUpperCase();
+  const b = last.trim().toUpperCase();
+  if (!a || !b) return null;
+  const start = /^(.*?)(\d+)$/.exec(a);
+  const end = /^(.*?)(\d+)$/.exec(b);
+  if (!start || !end) return { error: "Both codes must end in a number." };
+  if (start[1] !== end[1]) return { error: "Both codes must start the same way before the number." };
+  const low = Number(start[2]);
+  const high = Number(end[2]);
+  if (low > high) return { error: "The first code must come before the last one." };
+  if (high - low + 1 > MAX_CARDS_AT_ONCE) return { error: `At most ${MAX_CARDS_AT_ONCE} cards at once.` };
+  const width = start[2].length;
+  const codes: string[] = [];
+  for (let n = low; n <= high; n++) codes.push(start[1] + String(n).padStart(width, "0"));
+  return { codes };
+}
+
 function AddCardsModal({
   tenantId,
   open,
@@ -449,15 +474,19 @@ function AddCardsModal({
   onAdded: () => void;
 }) {
   const { message } = App.useApp();
-  const [mode, setMode] = useState<"one" | "list">("one");
+  const [mode, setMode] = useState<"one" | "list" | "range">("one");
   const [code, setCode] = useState("");
   const [list, setList] = useState("");
+  const [first, setFirst] = useState("");
+  const [last, setLast] = useState("");
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<CardBulkResult | null>(null);
 
   function close() {
     setCode("");
     setList("");
+    setFirst("");
+    setLast("");
     setResult(null);
     onClose();
   }
@@ -472,9 +501,12 @@ function AddCardsModal({
         onAdded();
         close();
       } else {
-        const outcome = await tenantRequest<CardBulkResult>(tenantId, "/v1/parking/cards/bulk", "POST", {
-          codes: parseCodes(list),
-        });
+        const outcome =
+          mode === "range"
+            ? await tenantRequest<CardBulkResult>(tenantId, "/v1/parking/cards/range", "POST", { first, last })
+            : await tenantRequest<CardBulkResult>(tenantId, "/v1/parking/cards/bulk", "POST", {
+                codes: parseCodes(list),
+              });
         setResult(outcome);
         if (outcome.added.length) onAdded();
         if (!outcome.duplicates.length && !outcome.invalid.length) {
@@ -489,7 +521,8 @@ function AddCardsModal({
     }
   }
 
-  const count = parseCodes(list).length;
+  const range = rangeCodes(first, last);
+  const count = mode === "range" ? (range && "codes" in range ? range.codes.length : 0) : parseCodes(list).length;
   const disabled = mode === "one" ? !code.trim() : count === 0;
 
   return (
@@ -507,7 +540,7 @@ function AddCardsModal({
       <Tabs
         activeKey={mode}
         onChange={(key) => {
-          setMode(key as "one" | "list");
+          setMode(key as "one" | "list" | "range");
           setResult(null);
         }}
         items={[
@@ -546,6 +579,53 @@ function AddCardsModal({
                   }}
                 />
               </label>
+            ),
+          },
+          {
+            key: "range",
+            label: "A range",
+            children: (
+              <>
+                <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                  <label className="filter-field" style={{ flex: "1 1 160px" }}>
+                    <Typography.Text type="secondary">First card code</Typography.Text>
+                    <Input
+                      value={first}
+                      maxLength={40}
+                      placeholder="For example 0413"
+                      onChange={(e) => {
+                        setFirst(e.target.value);
+                        setResult(null);
+                      }}
+                    />
+                  </label>
+                  <label className="filter-field" style={{ flex: "1 1 160px" }}>
+                    <Typography.Text type="secondary">Last card code</Typography.Text>
+                    <Input
+                      value={last}
+                      maxLength={40}
+                      placeholder="For example 0450"
+                      onChange={(e) => {
+                        setLast(e.target.value);
+                        setResult(null);
+                      }}
+                      onPressEnter={() => !disabled && void save()}
+                    />
+                  </label>
+                </div>
+                {range && "error" in range && (
+                  <Typography.Text type="danger" style={{ display: "block", marginTop: 8 }}>
+                    {range.error}
+                  </Typography.Text>
+                )}
+                {range && "codes" in range && (
+                  <Typography.Text type="secondary" style={{ display: "block", marginTop: 8 }}>
+                    {range.codes.length === 1
+                      ? `1 card: ${range.codes[0]}`
+                      : `${range.codes.length} cards: ${range.codes[0]} to ${range.codes[range.codes.length - 1]}`}
+                  </Typography.Text>
+                )}
+              </>
             ),
           },
         ]}

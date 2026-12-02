@@ -50,6 +50,10 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   company lease limit checked; the holder's swap waitlist entry closes as `allocated`.
   `preview_swap` (free spaces, limit, card, open entry), `join_swap_waitlist`,
   `withdraw_waitlist_entry`. Decisions: `docs/decisions/DC-52-us-11-adjust-space.md`.
+- Add cards by range (DC-70, Admin > Parking cards "A range"): `add_card_range`
+  (`POST /parking/cards/range`, `first` and `last`) expands the run with `card_range_codes`
+  (same prefix, ending in a number, the first code's width kept, at most 1000) and hands it
+  to `add_cards`, so codes already in use are skipped and reported the same way.
 - A card replacement row is also the card fee line: billing (US-20) reads it through
   `service.list_card_fee_lines`, never from the table. One row per old card, so a double submit
   never makes a second fee.
