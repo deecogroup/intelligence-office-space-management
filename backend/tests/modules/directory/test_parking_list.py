@@ -6,6 +6,7 @@ All names and plates are fictional; Acme and Lotus are the seed's companies.
 """
 
 from datetime import date, datetime
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
@@ -16,6 +17,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
+from deeco.modules.billing import service as billing
+from deeco.modules.billing.schemas import RateCardUpsert
 from deeco.modules.directory import service
 from deeco.modules.directory.models import Company, Member, Vehicle
 from deeco.modules.directory.parking_list import _read, import_parking_list
@@ -90,6 +93,17 @@ def rows_of(report):
     return {r.owner: r for c in report.companies for r in c.rows}
 
 
+def set_rates(db: Session, **rates: int) -> None:
+    """set_rates(db, scooter_full=250_000, ...) enters rate cards as staff would."""
+    for key, amount in rates.items():
+        vehicle_type, basis = key.split("_")
+        data = RateCardUpsert(
+            vehicle_type=vehicle_type, billing_unit=f"{basis}_month", amount=Decimal(amount)
+        )
+        billing.upsert_rate_card(db, BEBEE, data)
+    db.flush()
+
+
 def count(db: Session, model) -> int:
     return db.scalar(select(func.count()).select_from(model).where(model.tenant_id == BEBEE))
 
@@ -104,8 +118,9 @@ def test_reads_the_template_layout() -> None:
     (row,) = company.rows
     assert (row.row, row.stt, row.card_code, row.vehicle_type) == (6, "1", "1234", "scooter")
     assert (row.start_date, row.end_date, row.fee_basis) == (nov(1), nov(30), "full")
+    # The money columns are not read; the amounts come from the rate card later.
     assert (row.amount, row.vat, row.total, row.errors, row.warnings) == (
-        250_000, 25_000, 275_000, [], []
+        None, None, None, [], []
     )  # fmt: skip
 
 
@@ -162,29 +177,46 @@ def test_row_errors() -> None:
     assert [r.owner for r in report.unassigned_rows] == ["No Company"]
 
 
-def test_amounts_are_checked_against_the_template_rules() -> None:
+def test_the_money_columns_are_not_read() -> None:
     report = _read(
         workbook(
-            # Registered on the 20th, marked as a full month: should be half.
+            # Registered on the 20th but ticked as a full month: the dates decide, half.
             line("Công ty Mới", "A", "59-F5 000.01", start=nov(20), full=1),
-            line("Công ty Mới", "B", "59-F5 000.02", vat=20_000),
-            line("Công ty Mới", "C", "59-F5 000.03", total=300_000),
-            # Registered on the 15th (counts as "after"): basis is half, but marked full.
-            line("Công ty Mới", "D", "59-F5 000.04", start=nov(15), full=1),
-            line("Công ty Mới", "E", "59-F5 000.05", amount="250,000", vat=25_000, total=275_000),
-            line("Công ty Mới", "F", "59-F5 000.06", amount=260_000),
-            line("Công ty Mới", "G", "59-F5 000.07", vat=None, total=None),
+            # Registered on the 15th counts as after the 15th: half.
+            line("Công ty Mới", "B", "59-F5 000.02", start=nov(15)),
+            # Both ticks, odd amounts and text in the money cells: all ignored.
+            line("Công ty Mới", "C", "59-F5 000.03", full=1, half=1, amount="abc", vat=1, total=2),
         )
     )
     rows = rows_of(report)
-    assert rows["A"].warnings == ["From the start and end dates, the fee should be half month."]
-    assert rows["B"].warnings == ["VAT should be 25,000 (10% of 250,000)."]
-    assert rows["C"].warnings == ["Total should be 275,000."]
-    assert rows["D"].warnings == ["From the start and end dates, the fee should be half month."]
-    assert rows["E"].amount == 250_000
-    assert "Amount differs from the other rows of this type (250,000)." in rows["F"].warnings
-    assert rows["G"].warnings == ["VAT or total is blank, so they were not checked."]
-    # Warnings never stop a row.
+    assert [rows[k].fee_basis for k in "ABC"] == ["half", "half", "full"]
+    assert all((r.amount, r.errors, r.warnings) == (None, [], []) for r in rows.values())
+
+
+# Amounts from the rate card
+
+
+def test_amounts_come_from_the_rate_card(db: Session) -> None:
+    set_rates(db, scooter_full=250_000, scooter_half=125_000, car_full=1_200_000)
+    report = run(
+        db,
+        workbook(
+            line("Công ty Sen Vàng", "A", "59-F5 000.01", amount=999),
+            line("Công ty Sen Vàng", "B", "59-F5 000.02", start=nov(20)),
+            line("Công ty Sen Vàng", "C", "51H-000.03", kind="car"),
+            # No half-month car rate is set.
+            line("Công ty Sen Vàng", "D", "51H-000.04", kind="car", end=nov(10)),
+        ),
+    )
+    rows = rows_of(report)
+    assert (rows["A"].amount, rows["A"].vat, rows["A"].total) == (250_000, 25_000, 275_000)
+    assert (rows["B"].amount, rows["B"].vat, rows["B"].total) == (125_000, 12_500, 137_500)
+    assert (rows["C"].amount, rows["C"].vat, rows["C"].total) == (1_200_000, 120_000, 1_320_000)
+    assert (rows["D"].amount, rows["D"].total) == (None, None)
+    assert rows["D"].warnings == [
+        "No car half-month rate is set under Billing rates, so the amount is not shown."
+    ]
+    # A missing rate is a warning: the company still loads.
     assert all(not r.errors for r in rows.values())
 
 
@@ -269,6 +301,7 @@ def test_a_vehicle_type_that_differs_from_the_saved_one_is_an_error(db: Session)
 
 
 def test_the_sample_file(db: Session) -> None:
+    set_rates(db, scooter_full=250_000, scooter_half=125_000, car_full=1, car_half=1)
     report = run(db, SAMPLE.read_bytes())
     assert (report.sheet, report.month, report.errors) == ("Parking Tháng", nov(1), [])
     assert [(c.name, c.action, len(c.rows)) for c in report.companies] == [
@@ -279,8 +312,8 @@ def test_the_sample_file(db: Session) -> None:
     rows = [r for c in report.companies for r in c.rows]
     assert not any(r.errors for r in rows)
     assert [r.fee_basis for r in rows] == ["full"] * 5 + ["half", "full", "half", "half"]
-    # Generated by openpyxl, so the Thuế and Tổng cộng formulas have no saved values.
-    assert all(r.warnings == ["VAT or total is blank, so they were not checked."] for r in rows)
+    assert not any(r.warnings for r in rows)
+    assert all(r.amount is not None for r in rows)
 
 
 def test_api_dry_run_by_default(client: TestClient) -> None:

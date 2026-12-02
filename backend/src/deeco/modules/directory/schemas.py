@@ -287,11 +287,14 @@ class ImportRow(BaseModel):
     vehicle_type: Literal["car", "scooter"] | None
     start_date: date | None
     end_date: date | None
+    # From the dates, by Billing's rule; the sheet's 1 Tháng / 1/2 Tháng ticks are not read.
     fee_basis: Literal["full", "half"] | None
-    amount: int | None
-    vat: int | None
-    total: int | None
     note: str | None
+    # From the rate card, as Billing will charge them; None while the rate is not set. The
+    # sheet's Thành tiền, Thuế and Tổng cộng are not read, and these are never saved.
+    amount: int | None = None
+    vat: int | None = None
+    total: int | None = None
     # What loading would do: None when the row has errors.
     member_action: ImportAction | None = None
     vehicle_action: ImportAction | None = None

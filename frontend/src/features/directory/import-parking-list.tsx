@@ -256,8 +256,13 @@ function UploadView({
         <dl className="import-facts">
           <dt>What is read</dt>
           <dd>
-            Company, owner, plate, make and model, vehicle type (car or scooter), start and end dates, fee (full or
-            half month), amount, VAT, total and note. Columns are found by their header, so their order does not matter.
+            Company, owner, plate, make and model, vehicle type (car or scooter), start and end dates and note. Columns
+            are found by their header, so their order does not matter.
+          </dd>
+          <dt>Fees</dt>
+          <dd>
+            The fee columns in the file are not read. Full or half month follows from the dates, and the amount, VAT
+            and total come from the rates set under Billing. They are shown here and never saved.
           </dd>
           <dt>Dates</dt>
           <dd>dd/mm/yyyy. All rows must be in one month, taken from the title of the list.</dd>

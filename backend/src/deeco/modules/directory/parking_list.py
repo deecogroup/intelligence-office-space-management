@@ -5,8 +5,10 @@ lines, a header over two rows (Tính Phí splits into 1 Tháng and 1/2 Tháng), 
 TỔNG row and notes. Columns are found by their header text, not their position.
 
 Directory loads the companies, the vehicle owners (Chủ xe, as members without an email) and
-the vehicles. The card code, dates and fee columns belong to Parking and Billing: this slice
-only reads and checks them. Amounts are checked against Billing's rules, never trusted.
+the vehicles. The card code and dates belong to Parking: this slice only reads and checks them.
+The money columns (the 1 Tháng and 1/2 Tháng ticks, Thành tiền, Thuế, Tổng cộng) are not read:
+the full or half month follows from the dates, and the amount, VAT and total are worked out
+from Billing's rate card, for staff to see. They are never saved.
 
 A dry run reads and checks only. A load saves each company in its own transaction, and only
 companies none of whose rows has an error. Running the same file again changes nothing:
@@ -17,10 +19,8 @@ owner) are matched, not created again.
 import re
 import unicodedata
 import uuid
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
 from io import BytesIO
 from zipfile import BadZipFile
 
@@ -62,12 +62,11 @@ _HEADERS = {
     "xe 02 bánh": "scooter",
     "ngày bắt đầu": "start_date",
     "ngày kết thúc": "end_date",
-    "thành tiền": "amount",
-    "tổng cộng": "total",
     "ghi chú": "note",
 }
-_HEADER_PREFIXES = {"mã thẻ": "card_code", "thuế": "vat"}
-_SUB_HEADERS = {"1 tháng": "fee_full", "1/2 tháng": "fee_half"}
+_HEADER_PREFIXES = {"mã thẻ": "card_code"}
+# The second header row under Tính Phí. Only used to find where the data starts.
+_SUB_HEADERS = ("1 tháng", "1/2 tháng")
 _REQUIRED = ("company", "owner", "plate", "car", "scooter", "start_date")
 # Column names in English, for messages.
 _COLUMN_NAMES = {
@@ -83,7 +82,6 @@ _ROW_IDENTITY = ("company", "card_code", "owner", "plate", "brand_model", "start
 _MONTH_IN_TITLE = re.compile(r"tháng\s+(\d{1,2})/(\d{4})")
 _FROM_DATE = re.compile(r"từ ngày:?\s*(\d{1,2}/\d{1,2}/\d{4})")
 _DATE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
-_MONEY = re.compile(r"[\d.,\s]+")
 
 
 def import_parking_list(
@@ -94,6 +92,7 @@ def import_parking_list(
     report.dry_run = dry_run
     if report.errors:
         return report
+    _price_rows(session, tenant_id, report)
     _check_directory(session, tenant_id, report)
     if not dry_run:
         for company in report.companies:
@@ -163,7 +162,6 @@ def _read(content: bytes) -> ImportReport:
         company = by_company.setdefault(key, ImportCompany(name=row.company, action="new", rows=[]))
         company.rows.append(row)
     report.companies = list(by_company.values())
-    _check_amounts_agree(report)
     return report
 
 
@@ -181,9 +179,6 @@ def _find_layout(rows: list[list]) -> _Layout | None:
                     layout.columns[key] = col
         if index + 1 < len(rows):
             below = [_norm(v) for v in rows[index + 1]]
-            for col, name in enumerate(below):
-                if name in _SUB_HEADERS:
-                    layout.columns[_SUB_HEADERS[name]] = col
             if any(name in _SUB_HEADERS for name in below):
                 layout.first_data_row = index + 2
         return layout
@@ -216,7 +211,6 @@ def _read_row(cells: list, number: int, layout: _Layout, month: date) -> ImportR
         return None
 
     errors: list[str] = []
-    warnings: list[str] = []
     company, owner, plate = _text(cell("company")), _text(cell("owner")), _text(cell("plate"))
     brand_model = _text(cell("brand_model"))
     if company is None:
@@ -254,27 +248,6 @@ def _read_row(cells: list, number: int, layout: _Layout, month: date) -> ImportR
             basis = billing.fee_basis(month, start, end)
         except ValueError:
             errors.append(f"The start and end dates do not fit the month {month:%m/%Y}.")
-    full, half = _marked(cell("fee_full")), _marked(cell("fee_half"))
-    marked = "full" if full and not half else "half" if half and not full else None
-    if full and half:
-        warnings.append("Both full month and half month are marked.")
-    if marked and basis and marked != basis:
-        expected = "full month" if basis == "full" else "half month"
-        warnings.append(f"From the start and end dates, the fee should be {expected}.")
-
-    amount, vat, total = (
-        _money(cell(n), warnings, label)
-        for n, label in (("amount", "Amount"), ("vat", "VAT"), ("total", "Total"))
-    )
-    if amount is not None:
-        _, expected_vat, expected_total = billing.calculate_line(Decimal(amount))
-        if vat is None or total is None:
-            warnings.append("VAT or total is blank, so they were not checked.")
-        else:
-            if Decimal(vat) != expected_vat:
-                warnings.append(f"VAT should be {expected_vat:,.0f} (10% of {amount:,}).")
-            if Decimal(total) != expected_total:
-                warnings.append(f"Total should be {expected_total:,.0f}.")
 
     return ImportRow(
         row=number,
@@ -287,31 +260,31 @@ def _read_row(cells: list, number: int, layout: _Layout, month: date) -> ImportR
         vehicle_type=vehicle_type,
         start_date=start,
         end_date=end,
-        fee_basis=marked or basis,
-        amount=amount,
-        vat=vat,
-        total=total,
+        fee_basis=basis,
         note=_text(cell("note")),
         errors=errors,
-        warnings=warnings,
     )
 
 
-def _check_amounts_agree(report: ImportReport) -> None:
-    """Rows of the same vehicle type and fee basis should cost the same. The rates are not
-    in the system yet (the car rate is still unknown), so the most common amount stands in."""
-    rows = [r for c in report.companies for r in c.rows] + report.unassigned_rows
-    groups: dict[tuple, list[ImportRow]] = {}
-    for row in rows:
-        if row.amount is not None and row.vehicle_type and row.fee_basis:
-            groups.setdefault((row.vehicle_type, row.fee_basis), []).append(row)
-    for group in groups.values():
-        usual, count = Counter(r.amount for r in group).most_common(1)[0]
-        if count * 2 <= len(group):
+def _price_rows(session: Session, tenant_id: uuid.UUID, report: ImportReport) -> None:
+    """Fill each row's amount, VAT and total from the rate card, as Billing will charge them.
+    Shown to staff, never saved. A row whose rate is not set gets a warning instead."""
+    rates = {
+        (rate.vehicle_type, rate.billing_unit): rate.amount
+        for rate in billing.list_rate_cards(session, tenant_id)
+    }
+    for row in [r for c in report.companies for r in c.rows] + report.unassigned_rows:
+        if row.vehicle_type is None or row.fee_basis is None:
             continue
-        for row in group:
-            if row.amount != usual:
-                row.warnings.append(f"Amount differs from the other rows of this type ({usual:,}).")
+        rate = rates.get((row.vehicle_type, f"{row.fee_basis}_month"))
+        if rate is None:
+            row.warnings.append(
+                f"No {row.vehicle_type} {row.fee_basis}-month rate is set under Billing rates, "
+                "so the amount is not shown."
+            )
+            continue
+        amount, vat, total = billing.calculate_line(rate)
+        row.amount, row.vat, row.total = int(amount), int(vat), int(total)
 
 
 # Checking against the directory
@@ -459,19 +432,3 @@ def _date_cell(value, label: str) -> tuple[date | None, str | None]:
         except ValueError:
             pass
     return None, f"{label} '{_text(value)}' is not a dd/mm/yyyy date."
-
-
-def _money(value, warnings: list[str], label: str) -> int | None:
-    """Whole VND. Text such as 125,000 or 125.000 is read too."""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return None
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    if isinstance(value, str) and _MONEY.fullmatch(value.strip()):
-        digits = re.sub(r"[.,\s]", "", value)
-        if digits:
-            return int(digits)
-    warnings.append(f"{label} '{_text(value)}' is not a whole VND amount.")
-    return None
