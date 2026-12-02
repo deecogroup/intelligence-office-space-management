@@ -438,6 +438,9 @@ class ReplyDraft(TenantRow, Base):
     model: Mapped[str | None] = mapped_column(Text)
     prompt_version: Mapped[str] = mapped_column(Text)
     replaced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # US-08: the place on the waitlist the text tells the customer (code wrote it), so the
+    # fixed waitlist email is not sent as well (migration 0031).
+    waitlist_position: Mapped[int | None] = mapped_column(Integer)
 
 
 AVAILABILITY_TRIGGERS = ("labelled", "details_updated", "staff")

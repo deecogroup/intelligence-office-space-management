@@ -185,6 +185,48 @@ def register(engine: Engine) -> Callable[[], None]:
     return unsubscribe
 
 
+def waitlist_for_draft(
+    session: Session,
+    request: Request,
+    extracted: Extracted,
+    found: list[tuple[str, int, int, SpaceUse | None]],
+    *,
+    join: bool,
+) -> int | None:
+    """US-08 in the reply: the customer's place in the queue, for the draft's free-space
+    paragraph, so the customer gets one email instead of the reply and the fixed waitlist
+    email. `found` is `free_spaces`' answer. Only when the request asks for one vehicle,
+    none is free and the lease has room (as `check_request` joins). With `join` (an
+    automatic draft) the customer joins the queue now, as `check_request` would right after
+    the draft, and that is committed before the AI call; `WaitlistJoined` still comes from
+    the check (staff notice). None when there is no place to tell."""
+    if len(found) != 1:
+        return None
+    vehicle_type, count, free, use = found[0]
+    if count != 1 or free != 0 or (use is not None and use.room == 0):
+        return None
+    tenant_id = request.tenant_id
+    entry = (
+        parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
+        if request.waitlist_entry_id is not None
+        else None
+    )
+    if (
+        entry is not None
+        and entry.position is not None
+        and entry.vehicle_type.value == vehicle_type
+    ):
+        return entry.position
+    if not join:
+        return None
+    joined = _join_waitlist(session, request, extracted, SYSTEM_ACTOR)
+    if joined is None or joined.entry.position is None:
+        return None
+    position = joined.entry.position
+    session.commit()
+    return position
+
+
 # Helpers
 
 

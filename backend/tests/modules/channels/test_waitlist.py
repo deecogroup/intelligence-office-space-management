@@ -2,8 +2,11 @@
 
 The tenant here has no scooter space at all, so the real Parking check finds none free.
 Parking's own tests cover queue order and duplicates in depth; these cover the Channels
-side: joining with the check, the automatic customer email in the thread and the staff
-notice, each sent once.
+side: joining with the check, telling the customer once and the staff notice.
+
+With automatic replies on (DC-41, the default) the AI reply tells the customer their place
+in its free-space paragraph, so the fixed waitlist email is not sent: one email, not two.
+With them off, the fixed email goes out as before and the draft waits for staff.
 """
 
 import uuid
@@ -16,7 +19,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from deeco.core.config import Settings
-from deeco.modules.channels import availability, drafting, labelling, service, waitlist
+from deeco.modules.channels import (
+    auto_reply,
+    availability,
+    drafting,
+    labelling,
+    replies,
+    service,
+    waitlist,
+)
 from deeco.modules.channels.adapters import SendError
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.mock_llm import FixedTransport
@@ -31,10 +42,17 @@ from .test_availability import ACK, analysed, fake_parking
 SETTINGS = Settings(
     _env_file=None, anthropic_api_key="test-key", app_base_url="https://staff.example"
 )
+MANUAL = Settings(
+    _env_file=None,
+    anthropic_api_key="test-key",
+    app_base_url="https://staff.example",
+    auto_send_ai_replies=False,
+)
 SCOOTER_EMAIL = (
     "Hello, I would like a scooter space for my Honda Vision, plate 59A-111.11, from "
     "15/12/2026. Owner: Jane Doe."
 )
+PLACE_EN = "you are number {n} in the queue for scooter spaces."
 
 
 def scooter(**fields) -> dict:
@@ -53,19 +71,31 @@ def mailbox() -> FakeMailbox:
     return FakeMailbox()
 
 
-@pytest.fixture
-def wired(engine: Engine, mailbox: FakeMailbox) -> Iterator[FixedTransport]:
-    """Labelling, drafting, the free-space check and the waitlist emails, as in the worker."""
+def _wire(engine: Engine, mailbox: FakeMailbox, settings: Settings) -> Iterator[FixedTransport]:
+    """Labelling, drafting, the free-space check, the automatic reply and the waitlist
+    emails, in the worker's order."""
     transport = FixedTransport()
     stops = [
-        labelling.register(engine, SETTINGS, transport=transport),
-        drafting.register(engine, SETTINGS, transport=transport),
+        labelling.register(engine, settings, transport=transport),
+        drafting.register(engine, settings, transport=transport),
         availability.register(engine),
-        waitlist.register(engine, lambda account: mailbox, SETTINGS),
+        auto_reply.register(engine, lambda account: mailbox, settings),
+        waitlist.register(engine, lambda account: mailbox, settings),
     ]
     yield transport
     for stop in stops:
         stop()
+
+
+@pytest.fixture
+def wired(engine: Engine, mailbox: FakeMailbox) -> Iterator[FixedTransport]:
+    yield from _wire(engine, mailbox, SETTINGS)
+
+
+@pytest.fixture
+def wired_manual(engine: Engine, mailbox: FakeMailbox) -> Iterator[FixedTransport]:
+    """Automatic replies off: drafts wait for staff."""
+    yield from _wire(engine, mailbox, MANUAL)
 
 
 _threads = iter(range(1, 1000))
@@ -95,7 +125,7 @@ def sent(mailbox: FakeMailbox, kind: str) -> list:
     return [(key, message) for key, k, message, _ in mailbox.sent if k == kind]
 
 
-def test_no_space_joins_the_queue_and_tells_the_customer_and_staff(
+def test_no_space_tells_the_customer_their_place_in_the_one_ai_reply(
     session: Session, account, wired, mailbox
 ) -> None:
     wired.items += [scooter(), {"body": ACK}]
@@ -108,11 +138,12 @@ def test_no_space_joins_the_queue_and_tells_the_customer_and_staff(
     assert (read.waitlist.position, read.waitlist.vehicle_type) == (1, VehicleType.SCOOTER)
     assert read.waitlist.plate == "59A11111"
 
+    # One email to the customer: the AI reply, with no space and the place in the queue.
     [(key, reply)] = sent(mailbox, "reply")
-    assert key == waitlist.customer_key(request_id)
-    # In the customer's thread, to the customer, fixed English text with the position only.
+    assert key.startswith("ai-reply:")
     assert (reply.to, reply.thread_id) == (CUSTOMER, message.external_thread_id)
-    assert "You are number 1 in the queue for scooter spaces." in reply.body
+    assert "We currently have no scooter parking space available." in reply.body
+    assert PLACE_EN.format(n=1) in reply.body
     assert "202" not in reply.body  # no date promised
 
     [(key, notice)] = sent(mailbox, "new")
@@ -122,8 +153,8 @@ def test_no_space_joins_the_queue_and_tells_the_customer_and_staff(
         f"Waitlist: request #{read.request_number} is number 1 for a scooter space"
     )
     assert "Tenant Co" in notice.body
+    assert "The automatic reply to the customer tells them their place" in notice.body
     assert f"https://staff.example/requests?request={request_id}" in notice.body
-    # The automatic reply is on the request, and the status is left to staff.
     assert [m.direction for m in read.messages] == ["in", "out"]
 
 
@@ -164,13 +195,10 @@ def test_the_same_customer_writing_again_is_one_entry_but_gets_an_answer(
     assert reads[0].waitlist.id == reads[1].waitlist.id
     assert len(parking.list_waitlist(session, account.tenant_id, VehicleType.SCOOTER)) == 1
     # The second thread gets its own answer, with the current place.
-    replies = sent(mailbox, "reply")
-    assert [key for key, _ in replies] == [
-        waitlist.customer_key(first),
-        waitlist.customer_key(second),
-    ]
-    assert replies[1][1].thread_id == second_message.external_thread_id
-    assert "You are number 1" in replies[1][1].body
+    answers = sent(mailbox, "reply")
+    assert len(answers) == 2
+    assert answers[1][1].thread_id == second_message.external_thread_id
+    assert PLACE_EN.format(n=1) in answers[1][1].body
     [_, (_, notice)] = sent(mailbox, "new")
     assert "already" in notice.subject
     assert f"since request #{reads[0].request_number}" in notice.body
@@ -186,11 +214,49 @@ def test_checking_again_sends_nothing_twice(session: Session, account, wired, ma
     assert len(parking.list_waitlist(session, account.tenant_id, VehicleType.SCOOTER)) == 1
 
 
-def test_a_failed_email_is_retried_and_delivered_once(
+def test_a_failed_ai_reply_is_retried_and_no_fixed_email_is_sent(
     session: Session, engine: Engine, account, wired, mailbox
 ) -> None:
     mailbox.fail_next = SendError("refused")
     wired.items += [scooter(), {"body": ACK}]
+    request_id = ingest(session, account, email())
+    assert sent(mailbox, "reply") == []
+    [(_, notice)] = sent(mailbox, "new")
+    assert "has not gone out yet" not in notice.body
+    # The waitlist retry leaves the customer to the AI reply.
+    assert (
+        waitlist.run_once(engine, lambda a: mailbox, app_base_url=None, auto_send_ai_replies=True)
+        == []
+    )
+
+    assert auto_reply.run_once(engine, lambda a: mailbox) == 1
+    [(key, reply)] = sent(mailbox, "reply")
+    assert key.startswith("ai-reply:") and PLACE_EN.format(n=1) in reply.body
+    assert waitlist.customer_key(request_id) not in [k for k, _, _, _ in mailbox.sent]
+
+
+def test_with_automatic_replies_off_the_fixed_email_still_goes_out(
+    session: Session, account, wired_manual, mailbox
+) -> None:
+    wired_manual.items += [scooter(), {"body": ACK}]
+    request_id = ingest(session, account, email())
+
+    [(key, reply)] = sent(mailbox, "reply")
+    assert key == waitlist.customer_key(request_id)
+    assert "You are number 1 in the queue for scooter spaces." in reply.body
+    # The draft staff will send tells the place too.
+    read = service.get_request(session, account.tenant_id, request_id)
+    [draft] = [d for d in read.drafts if d.status == "current"]
+    assert PLACE_EN.format(n=1) in (draft.body or "")
+    [(_, notice)] = sent(mailbox, "new")
+    assert "was emailed their place in the queue automatically" in notice.body
+
+
+def test_a_failed_fixed_email_is_retried_and_delivered_once(
+    session: Session, engine: Engine, account, wired_manual, mailbox
+) -> None:
+    mailbox.fail_next = SendError("refused")
+    wired_manual.items += [scooter(), {"body": ACK}]
     request_id = ingest(session, account, email())
     assert sent(mailbox, "reply") == []
     # Staff still hear about it, and that the customer has not been told yet.
@@ -209,7 +275,9 @@ def test_a_free_space_joins_no_queue(session: Session, account, wired, mailbox, 
     wired.items += [scooter(), {"body": ACK}]
     request_id = ingest(session, account, email())
     assert service.get_request(session, account.tenant_id, request_id).waitlist is None
-    assert mailbox.sent == []
+    [(_, reply)] = sent(mailbox, "reply")
+    assert "waitlist" not in reply.body
+    assert sent(mailbox, "new") == []
 
 
 def test_nothing_is_sent_once_the_entry_has_left_the_queue(
@@ -252,10 +320,24 @@ def test_a_company_at_its_lease_limit_is_not_queued(
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.availability is not None and read.availability.free_count == 0
     assert read.waitlist is None
-    assert sent(mailbox, "reply") == [] and sent(mailbox, "new") == []
+    [(_, reply)] = sent(mailbox, "reply")
+    assert "waitlist" not in reply.body
+    assert sent(mailbox, "new") == []
     [check] = read.availability_checks
     assert (check.space_limit, check.space_used) == (1, 1)
-    [draft] = [d for d in read.drafts if d.status == "current"]
+    [draft] = [d for d in read.drafts if d.status == "current" or d.status == "sent"]
     assert "Under your company's lease, 1 scooter space is included and 1 is currently in use" in (
         draft.body or ""
     )
+
+
+def test_the_waitlist_sentence_in_both_languages() -> None:
+    found = [("car", 1, 0, None)]
+    en = replies.availability_sentence(found, None, "en", waitlist_position=2)
+    assert "**We currently have no car parking space available.**" in en
+    assert "**you are number 2 in the queue for car spaces.**" in en
+    assert "subject to confirmation by BeBee staff" in en
+    vi = replies.availability_sentence(found, None, "vi", waitlist_position=2)
+    assert "vị trí số 2 trong danh sách chờ chỗ ô tô" in vi
+    # Without a place, the paragraph is as before.
+    assert "waitlist" not in replies.availability_sentence(found, None, "en")

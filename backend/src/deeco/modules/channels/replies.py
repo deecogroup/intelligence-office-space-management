@@ -70,13 +70,21 @@ def vehicles_text(counts: list[tuple[str, int]], language: ReplyLanguage) -> str
     return ", ".join(parts[:-1]) + joiner + parts[-1] if len(parts) > 1 else parts[0]
 
 
-def availability_sentence(found: list[tuple], start: date | None, language: ReplyLanguage) -> str:
+def availability_sentence(
+    found: list[tuple],
+    start: date | None,
+    language: ReplyLanguage,
+    *,
+    waitlist_position: int | None = None,
+) -> str:
     """Whether there are enough free spaces, per vehicle type: `found` is (vehicle type,
     how many asked for, free count) from Parking, and optionally the company's lease use
     (`SpaceUse`, None without a limit). A lease with no room left says so instead of the
     building's free spaces; otherwise it says enough or not, the free count only when it
-    falls short. `start` is the date asked for (None: not given). Ends with the note that
-    staff confirm, so it never reads as a promise."""
+    falls short. `start` is the date asked for (None: not given). `waitlist_position`: the
+    customer's place in the queue (US-08) when no space is free, told here so the fixed
+    waitlist email is not sent as well; only the place, never a date. Ends with the note
+    that staff confirm, so it never reads as a promise."""
     when = f" từ ngày {format_date(start)}" if language == "vi" and start else ""
     when_en = f" from {format_date(start)}" if start else ""
     lines = []
@@ -124,12 +132,30 @@ def availability_sentence(found: list[tuple], start: date | None, language: Repl
                 )
     # DC-71: the answer (free space or not) in bold; the staff note after it, plain.
     answer = " ".join(f"**{line}**" for line in lines)
+    if waitlist_position is not None and len(found) == 1:
+        answer += " " + _waitlist_sentence(found[0][0], waitlist_position, language)
     note = (
         "Việc bố trí chỗ đỗ sẽ được Ban quản lý xác nhận sau khi xem xét và phê duyệt yêu cầu."
         if language == "vi"
         else "Please note that all parking requests are subject to confirmation by BeBee staff."
     )
     return f"{answer} {note}"
+
+
+def _waitlist_sentence(vehicle_type: str, position: int, language: ReplyLanguage) -> str:
+    """US-08: the customer's place in the queue (code's number), as the fixed waitlist
+    email says it (`templates.waitlist_position`)."""
+    name = VEHICLE_NAMES[vehicle_type][language]
+    if language == "vi":
+        return (
+            f"Chúng tôi đã đưa Quý khách vào danh sách chờ: **Quý khách đang ở vị trí số "
+            f"{position} trong danh sách chờ chỗ {name}.** Chúng tôi sẽ gửi email cho Quý "
+            "khách ngay khi có chỗ trống."
+        )
+    return (
+        f"We have added you to the waitlist: **you are number {position} in the queue for "
+        f"{name} spaces.** We will email you as soon as a space is free."
+    )
 
 
 def _limit_sentence(vehicle_type: str, wanted: int, use, language: ReplyLanguage) -> str:

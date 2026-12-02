@@ -165,6 +165,7 @@ def draft_request(
         extra["hold_details"] = holds.details(hold_plan, target)
     # The spaces held for the customer would read as taken in the free-space paragraph.
     hold_paragraph = "hold_details" in extra or bool(held)
+    waitlist_position: int | None = None
     if (
         not hold_paragraph
         and request.type == availability.CHECKED_TYPE
@@ -176,7 +177,14 @@ def draft_request(
         found, start = checked or availability.free_spaces(
             session, tenant_id, extracted, request.company_id
         )
-        extra["free_spaces"] = replies.availability_sentence(found, start, target)
+        # US-08: no space, so the paragraph tells the customer their place in the queue
+        # too: one email instead of this reply and the fixed waitlist email.
+        waitlist_position = availability.waitlist_for_draft(
+            session, request, extracted, found, join=automatic
+        )
+        extra["free_spaces"] = replies.availability_sentence(
+            found, start, target, waitlist_position=waitlist_position
+        )
     free_spaces = "free_spaces" in extra
     facts = replies.facts_for(extracted, target, extra)
     view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
@@ -214,6 +222,7 @@ def draft_request(
         prompt_version=llm.DRAFT_PROMPT_VERSION,
         created_by=actor,
         created_at=now,
+        waitlist_position=waitlist_position,
     )
     stale = request.type != request_type or _cannot_draft(session, request) is not None
     if failure is not None or stale:
