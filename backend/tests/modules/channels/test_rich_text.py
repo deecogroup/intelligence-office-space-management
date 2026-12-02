@@ -6,6 +6,7 @@ from email import policy
 
 from deeco.modules.channels import rich_text
 from deeco.modules.channels.adapters.gmail import build_reply_raw
+from deeco.modules.channels.schemas import EmailAttachment
 
 TEXT = (
     "Dear Customer,\n\n"
@@ -78,3 +79,31 @@ def test_the_reply_has_a_plain_and_an_html_part() -> None:
     assert "<strong>We currently have a car parking space available.</strong>" in (
         html.get_content()
     )
+
+
+def test_an_attachment_is_added_as_a_mixed_part() -> None:
+    # US-20: a PDF attachment turns the message into multipart/mixed with the text as the
+    # first (alternative) part and the file as an attachment.
+    pdf = b"%PDF-1.4 fake pdf bytes"
+    raw = build_reply_raw(
+        sender="parking@bebee.example",
+        to="customer@tenant-co.example",
+        subject="Parking fee notice",
+        body=TEXT,
+        attachments=[
+            EmailAttachment(
+                filename="danh-sach-xe.pdf", content=pdf, content_type="application/pdf"
+            )
+        ],
+    )
+    message = email.message_from_bytes(base64.urlsafe_b64decode(raw), policy=policy.default)
+    assert message.get_content_type() == "multipart/mixed"
+    # The text body still carries both the plain and HTML alternatives.
+    assert message.get_body(preferencelist=("plain",)) is not None
+    assert message.get_body(preferencelist=("html",)) is not None
+    attachments = list(message.iter_attachments())
+    assert len(attachments) == 1
+    part = attachments[0]
+    assert part.get_content_type() == "application/pdf"
+    assert part.get_filename() == "danh-sach-xe.pdf"
+    assert part.get_content() == pdf

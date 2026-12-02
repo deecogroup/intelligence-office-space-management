@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKeyConstraint,
@@ -74,10 +75,11 @@ class RateCard(TenantRow, Base):
         CheckConstraint("amount > 0", name="amount_positive"),
     )
 
-    # Base charge before VAT, in VND (e.g. 250000.00 for a full-month scooter).
+    # Base charge before VAT, in whole VND (e.g. 250000 for a full-month scooter).
+    # VND has no sub-unit, so money amounts are integers; BigInteger covers large sums.
     vehicle_type: Mapped[str] = mapped_column(Text)
     billing_unit: Mapped[str] = mapped_column(Text)
-    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    amount: Mapped[int] = mapped_column(BigInteger)
 
 
 class Notice(TenantRow, Base):
@@ -173,7 +175,7 @@ class NoticeLine(TenantRow, Base):
     card-replacement fees ('card_fee'). Card-fee lines leave vehicle_type and
     billing_unit NULL and use description to explain the charge.
 
-    amount, vat_amount and total are stored in VND with 2 decimal places.
+    amount, vat_amount and total are stored as whole VND (BigInteger); VND has no sub-unit.
     vat_rate is stored per line so historical lines are self-contained.
     """
 
@@ -216,17 +218,17 @@ class NoticeLine(TenantRow, Base):
     # Human-readable label for card_fee lines (e.g. "Lost card: ABC-123 → XYZ-456").
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Base charge before VAT (Thành tiền), in VND.
-    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    # Base charge before VAT (Thành tiền), in whole VND.
+    amount: Mapped[int] = mapped_column(BigInteger)
 
-    # VAT fraction stored per line (e.g. 0.1000 for 10%).
+    # VAT fraction stored per line (e.g. 0.1000 for 10%). A rate, not money: keeps decimals.
     vat_rate: Mapped[Decimal] = mapped_column(Numeric(5, 4))
 
-    # Computed VAT amount (Thuế 10%), in VND.
-    vat_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    # Computed VAT amount (Thuế 10%), in whole VND (rounded half-up per line).
+    vat_amount: Mapped[int] = mapped_column(BigInteger)
 
-    # Total charge including VAT (Tổng cộng), in VND.
-    total: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    # Total charge including VAT (Tổng cộng), in whole VND.
+    total: Mapped[int] = mapped_column(BigInteger)
 
     # Parent notice; used by Notice.lines back-reference.
     notice: Mapped["Notice"] = relationship("Notice", back_populates="lines")
@@ -250,8 +252,8 @@ class OneOffFee(TenantRow, Base):
     # Category of the fee; currently only 'lost_card' is defined.
     fee_type: Mapped[str] = mapped_column(Text)
 
-    # Fee amount before VAT, in VND (e.g. 120000.00 for a lost card).
-    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+    # Fee amount before VAT, in whole VND (e.g. 120000 for a lost card).
+    amount: Mapped[int] = mapped_column(BigInteger)
 
     # Human-readable description stored with the fee for auditability.
     description: Mapped[str] = mapped_column(Text)

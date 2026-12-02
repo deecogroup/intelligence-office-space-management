@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class CalculatedLine(BaseModel):
@@ -34,10 +34,16 @@ class RateCardRead(BaseModel):
 class RateCardUpsert(BaseModel):
     """Create or replace the rate for one vehicle-type / billing-unit pair."""
 
-    vehicle_type: str
-    billing_unit: str
-    # Base charge before VAT, in VND (must be a positive integer for VND).
-    amount: Decimal
+    vehicle_type: Literal["car", "scooter"]
+    billing_unit: Literal["full_month", "half_month"]
+    amount: Decimal = Field(gt=0, le=Decimal("9999999999"))
+
+    @field_validator("amount")
+    @classmethod
+    def amount_must_be_whole_vnd(cls, v: Decimal) -> Decimal:
+        if v != v.to_integral_value():
+            raise ValueError("VND amounts must be whole numbers")
+        return v
 
 
 # ---------------------------------------------------------------------------

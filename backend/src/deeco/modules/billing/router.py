@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Request
+from fastapi.responses import Response
 
 from deeco.core.database import SessionDep
 from deeco.core.exceptions import BusinessRuleError
@@ -111,6 +112,25 @@ def generate_notices(
     )
     session.commit()
     return result
+
+
+@router.get("/notices/export")
+def export_notices(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    year: Annotated[int, Query(ge=2000, le=9999)],
+    month: Annotated[int, Query(ge=1, le=12)],
+    company_id: Annotated[uuid.UUID | None, Query()] = None,
+):
+    """Export the monthly parking registration list as an XLSX file in BeBee's template."""
+    content = service.export_monthly_list(session, tenant_id, year, month, company_id)
+    filename = f"danh_sach_dang_ky_dau_xe_thang_{month:02d}_{year}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/notices", response_model=list[NoticeRead])

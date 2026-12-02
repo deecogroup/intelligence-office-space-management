@@ -24,6 +24,7 @@ from deeco.modules.channels.schemas import (
     Attachment,
     ChannelAccountRead,
     ChannelMessage,
+    EmailAttachment,
     OutgoingNew,
     OutgoingReply,
     PollResult,
@@ -114,6 +115,7 @@ class GmailAdapter:
                 NOTICE_HEADER: "notice",
                 SEND_KEY_HEADER: message.idempotency_key,
             },
+            attachments=message.attachments,
         )
         return self._sent(self._api.send_message(account.external_id, raw, None))
 
@@ -293,6 +295,7 @@ def build_reply_raw(
     in_reply_to: str | None = None,
     references: Sequence[str] = (),
     headers: Mapping[str, str] | None = None,
+    attachments: Sequence[EmailAttachment] = (),
 ) -> str:
     """The `raw` field for Gmail's `messages.send`: a UTF-8 MIME message, base64url.
 
@@ -300,6 +303,9 @@ def build_reply_raw(
     and the subject is RFC 2047 encoded, never ASCII-folded. Text is normalised to NFC, so
     a decomposed accent is sent as one character. `in_reply_to` and `references` are RFC
     Message-IDs without brackets, so the reply stays in the customer's thread.
+
+    `attachments` (US-20: the monthly vehicle list PDF) are added after the text parts, which
+    turns the message into `multipart/mixed` with the text/plain + text/html as its first part.
     """
     message = EmailMessage(policy=email_policy.SMTP)
     message["From"] = sender
@@ -322,4 +328,12 @@ def build_reply_raw(
     message.add_alternative(
         rich_text.to_html(text), subtype="html", charset="utf-8", cte="quoted-printable"
     )
+    for att in attachments:
+        maintype, _, subtype = att.content_type.partition("/")
+        message.add_attachment(
+            att.content,
+            maintype=maintype or "application",
+            subtype=subtype or "octet-stream",
+            filename=att.filename,
+        )
     return base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
