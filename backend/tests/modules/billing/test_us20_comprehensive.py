@@ -856,7 +856,9 @@ class TestNoticePdfAttachment:
         assert one[:4] == b"%PDF" and whole[:4] == b"%PDF"
         assert one != whole
 
-    def test_sent_email_attaches_vehicle_list_pdf(self, priced: TestClient, mailbox: FakeMailbox):
+    def test_sent_email_attaches_two_pdfs(self, priced: TestClient, mailbox: FakeMailbox):
+        """US-20: the notice email attaches TWO PDFs — the BIZONE vehicle list and the
+        PAYMENT REQUEST invoice. Both must be valid PDF bytes."""
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
@@ -864,11 +866,21 @@ class TestNoticePdfAttachment:
         assert r.status_code == 200, r.text
 
         [(_, _, msg, _)] = mailbox.sent
-        assert len(msg.attachments) == 1
-        att = msg.attachments[0]
-        assert att.content_type == "application/pdf"
-        assert att.filename == "danh-sach-xe-thang-11-2026.pdf"
-        assert att.content[:4] == b"%PDF"
+        assert len(msg.attachments) == 2, (
+            f"Expected 2 attachments, got {len(msg.attachments)}: "
+            + str([a.filename for a in msg.attachments])
+        )
+        for att in msg.attachments:
+            assert att.content_type == "application/pdf"
+            assert att.content[:4] == b"%PDF", f"{att.filename!r} is not a valid PDF"
+
+        filenames = [att.filename for att in msg.attachments]
+        # Vehicle list: "Lotus... - DS Gửi xe Tháng 11 Năm 2026.pdf"
+        assert any("DS Gửi xe Tháng 11 Năm 2026" in fn for fn in filenames), filenames
+        # Invoice: "INV_Lotus..._invoice_primary.pdf"
+        assert any(
+            fn.startswith("INV_") and fn.endswith("_invoice_primary.pdf") for fn in filenames
+        ), filenames
 
 
 # =========================================================================
@@ -899,3 +911,290 @@ class TestNoticeAddressFallback:
 
         [(_, _, msg, _)] = mailbox.sent
         assert len(msg.to) >= 1  # recipient filled from the company's current address
+
+
+# =========================================================================
+# Invoice PDF renderers (US-20): vehicle list + payment request
+# =========================================================================
+
+
+class TestInvoicePdfRenderers:
+    """Unit tests for the two PDF renderers in invoice_pdf.py.
+    No DB required: exercise the renderers directly with fabricated inputs.
+    """
+
+    def test_vehicle_list_pdf_returns_pdf_bytes(self):
+        from deeco.modules.billing.invoice_pdf import (
+            VehicleListRow,
+            render_parking_vehicle_list_pdf,
+        )
+
+        rows = [
+            VehicleListRow(
+                card_code="637",
+                member_name="Nguyễn Văn An",
+                plate="59-Z1 234.56",
+                vehicle_type_vi="Xe máy",
+                brand_model="Honda Vision",
+                start_date="01/11/2026",
+                end_date="",
+                card_status="Đang dùng",
+                factor="1.0",
+                unit_rate="250.000",
+                amount="250.000",
+                note="",
+            )
+        ]
+        pdf = render_parking_vehicle_list_pdf(
+            company_name="Norrin Vietnam Co., Ltd",
+            year=2026,
+            month=11,
+            rows=rows,
+            scooter_factor=1.0,
+            car_factor=0.0,
+            company_fee=250_000,
+        )
+        assert pdf[:4] == b"%PDF"
+        assert len(pdf) > 1000
+
+    def test_payment_request_pdf_returns_pdf_bytes(self):
+        from deeco.modules.billing.invoice_pdf import (
+            BankInfo,
+            IssuerInfo,
+            render_payment_request_pdf,
+        )
+
+        issuer = IssuerInfo(
+            name="CONG TY TNHH THUONG MAI-DICH VU CHAU KHANH NGUYEN",
+            address="138 Nam Kỳ Khởi Nghĩa, Phường Sài Gòn, TP.HCM.",
+            city="Hồ Chí Minh",
+            tax="0304114520",
+        )
+        bank = BankInfo(
+            payee_name="CONG TY TNHH THUONG MAI-DICH VU CHAU KHANH NGUYEN",
+            bank_name="Techcombank",
+            bank_account="138187",
+            reg_footer="Company Registration No: 0304114520.",
+        )
+        lines = [
+            (
+                "Phí gửi xe máy từ ngày 01/11/2026 đến ngày 30/11/2026",
+                2,
+                250_000,
+                10,
+                500_000,
+                50_000,
+                550_000,
+            )
+        ]
+        totals = {
+            "subtotal": 500_000,
+            "discount": 0,
+            "taxable": 500_000,
+            "vat8": 0,
+            "vat10": 50_000,
+            "total": 550_000,
+            "due": 550_000,
+        }
+        pdf = render_payment_request_pdf(
+            buyer_name="Norrin Vietnam Co., Ltd",
+            buyer_address="Tầng 12, BeBee Tower",
+            buyer_tax="0312345678",
+            invoice_number="BEE-2026-11-001",
+            invoice_date="01/12/2026",
+            due_date="10/12/2026",
+            lines=lines,
+            totals=totals,
+            issuer=issuer,
+            bank=bank,
+        )
+        assert pdf[:4] == b"%PDF"
+        assert len(pdf) > 1000
+
+
+# =========================================================================
+# Invoice line grouping (_build_invoice_lines)
+# =========================================================================
+
+
+class TestBuildInvoiceLines:
+    """Unit tests for _build_invoice_lines in service.py.
+    Uses SimpleNamespace to mimic ParkedVehicle and CardFeeLine shapes;
+    all amounts are plain int (no Decimal) to avoid SQLite BigInteger issues.
+    """
+
+    @staticmethod
+    def _make_vehicle(vtype, basis, amount):
+        """Fabricate a (ParkedVehicle, basis, amount, vat_amount, total, rate_missing) tuple."""
+        v = SimpleNamespace(
+            vehicle_type=vtype,
+            plate="59-Z1 000.00",
+            member_name="Test",
+            company_id=uuid.uuid4(),
+        )
+        vat = amount * 10 // 100
+        return (v, basis, amount, vat, amount + vat, False)
+
+    @staticmethod
+    def _make_card_fee(fee=120_000, vat_pct=10):
+        return SimpleNamespace(
+            old_card_code="OLD",
+            new_card_code="NEW",
+            fee_amount=fee,
+            vat_rate_percent=vat_pct,
+            vat_amount=fee * vat_pct // 100,
+            total_amount=fee + fee * vat_pct // 100,
+        )
+
+    def test_full_month_scooters_produce_one_line(self):
+        from deeco.modules.billing.service import _build_invoice_lines
+
+        rows = [self._make_vehicle("scooter", "full", 250_000)] * 2
+        lines, totals = _build_invoice_lines(rows, [], 2026, 11)
+        scooter_lines = [ln for ln in lines if "xe máy" in ln[0] and "nửa tháng" not in ln[0]]
+        assert len(scooter_lines) == 1
+        line = scooter_lines[0]
+        assert line[1] == 2  # qty
+        assert line[2] == 250_000  # unit price
+        assert line[4] == 500_000  # amount = 2 × 250k
+
+    def test_full_and_half_month_produce_separate_lines(self):
+        from deeco.modules.billing.service import _build_invoice_lines
+
+        rows = [
+            self._make_vehicle("scooter", "full", 250_000),
+            self._make_vehicle("scooter", "half", 125_000),
+        ]
+        lines, totals = _build_invoice_lines(rows, [], 2026, 11)
+        scooter_lines = [ln for ln in lines if "xe máy" in ln[0]]
+        assert len(scooter_lines) == 2  # separate lines for full and half
+        qtys = {ln[1] for ln in scooter_lines}
+        assert qtys == {1}  # one vehicle each
+        unit_prices = {ln[2] for ln in scooter_lines}
+        assert 250_000 in unit_prices and 125_000 in unit_prices
+
+    def test_card_fee_has_its_own_line(self):
+        from deeco.modules.billing.service import _build_invoice_lines
+
+        rows = [self._make_vehicle("scooter", "full", 250_000)]
+        fees = [self._make_card_fee(120_000, 10)]
+        lines, totals = _build_invoice_lines(rows, fees, 2026, 11)
+        card_lines = [ln for ln in lines if "cấp lại thẻ" in ln[0]]
+        assert len(card_lines) == 1
+        cf = card_lines[0]
+        assert cf[1] == 1  # qty
+        assert cf[2] == 120_000  # unit price = fee amount
+        assert cf[3] == 10  # VAT %
+        assert cf[4] == 120_000  # amount (pre-VAT)
+        assert cf[5] == 12_000  # VAT amount
+
+    def test_totals_vat8_always_zero(self):
+        from deeco.modules.billing.service import _build_invoice_lines
+
+        rows = [self._make_vehicle("scooter", "full", 250_000)]
+        _, totals = _build_invoice_lines(rows, [], 2026, 11)
+        assert totals["vat8"] == 0
+
+    def test_totals_vat10_equals_sum_of_line_vats(self):
+        from deeco.modules.billing.service import _build_invoice_lines
+
+        rows = [
+            self._make_vehicle("scooter", "full", 250_000),
+            self._make_vehicle("car", "full", 1_200_000),
+        ]
+        lines, totals = _build_invoice_lines(rows, [], 2026, 11)
+        expected_vat10 = sum(ln[5] for ln in lines)
+        assert totals["vat10"] == expected_vat10
+
+    def test_totals_total_equals_subtotal_plus_vat10(self):
+        from deeco.modules.billing.service import _build_invoice_lines
+
+        rows = [
+            self._make_vehicle("scooter", "full", 250_000),
+            self._make_vehicle("scooter", "half", 125_000),
+        ]
+        lines, totals = _build_invoice_lines(rows, [], 2026, 11)
+        assert totals["total"] == totals["subtotal"] + totals["vat10"]
+
+    def test_empty_groups_omitted(self):
+        from deeco.modules.billing.service import _build_invoice_lines
+
+        rows = [self._make_vehicle("car", "full", 1_200_000)]
+        lines, _ = _build_invoice_lines(rows, [], 2026, 11)
+        # Only car lines; no scooter lines.
+        assert all("xe máy" not in ln[0] for ln in lines)
+        assert any("ô tô" in ln[0] for ln in lines)
+
+
+# =========================================================================
+# Invoice dates: notice_number, invoice date, due date (US-20)
+# =========================================================================
+
+
+class TestInvoiceDates:
+    """Verify that build_notice_invoice_pdf uses the notice's notice_number and
+    derives invoice/due dates correctly from the billing period.
+
+    Uses monkeypatching to capture the arguments passed to render_payment_request_pdf
+    rather than searching the PDF binary (which uses font glyph encoding, not raw ASCII).
+    """
+
+    @staticmethod
+    def _capture_renderer(monkeypatch):
+        """Patch render_payment_request_pdf in invoice_pdf module; return a dict that
+        receives the kwargs the next call sends."""
+        import deeco.modules.billing.invoice_pdf as ipdf
+
+        captured: dict = {}
+
+        def _stub(**kwargs):
+            captured.update(kwargs)
+            return b"%PDF-1.4 stub"  # minimal stub so the caller doesn't crash
+
+        monkeypatch.setattr(ipdf, "render_payment_request_pdf", _stub)
+        return captured
+
+    def test_invoice_pdf_returns_valid_pdf_bytes(self, priced: TestClient):
+        """build_notice_invoice_pdf returns valid PDF bytes starting with %PDF."""
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        lotus_id = uuid.UUID(lotus["id"])
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            pdf_bytes = billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
+        assert pdf_bytes[:4] == b"%PDF"
+        assert len(pdf_bytes) > 1000
+
+    def test_invoice_date_is_first_of_next_month(self, priced: TestClient, monkeypatch):
+        """Billing 11/2026 → invoice_date passed to renderer = '01/12/2026'."""
+        captured = self._capture_renderer(monkeypatch)
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        lotus_id = uuid.UUID(lotus["id"])
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
+        assert captured.get("invoice_date") == "01/12/2026"
+
+    def test_due_date_is_10th_of_next_month(self, priced: TestClient, monkeypatch):
+        """Billing 11/2026 → due_date passed to renderer = '10/12/2026'."""
+        captured = self._capture_renderer(monkeypatch)
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        lotus_id = uuid.UUID(lotus["id"])
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
+        assert captured.get("due_date") == "10/12/2026"
+
+    def test_notice_number_used_as_invoice_number(self, priced: TestClient, monkeypatch):
+        """The notice's notice_number is passed as invoice_number to the renderer."""
+        captured = self._capture_renderer(monkeypatch)
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        lotus_id = uuid.UUID(lotus["id"])
+        notice_number = lotus["notice_number"]
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
+        assert captured.get("invoice_number") == notice_number
