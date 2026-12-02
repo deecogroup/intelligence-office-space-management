@@ -15,12 +15,57 @@ export const FIRST_MONTH = {
   full: "Full month (starts before the 15th)",
   half: "Half month (starts on or after the 15th)",
 } as const;
-export const MARKS: Record<ApprovalCheck["level"], string> = {
+const MARKS: Record<"ok" | "block", string> = {
   ok: "✓",
   block: "✗",
-  confirm: "!",
-  note: "i",
 };
+
+/** The mark in front of a check: a sign, the warning triangle for a check staff must
+ * confirm, or the circled "i" for a note. */
+export function CheckMark({ level }: { level: ApprovalCheck["level"] }) {
+  return (
+    <span aria-hidden className="ap-check-mark">
+      {level === "confirm" ? (
+        <svg viewBox="0 0 16 16" width="15" height="15" focusable="false">
+          <path
+            d="M8 1.75 15 14.25H1Z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M8 6v4"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+          <circle cx="8" cy="12" r="0.95" fill="currentColor" />
+        </svg>
+      ) : level === "note" ? (
+        <svg viewBox="0 0 16 16" width="14" height="14" focusable="false">
+          <circle
+            cx="8"
+            cy="8"
+            r="7"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          />
+          <circle cx="8" cy="4.75" r="1" fill="currentColor" />
+          <path
+            d="M8 7v4.5"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+        </svg>
+      ) : (
+        MARKS[level]
+      )}
+    </span>
+  );
+}
 
 export function newKey() {
   return `approve-${crypto.randomUUID()}`;

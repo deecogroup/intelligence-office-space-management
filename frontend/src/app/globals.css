@@ -396,7 +396,14 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .ap-dl dd { margin: 0; }
 .ap-card-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .ap-field { display: flex; flex-direction: column; gap: 4px; width: 220px; color: var(--ops-muted); font-size: 13px; }
-.ap-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.ap-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; line-height: 1.5; }
+.ap-checks li { display: grid; grid-template-columns: 16px 1fr; gap: 8px; align-items: start; }
+.ap-removed { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; color: var(--ops-muted); }
+.ap-check-mark { display: inline-flex; justify-content: center; align-items: center; height: 1.5em; }
+td .ap-checks { margin-top: 12px; }
+.ap-email-says { display: block; margin-bottom: 10px; }
+/* The short-notice checkbox under the checks: a clear gap, it is a decision. */
+.ap-confirm { display: block; margin-top: 24px !important; padding-top: 16px; border-top: 1px solid var(--ops-border); }
 .ap-check-ok > span:first-child { color: #1f5a33; font-weight: 700; }
 .ap-check-block { color: #7a2018; }
 .ap-check-confirm { color: #6b4200; }
@@ -500,6 +507,11 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .waitlist-alert { margin-bottom: 16px; }
 .waitlist-email { max-height: 260px; overflow-y: auto; padding: 12px; background: var(--ops-bg); border: 1px solid var(--ops-border); white-space: pre-wrap; }
 .ap-all td { vertical-align: top; }
+/* A line's checks sit in a second row under it, with no line between the two. */
+.ap-all tr.ap-line-more td { border-top: 0; padding-top: 0; }
+.ap-all tr.ap-line-more .ap-checks { margin-top: 0; }
+/* Remove sits in the line's bottom-right corner. */
+.ap-all td.ap-remove-cell { text-align: right; vertical-align: bottom; white-space: nowrap; }
 .ap-card-code { width: 120px; }
 .ops-alert-warn { padding: 12px 14px; background: #fff0d1; color: #6b4200; }
 .registration-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }

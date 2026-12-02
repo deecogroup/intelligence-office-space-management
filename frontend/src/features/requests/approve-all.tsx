@@ -9,7 +9,7 @@ import { ApiError, errorMessage } from "@/lib/api";
 import { formatPlate, normalizePlate } from "@/lib/plate";
 import {
   FIRST_MONTH,
-  MARKS,
+  CheckMark,
   NewVehicleBox,
   RegisteredBox,
   VEHICLE_NAMES,
@@ -402,7 +402,7 @@ export function ApproveAll({
               </table>
             </div>
             {p.removed.length > 0 && (
-              <ul className="ap-checks sr-mt" aria-label="Vehicles taken off">
+              <ul className="ap-removed sr-mt" aria-label="Vehicles taken off">
                 {p.removed.map((v) => (
                   <li key={v.index}>
                     Vehicle {v.index + 1} taken off: the email gave no plate for
@@ -428,13 +428,14 @@ export function ApproveAll({
             <h2>Checks before approving</h2>
             <CheckList checks={p.checks} />
             {needsConfirm && !allApproved && (
-              <Checkbox
-                className="sr-mt"
-                checked={confirmSoon}
-                onChange={(e) => setConfirmSoon(e.target.checked)}
-              >
-                Approve with this start date anyway
-              </Checkbox>
+              <div className="ap-confirm">
+                <Checkbox
+                  checked={confirmSoon}
+                  onChange={(e) => setConfirmSoon(e.target.checked)}
+                >
+                  Approve with this start date anyway
+                </Checkbox>
+              </div>
             )}
           </section>
         </div>
@@ -580,114 +581,132 @@ function LineRow({
     const index = lines.get(id);
     return index === undefined || index === line.index ? undefined : index + 1;
   };
+  const showChecks = !done && checks.length > 0;
   return (
-    <tr>
-      <td>{line.index + 1}</td>
-      <td>
-        <span className="sr-note">The email says {email}</span>
-        {onRemove && (
-          <p>
-            <Button size="small" danger onClick={onRemove}>
-              Remove this vehicle
-            </Button>{" "}
-            <span className="sr-note">No plate in the email.</span>
-          </p>
-        )}
-        {line.duplicate_plate && (
-          <span className="sr-flag sr-tone-amber">
-            Same plate as another vehicle
-          </span>
-        )}
-        {done ? (
-          <p>
-            ✓ Approved: {formatPlate(done.plate)} · {done.member_name}
-          </p>
-        ) : (
-          <>
-            <Select
-              aria-label={`Vehicle ${line.index + 1}`}
-              className="ap-select"
-              placeholder={
-                q.vehicle_to_create ? "New vehicle (below)" : "Pick the vehicle"
-              }
-              value={q.vehicle?.id}
-              onChange={(id) =>
-                onChoose({ vehicle_id: id, space_id: undefined })
-              }
-              options={q.vehicles.map((v) => {
-                const other = otherLine(vehicleLine, v.id);
-                return {
-                  value: v.id,
-                  disabled: v.has_space || other !== undefined,
-                  label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : other !== undefined ? ` (vehicle ${other})` : ""}`,
-                };
-              })}
-              notFoundContent="No vehicles for this company in Ops Hub."
-            />
-            {!q.vehicle && q.vehicle_to_create && (
-              <NewVehicleBox
-                suggestion={q.vehicle_to_create}
-                company={company}
-                vehicleType={q.vehicle_type}
-                model={model ?? q.vehicle_to_create.brand_model ?? ""}
-                onType={(t) => onChoose({ new_vehicle_type: t })}
-                onModel={onModel}
-              />
-            )}
-            {q.plate_registered && !q.plate_registered.same_company && (
-              <RegisteredBox registered={q.plate_registered} />
-            )}
-          </>
-        )}
-        {!done && checks.length > 0 && <CheckList checks={checks} />}
-      </td>
-      <td>
-        {done ? (
-          <>
-            {done.space_number} · {done.zone_name}
-          </>
-        ) : (
-          <>
-            <Select
-              aria-label={`Space for vehicle ${line.index + 1}`}
-              className="ap-select-sm"
-              status={q.space_taken ? "error" : undefined}
-              placeholder={
-                q.vehicle_type ? "No free space" : "Pick the vehicle first"
-              }
-              value={q.space_id ?? undefined}
-              onChange={(id) => onChoose({ space_id: id })}
-              options={q.spaces.map((s) => {
-                const other = otherLine(spaceLine, s.space_id);
-                return {
-                  value: s.space_id,
-                  disabled: other !== undefined,
-                  label: `${s.number} · ${s.zone_name}${other !== undefined ? ` (vehicle ${other})` : ""}`,
-                };
-              })}
-              disabled={!q.vehicle_type}
-            />
-            <span className="sr-note ap-under">
-              {q.vehicle_type ? `${q.free_count} free from this date` : ""}
+    <>
+      <tr>
+        <td>{line.index + 1}</td>
+        <td>
+          <span className="sr-note ap-email-says">The email says {email}</span>
+          {line.duplicate_plate && (
+            <span className="sr-flag sr-tone-amber">
+              Same plate as another vehicle
             </span>
-          </>
-        )}
-      </td>
-      <td>
-        {done ? (
-          (done.card_code ?? "none")
-        ) : (
-          <Input
-            aria-label={`Card code for vehicle ${line.index + 1}`}
-            className="ap-card-code"
-            value={cardText ?? q.card_code ?? ""}
-            placeholder="Code on the card"
-            maxLength={40}
-            onChange={(e) => onCard(e.target.value)}
-          />
-        )}
-      </td>
-    </tr>
+          )}
+          {done ? (
+            <p>
+              ✓ Approved: {formatPlate(done.plate)} · {done.member_name}
+            </p>
+          ) : (
+            <>
+              <Select
+                aria-label={`Vehicle ${line.index + 1}`}
+                className="ap-select"
+                placeholder={
+                  q.vehicle_to_create
+                    ? "New vehicle (below)"
+                    : "Pick the vehicle"
+                }
+                value={q.vehicle?.id}
+                onChange={(id) =>
+                  onChoose({ vehicle_id: id, space_id: undefined })
+                }
+                options={q.vehicles.map((v) => {
+                  const other = otherLine(vehicleLine, v.id);
+                  return {
+                    value: v.id,
+                    disabled: v.has_space || other !== undefined,
+                    label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : other !== undefined ? ` (vehicle ${other})` : ""}`,
+                  };
+                })}
+                notFoundContent="No vehicles for this company in Ops Hub."
+              />
+              {!q.vehicle && q.vehicle_to_create && (
+                <NewVehicleBox
+                  suggestion={q.vehicle_to_create}
+                  company={company}
+                  vehicleType={q.vehicle_type}
+                  model={model ?? q.vehicle_to_create.brand_model ?? ""}
+                  onType={(t) => onChoose({ new_vehicle_type: t })}
+                  onModel={onModel}
+                />
+              )}
+              {q.plate_registered && !q.plate_registered.same_company && (
+                <RegisteredBox registered={q.plate_registered} />
+              )}
+            </>
+          )}
+        </td>
+        <td>
+          {done ? (
+            <>
+              {done.space_number} · {done.zone_name}
+            </>
+          ) : (
+            <>
+              <Select
+                aria-label={`Space for vehicle ${line.index + 1}`}
+                className="ap-select-sm"
+                status={q.space_taken ? "error" : undefined}
+                placeholder={
+                  q.vehicle_type ? "No free space" : "Pick the vehicle first"
+                }
+                value={q.space_id ?? undefined}
+                onChange={(id) => onChoose({ space_id: id })}
+                options={q.spaces.map((s) => {
+                  const other = otherLine(spaceLine, s.space_id);
+                  return {
+                    value: s.space_id,
+                    disabled: other !== undefined,
+                    label: `${s.number} · ${s.zone_name}${other !== undefined ? ` (vehicle ${other})` : ""}`,
+                  };
+                })}
+                disabled={!q.vehicle_type}
+              />
+              <span className="sr-note ap-under">
+                {q.vehicle_type ? `${q.free_count} free from this date` : ""}
+              </span>
+            </>
+          )}
+        </td>
+        <td>
+          {done ? (
+            (done.card_code ?? "none")
+          ) : (
+            <Input
+              aria-label={`Card code for vehicle ${line.index + 1}`}
+              className="ap-card-code"
+              value={cardText ?? q.card_code ?? ""}
+              placeholder="Code on the card"
+              maxLength={40}
+              onChange={(e) => onCard(e.target.value)}
+            />
+          )}
+        </td>
+      </tr>
+      {(showChecks || onRemove) && (
+        // The line's checks under it: across the whole row, or beside the Remove button
+        // (bottom-right) on a line that can be taken off.
+        <tr className="ap-line-more">
+          <td />
+          <td colSpan={onRemove ? 2 : 3}>
+            {showChecks && <CheckList checks={checks} />}
+          </td>
+          {onRemove && (
+            <td className="ap-remove-cell">
+              <Button
+                size="small"
+                danger
+                title="The email gave no plate for this vehicle"
+                onClick={onRemove}
+              >
+                Remove this vehicle
+              </Button>
+            </td>
+          )}
+        </tr>
+      )}
+    </>
   );
 }
 
@@ -696,13 +715,16 @@ function CheckList({ checks }: { checks: ApprovalCheck[] }) {
     <ul className="ap-checks">
       {checks.map((c, i) => (
         <li key={`${c.key}-${i}`} className={`ap-check-${c.level}`}>
-          <span aria-hidden>{MARKS[c.level]}</span> {c.text}
-          <span className="sr-visually-hidden">
-            {c.level === "ok"
-              ? " (passed)"
-              : c.level === "block"
-                ? " (blocks approval)"
-                : ""}
+          <CheckMark level={c.level} />
+          <span>
+            {c.text}
+            <span className="sr-visually-hidden">
+              {c.level === "ok"
+                ? " (passed)"
+                : c.level === "block"
+                  ? " (blocks approval)"
+                  : ""}
+            </span>
           </span>
         </li>
       ))}
