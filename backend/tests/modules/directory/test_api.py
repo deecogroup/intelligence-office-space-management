@@ -1,7 +1,12 @@
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from deeco.core.tenancy import set_tenant
+from deeco.modules.directory.models import Company
 from deeco.modules.parking import seed as parking_seed
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
@@ -169,3 +174,53 @@ def test_other_tenant_cannot_change_bebee_rows(seeded: TestClient) -> None:
         f"{API}/companies/{sid('company:acme')}", json={"phone": "1"}, headers=other
     )
     assert response.status_code == 404
+
+
+def test_a_tax_code_must_be_in_the_vietnamese_format(seeded: TestClient) -> None:
+    """#73: 10 digits, or 10 digits, a dash and 3 digits for a branch."""
+    for bad in ["abc", "031234567", "03123456789", "0312345678-01", "0312345678 001"]:
+        response = call(seeded, "POST", "companies", {"name": f"Bad {bad}", "tax_code": bad})
+        assert response.status_code == 422, bad
+        assert "10 digits" in response.json()["detail"], bad
+    branch = call(
+        seeded, "POST", "companies", {"name": "Chi nhánh", "tax_code": " 0300000001-002 "}
+    )
+    assert branch.status_code == 201, branch.text
+    assert branch.json()["tax_code"] == "0300000001-002"
+
+
+def test_a_tax_code_another_company_has_is_refused(seeded: TestClient) -> None:
+    """#73: the seed's Acme has 0312345678 and Lotus 0398765432."""
+    taken = call(seeded, "POST", "companies", {"name": "Công ty Mới", "tax_code": "0312345678"})
+    assert taken.status_code == 409
+    assert taken.json()["detail"] == "This tax code already belongs to Công ty TNHH Acme."
+    # A branch has a code of its own.
+    branch = call(seeded, "POST", "companies", {"name": "Acme CN", "tax_code": "0312345678-001"})
+    assert branch.status_code == 201, branch.text
+
+    lotus = f"companies/{sid('company:lotus')}"
+    assert call(seeded, "PATCH", lotus, {"tax_code": "0312345678"}).status_code == 409
+    # Sending its own code again changes nothing and is fine.
+    assert call(seeded, "PATCH", lotus, {"tax_code": "0398765432"}).status_code == 200
+
+    # A deactivated company keeps its code.
+    old = call(seeded, "POST", "companies", {"name": "Công ty Cũ", "tax_code": "0300000009"}).json()
+    call(seeded, "POST", f"companies/{old['id']}/deactivate", {"reason": "Chuyển đi"})
+    again = call(seeded, "POST", "companies", {"name": "Công ty Lại", "tax_code": "0300000009"})
+    assert again.status_code == 409
+    assert again.json()["detail"].endswith("Công ty Cũ (deactivated).")
+
+
+def test_an_old_tax_code_is_not_checked_again(seeded: TestClient) -> None:
+    """#73: a code saved before the check can stay until staff change it."""
+    orchid = sid("company:orchid")
+    with Session(seeded.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        session.execute(
+            update(Company).where(Company.id == uuid.UUID(orchid)).values(tax_code="MST 123")
+        )
+        session.commit()
+    path = f"companies/{orchid}"
+    kept = call(seeded, "PATCH", path, {"tax_code": "MST 123", "phone": "028 5555"})
+    assert kept.status_code == 200, kept.text
+    assert call(seeded, "PATCH", path, {"tax_code": "MST 456"}).status_code == 422

@@ -119,7 +119,10 @@ function MenuLinks({
   counts: Partial<Record<CountKey, Count>>;
 }) {
   const pathname = usePathname();
-  const lit = (item: Item) => [item.href, ...(item.also ?? [])].some((h) => pathname.startsWith(h));
+  // The page itself or a page under it: "/admin/staff" must not light up on
+  // "/admin/staff-notifications" (#73).
+  const lit = (item: Item) =>
+    [item.href, ...(item.also ?? [])].some((h) => pathname === h || pathname.startsWith(`${h}/`));
   return (
     <nav aria-label={label} className="admin-side-group">
       {items.map((item) => {

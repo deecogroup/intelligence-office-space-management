@@ -57,6 +57,7 @@ from deeco.modules.parking.schemas import (
     CardStock,
     CardSummary,
     ChangeWarning,
+    CompanySpacesHeld,
     CompanyVehicles,
     ConfirmationDraft,
     FeeLine,
@@ -1309,6 +1310,46 @@ def _space_use(
     )
     if limit is None:
         return None
+    used, busiest = _most_held(
+        session,
+        tenant_id,
+        company_id,
+        vehicle_type,
+        start,
+        end,
+        ignore=ignore,
+        ignore_request_id=ignore_request_id,
+    )
+    return SpaceUse(limit=limit, used=used, day=busiest)
+
+
+def company_spaces_held(
+    session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, start: date | None = None
+) -> CompanySpacesHeld:
+    """The most spaces of each type the company holds on any day from `start` (default
+    today), counted as the lease-limit check counts them, whether or not it has a limit
+    (#73: the company form warns when a new limit is below this). Reads only."""
+    if directory.get_company(session, tenant_id, company_id) is None:
+        raise NotFoundError("Không tìm thấy công ty.")
+    start = start or tenant_today()
+    car, _ = _most_held(session, tenant_id, company_id, VehicleType.CAR.value, start, None)
+    scooter, _ = _most_held(session, tenant_id, company_id, VehicleType.SCOOTER.value, start, None)
+    return CompanySpacesHeld(start=start, car=car, scooter=scooter)
+
+
+def _most_held(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    vehicle_type: str,
+    start: date,
+    end: date | None,
+    *,
+    ignore: uuid.UUID | None = None,
+    ignore_request_id: uuid.UUID | None = None,
+) -> tuple[int, date]:
+    """The most spaces of this type the company holds on one day from `start` (to `end`),
+    and that day; see `_space_use` for how they are counted."""
     held = (
         select(Allocation.start_date, Allocation.end_date)
         .select_from(Allocation)
@@ -1349,7 +1390,7 @@ def _space_use(
         count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
         if count > used:
             used, busiest = count, day
-    return SpaceUse(limit=limit, used=used, day=busiest)
+    return used, busiest
 
 
 def _check_space_limit(

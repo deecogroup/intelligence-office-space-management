@@ -128,3 +128,11 @@ def test_paging(seeded: TestClient) -> None:
 def test_invalid_requests(client: TestClient, headers: dict, params: dict) -> None:
     response = client.get("/api/v1/parking/vehicles", headers=headers, params=params)
     assert response.status_code == 422
+
+
+def test_company_spaces_held_route(seeded: TestClient) -> None:
+    """#73: the company form's limit warning."""
+    response = get(seeded, f"companies/{ACME}/spaces-held")
+    assert response.status_code == 200, response.text
+    assert (response.json()["car"], response.json()["scooter"]) == (2, 2)
+    assert get(seeded, f"companies/{uuid.uuid4()}/spaces-held").status_code == 404

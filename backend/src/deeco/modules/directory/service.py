@@ -512,6 +512,37 @@ _REQUIRED = {
 }
 
 
+# A Vietnamese tax code (mã số thuế): 10 digits, or 10 digits, "-" and 3 digits for a branch.
+_TAX_CODE = re.compile(r"\d{10}(-\d{3})?")
+
+
+def _check_tax_code(
+    session: Session, tenant_id: uuid.UUID, tax_code: str | None, company_id: uuid.UUID | None
+) -> None:
+    """A tax code being entered or changed (#73): the Vietnamese format, and no other company
+    of the tenant (active or deactivated) has it. Codes already saved are not checked again,
+    so a company with an old code can still be saved without touching it."""
+    if tax_code is None:
+        return
+    if not _TAX_CODE.fullmatch(tax_code):
+        raise BusinessRuleError(
+            "The tax code must be 10 digits, or 10 digits, a dash and 3 digits for a branch "
+            "(for example 0312345678-001)."
+        )
+    other = session.scalar(
+        select(Company)
+        .where(
+            Company.tenant_id == tenant_id,
+            Company.tax_code == tax_code,
+            *([Company.id != company_id] if company_id else []),
+        )
+        .limit(1)
+    )
+    if other is not None:
+        deactivated = " (deactivated)" if other.deactivated_at else ""
+        raise ConflictError(f"This tax code already belongs to {other.name}{deactivated}.")
+
+
 def create_company(
     session: Session, tenant_id: uuid.UUID, data: CompanyCreate, actor: str
 ) -> CompanyRead:
@@ -524,6 +555,7 @@ def _add_company(
     session: Session, tenant_id: uuid.UUID, data: CompanyCreate, actor: str
 ) -> Company:
     """Flush only: the caller commits (the import saves one company at a time)."""
+    _check_tax_code(session, tenant_id, data.tax_code, None)
     company = Company(tenant_id=tenant_id, created_by=actor, **data.model_dump())
     session.add(company)
     _save(session, "A company with this name already exists.")
@@ -546,7 +578,10 @@ def update_company(
     session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, data: CompanyUpdate, actor: str
 ) -> CompanyRead:
     company = _get(session, Company, tenant_id, company_id, "Company not found.")
-    before, after = _apply(company, data.model_dump(exclude_unset=True))
+    fields = data.model_dump(exclude_unset=True)
+    if "tax_code" in fields and fields["tax_code"] != company.tax_code:
+        _check_tax_code(session, tenant_id, fields["tax_code"], company.id)
+    before, after = _apply(company, fields)
     _save(session, "A company with this name already exists.")
     _audit_changes(session, Action.COMPANY_UPDATED, company.id, actor, before, after)
     session.commit()

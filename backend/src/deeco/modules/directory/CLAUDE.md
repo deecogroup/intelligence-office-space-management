@@ -9,6 +9,10 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `permissions.py`, `audit.py`,
   `seed.py`, `parking_list.py` (monthly parking list import, #26), `member_list.py` (member
   list import with emails, #60).
+- Tax code (#73): `_check_tax_code` in `create_company` / `update_company` accepts 10 digits,
+  or 10 digits, `-` and 3 digits for a branch, and refuses a code another company of the
+  tenant has (active or deactivated, 409 naming it). It runs only when a code is entered or
+  changed, so companies saved before the check keep their old code until staff change it.
 
 ## Calls
 

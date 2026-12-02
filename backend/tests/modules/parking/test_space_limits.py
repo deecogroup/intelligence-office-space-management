@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from deeco.core.exceptions import BusinessRuleError
+from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.core.tenancy import set_tenant
 from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import CompanyUpdate, MemberUpdate, VehicleCreate
@@ -301,3 +301,24 @@ def test_space_use_counts_a_space_starting_later(db: Session) -> None:
 
 def test_space_use_without_a_limit_is_none(db: Session) -> None:
     assert service.company_space_use(db, BEBEE, sid("company:orchid"), "car", START) is None
+
+
+def test_company_spaces_held_is_the_number_the_limit_check_uses(db: Session) -> None:
+    """#73: the company form warns with this number when a new limit is below it."""
+    acme = service.company_spaces_held(db, BEBEE, sid("company:acme"))
+    assert (acme.start, acme.car, acme.scooter) == (service.tenant_today(), 2, 2)
+    # Lotus: Dung's car from 1 Jan 2027 counts, as it does for the limit.
+    lotus = service.company_spaces_held(db, BEBEE, sid("company:lotus"))
+    assert (lotus.car, lotus.scooter) == (1, 2)
+    for company in ("acme", "lotus"):
+        for vehicle_type in ("car", "scooter"):
+            use = service.company_space_use(
+                db, BEBEE, sid(f"company:{company}"), vehicle_type, service.tenant_today()
+            )
+            held = service.company_spaces_held(db, BEBEE, sid(f"company:{company}"))
+            assert use is not None and use.used == getattr(held, vehicle_type)
+    # Orchid has no limit and no spaces; it is still counted.
+    orchid = service.company_spaces_held(db, BEBEE, sid("company:orchid"))
+    assert (orchid.car, orchid.scooter) == (0, 0)
+    with pytest.raises(NotFoundError):
+        service.company_spaces_held(db, BEBEE, uuid.uuid4())

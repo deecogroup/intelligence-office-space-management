@@ -53,6 +53,9 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Lease limit: `_check_space_limit` refuses an allocation past the company's limit;
   `company_space_use` (read only, `SpaceUse`) gives the same count for Channels' free-space
   check, draft and approval screen. Both use `_space_use`, so they cannot disagree.
+  `company_spaces_held` (#73, `GET /parking/companies/{id}/spaces-held`) gives the same
+  count (`_most_held`) for both types whether or not a limit is set, for the company
+  form's warning when a new limit is below it.
 - Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
