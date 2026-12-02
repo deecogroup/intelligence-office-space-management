@@ -522,7 +522,11 @@ def test_approving_with_the_ai_draft_marks_it_sent(client, make_request, mailbox
     assert response.status_code == 200, response.text
     assert response.json()["sent"] is True
     [(_, _, reply, _)] = mailbox.sent
-    assert reply.body == DRAFT_BODY
+    # The greeting names the member and company (code, `greeting.py`); the rest is the
+    # draft as written.
+    first, rest = reply.body.split("\n", 1)
+    assert first.startswith("Dear ") and first != DRAFT_BODY.split("\n", 1)[0]
+    assert rest == DRAFT_BODY.split("\n", 1)[1]
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
         assert session.get(ReplyDraft, uuid.UUID(draft_id)).status == "sent"
