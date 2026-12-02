@@ -16,7 +16,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from deeco.core.tenancy import set_tenant
 from deeco.modules.parking import seed as parking_seed
+from deeco.modules.parking.models import Allocation
+from deeco.modules.parking.service import take_card_from_stock
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
 HEADERS = {"X-Tenant-Id": str(BEBEE)}
@@ -98,6 +101,25 @@ def test_the_holder_follows_the_day(seeded: TestClient) -> None:
     later = {s["number"]: s for s in get(seeded, "spaces", zone_id=C1, on_date="2027-01-15")}
     assert later["C1-03"]["holder"]["company_name"] == "Công ty CP Lotus"
     assert later["C1-03"]["booked_from"] is None
+
+
+def test_a_booked_space_shows_the_card_issued_before_its_first_day(seeded: TestClient) -> None:
+    # Approval issues the card at once, though the registration starts on 1 Jan 2027.
+    with Session(seeded.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        future = session.get(Allocation, parking_seed.seed_id(BEBEE, "allocation:c1-03-future"))
+        card = take_card_from_stock(session, BEBEE, future, "staff")
+        session.commit()
+        code = card.code
+    spaces = {s["number"]: s for s in get(seeded, "spaces", zone_id=C1, on_date=DAY)}
+    space = spaces["C1-03"]
+    assert (space["holder"], space["booked_from"]) == (None, "2027-01-01")
+    booked = space["booked"]
+    assert (booked["company_name"], booked["start_date"]) == ("Công ty CP Lotus", "2027-01-01")
+    assert (booked["card_code"], booked["card_status"]) == (code, "active")
+    # A held or free space has no booked registration.
+    assert spaces["C1-01"]["booked"] is None
+    assert spaces["C1-05"]["booked"] is None
 
 
 def test_search_matches_number_company_member_and_plate(seeded: TestClient) -> None:

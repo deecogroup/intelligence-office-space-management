@@ -301,6 +301,8 @@ export type ParkingSpace = {
   holder: SpaceHolder | null;
   /** With no holder: the first day of a registration that starts later. */
   booked_from: string | null;
+  /** That later registration, with its card (issued on approval, before the first day). */
+  booked: SpaceHolder | null;
   /** US-09: held for the first customer in the queue. */
   hold: SpaceHold | null;
 };

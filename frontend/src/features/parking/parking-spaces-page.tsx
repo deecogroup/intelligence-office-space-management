@@ -51,8 +51,13 @@ function HolderCell({ space }: { space: ParkingSpace }) {
   if (space.status === "disabled") return <span className="ops-note">{space.disabled_reason}</span>;
   if (space.booked_from) {
     return (
-      <Link href={spaceRegistrationHref(space.id)} title="Open this registration on Registration">
+      <Link href={spaceRegistrationHref(space.id, space.booked?.company_id)} title="Open this registration on Registration">
         Booked from {formatDate(space.booked_from)}
+        {space.booked && (
+          <div className="ops-note">
+            {space.booked.company_name} · {formatPlate(space.booked.plate)}
+          </div>
+        )}
       </Link>
     );
   }
@@ -67,14 +72,17 @@ function HolderCell({ space }: { space: ParkingSpace }) {
 }
 
 function CardCell({ space }: { space: ParkingSpace }) {
-  const code = space.holder?.card_code;
-  if (!code || !space.holder?.card_status) return <span className="ops-note">—</span>;
+  // Before a booked registration starts, its card is already issued on approval.
+  const registration = space.holder ?? space.booked;
+  const code = registration?.card_code;
+  const status = registration?.card_status;
+  if (!code || !status) return <span className="ops-note">—</span>;
   return (
     <span className="spaces-card">
       <Link href={cardHref(code)} title="Open on Parking cards">
         {code}
       </Link>
-      <CardStatusChip status={space.holder.card_status} />
+      <CardStatusChip status={status} />
     </span>
   );
 }
