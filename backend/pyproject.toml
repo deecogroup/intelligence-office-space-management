@@ -33,10 +33,9 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
+# Bundled fonts (DejaVu, Vietnamese coverage) for the notice PDF (US-20) live under
+# src/deeco and are included automatically with the package, so no force-include is needed.
 packages = ["src/deeco"]
-# Bundled fonts (DejaVu, Vietnamese coverage) for the notice PDF (US-20). The runtime image
-# installs the wheel and copies only the venv, so these non-Python files must ship inside it.
-force-include = { "src/deeco/modules/billing/assets/fonts" = "deeco/modules/billing/assets/fonts" }
 
 [project.scripts]
 deeco-worker = "deeco.worker:main"
