@@ -1,17 +1,17 @@
 """Staff email notifications (US-16 #57).
 
-Staff get an English email when a request arrives or a customer writes again, so they do
-not have to watch the app. One email per event:
+Staff get an English email when a request needs them, so they do not have to watch the
+app for it. One email per event:
 
-- **new request**: number, type, company, the AI summary (customer's language, with the
-  English line) and a link. Sent after `RequestLabelled`, or after `RequestNotLabelled`
-  with "Not labelled". A request that stalls on arrival (`no_text`, `unknown_sender`) gets
-  it at once, naming the stall and its reason. The key is per request, so once the stall
-  is fixed and the request is labelled nothing more is sent.
-- **follow-up**: one line per customer message on an existing request. Code works out what
-  changed from the details read again (`RequestDetailsUpdated.changed`); "Customer replied"
-  when nothing changed, or when the request has no type to read it for.
+- **needs staff**: a request that stalls on arrival (`no_text`, `unknown_sender`) at once,
+  or when labelling fails (`RequestNotLabelled`, "Not labelled"): number, type, company,
+  the stall and its reason, the AI summary (customer's language, with the English line) and
+  a link. The key is per request, so once the stall is fixed nothing more is sent.
 - **waitlist joined**: written by `waitlist.py` (US-08), sent through `notify`.
+
+An ordinary new request and a customer's follow-up send no email (DC-57): they crowded the
+mailbox, and the Service requests page shows them as they arrive. Rows of the old kinds
+(an ordinary `new_request`, `follow_up`) stay as they were sent.
 
 Stale reminders (US-18, `reminders.py`) also go to `recipients_for`.
 
@@ -63,6 +63,7 @@ logger = logging.getLogger("deeco.channels.notifications")
 SYSTEM_ACTOR = "system:staff_notifications"
 
 NEW_REQUEST = "new_request"
+# No longer sent (DC-57); kept for the rows and threads of emails sent before.
 FOLLOW_UP = "follow_up"
 WAITLIST_JOINED = "waitlist_joined"
 # US-09 (#50): a freed space is held for a customer; an offer was declined or ran out.
@@ -74,29 +75,18 @@ EVENT_TYPES = (NEW_REQUEST, FOLLOW_UP, WAITLIST_JOINED, OFFER_READY, OFFER_ENDED
 # Events whose recipients are fixed when the email is written (`notify(to=...)`).
 FIXED_RECIPIENTS = (ASSIGNED,)
 
-# Stalls a request can have on arrival; the new-request email goes out at once for them.
+# Stalls a request can have on arrival; the needs-staff email goes out at once for them.
 ARRIVAL_STALLS = (statuses.NO_TEXT, statuses.UNKNOWN_SENDER)
+# Statuses that get the needs-staff email: every stall (`stall_guide.STALLS`).
+NEEDS_STAFF = tuple(stall_guide.STALLS)
 
 # A failed email is tried again for this long, at most this many times.
 RETRY_WITHIN = timedelta(days=2)
 MAX_ATTEMPTS = 5
-# A follow-up waits this long for the details to be read again, then says "Customer replied".
-FOLLOW_UP_WAIT = timedelta(minutes=5)
-# A new request with no email this long after arrival (labelling never finished) gets one;
-# only requests from the last `MISSED_WITHIN` are looked at.
+# A stalled request with no email this long after arrival (its handler never ran) gets
+# one; only requests from the last `MISSED_WITHIN` are looked at.
 NEW_REQUEST_WAIT = timedelta(minutes=10)
 MISSED_WITHIN = timedelta(hours=1)
-
-# Staff-facing names of the detail fields (`analysis.FIELDS`).
-FIELD_NAMES = {
-    "vehicle_owner": "vehicle owner",
-    "plate": "plate",
-    "vehicle_model": "vehicle model",
-    "vehicle_type": "car or scooter",
-    "start_date": "start date",
-    "end_date": "end date",
-    "notice_number": "notice number",
-}
 
 AdapterFor = Callable[[ChannelAccountRead], ChannelAdapter | None]
 
@@ -385,13 +375,14 @@ def notify_new_request(
     *,
     app_base_url: str | None,
 ) -> Notified | None:
-    """The new-request email, once per request, with the request as it is now."""
+    """The needs-staff email, once per request, with the request as it is now. Nothing for
+    a request that is not stalled (any more)."""
     existing = _row(session, tenant_id, new_request_key(request_id))
     if existing is not None:
         session.rollback()
         return _send(session, tenant_id, existing.id, adapter_for)
     request = _request(session, tenant_id, request_id)
-    if request is None:
+    if request is None or request.status not in NEEDS_STAFF:
         session.rollback()
         return None
     subject, body = new_request_email(session, request, app_base_url)
@@ -434,63 +425,6 @@ def new_request_email(
     return subject, "\n".join(lines)
 
 
-def notify_follow_up(
-    session: Session,
-    tenant_id: uuid.UUID,
-    request_id: uuid.UUID,
-    message_id: uuid.UUID,
-    adapter_for: AdapterFor,
-    *,
-    changed: tuple[str, ...] = (),
-    app_base_url: str | None,
-) -> Notified | None:
-    """The one-line follow-up email for a customer message, once per message."""
-    request = _request(session, tenant_id, request_id)
-    if request is None:
-        session.rollback()
-        return None
-    subject, body = follow_up_email(session, request, changed, app_base_url)
-    return notify(
-        session,
-        tenant_id,
-        adapter_for,
-        event_type=FOLLOW_UP,
-        request_id=request_id,
-        key=follow_up_key(message_id),
-        subject=subject,
-        body=body,
-        message_id=message_id,
-    )
-
-
-def wait_for_details(
-    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, message_id: uuid.UUID
-) -> None:
-    """Record a follow-up whose details are being read again; the reread fills it, or
-    `run_once` sends "Customer replied" after `FOLLOW_UP_WAIT`. Commits."""
-    _claim(
-        session, tenant_id, FOLLOW_UP, request_id, follow_up_key(message_id), message_id, "waiting"
-    )
-    session.commit()
-
-
-def follow_up_email(
-    session: Session, request: Request, changed: tuple[str, ...], app_base_url: str | None
-) -> tuple[str, str]:
-    number = request.request_number
-    what = request.type and replies.type_label(request.type) or "Not labelled"
-    context = f"request #{number} ({what}, {_company_name(session, request)})"
-    if changed:
-        names = [FIELD_NAMES.get(f, f) for f in changed]
-        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-        line = f"Customer changed the {listed} on {context}."
-        subject = f"Request #{number}: customer changed the {listed}"
-    else:
-        line = f"Customer replied on {context}."
-        subject = f"Request #{number}: customer replied"
-    return subject, "\n".join([line, *_link(request, app_base_url)])
-
-
 def _summary_lines(request: Request) -> list[str]:
     if not request.summary and not request.summary_en:
         return ["Summary: none yet (the AI has not read this request)."]
@@ -523,7 +457,7 @@ def _request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> R
 
 
 def register(engine: Engine, adapter_for: AdapterFor, settings: Settings) -> Callable[[], None]:
-    """Send the staff emails after the request events. Returns a function that
+    """Send the needs-staff email when a request stalls. Returns a function that
     unsubscribes."""
     base_url = settings.app_base_url
 
@@ -535,7 +469,7 @@ def register(engine: Engine, adapter_for: AdapterFor, settings: Settings) -> Cal
     def on_created(event: events.Event) -> None:
         assert isinstance(event, events.RequestCreated)
         if event.status not in ARRIVAL_STALLS:
-            return  # labelling decides when it is sent
+            return  # an ordinary new request sends no email (DC-57)
         in_session(
             event.tenant_id,
             lambda s: notify_new_request(
@@ -543,63 +477,18 @@ def register(engine: Engine, adapter_for: AdapterFor, settings: Settings) -> Cal
             ),
         )
 
-    def on_labelled(event: events.Event) -> None:
-        assert isinstance(event, events.RequestLabelled | events.RequestNotLabelled)
+    def on_not_labelled(event: events.Event) -> None:
+        assert isinstance(event, events.RequestNotLabelled)
         in_session(
             event.tenant_id,
             lambda s: notify_new_request(
                 s, event.tenant_id, event.request_id, adapter_for, app_base_url=base_url
-            ),
-        )
-
-    def on_message_added(event: events.Event) -> None:
-        assert isinstance(event, events.RequestMessageAdded)
-        if event.direction != "in":
-            return
-
-        def work(session: Session) -> None:
-            request = _request(session, event.tenant_id, event.request_id)
-            if request is None:
-                return
-            if request.type is None:
-                # Nothing to compare: labelling reads it as a new request, if at all.
-                notify_follow_up(
-                    session,
-                    event.tenant_id,
-                    event.request_id,
-                    event.message_id,
-                    adapter_for,
-                    app_base_url=base_url,
-                )
-            else:
-                wait_for_details(session, event.tenant_id, event.request_id, event.message_id)
-
-        in_session(event.tenant_id, work)
-
-    def on_details_updated(event: events.Event) -> None:
-        assert isinstance(event, events.RequestDetailsUpdated)
-        if event.source != "reply" or event.message_id is None:
-            return
-        message_id = event.message_id
-        in_session(
-            event.tenant_id,
-            lambda s: notify_follow_up(
-                s,
-                event.tenant_id,
-                event.request_id,
-                message_id,
-                adapter_for,
-                changed=event.changed,
-                app_base_url=base_url,
             ),
         )
 
     handlers: list[tuple[type, events.Handler]] = [
         (events.RequestCreated, on_created),
-        (events.RequestLabelled, on_labelled),
-        (events.RequestNotLabelled, on_labelled),
-        (events.RequestMessageAdded, on_message_added),
-        (events.RequestDetailsUpdated, on_details_updated),
+        (events.RequestNotLabelled, on_not_labelled),
     ]
     for event_type, handler in handlers:
         events.subscribe(event_type, handler)
@@ -618,9 +507,8 @@ def run_once(
     app_base_url: str | None,
     now: datetime | None = None,
 ) -> list[Notified]:
-    """One pass over every tenant with a mailbox: send the emails that did not go out,
-    follow-ups whose details were never read again, and new requests labelling never
-    finished."""
+    """One pass over every tenant with a mailbox: send the emails that did not go out, and
+    the needs-staff email for a stalled request whose handler never ran."""
     now = now or datetime.now(UTC)
     with Session(engine) as session:
         accounts = service.list_active_channel_accounts(session)
@@ -645,16 +533,11 @@ def _retry_tenant(
     app_base_url: str | None,
     now: datetime,
 ) -> list[Notified]:
-    rows = session.execute(
-        select(
-            StaffNotification.id,
-            StaffNotification.status,
-            StaffNotification.created_at,
-            StaffNotification.request_id,
-            StaffNotification.message_id,
-        ).where(
+    # A follow-up still `waiting` from before DC-57 is never sent.
+    pending = session.scalars(
+        select(StaffNotification.id).where(
             StaffNotification.tenant_id == tenant_id,
-            StaffNotification.status.in_(("waiting", "pending")),
+            StaffNotification.status == "pending",
             StaffNotification.created_at >= now - RETRY_WITHIN,
         )
     ).all()
@@ -663,6 +546,7 @@ def _retry_tenant(
             Request.tenant_id == tenant_id,
             Request.created_at >= now - MISSED_WITHIN,
             Request.created_at <= now - NEW_REQUEST_WAIT,
+            Request.status.in_(NEEDS_STAFF),
             ~select(StaffNotification.id)
             .where(
                 StaffNotification.tenant_id == tenant_id,
@@ -674,21 +558,9 @@ def _retry_tenant(
     ).all()
     session.rollback()
     done: list[Notified] = []
-    for notification_id, status, created_at, request_id, message_id in rows:
+    for notification_id in pending:
         try:
-            if status == "pending":
-                result = _send(session, tenant_id, notification_id, adapter_for)
-            elif _utc(created_at) <= now - FOLLOW_UP_WAIT and message_id is not None:
-                result = notify_follow_up(
-                    session,
-                    tenant_id,
-                    request_id,
-                    message_id,
-                    adapter_for,
-                    app_base_url=app_base_url,
-                )
-            else:
-                continue
+            result = _send(session, tenant_id, notification_id, adapter_for)
         except Exception as exc:
             session.rollback()
             logger.warning(
@@ -697,8 +569,7 @@ def _retry_tenant(
                 type(exc).__name__,
             )
             continue
-        if result is not None:
-            done.append(result)
+        done.append(result)
     for request_id in missed:
         try:
             result = notify_new_request(
@@ -723,8 +594,3 @@ def run_worker(
         except Exception as exc:
             logger.warning("staff email retry pass failed error=%s", type(exc).__name__)
         stop.wait(settings.reminder_check_interval_seconds)
-
-
-def _utc(value: datetime) -> datetime:
-    # SQLite gives naive datetimes back; they are stored as UTC.
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)

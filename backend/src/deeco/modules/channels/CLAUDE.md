@@ -270,20 +270,19 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `notifications.recipients_for` (US-16). New staff action: call `record_staff_action`.
 - Staff emails (US-16 #57, `notifications.py`): English, one per event, each a
   `staff_notifications` row (key, subject, body, recipients, `outbound_messages` row) sent
-  through `outbound.send_new`. New request: after `RequestLabelled`, or `RequestNotLabelled`
-  ("Not labelled"); a request stalled on arrival (`no_text`, `unknown_sender`) at once,
-  naming the stall and reason. Key per request (`staff-new-request:`), so a fixed stall
-  sends nothing more. Follow-up: one line per customer message (`staff-follow-up:`); on a
-  labelled request the row `waiting` until `RequestDetailsUpdated(source="reply")` brings
-  `changed` (detail fields, worked out in `labelling.reread_reply`), "Customer replied"
-  when none changed or the request has no type. Number, type, company, status, summary
-  (customer's language plus `summary_en`) and link only; never the sender's address.
+  through `outbound.send_new`. Needs staff: a request stalled on arrival (`no_text`,
+  `unknown_sender`) at once, or after `RequestNotLabelled` ("Not labelled"), naming the
+  stall and reason (`notify_new_request` sends nothing for a request not in a stall). Key
+  per request (`staff-new-request:`), so a fixed stall sends nothing more. An ordinary new
+  request and customer follow-ups send no email (DC-57: they crowded the mailbox; Service
+  requests refreshes by itself); `follow_up` and `staff-follow-up:` stay for old rows and
+  threads. Number, type, company, status, summary (customer's language plus `summary_en`)
+  and link only; never the sender's address.
   Recipients: `staff_notification_recipients` per tenant (`GET/PUT
   /requests/staff-recipients`, Admin > Settings > Staff notifications), read at each send;
   none active: the parking mailbox. `run_worker` (until #21) retries `pending` rows for two
-  days (5 attempts, then `failed`), sends "Customer replied" for a follow-up still
-  `waiting` after 5 minutes, and emails a request from the last hour that labelling never
-  finished. New event (offer ready, dispute): add it to `EVENT_TYPES` with its own key.
+  days (5 attempts, then `failed`) and emails a stalled request from the last hour whose
+  handler never ran. New event (offer ready, dispute): add it to `EVENT_TYPES` with its own key.
   A reply in a staff email's thread (staff answering a notification) is ignored at ingest
   (`reply_to_staff_email`): the thread's `outbound_messages` row has a key in
   `service.STAFF_EMAIL_KEYS`. Customer notices (US-20) use other keys, so a reply to one is
