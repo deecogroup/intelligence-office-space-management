@@ -17,14 +17,7 @@ type Count = { text: string; title: string };
 
 export const OPERATION_ITEMS: Item[] = [
   { href: "/admin/staff", label: "Staff allowed list" },
-  { href: "/admin/settings", label: "Rates and settings", also: ["/admin/staff-notifications"] },
   { href: "/admin/companies", label: "Customer companies", count: "companies" },
-  { href: "/admin/import", label: "Data import", also: ["/admin/member-import"] },
-];
-
-export const CUSTOMER_ITEMS: Item[] = [
-  { href: "/admin/members", label: "Members", count: "members" },
-  { href: "/admin/vehicles", label: "Vehicles", count: "vehicles" },
   {
     href: "/admin/spaces",
     label: "Parking spaces",
@@ -32,11 +25,17 @@ export const CUSTOMER_ITEMS: Item[] = [
     count: "spaces",
   },
   { href: "/admin/cards", label: "Parking cards", count: "cards" },
+  { href: "/admin/settings", label: "Rates and settings", also: ["/admin/staff-notifications"] },
+  { href: "/admin/import", label: "Data import", also: ["/admin/member-import"] },
+];
+
+export const CUSTOMER_ITEMS: Item[] = [
+  { href: "/admin/members", label: "Members", count: "members" },
+  { href: "/admin/vehicles", label: "Vehicles", count: "vehicles" },
   { href: "/admin/notices", label: "Payment notices" },
 ];
 
 type Zone = { vehicle_type: "car" | "scooter"; space_count: number };
-type HeldSpace = { vehicle_type: "car" | "scooter" };
 
 const spaces = (n: number) => `${n} ${n === 1 ? "space" : "spaces"}`;
 const carsAndScooters = (cars: number, scooters: number, where: string): Count => ({
@@ -45,9 +44,10 @@ const carsAndScooters = (cars: number, scooters: number, where: string): Count =
 });
 
 /**
- * The numbers beside the menu items, as in the template: companies, then members, vehicles,
- * car + scooter spaces and active cards, of the chosen company when there is one. Read again on every
- * page change, so a member added on one page shows on the next.
+ * The numbers beside the menu items, as in the template: companies, car + scooter spaces and
+ * active cards for all companies (the Operation section), then members and vehicles of the
+ * chosen company when there is one. Read again on every page change, so a member added on
+ * one page shows on the next.
  */
 function useMenuCounts(company: OpsCompany | null, companies: OpsCompany[]) {
   const [tenantId] = useDevTenant();
@@ -62,25 +62,15 @@ function useMenuCounts(company: OpsCompany | null, companies: OpsCompany[]) {
       title: `${n} ${n === 1 ? one : many}${company ? ` at ${company.name}` : ""}`,
     });
     const count = (path: string) => tenantRequest<unknown[]>(tenantId, path).then((rows) => rows.length);
-    const spaceCount: Promise<Count> = company
-      ? tenantRequest<HeldSpace[]>(tenantId, `/v1/parking/spaces${scope}`).then((rows) =>
-          carsAndScooters(
-            rows.filter((s) => s.vehicle_type === "car").length,
-            rows.filter((s) => s.vehicle_type === "scooter").length,
-            `held by ${company.name} today`,
-          ),
-        )
-      : tenantRequest<Zone[]>(tenantId, "/v1/parking/zones").then((zones) => {
-          const sum = (type: Zone["vehicle_type"]) =>
-            zones.filter((z) => z.vehicle_type === type).reduce((n, z) => n + z.space_count, 0);
-          return carsAndScooters(sum("car"), sum("scooter"), "in all zones");
-        });
-    // Active cards: issued and in use (cards in stock belong to no company).
-    const activeCards = company
-      ? count(`/v1/parking/cards?${new URLSearchParams({ company_id: company.id, status: "active", limit: "1000" })}`)
-      : tenantRequest<{ counts: { active: number } }>(tenantId, "/v1/parking/cards/summary").then(
-          (summary) => summary.counts.active,
-        );
+    const spaceCount: Promise<Count> = tenantRequest<Zone[]>(tenantId, "/v1/parking/zones").then((zones) => {
+      const sum = (type: Zone["vehicle_type"]) =>
+        zones.filter((z) => z.vehicle_type === type).reduce((n, z) => n + z.space_count, 0);
+      return carsAndScooters(sum("car"), sum("scooter"), "in all zones");
+    });
+    // Active cards of all companies: issued and in use.
+    const activeCards = tenantRequest<{ counts: { active: number } }>(tenantId, "/v1/parking/cards/summary").then(
+      (summary) => summary.counts.active,
+    );
     Promise.all([
       count(`/v1/directory/members${scope}`),
       count(`/v1/directory/vehicles${scope}`),
@@ -93,7 +83,7 @@ function useMenuCounts(company: OpsCompany | null, companies: OpsCompany[]) {
           members: plain(members, "member", "members"),
           vehicles: plain(vehicles, "vehicle", "vehicles"),
           spaces: held,
-          cards: plain(cards, "active card", "active cards"),
+          cards: { text: String(cards), title: `${cards} ${cards === 1 ? "active card" : "active cards"}` },
         });
       })
       // No numbers rather than wrong ones.

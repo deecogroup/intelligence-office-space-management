@@ -939,63 +939,194 @@ def update_allocation(
     data: AllocationUpdate,
     actor: str,
 ) -> ParkedVehicle:
-    """Correct the dates of an allocation. Ending it normally goes through `end_allocation`."""
+    """Correct a wrong allocation: its dates, vehicle (owner and company follow it), space or
+    card code. Ending it normally goes through `end_allocation`.
+
+    Every change is checked as approval checks it (`create_allocation`): the space must fit
+    the vehicle type, be active and free for the dates, the vehicle must be active and not
+    parked elsewhere, and the company must stay within its lease limit.
+    """
     allocation = _open_allocation(session, tenant_id, allocation_id)
     fields = data.model_dump(exclude_unset=True)
+    card_code = fields.pop("card_code", None) if "card_code" in fields else ...
     if fields.get("start_date", allocation.start_date) is None:
         raise BusinessRuleError("Ngày bắt đầu không được để trống.")
+    for name in ("vehicle_id", "space_id"):
+        if name in fields and fields[name] is None:
+            raise BusinessRuleError("Chọn xe và chỗ đậu cho đăng ký.")
     changes = {k: v for k, v in fields.items() if getattr(allocation, k) != v}
     start = changes.get("start_date", allocation.start_date)
     end = changes["end_date"] if "end_date" in changes else allocation.end_date
     if end is not None and end < start:
         raise BusinessRuleError("Ngày kết thúc phải từ ngày bắt đầu trở đi.")
+    vehicle_id = changes.get("vehicle_id", allocation.vehicle_id)
+    space_id = changes.get("space_id", allocation.space_id)
+
+    periods = _periods(session, tenant_id, allocation.id, lock=True)
+    company_id = allocation.company_id
+    member_id = allocation.member_id
+    if "vehicle_id" in changes:
+        if len(periods) > 1:
+            raise BusinessRuleError(
+                "Đăng ký này đã đổi xe từ một ngày (lịch sử xe), nên không sửa xe trực tiếp "
+                "được. Dùng Đổi xe."
+            )
+        vehicle = directory.get_vehicles(session, tenant_id, [vehicle_id]).get(vehicle_id)
+        if vehicle is None:
+            raise NotFoundError("Không tìm thấy xe.")
+        member = directory.get_members(session, tenant_id, [vehicle.member_id])[vehicle.member_id]
+        owner_company = directory.get_companies(session, tenant_id, [member.company_id])[
+            member.company_id
+        ]
+        if vehicle.deactivated_at or member.deactivated_at or owner_company.deactivated_at:
+            raise BusinessRuleError("Xe, chủ xe hoặc công ty đã ngưng dùng.")
+        member_id, company_id = member.id, member.company_id
+        vehicle_type = vehicle.vehicle_type
+    else:
+        vehicle_type = None
+
+    # The space is locked as `create_allocation` locks it, so disabling it (US-21) waits.
+    space, zone = session.execute(
+        select(Space, Zone)
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(Space.tenant_id == tenant_id, Space.id == space_id)
+        .with_for_update(of=Space)
+    ).first() or (None, None)
+    if space is None:
+        raise NotFoundError("Không tìm thấy chỗ đậu.")
+    if vehicle_type is not None and zone.vehicle_type != vehicle_type:
+        raise BusinessRuleError(
+            f"Chỗ {space.number} dành cho {_TYPE_NAMES[zone.vehicle_type]}, "
+            f"nhưng xe là {_TYPE_NAMES[vehicle_type]}."
+        )
+    moved = "space_id" in changes
+    if moved and zone.vehicle_type != _zone_type_of(session, tenant_id, allocation.space_id):
+        raise BusinessRuleError(
+            f"Chỗ {space.number} dành cho {_TYPE_NAMES[zone.vehicle_type]}; chỉ chuyển sang "
+            "chỗ cùng loại xe."
+        )
+    new_company = company_id != allocation.company_id
+
     # Check before changing the row, so the reason is clear (the constraints also refuse it).
     others = Allocation.id != allocation.id
+    if _overlaps(session, tenant_id, and_(others, Allocation.space_id == space_id), start, end):
+        raise ConflictError(
+            f"Chỗ {space.number} đã có đăng ký khác trong khoảng ngày này."
+            if moved
+            else "Chỗ này đã có đăng ký khác trong khoảng ngày mới."
+        )
     if _overlaps(
-        session, tenant_id, and_(others, Allocation.space_id == allocation.space_id), start, end
+        session, tenant_id, and_(others, Allocation.vehicle_id == vehicle_id), start, end
+    ) or (
+        "vehicle_id" in changes
+        and _vehicle_busy(session, tenant_id, vehicle_id, start, end, ignore=allocation.id)
     ):
-        raise ConflictError("Chỗ này đã có đăng ký khác trong khoảng ngày mới.")
-    if _overlaps(
-        session, tenant_id, and_(others, Allocation.vehicle_id == allocation.vehicle_id), start, end
-    ):
-        raise ConflictError("Xe này đã có chỗ khác trong khoảng ngày mới.")
-    if _widens(allocation, start, end):
-        company = directory.get_companies(session, tenant_id, [allocation.company_id])[
-            allocation.company_id
-        ]
-        # Locked as `create_allocation` locks it, so disabling the space (US-21) waits.
-        vehicle_type, space_status, number = session.execute(
-            select(Zone.vehicle_type, Space.status, Space.number)
-            .join(Space, and_(Space.tenant_id == Zone.tenant_id, Space.zone_id == Zone.id))
-            .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
-            .with_for_update(of=Space)
-        ).one()
-        if space_status != "active":
-            raise BusinessRuleError(f"Chỗ {number} đang tạm ngưng sử dụng.")
-        hold = _active_hold(session, tenant_id, SpaceHold.space_id == allocation.space_id)
+        raise ConflictError("Xe này đã có chỗ khác trong khoảng ngày này.")
+    if moved or _widens(allocation, start, end):
+        if space.status != "active" or zone.status != "active":
+            raise BusinessRuleError(f"Chỗ {space.number} đang tạm ngưng sử dụng.")
+        hold = _active_hold(session, tenant_id, SpaceHold.space_id == space_id)
         if hold is not None and (end is None or end >= hold.held_from):
             raise BusinessRuleError(
-                f"Chỗ {number} đang được giữ cho khách trong danh sách chờ từ "
+                f"Chỗ {space.number} đang được giữ cho khách trong danh sách chờ từ "
                 f"{hold.held_from:%d/%m/%Y}."
             )
+    if new_company or _widens(allocation, start, end):
+        company = directory.get_companies(session, tenant_id, [company_id])[company_id]
         _check_space_limit(
-            session, tenant_id, company, vehicle_type, start, end, ignore=allocation.id
+            session, tenant_id, company, zone.vehicle_type, start, end, ignore=allocation.id
         )
-    periods = _periods(session, tenant_id, allocation.id, lock=True)
+
     _fit_periods(session, tenant_id, allocation, periods, start, end)
+    if "vehicle_id" in changes:
+        # One history row (checked above): it now names the corrected vehicle.
+        periods[0].vehicle_id = vehicle_id
+        if member_id != allocation.member_id:
+            changes["member_id"] = member_id
+        if new_company:
+            changes["company_id"] = company_id
     for name, value in changes.items():
         setattr(allocation, name, value)
     _flush_or_conflict(session)
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="update",
-        entity="allocation",
-        entity_id=allocation.id,
-        changes=changes,
-    )
+    if "vehicle_id" in changes:
+        # The registration's cards follow it to the corrected vehicle.
+        for card in session.scalars(
+            select(Card)
+            .where(
+                Card.tenant_id == tenant_id,
+                Card.allocation_id == allocation.id,
+                Card.status.in_(("active", "locked")),
+            )
+            .with_for_update()
+        ):
+            card.vehicle_id = vehicle_id
+            _record_card_event(
+                session, card, card.status, "move_vehicle", "Sửa đăng ký (xe nhập nhầm)", actor
+            )
+        _flush_or_conflict(session)
+    if card_code is not ...:
+        new_code = _correct_card(session, tenant_id, allocation, card_code or "", actor)
+        if new_code is not ...:
+            changes["card_code"] = new_code
+    if changes:
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="update",
+            entity="allocation",
+            entity_id=allocation.id,
+            changes=changes,
+        )
     session.commit()
     return _view(session, tenant_id, allocation.id)
+
+
+def _zone_type_of(session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID) -> str:
+    return session.scalar(
+        select(Zone.vehicle_type)
+        .join(Space, and_(Space.tenant_id == Zone.tenant_id, Space.zone_id == Zone.id))
+        .where(Space.tenant_id == tenant_id, Space.id == space_id)
+    )
+
+
+def _correct_card(
+    session: Session, tenant_id: uuid.UUID, allocation: Allocation, code: str, actor: str
+):
+    """Correct the card code of an allocation (a code typed wrongly, not a lost card: that
+    is `replace_card`, with its fee). The wrong active card goes back to stock and `code` is
+    issued (from stock, or added). An empty code only takes the card back. Returns the new
+    code (None when taken back), or `...` when nothing changed. Flushes, never commits."""
+    code = code.strip().upper()
+    current = _current_card(session, tenant_id, allocation)
+    if current is not None and current.code == code:
+        return ...
+    if current is None and not code:
+        return ...
+    if current is not None:
+        if current.status != "active":
+            raise BusinessRuleError(
+                f"Thẻ {current.code} đang {_STATUS_NAMES[current.status]}, nên không sửa mã "
+                "ở đây. Xử lý thẻ trên trang Thẻ xe."
+            )
+        card = session.scalar(
+            select(Card).where(Card.tenant_id == tenant_id, Card.id == current.id).with_for_update()
+        )
+        # A correction, not a status change staff make on the Cards page.
+        _change_card(
+            session,
+            card,
+            "in_stock",
+            actor,
+            "Sửa đăng ký (mã thẻ nhập nhầm)",
+            "return_to_stock",
+            check=False,
+        )
+        session.flush()
+    if not code:
+        return None
+    if allocation.ended_processed_at is not None:
+        raise BusinessRuleError("Đăng ký này đã kết thúc, nên không cấp thẻ mới.")
+    return issue_card_code(session, tenant_id, allocation, code, actor).code
 
 
 def end_allocation(

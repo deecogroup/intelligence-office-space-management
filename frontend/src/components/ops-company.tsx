@@ -5,7 +5,8 @@ import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 
 /**
  * Ops Hub's customer company picker (UI/UX template, Ops Hub > Customers): the company chosen
- * in the sidebar scopes Members, Vehicles, Parking spaces, Parking cards and Payment notices.
+ * in the sidebar scopes Members, Vehicles and Payment notices. Parking spaces and Parking
+ * cards sit under Operation, for all companies; Registration has its own Company filter.
  * The Ops Hub layout holds it, so it stays while staff move between those pages; the tab
  * also keeps it across a reload.
  */

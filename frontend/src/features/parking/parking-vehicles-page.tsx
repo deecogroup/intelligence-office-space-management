@@ -1,25 +1,48 @@
 "use client";
 
-import { formatPlate } from "@/lib/plate";
-import { App, Button, Dropdown, Input, Table, Typography } from "antd";
+import { formatPlate, normalizePlate } from "@/lib/plate";
+import { App, Button, Dropdown, Input, Select, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
-import {
-  EditAllocationModal,
-  EndAllocationModal,
-  VoidAllocationModal,
-} from "./allocation-modals";
-import { type ParkedVehicle, formatDate, localToday } from "./types";
+import { EndAllocationModal, VoidAllocationModal } from "./allocation-modals";
+import { RegistrationModal } from "./registration-form";
+import { type ParkedVehicle, type ParkingSpace, VEHICLE_TYPE_NAMES, formatDate, localToday } from "./types";
 import { ChangeVehicleModal } from "./vehicle-change";
 
-/** Fee columns stay empty until Billing (#33) provides `calculate_line`. */
-const NOT_YET = "";
-
 type Action = "edit" | "change" | "end" | "void";
+type TypeFilter = "all" | ParkedVehicle["vehicle_type"];
+type CardFilter = "all" | "active" | "locked" | "none";
+
+const CARD_FILTER_NAMES: Record<Exclude<CardFilter, "all">, string> = {
+  active: "Card active",
+  locked: "Card locked",
+  none: "No card",
+};
+
+function cardState(v: ParkedVehicle): Exclude<CardFilter, "all"> {
+  if (!v.card_code) return "none";
+  return v.card_status === "locked" ? "locked" : "active";
+}
+
+/** Search by plate (spaces and dots ignored), owner, company, card code, space or make. */
+function matches(v: ParkedVehicle, needle: string) {
+  const text = needle.trim().toLowerCase();
+  if (!text) return true;
+  const plate = normalizePlate(needle);
+  return (
+    v.member_name.toLowerCase().includes(text) ||
+    v.company_name.toLowerCase().includes(text) ||
+    (v.card_code ?? "").toLowerCase().includes(text) ||
+    v.space_number.toLowerCase().includes(text) ||
+    (v.brand_model ?? "").toLowerCase().includes(text) ||
+    (plate !== "" && normalizePlate(v.plate).includes(plate))
+  );
+}
 
 function note(row: ParkedVehicle) {
   const parts = [`Space ${row.space_number}`];
@@ -53,18 +76,11 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
       render: (value: string | null) => value ?? "",
     },
     {
-      title: "Cars",
-      key: "car",
-      width: 80,
+      title: "Vehicle",
+      dataIndex: "vehicle_type",
+      width: 100,
       align: "center",
-      render: (_, row) => (row.vehicle_type === "car" ? 1 : ""),
-    },
-    {
-      title: "Scooters",
-      key: "scooter",
-      width: 90,
-      align: "center",
-      render: (_, row) => (row.vehicle_type === "scooter" ? 1 : ""),
+      render: (type: ParkedVehicle["vehicle_type"]) => VEHICLE_TYPE_NAMES[type],
     },
     {
       title: "Start date",
@@ -80,16 +96,6 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
       align: "center",
       render: (value: string | null) => (value ? formatDate(value) : ""),
     },
-    {
-      title: "Fee",
-      children: [
-        { title: "1 month", key: "fee_month", width: 85, align: "center", render: () => NOT_YET },
-        { title: "Half month", key: "fee_half", width: 85, align: "center", render: () => NOT_YET },
-      ],
-    },
-    { title: "Amount", key: "amount", width: 100, align: "right", render: () => NOT_YET },
-    { title: "Tax (10%)", key: "tax", width: 95, align: "right", render: () => NOT_YET },
-    { title: "Total", key: "total", width: 100, align: "right", render: () => NOT_YET },
     {
       title: "Status",
       key: "status",
@@ -115,7 +121,7 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
           trigger={["click"]}
           menu={{
             items: [
-              { key: "edit", label: "Edit dates" },
+              { key: "edit", label: "Edit registration" },
               { key: "change", label: "Change vehicle", disabled: row.card_status === "locked" },
               { key: "end", label: "End", disabled: row.card_status === "locked" },
               { type: "divider" },
@@ -137,13 +143,31 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
 export function ParkingVehiclesPage() {
   const { message } = App.useApp();
   const [tenantId] = useDevTenant();
-  // The company chosen in the Ops Hub sidebar.
-  const companyId = useOpsCompany().company?.id;
+  // `?space=<id>` (the Space filter; links from the Spaces tab set it).
+  const params = useSearchParams();
+  const spaceId = params.get("space");
+  // This page's own Company filter: the Ops Hub sidebar company does not change it. A link
+  // from the Spaces tab (`?company=`) sets it to the company holding the space.
+  const linkedCompany = params.get("company");
+  const { companies } = useOpsCompany();
+  const [companyId, setCompanyId] = useState<string | null>(linkedCompany);
+  const [shownCompanyLink, setShownCompanyLink] = useState(linkedCompany);
+  if (shownCompanyLink !== linkedCompany) {
+    setShownCompanyLink(linkedCompany);
+    if (linkedCompany) setCompanyId(linkedCompany);
+  }
+  const router = useRouter();
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [cardFilter, setCardFilter] = useState<CardFilter>("all");
+  // Every space, for the Space filter (a space with no registration in the dates still shows).
+  const [spaces, setSpaces] = useState<ParkingSpace[]>([]);
   const [onDate, setOnDate] = useState(localToday);
   const [toDate, setToDate] = useState("");
   const [vehicles, setVehicles] = useState<ParkedVehicle[]>([]);
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<{ kind: Action; row: ParkedVehicle } | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const fetchData = useCallback(() => {
     const period = new URLSearchParams({ on_date: onDate });
@@ -161,6 +185,12 @@ export function ParkingVehiclesPage() {
     void fetchData();
   }, [fetchData]);
 
+  useEffect(() => {
+    tenantRequest<ParkingSpace[]>(tenantId, "/v1/parking/spaces")
+      .then(setSpaces)
+      .catch(() => setSpaces([]));
+  }, [tenantId]);
+
   // Filter changes re-run the effect above; show the spinner until it finishes.
   function startLoading() {
     setLoading(true);
@@ -176,8 +206,42 @@ export function ParkingVehiclesPage() {
     reload();
   }
 
-  const cars = vehicles.filter((v) => v.vehicle_type === "car").length;
-  const scooters = vehicles.length - cars;
+  const spaceRows = spaceId ? vehicles.filter((v) => v.space_id === spaceId) : vehicles;
+  const rows = spaceRows.filter(
+    (v) =>
+      matches(v, search) &&
+      (typeFilter === "all" || v.vehicle_type === typeFilter) &&
+      (cardFilter === "all" || cardState(v) === cardFilter),
+  );
+  const today = localToday();
+  const filtered =
+    onDate !== today ||
+    toDate !== "" ||
+    !!companyId ||
+    !!spaceId ||
+    typeFilter !== "all" ||
+    cardFilter !== "all" ||
+    search.trim() !== "";
+
+  /** The Space filter lives in the URL (`?space=`), so links from the Spaces tab land on it. */
+  function setSpaceFilter(id: string | null) {
+    router.push(id ? `/admin/registration?${new URLSearchParams({ space: id })}` : "/admin/registration");
+  }
+
+  function clearFilters() {
+    // Only dates and company are fetched again; the other filters narrow the rows already
+    // loaded. Showing the spinner when nothing is fetched would leave it spinning.
+    if (onDate !== today || toDate !== "" || companyId) startLoading();
+    setOnDate(today);
+    setToDate("");
+    setSearch("");
+    setTypeFilter("all");
+    setCardFilter("all");
+    setCompanyId(null);
+    if (spaceId) setSpaceFilter(null);
+  }
+  const cars = rows.filter((v) => v.vehicle_type === "car").length;
+  const scooters = rows.length - cars;
   const close = () => setAction(null);
   const rowFor = (kind: Action) => (action?.kind === kind ? action.row : null);
 
@@ -189,9 +253,11 @@ export function ParkingVehiclesPage() {
           <>
             Vehicles with a space in the selected date range. Leave &quot;To date&quot; empty to
             include spaces that start later. New spaces are approved from their request on{" "}
-            <Link href="/requests">Service requests</Link>.
+            <Link href="/requests">Service requests</Link>, or added here by hand.
           </>
         }
+        addLabel="Add registration"
+        onAdd={() => setAdding(true)}
       />
 
       <div className="filter-bar">
@@ -200,7 +266,7 @@ export function ParkingVehiclesPage() {
           <Input
             aria-label="From date"
             type="date"
-            style={{ width: 170 }}
+            style={{ width: 150 }}
             value={onDate}
             max={toDate || undefined}
             onChange={(e) => {
@@ -215,7 +281,7 @@ export function ParkingVehiclesPage() {
           <Input
             aria-label="To date"
             type="date"
-            style={{ width: 170 }}
+            style={{ width: 150 }}
             value={toDate}
             min={onDate}
             onChange={(e) => {
@@ -224,11 +290,77 @@ export function ParkingVehiclesPage() {
             }}
           />
         </label>
-        <Button onClick={reload}>Reload</Button>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Company</Typography.Text>
+          <Select
+            aria-label="Company"
+            style={{ width: 190 }}
+            showSearch={{ optionFilterProp: "label" }}
+            value={companyId ?? ""}
+            onChange={(value: string) => {
+              startLoading();
+              setCompanyId(value || null);
+            }}
+            options={[
+              { value: "", label: "All companies" },
+              ...companies.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
+        </label>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Space</Typography.Text>
+          <Select
+            aria-label="Space"
+            style={{ width: 170 }}
+            showSearch={{ optionFilterProp: "label" }}
+            allowClear
+            placeholder="All spaces"
+            value={spaceId ?? undefined}
+            onChange={(value?: string) => setSpaceFilter(value ?? null)}
+            options={spaces.map((sp) => ({ value: sp.id, label: `${sp.number} · zone ${sp.zone_name}` }))}
+            notFoundContent="No space matches."
+          />
+        </label>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Vehicle</Typography.Text>
+          <Select
+            aria-label="Vehicle type"
+            style={{ width: 130 }}
+            value={typeFilter}
+            onChange={setTypeFilter}
+            options={[
+              { value: "all", label: "All vehicles" },
+              { value: "car", label: VEHICLE_TYPE_NAMES.car },
+              { value: "scooter", label: VEHICLE_TYPE_NAMES.scooter },
+            ]}
+          />
+        </label>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Card</Typography.Text>
+          <Select
+            aria-label="Card status"
+            style={{ width: 130 }}
+            value={cardFilter}
+            onChange={setCardFilter}
+            options={[
+              { value: "all", label: "All cards" },
+              ...(Object.keys(CARD_FILTER_NAMES) as Exclude<CardFilter, "all">[]).map((k) => ({
+                value: k,
+                label: CARD_FILTER_NAMES[k],
+              })),
+            ]}
+          />
+        </label>
+        <Button type="primary" onClick={reload}>
+          Search
+        </Button>
+        <Button onClick={clearFilters} disabled={!filtered}>
+          Clear
+        </Button>
       </div>
 
       <div className="stat-tiles">
-        <StatTile label="Total vehicles" value={vehicles.length} loading={loading} />
+        <StatTile label="Total vehicles" value={rows.length} loading={loading} />
         <StatTile label="Cars" value={cars} loading={loading} />
         <StatTile label="Scooters" value={scooters} loading={loading} />
       </div>
@@ -236,44 +368,59 @@ export function ParkingVehiclesPage() {
       <ListCard
         title="Vehicles"
         toolbar={
-          <span className="ops-note">
-            Fees, amounts and tax will appear once the Billing module (#33) is done.
-          </span>
+          <Input.Search
+            aria-label="Search registrations"
+            style={{ width: 340 }}
+            allowClear
+            placeholder="Search plate, owner, company, card or space"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         }
       >
         <Table<ParkedVehicle>
           className="parking-sheet"
           rowKey="allocation_id"
           loading={loading}
-          dataSource={vehicles}
+          dataSource={rows}
           columns={buildColumns((kind, row) => setAction({ kind, row }))}
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
-          scroll={{ x: 2000 }}
-          locale={{ emptyText: "No vehicles." }}
+          scroll={{ x: 1500 }}
+          locale={{
+            emptyText: search.trim()
+              ? "No registration matches the search."
+              : spaceId
+                ? "No registration on this space in the selected dates."
+                : "No vehicles.",
+          }}
           summary={() =>
-            vehicles.length > 0 && (
+            rows.length > 0 && (
               <Table.Summary.Row className="parking-sheet-total">
                 <Table.Summary.Cell index={0} colSpan={6}>
                   Total
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={6} align="center">
-                  {cars}
+                <Table.Summary.Cell index={6} colSpan={6}>
+                  {cars} {cars === 1 ? "car" : "cars"}, {scooters} {scooters === 1 ? "scooter" : "scooters"}
                 </Table.Summary.Cell>
-                <Table.Summary.Cell index={7} align="center">
-                  {scooters}
-                </Table.Summary.Cell>
-                <Table.Summary.Cell index={8} colSpan={11} />
               </Table.Summary.Row>
             )
           }
         />
       </ListCard>
 
-      <EditAllocationModal
+      <RegistrationModal
+        key={action?.kind === "edit" ? action.row.allocation_id : adding ? "add" : "closed"}
         tenantId={tenantId}
+        open={adding || action?.kind === "edit"}
         row={rowFor("edit")}
-        onClose={close}
-        onSaved={afterSave}
+        onClose={() => {
+          setAdding(false);
+          close();
+        }}
+        onSaved={() => {
+          setAdding(false);
+          afterSave();
+        }}
       />
       <ChangeVehicleModal
         tenantId={tenantId}

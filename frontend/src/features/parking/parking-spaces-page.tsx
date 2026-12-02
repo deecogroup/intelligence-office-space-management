@@ -6,12 +6,19 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, SectionHeader } from "@/components/ops";
-import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
 import { CardStatusChip } from "./parking-cards-page";
-import { type ParkingSpace, type Zone, VEHICLE_TYPE_NAMES, cardHref, formatDate, formatDay } from "./types";
+import {
+  type ParkingSpace,
+  type Zone,
+  VEHICLE_TYPE_NAMES,
+  cardHref,
+  formatDate,
+  formatDay,
+  spaceRegistrationHref,
+} from "./types";
 
 /**
  * Parking spaces (US-21 #62), Admin > Parking. Layout of the "Parking spaces" board of the
@@ -35,14 +42,20 @@ function zoneLine(zone: Zone) {
 function HolderCell({ space }: { space: ParkingSpace }) {
   if (space.holder) {
     return (
-      <>
+      <Link href={spaceRegistrationHref(space.id, space.holder?.company_id)} title="Open this registration on Registration">
         {space.holder.company_name} · {formatPlate(space.holder.plate)}
         <div className="ops-note">{space.holder.member_name}</div>
-      </>
+      </Link>
     );
   }
   if (space.status === "disabled") return <span className="ops-note">{space.disabled_reason}</span>;
-  if (space.booked_from) return <>Booked from {formatDate(space.booked_from)}</>;
+  if (space.booked_from) {
+    return (
+      <Link href={spaceRegistrationHref(space.id)} title="Open this registration on Registration">
+        Booked from {formatDate(space.booked_from)}
+      </Link>
+    );
+  }
   if (space.hold) {
     return space.hold.status === "confirmed" ? (
       <>Held for the waitlist · accepted, waiting for approval</>
@@ -84,16 +97,12 @@ export function ParkingSpacesPage() {
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [blocking, setBlocking] = useState<ParkingSpace | null>(null);
-  // The company chosen in the Ops Hub sidebar: only the spaces it holds today.
-  const companyId = useOpsCompany().company?.id;
-
   const fetchData = useCallback(() => {
-    const spacesPath = companyId
-      ? `/v1/parking/spaces?${new URLSearchParams({ company_id: companyId })}`
-      : "/v1/parking/spaces";
+    // Always every space: the Ops Hub company picker does not filter this list, or a space
+    // just added (free, so held by no company) would vanish from it.
     return Promise.all([
       tenantRequest<Zone[]>(tenantId, "/v1/parking/zones"),
-      tenantRequest<ParkingSpace[]>(tenantId, spacesPath),
+      tenantRequest<ParkingSpace[]>(tenantId, "/v1/parking/spaces"),
     ])
       .then(([zoneRows, spaceRows]) => {
         setZones(zoneRows);
@@ -104,7 +113,7 @@ export function ParkingSpacesPage() {
       })
       .catch(() => message.error("Could not load the parking spaces."))
       .finally(() => setLoading(false));
-  }, [tenantId, companyId, message]);
+  }, [tenantId, message]);
 
   useEffect(() => {
     void fetchData();
@@ -142,7 +151,20 @@ export function ParkingSpacesPage() {
   });
 
   const columns: TableColumnsType<ParkingSpace> = [
-    { title: "Space", dataIndex: "number", width: 100, render: (n: string) => <strong>{n}</strong> },
+    {
+      title: "Space",
+      dataIndex: "number",
+      width: 100,
+      // A held or booked space opens its registration; a free one has nothing to show there.
+      render: (n: string, s) =>
+        s.holder || s.booked_from ? (
+          <Link href={spaceRegistrationHref(s.id, s.holder?.company_id)} title="Open the registration of this space">
+            <strong>{n}</strong>
+          </Link>
+        ) : (
+          <strong>{n}</strong>
+        ),
+    },
     { title: "Zone", dataIndex: "zone_name", width: 90 },
     { title: "Type", dataIndex: "vehicle_type", width: 90, render: (t: ParkingSpace["vehicle_type"]) => VEHICLE_TYPE_NAMES[t] },
     { title: "Holder", key: "holder", render: (_, s) => <HolderCell space={s} /> },
