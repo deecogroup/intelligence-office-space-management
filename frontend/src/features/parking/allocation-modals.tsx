@@ -1,7 +1,7 @@
 "use client";
 
 import { formatPlate } from "@/lib/plate";
-import { Alert, App, Form, Input, Modal, Select, Typography } from "antd";
+import { Alert, App, Form, Input, Modal, Select } from "antd";
 import { useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
@@ -25,64 +25,6 @@ function useSubmit(onDone: Done, success: string) {
     }
   }
   return { saving, run };
-}
-
-export function EditAllocationModal({
-  tenantId,
-  row,
-  onClose,
-  onSaved,
-}: {
-  tenantId: string;
-  row: ParkedVehicle | null;
-  onClose: Done;
-  onSaved: Done;
-}) {
-  const [form] = Form.useForm<{ start_date: string; end_date?: string }>();
-  const { saving, run } = useSubmit(onSaved, "Dates updated.");
-  const start = Form.useWatch("start_date", form);
-  return (
-    <Modal
-      title={row ? `Edit dates · ${formatPlate(row.plate)} · space ${row.space_number}` : ""}
-      open={row !== null}
-      okText="Save"
-      cancelText="Cancel"
-      confirmLoading={saving}
-      onOk={() => form.submit()}
-      onCancel={onClose}
-      destroyOnHidden
-    >
-      {row && (
-        <Form
-          form={form}
-          layout="vertical"
-          initialValues={{ start_date: row.start_date, end_date: row.end_date ?? "" }}
-          onFinish={(values) =>
-            run(() =>
-              tenantRequest(tenantId, `/v1/parking/allocations/${row.allocation_id}`, "PATCH", {
-                start_date: values.start_date,
-                end_date: values.end_date || null,
-              }),
-            )
-          }
-        >
-          <Typography.Paragraph type="secondary">
-            Use this to fix dates entered by mistake. When the customer stops renting, use &quot;End&quot; to lock the card.
-          </Typography.Paragraph>
-          <Form.Item
-            name="start_date"
-            label="Start date"
-            rules={[{ required: true, message: "Choose a date" }]}
-          >
-            <Input type="date" />
-          </Form.Item>
-          <Form.Item name="end_date" label="End date (leave empty for no end)">
-            <Input type="date" min={start} />
-          </Form.Item>
-        </Form>
-      )}
-    </Modal>
-  );
 }
 
 export function EndAllocationModal({

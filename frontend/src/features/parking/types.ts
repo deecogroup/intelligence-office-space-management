@@ -321,6 +321,16 @@ export function formatDay(value: string) {
   });
 }
 
+/**
+ * The Registration tab narrowed to the registrations of one space (who holds it and with which
+ * vehicle), and to the company holding it when known.
+ */
+export function spaceRegistrationHref(spaceId: string, companyId?: string | null) {
+  const query = new URLSearchParams({ space: spaceId });
+  if (companyId) query.set("company", companyId);
+  return `/admin/registration?${query}`;
+}
+
 /** DC-70: the Spaces tab with one zone chosen. */
 export function zoneSpacesHref(zoneId: string) {
   return `/admin/spaces?zone=${encodeURIComponent(zoneId)}`;

@@ -28,6 +28,15 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   `update_allocation` refuses to stretch a registration onto a disabled space.
   `get_usage_by_day` reads one day (the spec's `from, to, zone_id` is not needed by the
   page); its plates are each registration's current vehicle.
+- Correct a registration (DC-70, Admin > Registration "Edit"; staff also add one by hand
+  with `POST /parking/allocations`): `update_allocation` (`PATCH`) takes `vehicle_id`,
+  `space_id` and `card_code` besides the dates. Owner and company always follow the vehicle
+  (from Directory), and the new company's lease limit is checked. The vehicle is corrected
+  only while the allocation has one history row (after a US-10 change use Change vehicle);
+  its cards move with it. A space move stays within the vehicle type and needs the space
+  active, free and not held for the dates. `_correct_card` returns a wrongly typed active card
+  to stock (`return_to_stock`, no fee, unlike `replace_card`) and issues the new code; an
+  empty code only takes the card back. All in one transaction.
 - Change vehicle (US-10): `change_vehicle` swaps the vehicle inside the same allocation from
   the effective date (never ends it and starts another), closes the current history row the
   day before and opens one for the new vehicle; the card is kept (`move_card_to_vehicle`) or

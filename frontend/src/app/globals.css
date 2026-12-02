@@ -502,3 +502,4 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .ap-all td { vertical-align: top; }
 .ap-card-code { width: 120px; }
 .ops-alert-warn { padding: 12px 14px; background: #fff0d1; color: #6b4200; }
+.registration-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }

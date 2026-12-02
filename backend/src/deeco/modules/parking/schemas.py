@@ -305,12 +305,21 @@ class CardStock(BaseModel):
 
 
 class AllocationUpdate(BaseModel):
-    """Correct the dates of a wrong entry; a normal ending goes through `end`."""
+    """Correct a wrong entry (Admin > Registration, Edit); a normal ending goes through `end`.
+
+    Only the fields sent change. `vehicle_id` corrects which vehicle the registration is for:
+    its owner and company follow the vehicle in Directory. `space_id` moves it to another
+    space of the same vehicle type. `card_code` corrects the card the building issued: the
+    wrong card goes back to stock and this code is issued; an empty code takes the card back.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     start_date: date | None = None
     end_date: date | None = None
+    vehicle_id: uuid.UUID | None = None
+    space_id: uuid.UUID | None = None
+    card_code: str | None = Field(default=None, max_length=50)
 
 
 class AllocationEnd(BaseModel):
