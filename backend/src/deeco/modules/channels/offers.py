@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import notifications, outbound, replies, service
+from deeco.modules.channels import greeting, notifications, outbound, replies, service
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import ChannelAccount, Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelAccountRead, OfferEmailPreview
@@ -83,7 +83,8 @@ def preview_offered(
     return OfferEmailPreview(
         to=request.sender_external_id,
         language=email.language,
-        body=email.body,
+        # The greeting the send puts in (`outbound.send_reply`), so the preview is the email.
+        body=greeting.for_request(session, tenant_id, request_id, email.body),
         hold_until=hold_until,
     )
 

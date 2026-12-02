@@ -37,6 +37,7 @@ from deeco.modules.channels import (
     analysis,
     availability,
     events,
+    greeting,
     holds,
     llm,
     replies,
@@ -247,7 +248,8 @@ def draft_request(
         current.replaced_at = now
         session.flush()
     row.status = "current"
-    row.body = result.body
+    # "Dear Customer," becomes the member's name and company; the AI never sees them.
+    row.body = greeting.for_request(session, tenant_id, request_id, result.body)
     row.model = result.model
     session.add(row)
     session.flush()

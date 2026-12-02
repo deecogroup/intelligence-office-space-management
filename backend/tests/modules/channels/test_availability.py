@@ -399,6 +399,7 @@ def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
         "confirmation by BeBee staff.\n\nPlease reply with these details:\nVehicle "
     ) in draft.body
     # Details for the first vehicle only: the other four are asked for one by one.
-    assert "\n\nVehicle 2: Vehicle owner" in draft.body
-    assert "\n\nVehicle 5: Vehicle owner" in draft.body
+    # Cars and scooters mixed: each line names the vehicle's type.
+    assert "\n\nVehicle 2 (scooter): Vehicle owner" in draft.body
+    assert "\n\nVehicle 5 (car): Vehicle owner" in draft.body
     assert "scooters" not in draft_call(wired) and "only 1" not in draft_call(wired)

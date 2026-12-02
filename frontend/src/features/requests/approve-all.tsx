@@ -29,6 +29,8 @@ import {
  * Approve every vehicle of a request at once (DC-41). One start date; a vehicle, space and
  * card per vehicle; one confirmation listing them all, so the customer gets one email.
  * Code proposes each line like the one-vehicle screen; staff may change any of them.
+ * A vehicle the email gave no plate for (the customer named more than they described)
+ * can be taken off: it gets no space or card and is left out of the reply.
  */
 
 type LineChoice = {
@@ -59,6 +61,7 @@ export function ApproveAll({
   const [choices, setChoices] = useState<Record<number, LineChoice>>({});
   const [cardText, setCardText] = useState<Record<number, string>>({});
   const [models, setModels] = useState<Record<number, string>>({});
+  const [removed, setRemoved] = useState<number[]>([]);
   const [proposal, setProposal] = useState<ApprovalAll | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [edit, setEdit] = useState<{ text: string; from: string } | null>(null);
@@ -81,6 +84,7 @@ export function ApproveAll({
         space_id: c.space_id ?? null,
         card_code: c.card_code ?? null,
       })),
+      removed,
     };
     return tenantRequest<ApprovalAll>(
       tenantId,
@@ -97,7 +101,7 @@ export function ApproveAll({
         if (call === latestCall.current)
           setLoadError(errorMessage(error, "Could not load the approval."));
       });
-  }, [tenantId, requestId, startDate, choices]);
+  }, [tenantId, requestId, startDate, choices, removed]);
 
   useEffect(() => {
     void load();
@@ -171,6 +175,30 @@ export function ApproveAll({
   const setLine = (index: number, patch: LineChoice) =>
     setChoices((c) => ({ ...c, [index]: { ...c[index], ...patch } }));
 
+  const asked = p.lines.length + p.removed.length;
+  const vehicles = `${p.lines.length} vehicle${p.lines.length === 1 ? "" : "s"}`;
+  const removeLine = (index: number) => {
+    const drop = <T,>(r: Record<number, T>) => {
+      const next = { ...r };
+      delete next[index];
+      return next;
+    };
+    setChoices(drop);
+    setCardText(drop);
+    setModels(drop);
+    setRemoved((r) => [...r, index]);
+  };
+
+  // What each line holds, so the other lines cannot pick it too (greyed out).
+  const vehicleLine = new Map<string, number>();
+  const spaceLine = new Map<string, number>();
+  for (const l of p.lines) {
+    const vehicleId = l.already_approved?.vehicle_id ?? l.proposal.vehicle?.id;
+    const spaceId = l.already_approved?.space_id ?? l.proposal.space_id;
+    if (vehicleId) vehicleLine.set(vehicleId, l.index);
+    if (spaceId) spaceLine.set(spaceId, l.index);
+  }
+
   const submit = () => {
     setBusy(true);
     const lines = p.lines.map((l) => {
@@ -214,6 +242,7 @@ export function ApproveAll({
       {
         start_date: p.start_date,
         lines,
+        removed,
         confirm_short_notice: confirmSoon,
         reply_body: text,
         idempotency_key: key.current,
@@ -244,7 +273,7 @@ export function ApproveAll({
     modal.confirm({
       title: allApproved
         ? `Send the confirmation to ${p.reply?.to ?? p.sender}?`
-        : `Approve ${p.lines.length} vehicles?`,
+        : `Approve ${vehicles}?`,
       content: allApproved
         ? "Every vehicle is already approved. Only the reply is sent."
         : `Each vehicle gets its space and card from ${formatDate(p.start_date)}, and one reply listing them all goes to ${p.reply?.to ?? p.sender}. All are approved together, or none. A sent email cannot be taken back.`,
@@ -261,12 +290,12 @@ export function ApproveAll({
         <span className="sr-note">/</span> Approve all vehicles
       </p>
       <div className="ap-head">
-        <h1>Approve {p.lines.length} vehicles</h1>
+        <h1>Approve {vehicles}</h1>
         <StatusChip status={p.status} />
       </div>
       <p className="ap-sub">
         {p.company_name ?? "No company"} · {p.sender} · asked{" "}
-        {formatAge(p.asked_at)} for {p.lines.length} spaces
+        {formatAge(p.asked_at)} for {asked} spaces
         {p.start_date_source === "requested"
           ? ` from ${formatDate(p.start_date)}`
           : ""}
@@ -353,6 +382,13 @@ export function ApproveAll({
                       company={p.company_name}
                       cardText={cardText[l.index]}
                       model={models[l.index]}
+                      onRemove={
+                        l.removable && p.lines.length > 1 && !allApproved
+                          ? () => removeLine(l.index)
+                          : undefined
+                      }
+                      vehicleLine={vehicleLine}
+                      spaceLine={spaceLine}
                       onChoose={(patch) => setLine(l.index, patch)}
                       onCard={(value) =>
                         setCardText((c) => ({ ...c, [l.index]: value }))
@@ -365,6 +401,27 @@ export function ApproveAll({
                 </tbody>
               </table>
             </div>
+            {p.removed.length > 0 && (
+              <ul className="ap-checks sr-mt" aria-label="Vehicles taken off">
+                {p.removed.map((v) => (
+                  <li key={v.index}>
+                    Vehicle {v.index + 1} taken off: the email gave no plate for
+                    it. It gets no space and is left out of the reply.{" "}
+                    {!allApproved && (
+                      <button
+                        type="button"
+                        className="sr-link"
+                        onClick={() =>
+                          setRemoved((r) => r.filter((i) => i !== v.index))
+                        }
+                      >
+                        Put it back
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           <section className="ap-card" aria-label="Checks before approving">
@@ -460,7 +517,7 @@ export function ApproveAll({
                 >
                   {allApproved
                     ? "Send reply"
-                    : `Approve ${p.lines.length} vehicles and send one reply`}
+                    : `Approve ${vehicles} and send one reply`}
                 </Button>
                 <Link href={backHref} className="ap-center">
                   Ask customer for more information (reply from the request)
@@ -488,6 +545,9 @@ function LineRow({
   company,
   cardText,
   model,
+  onRemove,
+  vehicleLine,
+  spaceLine,
   onChoose,
   onCard,
   onModel,
@@ -496,6 +556,11 @@ function LineRow({
   company: string | null;
   cardText: string | undefined;
   model: string | undefined;
+  // Take this line off (only for a vehicle the email gave no plate for).
+  onRemove?: () => void;
+  // Vehicle and space ids picked on a line, with that line's index.
+  vehicleLine: Map<string, number>;
+  spaceLine: Map<string, number>;
   onChoose: (patch: LineChoice) => void;
   onCard: (value: string) => void;
   onModel: (value: string) => void;
@@ -510,11 +575,24 @@ function LineRow({
     .filter(Boolean)
     .join(" · ");
   const checks = q.checks.filter((c) => c.level !== "ok");
+  // The line number another line picked this for, or undefined when free to pick here.
+  const otherLine = (lines: Map<string, number>, id: string) => {
+    const index = lines.get(id);
+    return index === undefined || index === line.index ? undefined : index + 1;
+  };
   return (
     <tr>
       <td>{line.index + 1}</td>
       <td>
         <span className="sr-note">The email says {email}</span>
+        {onRemove && (
+          <p>
+            <Button size="small" danger onClick={onRemove}>
+              Remove this vehicle
+            </Button>{" "}
+            <span className="sr-note">No plate in the email.</span>
+          </p>
+        )}
         {line.duplicate_plate && (
           <span className="sr-flag sr-tone-amber">
             Same plate as another vehicle
@@ -536,11 +614,14 @@ function LineRow({
               onChange={(id) =>
                 onChoose({ vehicle_id: id, space_id: undefined })
               }
-              options={q.vehicles.map((v) => ({
-                value: v.id,
-                disabled: v.has_space,
-                label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
-              }))}
+              options={q.vehicles.map((v) => {
+                const other = otherLine(vehicleLine, v.id);
+                return {
+                  value: v.id,
+                  disabled: v.has_space || other !== undefined,
+                  label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : other !== undefined ? ` (vehicle ${other})` : ""}`,
+                };
+              })}
               notFoundContent="No vehicles for this company in Ops Hub."
             />
             {!q.vehicle && q.vehicle_to_create && (
@@ -576,10 +657,14 @@ function LineRow({
               }
               value={q.space_id ?? undefined}
               onChange={(id) => onChoose({ space_id: id })}
-              options={q.spaces.map((s) => ({
-                value: s.space_id,
-                label: `${s.number} · ${s.zone_name}`,
-              }))}
+              options={q.spaces.map((s) => {
+                const other = otherLine(spaceLine, s.space_id);
+                return {
+                  value: s.space_id,
+                  disabled: other !== undefined,
+                  label: `${s.number} · ${s.zone_name}${other !== undefined ? ` (vehicle ${other})` : ""}`,
+                };
+              })}
               disabled={!q.vehicle_type}
             />
             <span className="sr-note ap-under">

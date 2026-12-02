@@ -58,6 +58,18 @@ def spaces_text(counts: list[tuple[str, int]], language: ReplyLanguage) -> str:
     return ", ".join(parts[:-1]) + joiner + parts[-1] if len(parts) > 1 else parts[0]
 
 
+def vehicles_text(counts: list[tuple[str, int]], language: ReplyLanguage) -> str:
+    """`1 car and 5 scooters` / `1 ô tô và 5 xe máy` (the number of vehicles to confirm)."""
+    parts = []
+    for vehicle_type, count in counts:
+        name = VEHICLE_NAMES[vehicle_type][language]
+        if language == "en" and count != 1:
+            name = _VEHICLE_PLURAL_EN[vehicle_type]
+        parts.append(f"{count} {name}")
+    joiner = " và " if language == "vi" else " and "
+    return ", ".join(parts[:-1]) + joiner + parts[-1] if len(parts) > 1 else parts[0]
+
+
 def availability_sentence(found: list[tuple], start: date | None, language: ReplyLanguage) -> str:
     """Whether there are enough free spaces, per vehicle type: `found` is (vehicle type,
     how many asked for, free count) from Parking, and optionally the company's lease use
@@ -212,7 +224,13 @@ def facts_for(
             facts["vehicle_model"] = extracted.vehicle_model
         for name in ("start_date", "end_date"):
             value = getattr(extracted, name)
-            if value is not None and value.value is not None and not value.ambiguous:
+            # A past date is asked about again, so the thanks never repeat it as fine.
+            if (
+                value is not None
+                and value.value is not None
+                and not value.ambiguous
+                and value.problem is None
+            ):
                 facts[name] = format_date(value.value)
         if extracted.notice_number:
             facts["notice_number"] = extracted.notice_number
@@ -286,17 +304,32 @@ def questions(
     language: ReplyLanguage,
 ) -> str:
     """What the draft asks, one line each (`{{missing_details}}`): with several vehicles a
-    line per vehicle naming what it lacks ("Xe số 2: Số xe"), a plate given for two
+    line per vehicle naming what it lacks, and its type when cars and scooters are mixed
+    ("Xe số 2 (ô tô): Số xe"; without it a customer with a car and motorbikes numbered the
+    motorbikes 1 to 5 and the car was lost), a plate given for two
     vehicles, then the details the request lacks as a whole, and the start date code read
     from a part of a month to confirm."""
     missing = analysis.missing_required(extracted, request_type)
     vehicles = extracted.vehicles if extracted else []
     lines = []
+    if extracted is not None and extracted.count_check is not None:
+        asked = vehicles_text(extracted.count_check.asked, language)
+        given = vehicles_text(extracted.count_check.given, language)
+        lines.append(
+            f"Số lượng xe: yêu cầu của Quý khách là {asked}, nhưng email trả lời có thông tin "
+            f"cho {given}. Quý khách vui lòng xác nhận số lượng xe của từng loại."
+            if language == "vi"
+            else f"Number of vehicles: your request was for {asked}, but your reply gives "
+            f"details for {given}. Please confirm how many vehicles of each type you need."
+        )
     if vehicles:
+        mixed = len({v.vehicle_type for v in vehicles}) > 1
         for number, vehicle in enumerate(vehicles, start=1):
             if vehicle.missing_fields:
                 names = "; ".join(MISSING_DETAIL_NAMES[f][language] for f in vehicle.missing_fields)
                 label = f"Xe số {number}" if language == "vi" else f"Vehicle {number}"
+                if mixed and vehicle.vehicle_type in VEHICLE_NAMES:
+                    label += f" ({VEHICLE_NAMES[vehicle.vehicle_type][language]})"
                 lines.append(f"{label}: {names}")
         missing = [f for f in missing if f not in analysis.VEHICLE_FIELDS]
         for plate in extracted.duplicate_plates if extracted else []:
@@ -308,15 +341,33 @@ def questions(
             text = next(v.plate.text for v in vehicles if v.plate and v.plate.normalized == plate)
             lines.append(_duplicate_line(text, numbers, language))
     lines += [detail_line(f, language) for f in missing]
+    wrong = analysis.start_problem(extracted)
+    if wrong is not None and wrong.problem == "invalid":
+        lines.append(
+            f'Ngày bắt đầu gửi xe: "{wrong.text}" không phải là ngày hợp lệ. Quý khách vui lòng '
+            "gửi lại ngày bắt đầu theo định dạng ngày/tháng/năm."
+            if language == "vi"
+            else f'Start date: "{wrong.text}" is not a valid date. Please send the start date '
+            "in the format day/month/year (dd/mm/yyyy)."
+        )
+    elif wrong is not None and wrong.value is not None:
+        day = format_date(wrong.value)
+        lines.append(
+            f"Ngày bắt đầu gửi xe: ngày {day} đã qua. Quý khách vui lòng gửi ngày bắt đầu mới "
+            "theo định dạng ngày/tháng/năm."
+            if language == "vi"
+            else f"Start date: {day} has already passed. Please send a new start date in the "
+            "format day/month/year (dd/mm/yyyy)."
+        )
     unsure = analysis.ambiguous_start(extracted)
     if unsure is not None:
-        first, second = (_long_date(d, language) for d in unsure.candidates[:2])
+        # Day and month could be swapped: the customer confirms the date as day/month/year.
         lines.append(
-            f'Ngày bắt đầu gửi xe: "{unsure.text}" có thể là {first} hoặc {second}. Quý '
-            "khách vui lòng cho biết đúng ngày nào (ví dụ: ngày 5 tháng 12 năm 2026)."
+            f'Ngày bắt đầu gửi xe: Quý khách vui lòng xác nhận lại ngày "{unsure.text}" theo '
+            "định dạng ngày/tháng/năm."
             if language == "vi"
-            else f'Start date: "{unsure.text}" could be {first} or {second}. Please let us '
-            "know which one (for example, 5 December 2026)."
+            else f'Start date: please confirm the date "{unsure.text}" in the format '
+            "day/month/year (dd/mm/yyyy)."
         )
     start = analysis.date_to_confirm(extracted)
     if start is not None and start.value is not None:
@@ -329,30 +380,6 @@ def questions(
             "date or give the exact date."
         )
     return DETAIL_SEPARATOR.join(lines)
-
-
-_MONTH_NAMES_EN = (
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-)
-
-
-def _long_date(value: date, language: ReplyLanguage) -> str:
-    """A date that reads one way only: the month in words ("3 April 2027", "ngày 3 tháng 4
-    năm 2027"), for asking which of two readings the customer meant."""
-    if language == "vi":
-        return f"ngày {value.day} tháng {value.month} năm {value.year}"
-    return f"{value.day} {_MONTH_NAMES_EN[value.month - 1]} {value.year}"
 
 
 def _duplicate_line(plate: str, numbers: list[int], language: ReplyLanguage) -> str:
@@ -443,11 +470,15 @@ def instruction_for(
 
 
 # Added to the task when code has a free-space paragraph (US-05): the customer reads
-# whether there is space first, then what is still needed.
+# whether there is space first, then what is still needed. It names the opening sentence,
+# not "the sentence that confirms what they asked for": the follow-up ask
+# (`ask_remaining_details`) has no such sentence, and the model then dropped the paragraph
+# or put it after the list, so the draft failed.
 FREE_SPACES_TASK = (
-    "Put {{free_spaces}} on its own lines, exactly once, right after the sentence that "
-    "confirms what they asked for and before anything you ask for; it already says whether "
-    "a space is free, so do not say it again yourself."
+    "Put {{free_spaces}} on its own lines, exactly once, as the paragraph right after your "
+    "opening sentence (the thanks, or the sentence that confirms what they asked for) and "
+    "before the sentence that asks for anything and before {{missing_details}}; it already "
+    "says whether a space is free, so do not say it again yourself."
 )
 
 

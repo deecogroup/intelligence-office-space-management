@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
+from deeco.modules.channels import greeting
 from deeco.modules.channels.adapters import (
     ChannelAdapter,
     SendError,
@@ -102,7 +103,8 @@ def send_reply(
     reply = OutgoingReply(
         to=original.sender_external_id,
         subject=original.subject or "",
-        body=body,
+        # "Dear Customer," becomes the member's name and company (fixed templates too).
+        body=greeting.for_request(session, account.tenant_id, request_id, body),
         thread_id=original.external_thread_id,
         in_reply_to=in_reply_to,
         references=references,

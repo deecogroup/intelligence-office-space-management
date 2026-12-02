@@ -208,7 +208,8 @@ def test_staff_draft_and_switch_language_through_the_api(client: TestClient, add
             "current",
             "dev-staff",
         )
-        assert "Kính gửi Quý khách" in newest["body"]
+        # The greeting names the member and company (code fills it, not the AI).
+        assert newest["body"].startswith("Kính gửi Member of Company 1 - Company 1,")
         assert (earlier["language"], earlier["status"]) == ("en", "replaced")
 
         assert client.post(url, json={"language": "vi"}, headers=headers).status_code == 422
