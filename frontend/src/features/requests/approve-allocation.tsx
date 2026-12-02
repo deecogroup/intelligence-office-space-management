@@ -9,7 +9,7 @@ import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { ApiError, errorMessage } from "@/lib/api";
 import {
   FIRST_MONTH,
-  MARKS,
+  CheckMark,
   NewVehicleBox,
   RegisteredBox,
   VEHICLE_NAMES,
@@ -500,25 +500,29 @@ function ApproveAllocation({
             <ul className="ap-checks">
               {p.checks.map((c) => (
                 <li key={c.key} className={`ap-check-${c.level}`}>
-                  <span aria-hidden>{MARKS[c.level]}</span> {c.text}
-                  <span className="sr-visually-hidden">
-                    {c.level === "ok"
-                      ? " (passed)"
-                      : c.level === "block"
-                        ? " (blocks approval)"
-                        : ""}
+                  <CheckMark level={c.level} />
+                  <span>
+                    {c.text}
+                    <span className="sr-visually-hidden">
+                      {c.level === "ok"
+                        ? " (passed)"
+                        : c.level === "block"
+                          ? " (blocks approval)"
+                          : ""}
+                    </span>
                   </span>
                 </li>
               ))}
             </ul>
             {needsConfirm && !approved && (
-              <Checkbox
-                className="sr-mt"
-                checked={confirmSoon}
-                onChange={(e) => setConfirmSoon(e.target.checked)}
-              >
-                Approve with this start date anyway
-              </Checkbox>
+              <div className="ap-confirm">
+                <Checkbox
+                  checked={confirmSoon}
+                  onChange={(e) => setConfirmSoon(e.target.checked)}
+                >
+                  Approve with this start date anyway
+                </Checkbox>
+              </div>
             )}
           </section>
         </div>
