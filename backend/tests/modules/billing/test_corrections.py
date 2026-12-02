@@ -250,9 +250,9 @@ def test_approval_is_audited_with_both_totals(billing, monkeypatch) -> None:
     assert approved[0]["changes"] == {
         "approver": "minh",
         "replaces_notice_id": approved[0]["changes"]["replaces_notice_id"],
-        "old_total": "605000.00",
-        "new_total": "550000.00",
-        "difference": "-55000.00",
+        "old_total": "605000",
+        "new_total": "550000",
+        "difference": "-55000",
     }
     assert str(approved[0]["changes"]["replaces_notice_id"]) == lotus["id"]
     assert [e["action"] for e in entries] == ["propose_correction", "approve_correction"]

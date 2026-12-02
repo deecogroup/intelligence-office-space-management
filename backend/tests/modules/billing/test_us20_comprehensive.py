@@ -150,7 +150,7 @@ class TestAC2_SnapshotAndWholeVND:
         detail = _detail(priced, lotus["id"])
         snapshot = detail["input_snapshot"]
         assert "rates" in snapshot
-        assert snapshot["rates"]["scooter_full_month"] == "250000.00"
+        assert snapshot["rates"]["scooter_full_month"] == "250000"
 
     def test_snapshot_records_missing_rates(self, seeded: TestClient):
         _set_rates(seeded, SCOOTER_RATES)

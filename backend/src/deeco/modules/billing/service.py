@@ -145,12 +145,12 @@ def upsert_rate_card(
             tenant_id=tenant_id,
             vehicle_type=data.vehicle_type,
             billing_unit=data.billing_unit,
-            amount=data.amount,
+            amount=int(data.amount),
         )
         session.add(row)
         session.flush()
     else:
-        row.amount = data.amount
+        row.amount = int(data.amount)
     return RateCardRead(
         id=row.id, vehicle_type=row.vehicle_type, billing_unit=row.billing_unit, amount=row.amount
     )
@@ -405,6 +405,12 @@ def generate_notices(
                     card_fees_by_company.get(company_id, []),
                 )
                 existing.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
+                # Refresh the recipient snapshot: a draft is rebuilt from today's data, so a
+                # notice address added since the draft was first made now takes effect.
+                existing.email_to = (
+                    ", ".join(directory.get_notice_recipients(session, tenant_id, company_id))
+                    or None
+                )
                 session.flush()
                 new_lines = session.scalars(
                     select(NoticeLine).where(
@@ -512,10 +518,10 @@ def _add_lines(
                 vehicle_type=v.vehicle_type,
                 billing_unit=billing_unit,
                 description=desc,
-                amount=amt,
+                amount=int(amt),
                 vat_rate=_VAT_RATE,
-                vat_amount=vat_amt,
-                total=total,
+                vat_amount=int(vat_amt),
+                total=int(total),
             )
         )
 
@@ -528,10 +534,10 @@ def _add_lines(
                 notice_id=notice.id,
                 line_type="card_fee",
                 description=desc,
-                amount=amt,
+                amount=int(amt),
                 vat_rate=_VAT_RATE,
-                vat_amount=vat_amt,
-                total=total,
+                vat_amount=int(vat_amt),
+                total=int(total),
             )
         )
     return sorted(missing)
@@ -1135,10 +1141,10 @@ def propose_correction(
                 vehicle_type=line.vehicle_type,
                 billing_unit=line.billing_unit,
                 description=line.description,
-                amount=compared.computed_amount,
+                amount=int(compared.computed_amount),
                 vat_rate=line.vat_rate,
-                vat_amount=compared.computed_vat_amount,
-                total=compared.computed_total,
+                vat_amount=int(compared.computed_vat_amount),
+                total=int(compared.computed_total),
                 created_by=actor,
             )
         )
