@@ -35,8 +35,7 @@ function sameList(rows: Row[]): string {
 }
 
 const EVENTS = [
-  "A new request arrives: its number, type, company, the AI summary and a link. A request that stops at once (unknown sender, no text, not labelled) says so.",
-  "A customer writes again on a request: one line saying what changed.",
+  "A request stops and needs staff (unknown sender, no text, not labelled): its number, type, company, the reason and a link. New requests and customer replies are not emailed; Service requests shows them as they arrive.",
   "A customer joins the waitlist.",
   "A freed space is held for the first customer in the queue (offer ready), and an offer is declined or runs out.",
   "A request has waited for staff too long (reminders).",
@@ -152,7 +151,7 @@ export function StaffNotificationsPage() {
     <>
       <SectionHeader
         title="Staff notifications"
-        lead="Who gets an email when a request arrives or a customer writes again, so staff do not have to watch the app."
+        lead="Who gets an email when a request needs staff, so they do not have to watch the app for it."
         extra={
           <Button onClick={add} disabled={loading}>
             Add address

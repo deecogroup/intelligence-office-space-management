@@ -1,4 +1,6 @@
-"""US-16 (#57): staff emails on a new request and on customer follow-ups.
+"""US-16 (#57): staff emails when a request needs staff.
+
+An ordinary new request and a customer's follow-up send none (DC-57).
 
 Labelling runs with a fixed AI answer and the staff emails go to a fake mailbox, wired as
 in the worker. The waitlist notice (US-08) and the stale reminders (US-18) have their own
@@ -106,8 +108,18 @@ def rows(session: Session, tenant_id: uuid.UUID) -> list[StaffNotification]:
 # New request
 
 
-def test_a_labelled_request_sends_one_email_with_number_type_company_summary_and_link(
+def test_an_ordinary_new_request_sends_no_staff_email(
     session: Session, account, wired, mailbox
+) -> None:
+    wired.items.append(analysed())
+    request_id = ingest(session, account, email())
+    assert service.get_request(session, account.tenant_id, request_id).type == "new_space"
+    assert staff_emails(mailbox) == []
+    assert rows(session, account.tenant_id) == []
+
+
+def test_the_email_has_number_type_company_summary_and_link(
+    session: Session, account, wired
 ) -> None:
     wired.items.append(
         analysed(
@@ -117,30 +129,25 @@ def test_a_labelled_request_sends_one_email_with_number_type_company_summary_and
         )
     )
     request_id = ingest(session, account, email())
-    read = service.get_request(session, account.tenant_id, request_id)
-
-    [notice] = staff_emails(mailbox)
-    # No list set up yet: the parking mailbox gets it, as before US-16.
-    assert notice.to == [MAILBOX]
-    assert notice.subject == f"New request #{read.request_number}: New space (Tenant Co)"
-    assert "Type: New space" in notice.body
-    assert "Company: Tenant Co" in notice.body
+    request = notifications._request(session, account.tenant_id, request_id)
+    _, body = notifications.new_request_email(session, request, "https://staff.example")
+    assert "Type: New space" in body
+    assert "Company: Tenant Co" in body
     # The summary stays in the customer's language, with the English line.
-    assert "Summary: Đăng ký chỗ ô tô từ 15/12." in notice.body
-    assert "In English: Car space from 15 December." in notice.body
-    assert f"https://staff.example/requests?request={request_id}" in notice.body
+    assert "Summary: Đăng ký chỗ ô tô từ 15/12." in body
+    assert "In English: Car space from 15 December." in body
+    assert f"https://staff.example/requests?request={request_id}" in body
     # Never the sender's address (PDPL).
-    assert CUSTOMER not in notice.body
-    [row] = rows(session, account.tenant_id)
-    assert (row.event_type, row.status, row.recipients) == ("new_request", "sent", [MAILBOX])
+    assert CUSTOMER not in body
 
 
-def test_an_english_summary_is_not_repeated(session: Session, account, wired, mailbox) -> None:
+def test_an_english_summary_is_not_repeated(session: Session, account, wired) -> None:
     wired.items.append(analysed(summary="Car space.", summary_en="Car space."))
-    ingest(session, account, email())
-    [notice] = staff_emails(mailbox)
-    assert "Summary: Car space." in notice.body
-    assert "In English" not in notice.body
+    request_id = ingest(session, account, email())
+    request = notifications._request(session, account.tenant_id, request_id)
+    _, body = notifications.new_request_email(session, request, None)
+    assert "Summary: Car space." in body
+    assert "In English" not in body
 
 
 def test_when_labelling_fails_the_email_says_not_labelled(
@@ -177,6 +184,8 @@ def test_an_unknown_sender_is_emailed_at_once_and_not_again_once_fixed(
     read = service.get_request(session, account.tenant_id, request_id)
 
     [notice] = staff_emails(mailbox)
+    # No list set up yet: the parking mailbox gets it, as before US-16.
+    assert notice.to == [MAILBOX]
     assert notice.subject == f"New request #{read.request_number} needs staff: Unknown sender"
     assert "Status: Unknown sender. No member has this address." in notice.body
     assert "Company: sender not matched" in notice.body
@@ -201,11 +210,12 @@ def test_an_email_without_text_is_emailed_at_once(
     assert wired.calls == []  # not sent to the AI
 
 
-def test_a_request_labelling_never_finished_is_emailed_by_the_retry(
+def test_a_stalled_request_whose_handler_never_ran_is_emailed_by_the_retry(
     engine: Engine, session: Session, account, mailbox
 ) -> None:
-    # No handlers wired: as if the worker stopped between ingest and labelling.
-    request_id = ingest(session, account, email())
+    # No handlers wired: as if the worker stopped right after ingest.
+    stalled = ingest(session, account, email(body=""))
+    ingest(session, account, email())  # an ordinary request, never emailed
     assert staff_emails(mailbox) == []
     soon = datetime.now(UTC) + timedelta(minutes=1)
     assert notifications.run_once(engine, lambda a: mailbox, app_base_url=None, now=soon) == []
@@ -214,96 +224,30 @@ def test_a_request_labelling_never_finished_is_emailed_by_the_retry(
     [done] = notifications.run_once(engine, lambda a: mailbox, app_base_url=None, now=later)
     assert done.status == "sent"
     [notice] = staff_emails(mailbox)
-    assert "Type: Not labelled yet" in notice.body
+    assert "needs staff: No text" in notice.subject
     assert notifications.run_once(engine, lambda a: mailbox, app_base_url=None, now=later) == []
-    assert rows(session, account.tenant_id)[0].request_id == request_id
+    # Only the stalled one.
+    assert [r.request_id for r in rows(session, account.tenant_id)] == [stalled]
 
 
 # Follow-ups
 
 
-def test_a_follow_up_sends_one_line_naming_what_changed(
-    session: Session, account, wired, mailbox
-) -> None:
-    wired.items.append(analysed())
+def test_customer_follow_ups_send_no_staff_email(session: Session, account, wired, mailbox) -> None:
+    wired.items += [analysed(), analysed(plate_text="51A-999.99")]
     first = email()
     request_id = ingest(session, account, first)
-    number = service.get_request(session, account.tenant_id, request_id).request_number
-
-    wired.items.append(analysed(plate_text="51A-999.99", start_date_text="20/12/2026"))
-    reply = email(
-        "Sorry, the plate is 51A-999.99 and I start on 20/12/2026.",
-        thread=first.external_thread_id,
-    )
+    reply = email("Sorry, the plate is 51A-999.99.", thread=first.external_thread_id)
     assert ingest(session, account, reply) == request_id
 
-    [_, follow_up] = staff_emails(mailbox)
-    assert follow_up.subject == f"Request #{number}: customer changed the plate and start date"
-    line, *rest = follow_up.body.split("\n")
-    assert line == (
-        f"Customer changed the plate and start date on request #{number} (New space, Tenant Co)."
-    )
-    assert rest == ["", f"Open the request: https://staff.example/requests?request={request_id}"]
-    assert "51A" not in follow_up.body  # names of the details, not their values
+    # A follow-up on a stalled request: staff already have the needs-staff email.
+    stranger = "stranger@elsewhere.example"
+    other = email(sender=stranger)
+    ingest(session, account, other)
+    ingest(session, account, email("Hello?", sender=stranger, thread=other.external_thread_id))
 
-
-def test_a_follow_up_with_nothing_new_says_customer_replied(
-    session: Session, account, wired, mailbox
-) -> None:
-    wired.items += [analysed(), analysed()]
-    first = email()
-    request_id = ingest(session, account, first)
-    ingest(session, account, email("Any news?", thread=first.external_thread_id))
-
-    [_, follow_up] = staff_emails(mailbox)
-    number = service.get_request(session, account.tenant_id, request_id).request_number
-    assert follow_up.subject == f"Request #{number}: customer replied"
-    assert follow_up.body.startswith(f"Customer replied on request #{number} (New space,")
-
-
-def test_a_follow_up_on_an_unlabelled_request_is_sent_at_once(
-    session: Session, account, wired, mailbox
-) -> None:
-    first = email(sender="stranger@elsewhere.example")
-    ingest(session, account, first)
-    ingest(
-        session,
-        account,
-        email("Hello?", sender="stranger@elsewhere.example", thread=first.external_thread_id),
-    )
-    [_, follow_up] = staff_emails(mailbox)
-    assert "customer replied" in follow_up.subject
-    assert "(Not labelled, sender not matched)" in follow_up.body
-
-
-def test_a_follow_up_the_ai_could_not_read_is_sent_by_the_retry(
-    engine: Engine, session: Session, account, wired, mailbox, monkeypatch
-) -> None:
-    monkeypatch.setattr("deeco.modules.channels.llm.time.sleep", lambda s: None)
-    wired.items.append(analysed())
-    first = email()
-    ingest(session, account, first)
-    wired.items += [TIMEOUT, TIMEOUT, TIMEOUT]
-    ingest(session, account, email("Any news?", thread=first.external_thread_id))
-    # Waiting for the details that never came.
-    assert len(staff_emails(mailbox)) == 1
-    assert [r.status for r in rows(session, account.tenant_id)] == ["sent", "waiting"]
-
-    later = datetime.now(UTC) + notifications.FOLLOW_UP_WAIT + timedelta(minutes=1)
-    notifications.run_once(engine, lambda a: mailbox, app_base_url=None, now=later)
-    [_, follow_up] = staff_emails(mailbox)
-    assert "customer replied" in follow_up.subject
-
-
-def test_staff_replies_in_the_thread_send_nothing(
-    session: Session, account, wired, mailbox
-) -> None:
-    wired.items.append(analysed())
-    first = email()
-    ingest(session, account, first)
-    staff_reply = email("We are on it.", sender=MAILBOX, thread=first.external_thread_id)
-    service.ingest(session, account, staff_reply.model_copy(update={"direction": "out"}))
-    assert len(staff_emails(mailbox)) == 1
+    [notice] = staff_emails(mailbox)
+    assert "needs staff: Unknown sender" in notice.subject
 
 
 # Sending once, and the list
@@ -313,8 +257,7 @@ def test_a_failed_send_is_retried_and_delivered_exactly_once(
     engine: Engine, session: Session, account, wired, mailbox
 ) -> None:
     mailbox.fail_next = SendError("refused")
-    wired.items.append(analysed())
-    ingest(session, account, email())
+    ingest(session, account, email(body=""))
     assert staff_emails(mailbox) == []
     [row] = rows(session, account.tenant_id)
     assert (row.status, row.attempts) == ("pending", 1)
@@ -334,8 +277,7 @@ def test_a_send_that_keeps_failing_is_given_up(
     engine: Engine, session: Session, account, wired, mailbox
 ) -> None:
     mailbox.fail_next = SendError("refused")
-    wired.items.append(analysed())
-    ingest(session, account, email())
+    ingest(session, account, email(body=""))
     for _ in range(notifications.MAX_ATTEMPTS - 1):
         mailbox.fail_next = SendError("refused")
         notifications.run_once(engine, lambda a: mailbox, app_base_url=None)
@@ -348,19 +290,16 @@ def test_a_changed_list_is_used_for_the_next_event(
     session: Session, account, wired, mailbox
 ) -> None:
     set_list(session, account.tenant_id, "Desk@BeBee.example", "ops@bebee.example")
-    wired.items.append(analysed())
-    ingest(session, account, email())
+    ingest(session, account, email(body=""))
     assert staff_emails(mailbox)[0].to == ["desk@bebee.example", "ops@bebee.example"]
 
     set_list(session, account.tenant_id, "ops@bebee.example", inactive=["desk@bebee.example"])
-    wired.items.append(analysed())
-    ingest(session, account, email())
+    ingest(session, account, email(body=""))
     assert staff_emails(mailbox)[1].to == ["ops@bebee.example"]
 
     # Nobody active: back to the parking mailbox.
     set_list(session, account.tenant_id, inactive=["ops@bebee.example"])
-    wired.items.append(analysed())
-    ingest(session, account, email())
+    ingest(session, account, email(body=""))
     assert staff_emails(mailbox)[2].to == [MAILBOX]
 
 
@@ -449,7 +388,7 @@ def test_staff_emails_go_out_from_the_mailbox_that_has_a_client(
     def only_gmail(a):
         return mailbox if a.id == gmail.id else None
 
-    request_id = ingest(session, account, email())
+    request_id = ingest(session, account, email(body=""))
     done = notifications.notify_new_request(
         session, account.tenant_id, request_id, only_gmail, app_base_url=None
     )
@@ -459,15 +398,6 @@ def test_staff_emails_go_out_from_the_mailbox_that_has_a_client(
     assert notice.to == ["gmail-test@bebee.example"]
     listed = notifications.list_recipients(session, account.tenant_id, only_gmail)
     assert listed.fallback == "gmail-test@bebee.example"
-
-
-def test_the_changed_fields_read_as_one_list(session: Session, account) -> None:
-    request_id = ingest(session, account, email())
-    request = notifications._request(session, account.tenant_id, request_id)
-    subject, _ = notifications.follow_up_email(
-        session, request, ("vehicle_owner", "vehicle_model", "start_date"), None
-    )
-    assert subject.endswith("customer changed the vehicle owner, vehicle model and start date")
 
 
 # Replies to staff emails
@@ -491,8 +421,7 @@ def reply_in(thread: str, body: str = "On it.", sender: str = "colleague@bebee.e
 def test_a_reply_to_a_staff_email_is_not_a_new_request(
     session: Session, account, wired, mailbox
 ) -> None:
-    wired.items.append(analysed())
-    ingest(session, account, email())
+    ingest(session, account, email(body=""))
     [(_, _, notice, sent)] = [s for s in mailbox.sent if s[1] == "new"]
     before = len(service.list_requests(session, account.tenant_id))
 
