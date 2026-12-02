@@ -38,6 +38,8 @@ import {
 const PAGE = 100;
 /** How often the queue is checked again while the AI works on a shown request. */
 const QUEUE_AI_POLL_MS = 10000;
+/** How often the queue is checked otherwise, for new emails and replies sent automatically. */
+const QUEUE_POLL_MS = 15000;
 
 /**
  * Service requests (ui-guide.md; the "Service requests" board of ui-ux-template.html): the
@@ -119,12 +121,23 @@ export function RequestsPage() {
     void fetchData();
   }, [fetchData]);
 
-  // While the AI works on a shown request, check the list again until it is done.
+  // The list checks itself again (DC-74): new customer emails and replies sent automatically
+  // (DC-41) show without a reload; more often while the AI works on a shown request. Only
+  // while the tab is shown, and at once when staff come back to it.
   const aiBusy = rows.some((r) => r.ai_pending);
   useEffect(() => {
-    if (!aiBusy) return;
-    const timer = setInterval(() => void fetchData(), QUEUE_AI_POLL_MS);
-    return () => clearInterval(timer);
+    const every = aiBusy ? QUEUE_AI_POLL_MS : QUEUE_POLL_MS;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void fetchData();
+    }, every);
+    const onShow = () => {
+      if (document.visibilityState === "visible") void fetchData();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onShow);
+    };
   }, [aiBusy, fetchData]);
 
   const select = (id: string | null, push = false, review = false) => {
@@ -141,6 +154,12 @@ export function RequestsPage() {
 
   // Without a choice in the URL the first row is open, as in the mockup.
   const openId = params.get("request") ?? rows[0]?.id ?? null;
+  // What the list knows of the open request: when it changes (a reply sent, a new email, a
+  // new status), the open request loads again.
+  const openRow = rows.find((r) => r.id === openId);
+  const openVersion = openRow
+    ? `${openRow.status}|${openRow.message_count}|${openRow.last_message_at}|${openRow.ai_pending}`
+    : null;
   const total = counts.reduce((n, c) => n + c.count, 0);
   const shown = shownCount(filter, counts);
 
@@ -273,6 +292,7 @@ export function RequestsPage() {
             key={`${tenantId}:${openId}`}
             tenantId={tenantId}
             requestId={openId}
+            version={openVersion}
             onChanged={() => void fetchData()}
             onReview={() => select(openId, true, true)}
           />
