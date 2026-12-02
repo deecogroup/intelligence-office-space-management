@@ -67,6 +67,11 @@ import { RichText } from "./rich-text";
 type Props = {
   tenantId: string;
   requestId: string;
+  /**
+   * What the list last saw of this request (status, messages, AI); the request loads again
+   * when it changes, so a new email or a reply sent automatically shows by itself (DC-74).
+   */
+  version?: string | null;
   /** Called after a change, so the list and counts reload. */
   onChanged: () => void;
   /** Open the review screen for this request. */
@@ -86,10 +91,16 @@ type Composer = null | "draft" | "scratch";
 
 /** How often an open request is checked again while the AI works on it. */
 const AI_POLL_MS = 5000;
+/**
+ * How many more checks once the AI is done: its reply is sent automatically just after the
+ * draft is saved (DC-41), so the request is checked again until it leaves "new".
+ */
+const AFTER_AI_CHECKS = 4;
 
 export function RequestDetailPanel({
   tenantId,
   requestId,
+  version,
   onChanged,
   onReview,
 }: Props) {
@@ -110,16 +121,37 @@ export function RequestDetailPanel({
     void load();
   }, [load]);
 
+  // The list saw this request change (a new email, a reply sent, a new status): load it again.
+  const seenVersion = useRef(version);
+  useEffect(() => {
+    const before = seenVersion.current;
+    if (version === before) return;
+    seenVersion.current = version;
+    // Not when the list first arrives: the request has just loaded.
+    if (before && version) void load();
+  }, [version, load]);
+
   // While the AI works on the request, check back until it is done, then refresh the queue.
+  // Once it is done, a few more checks catch the reply sent automatically (DC-41).
   const pending = detail?.ai_pending ?? null;
   const wasPending = useRef(false);
+  const afterAi = useRef(0);
   useEffect(() => {
+    if (!detail) return;
     if (!pending) {
-      if (wasPending.current) onChanged();
+      if (wasPending.current) {
+        onChanged();
+        afterAi.current = AFTER_AI_CHECKS;
+      }
       wasPending.current = false;
-      return;
+      if (afterAi.current <= 0 || detail.status !== "new") {
+        afterAi.current = 0;
+        return;
+      }
+      afterAi.current -= 1;
+    } else {
+      wasPending.current = true;
     }
-    wasPending.current = true;
     const timer = setTimeout(() => void load(), AI_POLL_MS);
     return () => clearTimeout(timer);
   }, [pending, detail, load, onChanged]);
