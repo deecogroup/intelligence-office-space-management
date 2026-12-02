@@ -411,20 +411,24 @@ class TestAC7_Export:
 
 
 # =========================================================================
-# AC-8: Card fee lines (120,000 VND) — charged flat, with NO VAT
+# AC-8: Card fee lines mirror Parking's card-replacement row (120,000 + 10% VAT)
 # =========================================================================
 
 
 class TestAC8_CardFeeLines:
-    def test_card_fee_line_has_no_vat(self, priced: TestClient, monkeypatch):
-        """The 120,000 VND card fee is billed flat: no 10% VAT (only the parking fee has VAT)."""
+    def test_card_fee_line_uses_parking_fee_with_vat(self, priced: TestClient, monkeypatch):
+        """The card fee line takes Parking's computed fee, VAT and total (120,000 + 12,000 VAT
+        = 132,000), so the notice and the card replacement never disagree."""
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         company_id = _detail(priced, lotus["id"])["company_id"]
 
         fee = SimpleNamespace(
             company_id=uuid.UUID(company_id),
-            fee_amount=Decimal("120000"),
+            fee_amount=120000,
+            vat_rate_percent=10,
+            vat_amount=12000,
+            total_amount=132000,
             old_card_code="C1-01",
             new_card_code="C1-02",
         )
@@ -436,8 +440,8 @@ class TestAC8_CardFeeLines:
         assert len(card_lines) == 1
         line = card_lines[0]
         assert Decimal(line["amount"]) == Decimal("120000")
-        assert Decimal(line["vat_amount"]) == Decimal("0")  # no VAT on the card fee
-        assert Decimal(line["total"]) == Decimal("120000")
+        assert Decimal(line["vat_amount"]) == Decimal("12000")  # 10% VAT, as Parking computed
+        assert Decimal(line["total"]) == Decimal("132000")
 
 
 # =========================================================================

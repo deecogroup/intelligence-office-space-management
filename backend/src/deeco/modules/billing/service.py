@@ -104,8 +104,6 @@ def calculate_line(
 log = logging.getLogger(__name__)
 
 _VAT_RATE = Decimal("0.10")
-# The card replacement fee is charged with no VAT (US-23); the parking fee uses _VAT_RATE.
-_NO_VAT_RATE = Decimal("0")
 
 
 # ---------------------------------------------------------------------------
@@ -531,9 +529,10 @@ def _add_lines(
         )
 
     for cf in card_fees:
-        # The card replacement fee (120,000 VND) is NOT subject to VAT: it is charged at the
-        # flat amount, with no 10% added (confirmed with BeBee). Only the parking fee has VAT.
-        amount = int(cf.fee_amount)
+        # A card replacement row IS the card fee line (US-23): take the fee, VAT and total as
+        # Parking computed them, so the notice and the replacement never disagree. The card fee
+        # carries VAT at Parking's rate (10%, confirmed with BeBee); changing it in Parking
+        # (CARD_FEE_VAT_PERCENT) changes the notice line with it.
         desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
         session.add(
             NoticeLine(
@@ -541,10 +540,10 @@ def _add_lines(
                 notice_id=notice.id,
                 line_type="card_fee",
                 description=desc,
-                amount=amount,
-                vat_rate=_NO_VAT_RATE,
-                vat_amount=0,
-                total=amount,
+                amount=int(cf.fee_amount),
+                vat_rate=Decimal(cf.vat_rate_percent) / 100,
+                vat_amount=int(cf.vat_amount),
+                total=int(cf.total_amount),
             )
         )
     return sorted(missing)
