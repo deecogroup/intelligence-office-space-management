@@ -22,7 +22,15 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError
-from deeco.modules.channels import analysis, replies, replying, service, statuses, templates
+from deeco.modules.channels import (
+    analysis,
+    greeting,
+    replies,
+    replying,
+    service,
+    statuses,
+    templates,
+)
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.schemas import (
     ApprovalCheck,
@@ -328,7 +336,7 @@ def proposal(
             language=email.language,
             to=latest.sender_external_id,
             subject=email.subject,
-            body=email.body,
+            body=greeting.for_request(session, tenant_id, request.id, email.body),
         )
     return ApprovalProposal(
         request_id=request.id,
@@ -700,7 +708,7 @@ def _approved(
             language=email.language,
             to=latest.sender_external_id,
             subject=email.subject,
-            body=email.body,
+            body=greeting.for_request(session, tenant_id, request.id, email.body),
         )
     day = replies.format_date(allocation.start_date)
     return ApprovalProposal(

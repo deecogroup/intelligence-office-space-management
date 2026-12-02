@@ -171,6 +171,16 @@ export function ApproveAll({
   const setLine = (index: number, patch: LineChoice) =>
     setChoices((c) => ({ ...c, [index]: { ...c[index], ...patch } }));
 
+  // What each line holds, so the other lines cannot pick it too (greyed out).
+  const vehicleLine = new Map<string, number>();
+  const spaceLine = new Map<string, number>();
+  for (const l of p.lines) {
+    const vehicleId = l.already_approved?.vehicle_id ?? l.proposal.vehicle?.id;
+    const spaceId = l.already_approved?.space_id ?? l.proposal.space_id;
+    if (vehicleId) vehicleLine.set(vehicleId, l.index);
+    if (spaceId) spaceLine.set(spaceId, l.index);
+  }
+
   const submit = () => {
     setBusy(true);
     const lines = p.lines.map((l) => {
@@ -353,6 +363,8 @@ export function ApproveAll({
                       company={p.company_name}
                       cardText={cardText[l.index]}
                       model={models[l.index]}
+                      vehicleLine={vehicleLine}
+                      spaceLine={spaceLine}
                       onChoose={(patch) => setLine(l.index, patch)}
                       onCard={(value) =>
                         setCardText((c) => ({ ...c, [l.index]: value }))
@@ -488,6 +500,8 @@ function LineRow({
   company,
   cardText,
   model,
+  vehicleLine,
+  spaceLine,
   onChoose,
   onCard,
   onModel,
@@ -496,6 +510,9 @@ function LineRow({
   company: string | null;
   cardText: string | undefined;
   model: string | undefined;
+  // Vehicle and space ids picked on a line, with that line's index.
+  vehicleLine: Map<string, number>;
+  spaceLine: Map<string, number>;
   onChoose: (patch: LineChoice) => void;
   onCard: (value: string) => void;
   onModel: (value: string) => void;
@@ -510,6 +527,11 @@ function LineRow({
     .filter(Boolean)
     .join(" · ");
   const checks = q.checks.filter((c) => c.level !== "ok");
+  // The line number another line picked this for, or undefined when free to pick here.
+  const otherLine = (lines: Map<string, number>, id: string) => {
+    const index = lines.get(id);
+    return index === undefined || index === line.index ? undefined : index + 1;
+  };
   return (
     <tr>
       <td>{line.index + 1}</td>
@@ -536,11 +558,14 @@ function LineRow({
               onChange={(id) =>
                 onChoose({ vehicle_id: id, space_id: undefined })
               }
-              options={q.vehicles.map((v) => ({
-                value: v.id,
-                disabled: v.has_space,
-                label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
-              }))}
+              options={q.vehicles.map((v) => {
+                const other = otherLine(vehicleLine, v.id);
+                return {
+                  value: v.id,
+                  disabled: v.has_space || other !== undefined,
+                  label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : other !== undefined ? ` (vehicle ${other})` : ""}`,
+                };
+              })}
               notFoundContent="No vehicles for this company in Ops Hub."
             />
             {!q.vehicle && q.vehicle_to_create && (
@@ -576,10 +601,14 @@ function LineRow({
               }
               value={q.space_id ?? undefined}
               onChange={(id) => onChoose({ space_id: id })}
-              options={q.spaces.map((s) => ({
-                value: s.space_id,
-                label: `${s.number} · ${s.zone_name}`,
-              }))}
+              options={q.spaces.map((s) => {
+                const other = otherLine(spaceLine, s.space_id);
+                return {
+                  value: s.space_id,
+                  disabled: other !== undefined,
+                  label: `${s.number} · ${s.zone_name}${other !== undefined ? ` (vehicle ${other})` : ""}`,
+                };
+              })}
               disabled={!q.vehicle_type}
             />
             <span className="sr-note ap-under">

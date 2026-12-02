@@ -137,10 +137,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   plate and model then empty), adding empty vehicles up to the counts (at most
   `MAX_LISTED_VEHICLES`), each with its own `missing_fields`; a request field is missing
   when any vehicle lacks it. `duplicate_plates`: a plate written for two vehicles. A reply
-  merges vehicle by vehicle in order. The draft's `{{missing_details}}` is
-  `replies.questions`: a line per vehicle ("Xe số 2: Số xe"), the duplicate plate, the
-  request's other gaps, and a start date to confirm; `analysis.needs_asking` decides the
-  ask.
+  merges vehicle by vehicle in order, but a vehicle of another type fills the next one of
+  its own type (a scooter never overwrites the car); a reply about one of several vehicles
+  fills it by type. Counts merge per type: a type the reply does not name keeps its count.
+  A reply giving other vehicles than asked (one missing or more) sets `count_check`, and
+  the draft asks the customer to confirm the number, once. The draft's
+  `{{missing_details}}` is `replies.questions`: the number to confirm, a line per vehicle
+  ("Xe số 2: Số xe", with the type when cars and scooters are mixed: "Xe số 1 (ô tô)"), the
+  duplicate plate, the request's other gaps, and a start date to confirm;
+  `analysis.needs_asking` decides the ask.
 - Approve all (DC-41, `approval_all.py`): a request with `Extracted.vehicles` is approved
   on one screen (`POST /requests/{id}/approval-all` reads with staff's choices per line;
   `POST /requests/{id}/approve-all` approves). One start date; each line is
@@ -155,9 +160,20 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
   `period`; the draft asks the customer to confirm it until an exact date comes.
 - Dates that read two ways (`03/04/2027`): a reading already past is dropped (`01/12/2026`
-  in late 2026 is 1 December). Still two readings: the draft asks which one, in words
-  (`analysis.ambiguous_start`, `replies.questions`), and approval is blocked
-  (`start_date_ambiguous`) until the customer answers or staff pick the date.
+  in late 2026 is 1 December). Still two readings: the draft asks the customer to confirm
+  the date as day/month/year (`analysis.ambiguous_start`, `replies.questions`), and
+  approval is blocked
+  (`start_date_ambiguous`) until the customer answers or staff pick the date. Every ask
+  about the start date says dd/mm/yyyy, so a reply after one is read day first
+  (`analysis.day_first`, in `merge`) and not asked again. `DateValue.problem`: `invalid`
+  (no such day, "31/02/2027") or `past` (also when both readings are past: read day
+  first); the draft tells the customer and asks for the date again
+  (`analysis.start_problem`), and the past date is not offered as `{{start_date}}`.
+- Greeting (`greeting.py`): the AI and the templates write "Dear Customer," / "Kính gửi
+  Quý khách,"; code makes it "Dear <member full name> - <company>," from Directory, so the
+  name never goes into a prompt. Done when a draft is stored, on the approval screens and
+  offer preview, and in `outbound.send_reply` for every customer reply (templates too). A
+  sender who is not a member, or a greeting staff wrote themselves, is left as it is.
 - Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
   the staff app shows a notice and the file names. Files are not downloaded or read.
 - The draft tells the customer about free spaces (New space with a known type): drafting

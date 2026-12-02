@@ -191,6 +191,134 @@ def test_a_reply_fills_the_vehicles_in_order() -> None:
     assert merged.start_date.value == date(2026, 12, 15)
 
 
+def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None:
+    # Staging, 2 Dec 2026: "1 car and 5 motorbikes", then a reply numbering the motorbikes
+    # 1 to 5. The car was dropped (counts replaced, vehicle 1 overwritten by a scooter).
+    first = check(
+        output(
+            vehicle_type=None,
+            start_date_text=None,
+            vehicles=[],
+            vehicle_counts=[
+                {"vehicle_type": "car", "count": 1, "count_text": "1 car"},
+                {"vehicle_type": "scooter", "count": 5, "count_text": "5 motorbikes"},
+            ],
+        ),
+        "I want to book parking for 1 car and 5 motorbikes.",
+        TODAY,
+    )
+    assert [v.vehicle_type for v in first.vehicles] == ["car"] + ["scooter"] * 5
+    plates = ["59-F1 102.34", "59-F1 215.67", "59-F1 328.90", "59-F1 431.12", "59-F1 544.35"]
+    reply_text = "Here are the 5 motorbikes:\n" + "\n".join(
+        f"Vehicle {i} Owner {i} {plate} Honda Vision" for i, plate in enumerate(plates, start=1)
+    )
+    reply = check(
+        output(
+            start_date_text=None,
+            vehicle_counts=[{"vehicle_type": "scooter", "count": 5, "count_text": "5 motorbikes"}],
+            vehicles=[
+                {
+                    "vehicle_type": "scooter",
+                    "vehicle_owner_text": f"Owner {i}",
+                    "vehicle_model_text": "Honda Vision",
+                    "plate_text": plate,
+                }
+                for i, plate in enumerate(plates, start=1)
+            ],
+        ),
+        reply_text,
+        TODAY,
+    )
+    merged = merge(first, reply, "new_space", TODAY)
+    assert [(c.vehicle_type, c.count) for c in merged.vehicle_counts] == [
+        ("car", 1),
+        ("scooter", 5),
+    ]
+    assert [v.vehicle_type for v in merged.vehicles] == ["car"] + ["scooter"] * 5
+    assert merged.vehicles[0].missing_fields == ["vehicle_owner", "plate", "vehicle_model"]
+    assert all(v.missing_fields == [] for v in merged.vehicles[1:])
+    assert analysis.needs_asking(merged, "new_space")
+    asked = replies.questions(merged, "new_space", "en").split(replies.DETAIL_SEPARATOR)
+    # The customer confirms the number of vehicles; only the car is still asked about.
+    assert asked[:2] == [
+        "Number of vehicles: your request was for 1 car and 5 scooters, but your reply gives "
+        "details for 5 scooters. Please confirm how many vehicles of each type you need.",
+        "Vehicle 1 (car): Vehicle owner; Licence plate; Brand and model",
+    ]
+    assert not any(line.startswith("Vehicle 2") for line in asked)
+    # A later reply that gives the car clears the check.
+    car_text = "The car: Owner Six 51A-123.45 Toyota Vios"
+    car_reply = check(
+        output(
+            start_date_text=None,
+            vehicle_type="car",
+            vehicle_counts=[],
+            vehicles=[
+                {
+                    "vehicle_type": "car",
+                    "vehicle_owner_text": "Owner Six",
+                    "vehicle_model_text": "Toyota Vios",
+                    "plate_text": "51A-123.45",
+                },
+            ],
+        ),
+        car_text,
+        TODAY,
+    )
+    done = merge(merged, car_reply, "new_space", TODAY)
+    assert done.count_check is None
+    assert done.vehicles[0].plate.normalized == "51A12345"
+    # Every vehicle is complete; only the start date (never given here) is still asked.
+    assert all(v.missing_fields == [] for v in done.vehicles)
+    assert analysis.missing_required(done, "new_space") == ["start_date"]
+    # A reply about something else (the start date) keeps the question.
+    date_reply = check(
+        output(start_date_text="15/12/2026", vehicle_counts=[], vehicles=[], vehicle_type=None),
+        "Start from 15/12/2026.",
+        TODAY,
+    )
+    assert merge(merged, date_reply, "new_space", TODAY).count_check == merged.count_check
+    # Before the reply, the first email's ask names each vehicle's type.
+    first_ask = replies.questions(first, "new_space", "vi").split(replies.DETAIL_SEPARATOR)
+    assert first_ask[:2] == [
+        "Xe số 1 (ô tô): Chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 2 (xe máy): Chủ xe; Biển số xe; Hãng và dòng xe",
+    ]
+
+
+def test_a_reply_that_matches_the_request_asks_no_count() -> None:
+    first = check(output(vehicles=[]), "Tôi muốn giữ 2 chiếc xe máy từ giữa tháng sau.", TODAY)
+    reply = check(output(start_date_text=None), EMAIL, TODAY)
+    merged = merge(first, reply, "new_space", TODAY)
+    assert merged.count_check is None
+    assert "Number of vehicles" not in replies.questions(merged, "new_space", "en")
+
+
+def test_a_reply_with_more_vehicles_than_asked_asks_for_the_number() -> None:
+    first = check(output(vehicles=[]), "Tôi muốn giữ 2 chiếc xe máy từ giữa tháng sau.", TODAY)
+    body = EMAIL.replace("2 chiếc xe máy", "3 chiếc xe máy")
+    reply = check(
+        output(
+            start_date_text=None,
+            vehicle_counts=[
+                {"vehicle_type": "scooter", "count": 3, "count_text": "3 chiếc xe máy"}
+            ],
+        ),
+        body,
+        TODAY,
+    )
+    merged = merge(first, reply, "new_space", TODAY)
+    assert merged.count_check is not None
+    assert (merged.count_check.asked, merged.count_check.given) == (
+        [("scooter", 2)],
+        [("scooter", 3)],
+    )
+    assert replies.questions(merged, "new_space", "vi").startswith(
+        "Số lượng xe: yêu cầu của Quý khách là 2 xe máy, nhưng email trả lời có thông tin cho "
+        "3 xe máy."
+    )
+
+
 def test_for_vehicle_gives_one_vehicle_for_approval() -> None:
     extracted = check(output(), EMAIL, TODAY)
     second = analysis.for_vehicle(extracted, 1)
@@ -214,16 +342,63 @@ def test_a_date_that_reads_two_ways_is_asked_about() -> None:
     assert extracted.start_date.ambiguous
     assert analysis.needs_asking(extracted, "new_space")
     vi = replies.questions(extracted, "new_space", "vi").split(replies.DETAIL_SEPARATOR)
+    # The customer confirms the date's format; the two readings are not spelled out.
     assert vi == [
-        'Ngày bắt đầu gửi xe: "03/04/2027" có thể là ngày 3 tháng 4 năm 2027 hoặc ngày 4 '
-        "tháng 3 năm 2027. Quý khách vui lòng cho biết đúng ngày nào (ví dụ: ngày 5 tháng 12 "
-        "năm 2026)."
+        'Ngày bắt đầu gửi xe: Quý khách vui lòng xác nhận lại ngày "03/04/2027" theo định '
+        "dạng ngày/tháng/năm."
     ]
     en = replies.questions(extracted, "new_space", "en")
     assert en == (
-        'Start date: "03/04/2027" could be 3 April 2027 or 4 March 2027. Please let us know '
-        "which one (for example, 5 December 2026)."
+        'Start date: please confirm the date "03/04/2027" in the format day/month/year '
+        "(dd/mm/yyyy)."
     )
+
+
+def test_after_asking_for_dd_mm_yyyy_the_reply_is_read_day_first() -> None:
+    first = check(output(start_date_text=None), EMAIL.replace("Cả 2 xe", "Xe"), TODAY)
+    assert first.start_date is None
+    # The ask said dd/mm/yyyy, so "03/04/2027" in the reply is 3 April 2027.
+    reply = check(output(start_date_text="03/04/2027"), "Ngày bắt đầu 03/04/2027", TODAY)
+    assert reply.start_date.ambiguous
+    merged = merge(first, reply, "new_space", TODAY)
+    start = merged.start_date
+    assert (start.value, start.ambiguous, start.problem) == (date(2027, 4, 3), False, None)
+    assert analysis.ambiguous_start(merged) is None
+    assert "Start date" not in replies.questions(merged, "new_space", "en")
+
+
+def test_a_date_that_does_not_exist_is_asked_again() -> None:
+    body = EMAIL.replace("giữa tháng sau", "31/02/2027")
+    extracted = check(output(start_date_text="31/02/2027"), body, TODAY)
+    assert extracted.start_date.problem == "invalid"
+    assert "start_date" not in extracted.missing_fields
+    assert analysis.needs_asking(extracted, "new_space")
+    assert replies.questions(extracted, "new_space", "en") == (
+        'Start date: "31/02/2027" is not a valid date. Please send the start date in the '
+        "format day/month/year (dd/mm/yyyy)."
+    )
+
+
+def test_a_past_date_is_told_to_the_customer() -> None:
+    # Staging, 2 Dec 2026: "01/12/2026" reads 1 December or 12 January, both past.
+    today = date(2026, 12, 2)
+    body = EMAIL.replace("giữa tháng sau", "01/12/2026")
+    extracted = check(output(start_date_text="01/12/2026"), body, today)
+    start = extracted.start_date
+    assert (start.value, start.ambiguous, start.problem) == (date(2026, 12, 1), False, "past")
+    assert analysis.needs_asking(extracted, "new_space")
+    vi = replies.questions(extracted, "new_space", "vi")
+    assert vi == (
+        "Ngày bắt đầu gửi xe: ngày 01/12/2026 đã qua. Quý khách vui lòng gửi ngày bắt đầu mới "
+        "theo định dạng ngày/tháng/năm."
+    )
+    # The thanks never repeat the past date as the start.
+    assert "start_date" not in replies.facts_for(extracted, "vi")
+    # A past date that reads one way only ("20/11/2026") is told the same way.
+    one_way = check(
+        output(start_date_text="20/11/2026"), EMAIL.replace("giữa tháng sau", "20/11/2026"), today
+    )
+    assert one_way.start_date.problem == "past"
 
 
 def test_one_confirmation_lists_every_vehicle() -> None:

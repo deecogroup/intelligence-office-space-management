@@ -264,7 +264,7 @@ def test_switch_to_english_regenerates_and_keeps_the_earlier_text(
     newest, earlier = read.drafts
     assert (newest.status, newest.language, newest.trigger) == ("current", "en", "language_switch")
     assert newest.created_by == "staff-1"
-    assert "Dear customer" in (newest.body or "")
+    assert (newest.body or "").startswith("Dear Member of Tenant Co - Tenant Co,")
     assert (earlier.status, earlier.language, earlier.body) == ("replaced", "vi", vi_text)
     assert earlier.replaced_at is not None
     assert read.status == statuses.AI_DRAFT_READY
@@ -480,7 +480,8 @@ def test_the_mock_drafts_in_both_languages(session: Session, account, make_messa
     labelling.label_request(
         session, account.tenant_id, request_id, settings=SETTINGS, transport=MockTransport()
     )
-    for language, greeting in (("vi", "Kính gửi Quý khách"), ("en", "Dear Customer,")):
+    named = "Member of Tenant Co - Tenant Co,"
+    for language, greeting in (("vi", f"Kính gửi {named}"), ("en", f"Dear {named}")):
         row = drafting.draft_request(
             session,
             account.tenant_id,
@@ -787,4 +788,8 @@ def test_the_task_tells_the_model_where_the_free_space_paragraph_goes() -> None:
     assert replies.task_for("acknowledge", free_spaces=False) == replies.INSTRUCTIONS["acknowledge"]
     task = replies.task_for("ask_missing_details", free_spaces=True)
     assert task.endswith(replies.FREE_SPACES_TASK)
-    assert "{{free_spaces}}" in task and "before anything you ask for" in task
+    assert "{{free_spaces}}" in task and "before {{missing_details}}" in task
+    # The follow-up ask has no sentence confirming what was asked: the paragraph goes after
+    # its opening sentence (the thanks), or the model left it out and the draft failed.
+    follow_up = replies.task_for("ask_remaining_details", free_spaces=True)
+    assert "opening sentence (the thanks" in follow_up

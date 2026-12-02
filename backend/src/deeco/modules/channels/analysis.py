@@ -159,6 +159,9 @@ class DateValue(BaseModel):
     ambiguous: bool = False
     # Both readings of an ambiguous date, day first.
     candidates: list[date] = Field(default_factory=list)
+    # What the draft tells the customer about the date: `invalid`, written as a date that
+    # does not exist ("31/02/2027", "15/13/2026"); `past`, already gone ("value" is set).
+    problem: Literal["invalid", "past"] | None = None
 
 
 class Extracted(BaseModel):
@@ -192,6 +195,16 @@ class Extracted(BaseModel):
     # Normalised plates given for more than one of `vehicles`: the draft asks the customer
     # to check them.
     duplicate_plates: list[str] = Field(default_factory=list)
+    # A reply gave other vehicles than the request asked for (one missing, or more than
+    # asked): the draft asks the customer to confirm the number of vehicles.
+    count_check: "CountCheck | None" = None
+
+
+class CountCheck(BaseModel):
+    """(vehicle type, how many) the request asked for, and what a reply then gave."""
+
+    asked: list[tuple[VehicleType, int]]
+    given: list[tuple[VehicleType, int]]
 
 
 class VehicleDetails(BaseModel):
@@ -263,21 +276,31 @@ def date_to_confirm(extracted: Extracted | None) -> DateValue | None:
 
 def needs_asking(extracted: Extracted | None, request_type: str | None) -> bool:
     """The draft asks the customer something: missing details, a plate given for two
-    vehicles, or the start date read from a part of a month (until an exact date comes)."""
+    vehicles, the number of vehicles when a reply gave other vehicles than asked, or the
+    start date read from a part of a month (until an exact date comes)."""
     if missing_required(extracted, request_type):
         return True
     if request_type not in REGISTRATION_TYPES or extracted is None:
         return False
     return (
         bool(extracted.duplicate_plates)
+        or extracted.count_check is not None
+        or start_problem(extracted) is not None
         or date_to_confirm(extracted) is not None
         or ambiguous_start(extracted) is not None
     )
 
 
+def start_problem(extracted: Extracted | None) -> DateValue | None:
+    """The start date is not a real date, or has already passed: the draft tells the
+    customer and asks for the date again."""
+    start = extracted.start_date if extracted else None
+    return start if start is not None and start.problem is not None else None
+
+
 def ambiguous_start(extracted: Extracted | None) -> DateValue | None:
-    """The start date reads two ways ("03/04/2027": 3 April or 4 March), both still to come:
-    the draft asks which one, and approval waits for it."""
+    """The start date reads two ways ("03/04/2027": 3 April or 4 March): the draft asks the
+    customer to confirm the date as day/month/year, and approval waits for it."""
     start = extracted.start_date if extracted else None
     return start if start is not None and start.ambiguous and len(start.candidates) > 1 else None
 
@@ -386,20 +409,25 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
     again, against the day of the reply."""
     before, now = _values(previous), _values(latest)
     kept: dict[str, object] = {f: now[f] if _has_value(now[f]) else before[f] for f in FIELDS}
-    kept["vehicle_counts"] = latest.vehicle_counts or previous.vehicle_counts
+    reply_start = latest.start_date
+    if reply_start is not None and reply_start.ambiguous and _date_was_asked(previous):
+        # Every question about the start date asks for day/month/year (dd/mm/yyyy), so the
+        # answer is read that way and not asked about again.
+        kept["start_date"] = _past_checked(day_first(reply_start), today)
+    kept["vehicle_counts"] = _merge_counts(previous.vehicle_counts, latest.vehicle_counts)
     if latest.vehicle_counts and not _has_value(now["vehicle_type"]):
         # New counts replace the earlier type: "2 cars and 1 scooter" after "a car".
         kept["vehicle_type"] = latest.vehicle_type
     if latest.vehicles:
-        # Vehicle by vehicle, in the order of the emails: "xe số 2" in the reply is the
-        # second vehicle of the first email.
-        earlier = vehicle_list(previous)
-        kept["vehicles"] = [
-            _merge_vehicle(earlier[i] if i < len(earlier) else None, vehicle)
-            for i, vehicle in enumerate(latest.vehicles)
-        ] + earlier[len(latest.vehicles) :]
+        kept["vehicles"] = _merge_vehicles(vehicle_list(previous), latest.vehicles)
+    elif previous.vehicles and _any_vehicle_value(_single_vehicle(latest)):
+        # A reply about one of several vehicles ("the car: ..."): it fills that vehicle,
+        # matched by type, instead of being lost when the vehicles are listed again.
+        kept["vehicles"] = _merge_vehicles(previous.vehicles, [_single_vehicle(latest)])
+        kept.update(vehicle_owner=None, plate=None, vehicle_model=None)
     else:
         kept["vehicles"] = previous.vehicles
+    kept["count_check"] = _count_check(previous, latest)
     merged = latest.model_copy(update=kept)
     listed = {f for f in latest.missing_fields if f in FIELDS}
     return _finish(merged, request_type, today, listed)
@@ -524,6 +552,82 @@ def _any_vehicle_value(vehicle: VehicleDetails) -> bool:
     return any(getattr(vehicle, f) is not None for f in ("vehicle_owner", "plate", "vehicle_model"))
 
 
+def _date_was_asked(previous: Extracted) -> bool:
+    """The draft before this reply asked for the start date (missing, read two ways, read
+    from a part of a month, not a real date or already past): always as dd/mm/yyyy."""
+    start = previous.start_date
+    return (
+        start is None
+        or start.value is None
+        or start.ambiguous
+        or start.problem is not None
+        or start.source == "period"
+    )
+
+
+def _count_check(previous: Extracted, latest: Extracted) -> CountCheck | None:
+    """A reply that numbers or lists its vehicles is compared with what the request asked
+    for, per type: one missing, or more than asked, and the customer is asked to confirm
+    the number, once. A reply that says nothing about the vehicles keeps the check; the
+    next reply about them (counts, a list or one vehicle's details) is the answer and
+    clears it, and so does a reply that matches the request."""
+    about_vehicles = bool(latest.vehicle_counts or latest.vehicles) or _any_vehicle_value(
+        _single_vehicle(latest)
+    )
+    if not about_vehicles:
+        return previous.count_check
+    if previous.count_check is not None:
+        return None
+    given = requested_vehicles(latest) if latest.vehicle_counts or latest.vehicles else []
+    if not given:
+        # One vehicle's details, or vehicles with no type: nothing to compare.
+        return None
+    asked = requested_vehicles(previous)
+    if not asked or dict(given) == dict(asked):
+        return None
+    return CountCheck(asked=asked, given=given)
+
+
+def _merge_counts(earlier: list[VehicleCount], latest: list[VehicleCount]) -> list[VehicleCount]:
+    """Per type: the reply's count wins for the types it names, and a type it does not name
+    keeps the earlier count. "1 car and 5 motorbikes", then a reply listing the 5 motorbikes
+    only, is still 1 car and 5 motorbikes: the car is asked about, never dropped."""
+    named = {c.vehicle_type: c for c in latest}
+    merged = [named.pop(c.vehicle_type, c) for c in earlier]
+    return merged + list(named.values())
+
+
+def _merge_vehicles(
+    earlier: list[VehicleDetails], latest: list[VehicleDetails]
+) -> list[VehicleDetails]:
+    """Vehicle by vehicle, in the order of the emails: "xe số 2" in the reply is the second
+    vehicle of the first email. A reply vehicle of another type than the one in its place
+    fills the next earlier vehicle of its own type instead, so a scooter never overwrites
+    the car (the customer may number only the vehicles they write about). The earlier
+    order is kept, and reply vehicles with no place are added at the end."""
+    merged = list(earlier)
+    used: set[int] = set()
+    extra: list[VehicleDetails] = []
+
+    def fits(i: int, vehicle: VehicleDetails) -> bool:
+        kind = earlier[i].vehicle_type
+        return i not in used and (
+            kind is None or vehicle.vehicle_type is None or kind == vehicle.vehicle_type
+        )
+
+    for position, vehicle in enumerate(latest):
+        if position < len(earlier) and fits(position, vehicle):
+            place = position
+        else:
+            place = next((i for i in range(len(earlier)) if fits(i, vehicle)), None)
+        if place is None:
+            extra.append(vehicle)
+            continue
+        used.add(place)
+        merged[place] = _merge_vehicle(earlier[place], vehicle)
+    return merged + extra
+
+
 def _merge_vehicle(earlier: VehicleDetails | None, latest: VehicleDetails) -> VehicleDetails:
     if earlier is None:
         return latest
@@ -566,8 +670,9 @@ def clip(text: str, limit: int) -> str:
 
 def _has_value(value: object) -> bool:
     if isinstance(value, DateValue):
-        # An ambiguous date still needs staff, but it is not missing from the email.
-        return value.value is not None or value.ambiguous
+        # An ambiguous or invalid date still needs an answer, but it is not missing from
+        # the email: the draft asks about it on its own line.
+        return value.value is not None or value.ambiguous or value.problem is not None
     return value is not None
 
 
@@ -646,12 +751,32 @@ def _date_field(
         upcoming = [d for d in parsed.candidates if d >= today]
         if len(upcoming) == 1:
             return DateValue(text=parsed.text, value=upcoming[0], source="text")
+        if not upcoming and parsed.candidates:
+            # Both readings past: read day first, and the customer is told it has passed.
+            return _past_checked(day_first(parsed), today)
         return parsed
     if parsed.value is not None:
+        return _past_checked(parsed, today)
+    if parsed.problem is not None:
         return parsed
     if relative is not None and _plausible(relative, today):
         return DateValue(text=parsed.text, value=relative, source="relative")
     return parsed
+
+
+def day_first(value: DateValue) -> DateValue:
+    """An ambiguous date read day first, as BeBee writes dates and as the customer was asked
+    to (dd/mm/yyyy). Any other date unchanged."""
+    if not value.ambiguous or not value.candidates:
+        return value
+    return DateValue(text=value.text, value=value.candidates[0], source="text")
+
+
+def _past_checked(value: DateValue, today: date) -> DateValue:
+    """A date read from the text and already past is kept, marked `past` for the draft."""
+    if value.value is not None and value.source == "text" and value.value < today:
+        return value.model_copy(update={"problem": "past"})
+    return value
 
 
 def _plausible(value: date, today: date) -> bool:
@@ -773,7 +898,7 @@ def parse_date_text(text: str, today: date) -> DateValue:
             month = int(word["n"]) if "n" in word.groupdict() else _MONTHS[word["m"]]
             year = int(word["y"]) if word["y"] else None
             value = _resolve(int(word["d"]), month, year, today)
-            return DateValue(text=text, value=value, source="text" if value else None)
+            return _read(text, value)
     part = _month_part(folded, today)
     if part is not None:
         return DateValue(text=text, value=part, source="period")
@@ -789,8 +914,14 @@ def parse_date_text(text: str, today: date) -> DateValue:
         readings.append(_resolve(month, day, year, today))
         candidates = [r for r in readings if r is not None]
         return DateValue(text=text, value=None, source=None, ambiguous=True, candidates=candidates)
-    value = readings[0]
-    return DateValue(text=text, value=value, source="text" if value else None)
+    return _read(text, readings[0])
+
+
+def _read(text: str, value: date | None) -> DateValue:
+    """A date written in full: its value, or `invalid` when no such day exists."""
+    if value is None:
+        return DateValue(text=text, value=None, source=None, problem="invalid")
+    return DateValue(text=text, value=value, source="text")
 
 
 def _resolve(day: int, month: int, year: int | None, today: date) -> date | None:
