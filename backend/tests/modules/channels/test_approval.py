@@ -731,3 +731,46 @@ def test_the_lease_limit_counts_every_vehicle_approved_together(client, make_req
     body = proposal_all(client, request_id)
     [lease] = [c for c in body["checks"] if c["key"] == "space_limit"]
     assert lease["level"] == "block" and "only 1 more fit, not 2" in lease["text"]
+
+
+def test_a_vehicle_the_email_did_not_describe_can_be_taken_off(
+    client, make_request, mailbox
+) -> None:
+    # "3 scooters", but plates for two: the third line is empty.
+    extracted = _two_scooters()
+    extracted["vehicles"].append(
+        {
+            "vehicle_type": "scooter",
+            "vehicle_owner": None,
+            "plate": None,
+            "vehicle_model": None,
+            "missing_fields": ["vehicle_owner", "plate", "vehicle_model"],
+        }
+    )
+    request_id = make_request(extracted=extracted)
+    _free_scooters(client)
+    body = proposal_all(client, request_id)
+    assert [line["removable"] for line in body["lines"]] == [False, False, True]
+    assert body["reply"] is None  # the third line has no vehicle yet
+
+    # A line with a plate stays.
+    response = client.post(
+        f"/api/v1/requests/{request_id}/approval-all", json={"removed": [0]}, headers=HEADERS
+    )
+    assert response.status_code == 422, response.text
+
+    kept = proposal_all(client, request_id, {"removed": [2]})
+    assert [line["index"] for line in kept["lines"]] == [0, 1]
+    assert [v["index"] for v in kept["removed"]] == [2]
+    assert "We confirm 2 parking spaces" in kept["reply"]["body"]
+
+    payload = _approve_all_body(kept) | {"removed": [2]}
+    response = client.post(
+        f"/api/v1/requests/{request_id}/approve-all", json=payload, headers=HEADERS
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["sent"] is True
+    # Nothing is left waiting: the request is done.
+    assert result["request"]["status"] == statuses.SENT
+    assert len(allocations(client, request_id)) == 2

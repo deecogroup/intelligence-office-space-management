@@ -6,6 +6,10 @@ so the customer is not sent an email per vehicle. Each vehicle's line is worked 
 one-vehicle screen (`approval.proposal` with `vehicle_index`), with the spaces and cards the
 other lines take kept out of its defaults. Approving saves every allocation in one
 transaction (all or none), then sends the one reply and closes the request as Sent.
+
+When the customer names more vehicles than they describe ("3 cars", plates for two), the
+lines with no plate in the email can be taken off (`removed`): they get no space or card,
+are left out of the lease check and the confirmation, and do not keep the request open.
 """
 
 import uuid
@@ -15,6 +19,7 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
+from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError
 from deeco.modules.channels import (
     approval,
@@ -35,6 +40,7 @@ from deeco.modules.channels.schemas import (
     ApprovalReply,
     ApproveAllInput,
     ChannelAccountRead,
+    EmailVehicle,
     RequestRead,
 )
 from deeco.modules.directory import service as directory
@@ -61,6 +67,7 @@ def proposal_all(
     by_index = {c.index: c for c in choices.lines}
     if any(i >= len(listed) for i in by_index):
         raise BusinessRuleError("A line names a vehicle the request does not have.")
+    removed = _removed(listed, choices.removed)
 
     # Staff's own picks are kept out of every other line's defaults.
     picked_spaces = {c.index: c.space_id for c in choices.lines if c.space_id}
@@ -73,6 +80,8 @@ def proposal_all(
     taken_cards: set[str] = set()
     lines: list[ApprovalLine] = []
     for vehicle in listed:
+        if vehicle.index in removed:
+            continue
         choice = by_index.get(vehicle.index)
         line = approval.proposal(
             session,
@@ -108,6 +117,7 @@ def proposal_all(
                 duplicate_plate=vehicle.duplicate_plate,
                 already_approved=done,
                 proposal=line,
+                removable=_removable(vehicle),
             )
         )
 
@@ -155,6 +165,7 @@ def proposal_all(
         reply=reply,
         ai_draft=approval._ai_draft(request),
         approved=request.allocations,
+        removed=[v for v in listed if v.index in removed],
     )
 
 
@@ -185,6 +196,9 @@ def approve_all(
     indexes = [line.index for line in data.lines]
     if len(set(indexes)) != len(indexes) or any(i >= len(listed) for i in indexes):
         raise BusinessRuleError("Each vehicle of the request is approved once.")
+    removed = _removed(listed, data.removed)
+    if removed & set(indexes):
+        raise BusinessRuleError("A vehicle taken off is not approved.")
     for line in data.lines:
         if listed[line.index].duplicate_plate:
             raise BusinessRuleError(
@@ -226,9 +240,19 @@ def approve_all(
         v
         for v in listed
         if v.index not in indexes
+        and v.index not in removed
         and (v.plate_text is None or directory.normalize_plate(v.plate_text) not in held)
     ]
     if created_any:
+        if removed:
+            audit.record(
+                tenant_id=tenant_id,
+                actor=actor,
+                action="remove_vehicle_lines",
+                entity="request",
+                entity_id=request.id,
+                changes={"removed_by": actor_name, "vehicles": sorted(i + 1 for i in removed)},
+            )
         approval._leave_waitlist(session, tenant_id, request, actor)
         if not waiting:
             approval.release_unused_holds(session, tenant_id, request, actor)
@@ -256,6 +280,26 @@ def approve_all(
             send_error=str(exc),
         )
     return ApprovalAllResult(request=read, allocations=allocations, sent=True)
+
+
+def _removable(vehicle: EmailVehicle) -> bool:
+    """A line the email gave no plate for, not approved: staff may take it off."""
+    return vehicle.plate_text is None and not vehicle.approved
+
+
+def _removed(listed: list[EmailVehicle], wanted: list[int]) -> set[int]:
+    """The lines staff took off, checked: each one removable, and one line left at least."""
+    removed = set(wanted)
+    if any(i >= len(listed) for i in removed):
+        raise BusinessRuleError("A line names a vehicle the request does not have.")
+    for i in sorted(removed):
+        if not _removable(listed[i]):
+            raise BusinessRuleError(
+                f"Vehicle {i + 1} has a plate in the email, so it cannot be taken off."
+            )
+    if len(removed) >= len(listed):
+        raise BusinessRuleError("Keep one vehicle at least.")
+    return removed
 
 
 def _lease_checks(

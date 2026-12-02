@@ -155,7 +155,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   transaction (all or none, `approval._allocate`), then sends one confirmation
   (`templates.allocations_confirmation`) and closes the request as Sent; lines already
   approved are kept (retry after a failed send). A vehicle is approved when an allocation
-  from the request holds its plate. A plate written twice blocks.
+  from the request holds its plate. A plate written twice blocks. A line the email gave no
+  plate for (`ApprovalLine.removable`: "3 cars", plates for two) can be taken off
+  (`removed` on both calls, one line kept at least): no space or card, left out of the lease
+  check and the confirmation, not waiting, so the request closes as Sent; audit
+  `remove_vehicle_lines`.
 - A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
   (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
   `period`; the draft asks the customer to confirm it until an exact date comes.

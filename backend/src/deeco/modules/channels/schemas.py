@@ -643,6 +643,8 @@ class ApprovalAllChoices(BaseModel):
 
     start_date: date | None = None
     lines: list[ApprovalAllLineChoice] = Field(default_factory=list, max_length=20)
+    # Vehicles staff took off: the email named no plate for them (`ApprovalLine.removable`).
+    removed: list[int] = Field(default_factory=list, max_length=20)
 
 
 class ApprovalLine(BaseModel):
@@ -657,6 +659,9 @@ class ApprovalLine(BaseModel):
     duplicate_plate: bool
     already_approved: ParkedVehicle | None
     proposal: ApprovalProposal
+    # The email gave no plate for it (the customer named more vehicles than they
+    # described), so staff may take it off this approval.
+    removable: bool = False
 
 
 class ApprovalAll(BaseModel):
@@ -680,6 +685,8 @@ class ApprovalAll(BaseModel):
     reply: ApprovalReply | None
     ai_draft: ApprovalDraft | None = None
     approved: list[ParkedVehicle]
+    # The vehicles staff took off, as the email gives them (no plate).
+    removed: list[EmailVehicle] = Field(default_factory=list)
 
 
 class ApproveAllLine(BaseModel):
@@ -706,6 +713,8 @@ class ApproveAllInput(BaseModel):
 
     start_date: date
     lines: list[ApproveAllLine] = Field(min_length=1, max_length=20)
+    # Vehicles staff took off (no plate in the email): not approved, and not waiting.
+    removed: list[int] = Field(default_factory=list, max_length=20)
     confirm_short_notice: bool = False
     reply_body: str = Field(min_length=1, max_length=20000)
     idempotency_key: str = Field(min_length=8, max_length=100)

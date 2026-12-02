@@ -597,6 +597,8 @@ export type ApprovalLine = {
   duplicate_plate: boolean;
   already_approved: ParkedVehicle | null;
   proposal: ApprovalProposal;
+  /** The email gave no plate for it: staff may take it off this approval. */
+  removable: boolean;
 };
 
 /** Approve every vehicle of a request at once, with one confirmation. */
@@ -617,6 +619,8 @@ export type ApprovalAll = {
   reply: ApprovalProposal["reply"];
   ai_draft: ApprovalProposal["ai_draft"];
   approved: ParkedVehicle[];
+  /** The vehicles staff took off, as the email gives them. */
+  removed: EmailVehicle[];
 };
 
 export type ApprovalAllResult = {
