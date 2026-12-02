@@ -868,85 +868,63 @@ def _build_notice_email(
 ) -> tuple[str, str]:
     """Build the subject and plain-text body for a payment notice email.
 
-    Returns (subject_vi, body_vi) — Vietnamese is the primary language.
-    English version is included below the Vietnamese block. A corrected notice (US-14)
-    starts with the notice it replaces, the old and new totals and the difference.
+    A short notice only: the greeting, the period, the total and a pointer to the attached
+    PDF, which carries the per-vehicle breakdown (so the email is not repeated). Vietnamese
+    first, English below. A corrected notice (US-14) also states the notice it replaces and
+    the difference.
     """
     month_vi = detail.period_month
     year = detail.period_year
     num = detail.notice_number or ""
-
+    company = detail.company_name or "Quý khách"
     total_all = sum(line.total for line in detail.lines)
+
     correction_vi = correction_en = ""
     if replaces is not None:
         old_total = _total(replaces)
         diff = total_all - old_total
         correction_vi = (
-            f"Thông báo này thay thế thông báo {replaces.notice_number}.\n"
-            f"Tổng cũ: {_vi_number(old_total)} VND. Tổng mới: {_vi_number(total_all)} VND. "
-            f"Chênh lệch: {_vi_number(diff, signed=True)} VND.\n\n"
+            f"Thông báo này thay thế thông báo {replaces.notice_number}. "
+            f"Tổng cũ: {_vi_number(old_total)} VND; tổng mới: {_vi_number(total_all)} VND; "
+            f"chênh lệch: {_vi_number(diff, signed=True)} VND.\n\n"
         )
         correction_en = (
-            f"This notice replaces notice {replaces.notice_number}.\n"
-            f"Old total: {int(old_total):,} VND. New total: {int(total_all):,} VND. "
-            f"Difference: {int(diff):+,} VND.\n\n"
+            f"This notice replaces notice {replaces.notice_number}. "
+            f"Old total: {int(old_total):,} VND; new total: {int(total_all):,} VND; "
+            f"difference: {int(diff):+,} VND.\n\n"
         )
 
-    # --- Vietnamese block ---
-    lines_vi = []
-    for line in detail.lines:
-        if line.line_type == "allocation":
-            unit_label = "nguyên tháng" if line.billing_unit == "full_month" else "nửa tháng"
-            vtype = "xe máy" if line.vehicle_type == "scooter" else "ô tô"
-            amt_vi = (
-                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
-                f" = {_vi_number(line.total)}"
-            )
-            lines_vi.append(f"  {vtype} ({unit_label}): {amt_vi} VND")
-        else:
-            label_vi = line.description or "Phí thẻ"
-            amt_vi = (
-                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
-                f" = {_vi_number(line.total)}"
-            )
-            lines_vi.append(f"  {label_vi}: {amt_vi} VND")
-
     body_vi = (
-        f"Thông báo thanh toán phí đậu xe tháng {month_vi:02d}/{year}\n"
-        f"Số phiếu: {num}\n\n"
+        f"Kính gửi Quý Công ty {company},\n\n"
+        f"BeBee xin gửi đề nghị thanh toán phí gửi xe tháng {month_vi:02d}/{year} "
+        f"(số phiếu {num}).\n\n"
         + correction_vi
-        + "Chi tiết:\n"
-        + "\n".join(lines_vi)
-        + f"\n\nTổng cộng: {_vi_number(total_all)} VND\n\n"
+        + f"Tổng cộng: {_vi_number(total_all)} VND.\n"
+        "Chi tiết danh sách xe và phí có trong tệp PDF đính kèm.\n\n"
+        "Quý Công ty vui lòng kiểm tra; nếu không có điều chỉnh, BeBee sẽ xuất hóa đơn GTGT.\n"
         "Vui lòng thanh toán trước ngày 15 của tháng tiếp theo.\n"
-        "Nếu có thắc mắc, vui lòng phản hồi email này kèm số phiếu.\n"
+        "Nếu có thắc mắc, vui lòng phản hồi email này kèm số phiếu.\n\n"
+        "Trân trọng,\nBan quản lý BeBee\n"
     )
-
-    # --- English block ---
-    lines_en = []
-    for line in detail.lines:
-        if line.line_type == "allocation":
-            unit_label = "full month" if line.billing_unit == "full_month" else "half month"
-            vtype = "scooter" if line.vehicle_type == "scooter" else "car"
-            amt_en = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
-            lines_en.append(f"  {vtype} ({unit_label}): {amt_en} VND")
-        else:
-            label_en = line.description or "Card fee"
-            amt_en = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
-            lines_en.append(f"  {label_en}: {amt_en} VND")
 
     body_en = (
-        f"\n---\nParking fee notice for {month_vi:02d}/{year}\n"
-        f"Notice number: {num}\n\n"
+        f"\n---\nDear {company},\n\n"
+        f"Please find BeBee's parking fee notice for {month_vi:02d}/{year} "
+        f"(notice {num}).\n\n"
         + correction_en
-        + "Details:\n"
-        + "\n".join(lines_en)
-        + f"\n\nTotal: {int(total_all):,} VND\n\n"
+        + f"Total: {int(total_all):,} VND.\n"
+        "The per-vehicle list and the fees are in the attached PDF.\n\n"
+        "Please review; if there is nothing to adjust, BeBee will issue the VAT invoice.\n"
         "Please settle by the 15th of the following month.\n"
-        "Reply to this email quoting the notice number if you have questions.\n"
+        "Reply to this email quoting the notice number if you have questions.\n\n"
+        "Best regards,\nBeBee Management\n"
     )
 
-    prefix = "Thông báo phí đã điều chỉnh" if replaces is not None else "Thông báo phí đậu xe"
+    prefix = (
+        "Thông báo phí đã điều chỉnh"
+        if replaces is not None
+        else "Đề nghị thanh toán phí gửi xe"
+    )
     subject = f"{prefix} tháng {month_vi:02d}/{year} – {num}"
     return subject, body_vi + body_en
 

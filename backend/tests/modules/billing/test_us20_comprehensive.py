@@ -262,17 +262,22 @@ class TestAC4_EmailAndBatching:
         priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
         priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
         [(_, _, msg, _)] = mailbox.sent
-        assert "Thông báo thanh toán phí đậu xe" in msg.body
-        assert "Parking fee notice" in msg.body
+        assert "Kính gửi Quý Công ty" in msg.body  # Vietnamese greeting
+        assert "parking fee notice" in msg.body  # English block
 
-    def test_email_body_has_line_details(self, priced: TestClient, mailbox: FakeMailbox):
+    def test_email_is_short_and_points_to_pdf(self, priced: TestClient, mailbox: FakeMailbox):
+        """The email is a short notice: a greeting, the total and a pointer to the attached
+        PDF. The per-vehicle breakdown lives in the PDF, not repeated in the body."""
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
         priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
         [(_, _, msg, _)] = mailbox.sent
-        assert "xe máy" in msg.body or "scooter" in msg.body
-        assert "250.000" in msg.body or "250,000" in msg.body
+        assert "PDF đính kèm" in msg.body
+        assert "attached PDF" in msg.body
+        assert "Tổng cộng:" in msg.body
+        # No per-line breakdown in the body — it is in the PDF.
+        assert "nguyên tháng" not in msg.body and "full month" not in msg.body
 
     def test_send_ready_respects_daily_limit(self, priced: TestClient, mailbox: FakeMailbox):
         priced.app.state.settings.billing_daily_send_limit = 1
