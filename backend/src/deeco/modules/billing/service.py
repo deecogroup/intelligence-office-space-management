@@ -897,9 +897,7 @@ def _build_notice_email(
     body_vi = (
         f"Kính gửi Quý Công ty {company},\n\n"
         f"BeBee xin gửi đề nghị thanh toán phí gửi xe tháng {month_vi:02d}/{year} "
-        f"(số phiếu {num}).\n\n"
-        + correction_vi
-        + f"Tổng cộng: {_vi_number(total_all)} VND.\n"
+        f"(số phiếu {num}).\n\n" + correction_vi + f"Tổng cộng: {_vi_number(total_all)} VND.\n"
         "Chi tiết danh sách xe và phí có trong tệp PDF đính kèm.\n\n"
         "Quý Công ty vui lòng kiểm tra; nếu không có điều chỉnh, BeBee sẽ xuất hóa đơn GTGT.\n"
         "Vui lòng thanh toán trước ngày 15 của tháng tiếp theo.\n"
@@ -910,9 +908,7 @@ def _build_notice_email(
     body_en = (
         f"\n---\nDear {company},\n\n"
         f"Please find BeBee's parking fee notice for {month_vi:02d}/{year} "
-        f"(notice {num}).\n\n"
-        + correction_en
-        + f"Total: {int(total_all):,} VND.\n"
+        f"(notice {num}).\n\n" + correction_en + f"Total: {int(total_all):,} VND.\n"
         "The per-vehicle list and the fees are in the attached PDF.\n\n"
         "Please review; if there is nothing to adjust, BeBee will issue the VAT invoice.\n"
         "Please settle by the 15th of the following month.\n"
@@ -921,9 +917,7 @@ def _build_notice_email(
     )
 
     prefix = (
-        "Thông báo phí đã điều chỉnh"
-        if replaces is not None
-        else "Đề nghị thanh toán phí gửi xe"
+        "Thông báo phí đã điều chỉnh" if replaces is not None else "Đề nghị thanh toán phí gửi xe"
     )
     subject = f"{prefix} tháng {month_vi:02d}/{year} – {num}"
     return subject, body_vi + body_en
