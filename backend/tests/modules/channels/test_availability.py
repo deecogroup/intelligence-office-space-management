@@ -36,12 +36,12 @@ NO_TYPE_EMAIL = (
 )
 
 ACK = (
-    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\nBeBee "
+    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\nBeBee "
     "staff will check it and reply soon.\n\nKind regards,\nBeBee Parking"
 )
 # US-06: the question carries the list code writes of what is missing.
 ASK = (
-    "Dear customer,\n\nThank you for request {{request_number}}. Please reply with these "
+    "Dear customer,\n\nThank you for your request. Please reply with these "
     "details:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 
@@ -176,8 +176,8 @@ def test_free_car_spaces_are_recorded_with_candidates(
     # The draft only acknowledges: the AI places code's paragraph but never sees it.
     [draft] = read.drafts
     assert draft.instruction == "acknowledge"
-    assert "There is a free car space" in (draft.body or "")
-    assert "There is a free" not in draft_call(wired)
+    assert "**We currently have a car parking space available" in (draft.body or "")
+    assert "We currently have" not in draft_call(wired)
 
 
 def test_full_scooter_zone_records_none_free(session: Session, account, wired, checked) -> None:
@@ -216,7 +216,7 @@ def test_missing_vehicle_type_asks_for_it_and_runs_no_check(
     assert draft.instruction == "ask_missing_details"
     assert "missing details: vehicle_type" in draft_call(wired)
     # Code writes the list: only the vehicle type is asked for.
-    assert "- Car or scooter" in (draft.body or "")
+    assert "details:\nVehicle type: Car or scooter\n\nKind regards" in (draft.body or "")
     assert "Licence plate" not in (draft.body or "")
 
 
@@ -349,7 +349,7 @@ MULTI_EMAIL = (
 
 
 ASK_WITH_SPACES = (
-    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{free_spaces}}\n\n"
+    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\n"
     "Please reply with these details:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 
@@ -393,11 +393,12 @@ def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
     [draft] = [d for d in read.drafts if d.status == "current"]
     assert draft.body is not None
     assert (
-        ".\n\nThere are free spaces for the 3 scooters from 15/12/2026. For cars, there is 1 "
-        "free space at the moment, not the 2 you asked for. BeBee staff confirm the spaces when "
-        "they approve the request.\n\nPlease reply with these details:\n- Vehicle "
+        ".\n\n**We currently have parking spaces available for the 3 scooters from 15/12/2026.** "
+        "**We currently have only 1 car parking space available, which is not enough for the 2 "
+        "cars you requested.** Please note that all parking requests are subject to "
+        "confirmation by BeBee staff.\n\nPlease reply with these details:\nVehicle "
     ) in draft.body
     # Details for the first vehicle only: the other four are asked for one by one.
-    assert "\n- Vehicle 2: Vehicle owner" in draft.body
-    assert "\n- Vehicle 5: Vehicle owner" in draft.body
-    assert "scooters" not in draft_call(wired) and "1 free" not in draft_call(wired)
+    assert "\n\nVehicle 2: Vehicle owner" in draft.body
+    assert "\n\nVehicle 5: Vehicle owner" in draft.body
+    assert "scooters" not in draft_call(wired) and "only 1" not in draft_call(wired)

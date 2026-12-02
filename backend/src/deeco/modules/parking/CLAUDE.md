@@ -93,6 +93,15 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   (`process_ended_allocations`, then `expire_holds`) runs hourly on a worker thread
   (`parking_daily_interval_seconds`) until the job queue (#21); it is the US-12 daily job's
   allocation-ended part too.
+- Hold for a request (US-24 #70, Channels' `holds.py`): a `parking_space_holds` row has a
+  `waitlist_entry_id` or a `request_id` with its `company_id` (0029).
+  `hold_spaces_for_request` (flushes) holds the first free spaces per type until the
+  caller's `expires_at`, refused past the lease or without enough free spaces;
+  `get_request_holds`, `confirm_request_holds`, `release_request_holds` (each space goes to
+  the queue). `check_availability(for_request_id=)` and `create_allocation` treat them as
+  US-09 holds (converted on approval); `expire_holds` ends them too. Active request holds
+  count in `_space_use` (open-ended from `held_from`) except the request's own
+  (`ignore_request_id`).
 
 ## Calls
 

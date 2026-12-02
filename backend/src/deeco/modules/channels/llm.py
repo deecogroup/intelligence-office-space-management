@@ -501,12 +501,12 @@ def analyze_request(
 # draft_reply (US-04; later US-06, US-07, US-13)
 
 DRAFT_TASK = "draft_reply"
-DRAFT_PROMPT_VERSION = "draft_reply.v2"
+DRAFT_PROMPT_VERSION = "draft_reply.v3"
 
 DRAFT_TOOL = Tool(
     name="write_reply",
     description=(
-        "Write the reply BeBee staff will check and send. Use {{name}} placeholders for "
+        "Write the reply to the customer. Use {{name}} placeholders for "
         "every value; write no digits."
     ),
     input_schema={
@@ -586,6 +586,71 @@ def draft_reply(
     )
 
 
+# read_hold_answer (US-24 #70)
+
+HOLD_ANSWER_TASK = "read_hold_answer"
+HOLD_ANSWER_PROMPT_VERSION = "read_hold_answer.v1"
+# A confirmation is short; more than this is cut (the answer is near the top).
+HOLD_ANSWER_LIMIT = 2000
+
+HOLD_ANSWER_TOOL = Tool(
+    name="record_hold_answer",
+    description="Record what the customer's email says about the spaces held for them.",
+    input_schema={
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["answer"],
+        "properties": {
+            "answer": {
+                "type": "string",
+                "enum": ["confirm", "decline", "unclear"],
+                "description": "confirm, decline, or unclear when in any doubt.",
+            }
+        },
+    },
+)
+
+
+class HoldAnswerOutput(BaseModel):
+    answer: Literal["confirm", "decline", "unclear"]
+
+
+def read_hold_answer(
+    session: Session | None,
+    ctx: LlmContext,
+    *,
+    subject: str | None,
+    body: str,
+    settings: Settings,
+    transport: Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """Whether the customer's reply confirms the spaces held for them (US-24): `confirm`,
+    `decline` or `unclear`. A suggestion: code uses `confirm` to let staff approve, and
+    staff can always mark the answer themselves. The model sees only the reply's new text
+    (quoted history cut), no name or address. Raises `LlmUnavailable` or
+    `LlmInvalidOutput` when the call gives up."""
+    latest = strip_quoted(body)[:HOLD_ANSWER_LIMIT]
+    content = (
+        f"<email>\n<subject>{_escape(subject or '')}</subject>\n<body>\n{_escape(latest)}\n"
+        "</body>\n</email>\n\nRecord the answer with the record_hold_answer tool."
+    )
+    result = call_structured(
+        session,
+        task=HOLD_ANSWER_TASK,
+        system=_prompt(HOLD_ANSWER_PROMPT_VERSION),
+        messages=[{"role": "user", "content": content}],
+        tool=HOLD_ANSWER_TOOL,
+        output_type=HoldAnswerOutput,
+        ctx=ctx,
+        prompt_version=HOLD_ANSWER_PROMPT_VERSION,
+        settings=settings,
+        transport=transport,
+        sleep=sleep,
+    )
+    return result.output.answer
+
+
 def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str) -> str:
     """The user message for `draft_reply`. The summary is the AI's own line about customer
     content, so it is escaped like customer text. Its numbers are hidden: the model copied
@@ -597,7 +662,8 @@ def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str
     request = (
         f"<request>\ntype: {view.request_type} ({replies.type_label(view.request_type)})\n"
         f"summary: {_escape(replies.hide_numbers(view.summary_en or ''))}\n"
-        f"missing details: {missing}\n</request>"
+        f"missing details: {missing}\n"
+        f"spaces asked for: {view.spaces_asked}\n</request>"
     )
     return "\n\n".join(
         [

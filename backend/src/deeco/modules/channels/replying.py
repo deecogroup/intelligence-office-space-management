@@ -33,9 +33,11 @@ from deeco.modules.channels import outbound, replies, service, statuses
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import ChannelAccount, ReplyDraft, Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelAccountRead, RequestRead
+from deeco.modules.parking import service as parking
 
 # `needs_review`: approval only, while vehicles of the same request still wait for staff.
-ReplyOutcome = Literal["waiting_for_reply", "sent", "needs_review"]
+# `space_held` (US-24): the automatic reply told the customer spaces are held for them.
+ReplyOutcome = Literal["waiting_for_reply", "sent", "needs_review", "space_held"]
 MAX_NOTE = 1000
 
 # Drafts whose reply asks the customer for details (US-06).
@@ -60,7 +62,7 @@ def send_staff_reply(
 ) -> RequestRead:
     """Send staff's reply and move the request on. Commits. The same `idempotency_key`
     again returns the request as it is, without a second email."""
-    if outcome not in ("waiting_for_reply", "sent", "needs_review"):
+    if outcome not in ("waiting_for_reply", "sent", "needs_review", "space_held"):
         raise BusinessRuleError("Choose whether the reply expects an answer.")
     if not body.strip():
         raise BusinessRuleError("The reply is empty.")
@@ -113,7 +115,9 @@ def send_staff_reply(
 def handle_manually(
     session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, *, note: str, actor: str
 ) -> RequestRead:
-    """Close a request dealt with outside the app (phone, in person). Commits."""
+    """Close a request dealt with outside the app (phone, in person). Spaces still held
+    for it (US-24), confirmed or not, are released in the same transaction: they go to the
+    waitlist or are free again. Commits."""
     note = note.strip()
     if not note:
         raise BusinessRuleError("Write a short note on how it was handled.")
@@ -133,13 +137,16 @@ def handle_manually(
         actor,
         reason=statuses.REASON_HANDLED_MANUALLY,
     )
+    released = parking.release_request_holds(
+        session, tenant_id, request_id, "Request closed by staff.", actor
+    )
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
         action="handle_manually",
         entity="request",
         entity_id=request_id,
-        changes={"note_length": len(note)},
+        changes={"note_length": len(note), "released_spaces": released},
     )
     session.commit()
     return service.get_request(session, tenant_id, request_id)
@@ -167,6 +174,8 @@ def _after_send(
         to_status = statuses.SENT
     elif outcome == "needs_review":
         to_status = statuses.NEEDS_REVIEW
+    elif outcome == "space_held":
+        to_status = statuses.SPACE_HELD
     elif asks:
         to_status = statuses.NEEDS_INFO
     else:
@@ -179,6 +188,8 @@ def _after_send(
         actor,
         reason=statuses.REASON_DETAILS_REQUESTED
         if to_status == statuses.NEEDS_INFO
+        else statuses.REASON_SPACE_HELD
+        if to_status == statuses.SPACE_HELD
         else statuses.REASON_REPLY_SENT,
     )
     audit.record(

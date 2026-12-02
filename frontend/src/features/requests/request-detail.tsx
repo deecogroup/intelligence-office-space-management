@@ -54,6 +54,7 @@ import {
   formatDate,
   formatDateTime,
 } from "./types";
+import { RichText } from "./rich-text";
 
 /**
  * The selected request, beside the list (ui-guide.md, Service requests > Rest of the
@@ -208,6 +209,7 @@ export function RequestDetailPanel({
         </div>
       )}
       <ApprovedPanel detail={detail} />
+      <HoldPanel tenantId={tenantId} detail={detail} onChanged={changed} />
       <AttachmentsBanner detail={detail} />
 
       <Conversation detail={detail} />
@@ -381,7 +383,9 @@ function MessageText({
   message: RequestDetail["messages"][number];
 }) {
   if (!message.has_text) return <p className="sr-faded">(No text)</p>;
-  return <p>{message.body_new ?? message.body_text}</p>;
+  const text = message.body_new ?? message.body_text ?? "";
+  // Our own emails carry bold and italic marks (DC-71); customer text is shown as written.
+  return <p>{message.direction === "out" ? <RichText text={text} /> : text}</p>;
 }
 
 /** The current AI draft, read-only until staff press "Edit draft". */
@@ -398,7 +402,9 @@ function DraftPreview({ draft }: { draft: ReplyDraft }) {
         </span>
       </div>
       <div className="sr-draft">
-        <p className="sr-body">{draft.body}</p>
+        <p className="sr-body">
+          <RichText text={draft.body ?? ""} />
+        </p>
       </div>
     </section>
   );
@@ -1063,6 +1069,8 @@ const DRAFT_FAILURES: Record<string, string> = {
   ai_timeout: "The AI did not answer in time.",
   ai_invalid: "The AI wrote a draft that could not be used.",
   request_changed: "The request changed while the AI was writing.",
+  hold_failed:
+    "A space was taken while the AI was writing, so the spaces could not be held.",
 };
 
 type Outcome = "waiting_for_reply" | "sent";
@@ -1445,12 +1453,20 @@ function ReviewAndApprove({ detail }: { detail: RequestDetail }) {
     detail.allocations.length > 0
   )
     return null;
+  // US-24: spaces held for the customer are approved once they confirm.
+  const heldUnconfirmed = detail.hold !== null && !detail.hold.confirmed;
   const ready =
-    detail.status === "ai_draft_ready" && detail.details_missing.length === 0;
+    !heldUnconfirmed &&
+    (detail.status === "ai_draft_ready" || detail.hold?.confirmed === true) &&
+    detail.details_missing.length === 0;
   const why =
     detail.details_missing.length > 0
       ? "Details are still missing: ask the customer first (reply above)."
-      : detail.status !== "ai_draft_ready"
+      : heldUnconfirmed
+        ? "Spaces are held: approval opens once the customer confirms."
+        : detail.hold?.confirmed
+          ? null
+          : detail.status !== "ai_draft_ready"
         ? "The AI draft is not ready yet; you can still review the approval."
         : detail.availability?.free_count === 0
           ? "The last check found no free space; the approval checks again."
@@ -1465,6 +1481,166 @@ function ReviewAndApprove({ detail }: { detail: RequestDetail }) {
       </Button>
       {why && <span className="sr-note">{why}</span>}
     </>
+  );
+}
+
+const HOLD_ANSWERS: Record<string, string> = {
+  confirm: "Customer confirmed",
+  decline: "Customer said no",
+  unclear: "Reply does not clearly confirm",
+};
+
+/**
+ * US-24 (#70): the spaces held for the customer until they confirm. Approval is blocked until
+ * then; staff can mark a confirmation given another way, or release the spaces.
+ */
+function HoldPanel({
+  tenantId,
+  detail,
+  onChanged,
+}: {
+  tenantId: string;
+  detail: RequestDetail;
+  onChanged: Changed;
+}) {
+  const { message, modal } = App.useApp();
+  const router = useRouter();
+  const [busy, setBusy] = useState<null | "confirm" | "release">(null);
+  const [releasing, setReleasing] = useState(false);
+  const [reason, setReason] = useState("");
+  const hold = detail.hold;
+  if (!hold) return null;
+
+  const post = (
+    action: "confirm" | "release",
+    body: object | undefined,
+    done: string,
+    after?: () => void,
+  ) => {
+    setBusy(action);
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}/hold/${action}`,
+      "POST",
+      body,
+    )
+      .then((next) => {
+        onChanged(next);
+        setReleasing(false);
+        setReason("");
+        message.success(done);
+        after?.();
+      })
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not change the held spaces.")),
+      )
+      .finally(() => setBusy(null));
+  };
+  const confirm = () =>
+    modal.confirm({
+      title: "Mark the customer's confirmation?",
+      content:
+        "Use this when the customer confirmed another way, for example by phone. The spaces stay held and Approve allocation opens.",
+      okText: "Customer confirmed",
+      // Confirmed: approving is the next step, so go straight to it.
+      onOk: () =>
+        post("confirm", undefined, "Confirmation saved.", () =>
+          router.push(`/requests/approve?request=${detail.id}`),
+        ),
+    });
+
+  const spaces = hold.spaces
+    .map(
+      (h) =>
+        `${h.vehicle_type === "car" ? "Car" : "Scooter"} ${h.zone_name} · ${h.space_number}`,
+    )
+    .join(", ");
+  const answer = hold.answer ? HOLD_ANSWERS[hold.answer] : null;
+  const by =
+    hold.answered_by === "ai" ? "read by the AI" : "marked by staff";
+
+  return (
+    <section
+      className={`sr-panel ${hold.confirmed ? "" : "sr-stop"}`}
+      aria-label="Spaces held"
+    >
+      <div className="sr-panel-head">
+        <h3>
+          {hold.confirmed
+            ? "Spaces held: customer confirmed"
+            : "Spaces held until the customer confirms"}
+        </h3>
+      </div>
+      <ul className="sr-checklist">
+        <li>{spaces}</li>
+        {hold.confirmed ? (
+          <li>The hold no longer ends. Approve the allocation when ready.</li>
+        ) : (
+          <>
+            <li>
+              Released at {formatDateTime(hold.expires_at)} unless the customer
+              confirms (1 working day).
+            </li>
+            <li>
+              Friendly reminder to the customer at{" "}
+              {formatDateTime(hold.reminder_at)}.
+            </li>
+          </>
+        )}
+        {answer && (
+          <li>
+            <span
+              className={`sr-chip ${
+                hold.answer === "confirm"
+                  ? "sr-tone-green"
+                  : hold.answer === "decline"
+                    ? "sr-tone-red"
+                    : "sr-tone-amber"
+              }`}
+            >
+              {answer}
+            </span>{" "}
+            {by}
+            {hold.answered_at && `, ${formatDateTime(hold.answered_at)}`}
+          </li>
+        )}
+      </ul>
+      {/* Once the customer confirmed, the spaces are theirs: approve, nothing to release. */}
+      {!hold.confirmed && (
+        <div className="sr-acts">
+          <Button loading={busy === "confirm"} onClick={confirm}>
+            Customer confirmed
+          </Button>
+          <Button danger onClick={() => setReleasing(true)}>
+            Release spaces
+          </Button>
+        </div>
+      )}
+      <Modal
+        open={releasing}
+        title="Release the held spaces"
+        okText="Release spaces"
+        okButtonProps={{ danger: true, disabled: !reason.trim() }}
+        confirmLoading={busy === "release"}
+        onOk={() =>
+          post("release", { reason: reason.trim() }, "Spaces released.")
+        }
+        onCancel={() => setReleasing(false)}
+      >
+        <p>
+          The spaces go to the waitlist or become free. Nothing is sent to the
+          customer: tell them yourself.
+        </p>
+        <Input.TextArea
+          aria-label="Why the spaces are released"
+          placeholder="Why? For example: the customer said they no longer need them."
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          autoSize={{ minRows: 2, maxRows: 5 }}
+          maxLength={500}
+        />
+      </Modal>
+    </section>
   );
 }
 
@@ -1559,6 +1735,13 @@ export function HandleManually({
           For a request dealt with outside the app. Nothing is sent to the
           customer.
         </p>
+        {detail.hold && (
+          <p>
+            The {detail.hold.spaces.length === 1 ? "space" : "spaces"} held for
+            this request ({detail.hold.spaces.map((h) => h.space_number).join(", ")})
+            will be released.
+          </p>
+        )}
         <Input.TextArea
           aria-label="How it was handled"
           placeholder="How was it handled? For example: called the customer, space confirmed by phone."

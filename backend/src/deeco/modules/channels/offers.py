@@ -141,7 +141,8 @@ def notify_ended(
     """Tell staff that a customer declined or let the offer expire, and where the space went.
     Once per hold. None when the hold has not ended that way or has no request. Commits."""
     hold = parking.get_hold(session, tenant_id, hold_id)
-    if hold.status not in ("declined", "expired"):
+    if hold.status not in ("declined", "expired") or hold.waitlist_entry_id is None:
+        # A space held for a request (US-24) has its own emails (`holds.py`).
         return None
     entry = parking.get_waitlist_entry(session, tenant_id, hold.waitlist_entry_id)
     if entry is None or entry.request_id is None:
@@ -172,6 +173,9 @@ def _thread(
     session: Session, tenant_id: uuid.UUID, hold: SpaceHoldRead
 ) -> tuple[Request, WaitlistEntryRead, ChannelAccountRead, uuid.UUID] | None:
     """The request the hold's entry came from, its latest customer message and mailbox."""
+    if hold.waitlist_entry_id is None:
+        # A space held for a request (US-24): `holds.py` writes to the customer.
+        return None
     entry = parking.get_waitlist_entry(session, tenant_id, hold.waitlist_entry_id)
     if entry is None or entry.request_id is None:
         logger.info("offer emails not sent hold=%s reason=no_request", hold.id)

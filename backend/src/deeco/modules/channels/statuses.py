@@ -1,4 +1,4 @@
-"""Request statuses: one list of 14, agreed 21 Nov 2026 (#38).
+"""Request statuses: one list of 14, agreed 21 Nov 2026 (#38), and `space_held` (US-24 #70).
 
 Groups are a fixed mapping in code, used by the staff queue. Only
 `service.set_request_status` changes a request's status.
@@ -13,6 +13,8 @@ NEEDS_REVIEW = "needs_review"
 AI_DRAFT_READY = "ai_draft_ready"
 NEEDS_INFO = "needs_info"
 WAITING_FOR_REPLY = "waiting_for_reply"
+# US-24: spaces are held for the customer until they confirm (or the hold ends).
+SPACE_HELD = "space_held"
 SENT = "sent"
 HANDLED_MANUALLY = "handled_manually"
 CLOSED_NO_REPLY = "closed_no_reply"
@@ -29,6 +31,7 @@ STATUSES = (
     AI_DRAFT_READY,
     NEEDS_INFO,
     WAITING_FOR_REPLY,
+    SPACE_HELD,
     SENT,
     HANDLED_MANUALLY,
     CLOSED_NO_REPLY,
@@ -50,7 +53,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         NEEDS_REVIEW,
         AI_DRAFT_READY,
     ),
-    GROUP_WAITING_ON_CUSTOMER: (NEEDS_INFO, WAITING_FOR_REPLY),
+    GROUP_WAITING_ON_CUSTOMER: (NEEDS_INFO, WAITING_FOR_REPLY, SPACE_HELD),
     GROUP_CLOSED: (SENT, HANDLED_MANUALLY, CLOSED_NO_REPLY, FORWARDED, CLOSED),
 }
 
@@ -88,3 +91,6 @@ REASON_HANDLED_MANUALLY = "handled_manually"
 # US-15: a request assigned to a group (accounting), and handed back to staff.
 REASON_ASSIGNED = "assigned_to_group"
 REASON_HANDED_BACK = "handed_back"
+# US-24: the automatic reply told the customer spaces are held; the hold ended unconfirmed.
+REASON_SPACE_HELD = "space_held"
+REASON_HOLD_EXPIRED = "hold_expired"
