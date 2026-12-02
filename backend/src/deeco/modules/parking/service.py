@@ -705,6 +705,14 @@ def _spaces(session: Session, tenant_id: uuid.UUID, day: date, *conditions) -> l
             v.space_id: v
             for v in list_vehicles(session, tenant_id, on_date=day, to_date=day, limit=_ALL)
         }
+    # The registration a booked space starts with, so its card shows before the first day.
+    upcoming: dict[uuid.UUID, ParkedVehicle] = {}
+    if any(not held and booked_from for _, _, held, booked_from in rows):
+        for v in list_vehicles(session, tenant_id, on_date=day + timedelta(days=1), limit=_ALL):
+            if v.start_date > day and (
+                v.space_id not in upcoming or v.start_date < upcoming[v.space_id].start_date
+            ):
+                upcoming[v.space_id] = v
     return [
         SpaceRead(
             id=space.id,
@@ -716,6 +724,7 @@ def _spaces(session: Session, tenant_id: uuid.UUID, day: date, *conditions) -> l
             disabled_reason=space.disabled_reason,
             holder=_holder(holders.get(space.id)),
             booked_from=None if space.id in holders else booked_from,
+            booked=None if space.id in holders else _holder(upcoming.get(space.id)),
             hold=offers.get(space.id),
         )
         for space, zone, _held, booked_from in rows

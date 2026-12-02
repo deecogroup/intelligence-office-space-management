@@ -158,6 +158,8 @@ class SpaceRead(BaseModel):
     holder: SpaceHolder | None = None
     # With no holder: the first day of the next registration, when one starts later.
     booked_from: date | None = None
+    # That next registration, with its card (issued on approval, before the first day).
+    booked: SpaceHolder | None = None
     # US-09: held for the first customer in the queue.
     hold: SpaceHoldRead | None = None
 

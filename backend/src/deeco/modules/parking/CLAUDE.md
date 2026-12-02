@@ -15,7 +15,8 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
   `list_zones` counts each zone's spaces on a day (held, free by the `check_availability`
   rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder
-  with plate and card (from `list_vehicles`). `list_spaces` and `list_cards` take
+  with plate and card (from `list_vehicles`); a space booked from a later day gives that
+  registration as `booked`, since its card is issued on approval. `list_spaces` and `list_cards` take
   `company_id` (Ops Hub's company picker): spaces that company holds on the day, cards its
   vehicles hold. `add_zone` (DC-70, `POST /parking/zones`)
   adds an empty, active zone for one vehicle type and refuses a name the tenant already has
