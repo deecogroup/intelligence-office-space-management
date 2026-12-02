@@ -8,7 +8,7 @@ before the end, and at the end the space is released and the customer told.
 """
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -40,7 +40,7 @@ SETTINGS = Settings(_env_file=None, anthropic_api_key="test-key", auto_send_ai_r
 VN = working_hours.TIME_ZONE
 START = parking.tenant_today() + timedelta(days=3)
 HOLD_DRAFT = (
-    "Dear customer,\n\nThank you for request {{request_number}}.\n\n{{hold_details}}\n\n"
+    "Dear customer,\n\nThank you for your request.\n\n{{hold_details}}\n\n"
     "Kind regards,\nBeBee Parking"
 )
 THREAD = "hold-thread"
@@ -90,6 +90,80 @@ def test_time_is_written_in_vietnam_time() -> None:
     moment = _vn(2026, 12, 7, 15, 0)
     assert working_hours.format_local(moment, "en") == "15:00, Monday 07/12/2026"
     assert working_hours.format_local(moment, "vi") == "15:00, Thứ Hai 07/12/2026"
+
+
+# The words: "the space" for one, "the spaces" for several (DC-71)
+
+
+def _plan(wanted: list[tuple[str, int]], start: date = date(2026, 12, 20)) -> holds.HoldPlan:
+    first_basis = "half" if start.day >= 15 else "full"
+    prices = [
+        holds.Price(t, n, 1_200_000, 120_000, first_basis, 600_000, 60_000) for t, n in wanted
+    ]
+    return holds.HoldPlan(wanted, start, _vn(2026, 12, 7, 15, 0), prices)
+
+
+def test_hold_details_say_the_space_for_one_held_space() -> None:
+    text = holds.details(_plan([("car", 1)]), "en")
+    paragraphs = text.split("\n\n")
+    assert paragraphs[0] == "BeBee is holding **1 car space** for you, starting on 20/12/2026."
+    assert paragraphs[1] == (
+        "Monthly fee per space (10% VAT added):\n"
+        "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**"
+    )
+    assert paragraphs[2] == (
+        "The first month is billed as half a month, as the space starts on or after the 15th:\n"
+        "- Car: VND 600,000 + VAT VND 60,000 = **VND 660,000**"
+    )
+    assert paragraphs[3] == (
+        "We hold the space for 1 working day (8 working hours), until **15:00, Monday 07/12/2026**."
+    )
+    assert paragraphs[4].endswith(
+        "*If we do not receive your confirmation by that time, the space will be released.*"
+    )
+    assert "the spaces" not in text
+
+
+def test_hold_details_say_the_spaces_for_two_held_spaces() -> None:
+    text = holds.details(_plan([("car", 2)]), "en")
+    assert "BeBee is holding **2 car spaces** for you" in text
+    assert "as the spaces start on or after the 15th" in text
+    assert "We hold the spaces for 1 working day" in text
+    assert "the spaces will be released.*" in text
+    assert "the space " not in text
+
+
+def test_hold_details_in_vietnamese_have_the_same_paragraphs() -> None:
+    text = holds.details(_plan([("car", 1), ("scooter", 1)]), "vi")
+    paragraphs = text.split("\n\n")
+    assert paragraphs[0] == (
+        "BeBee đang giữ **1 chỗ ô tô và 1 chỗ xe máy** cho Quý khách, bắt đầu từ ngày 20/12/2026."
+    )
+    assert "- Ô tô: 1.200.000 đ + VAT 120.000 đ = **1.320.000 đ/tháng**" in paragraphs[1]
+    assert paragraphs[-2] == (
+        "BeBee giữ chỗ trong 1 ngày làm việc (8 giờ làm việc), đến **15:00, Thứ Hai 07/12/2026**."
+    )
+    assert paragraphs[-1].endswith("chỗ đỗ xe sẽ được trả lại.*")
+
+
+def test_the_reminder_and_release_say_the_space_or_the_spaces() -> None:
+    from deeco.modules.channels import templates
+
+    until = "15:00, Monday 07/12/2026"
+    one = templates.hold_reminder("en", spaces="1 car space", until=until, several=False)
+    assert one.subject == "A friendly reminder: your parking space is on hold"
+    assert "holding **1 car space** for you until **15:00, Monday 07/12/2026**." in one.body
+    assert "*After that time, the space will be released for other customers.*" in one.body
+    two = templates.hold_reminder("en", spaces="2 car spaces", until=until, several=True)
+    assert two.subject == "A friendly reminder: your parking spaces are on hold"
+    assert "*After that time, the spaces will be released for other customers.*" in two.body
+    released = templates.hold_released("en", spaces="1 car space", several=False)
+    assert released.subject == "Your parking space on hold has been released"
+    assert "**we have released the 1 car space we were holding for you**" in released.body
+    assert (
+        templates.hold_released("en", spaces="2 car spaces", several=True).subject
+        == "Your parking spaces on hold have been released"
+    )
 
 
 # Setup
@@ -214,11 +288,13 @@ def test_complete_request_holds_a_space_and_tells_the_price_and_the_end(
     free = parking.check_availability(session, account.tenant_id, "car", START)
     assert free.free_count == 1
     sent = _body(mailbox.sent[0])
-    assert "BeBee is holding 1 car space for you" in sent
-    assert "VND 1,200,000 + VAT VND 120,000 = VND 1,320,000" in sent
-    assert "1 working day (8 working hours)" in sent
-    assert working_hours.format_local(read.hold.expires_at, "en") in sent
-    assert "the spaces will be released" in sent
+    assert "BeBee is holding **1 car space** for you" in sent
+    assert "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**" in sent
+    assert "We hold the space for 1 working day (8 working hours)" in sent
+    assert f"until **{working_hours.format_local(read.hold.expires_at, 'en')}**." in sent
+    assert "*If we do not receive your confirmation by that time, the space will be released.*" in (
+        sent
+    )
     draft = next(d for d in read.drafts if d.status == "sent")
     assert draft.instruction == replies.CONFIRM_HOLD
 
@@ -260,7 +336,8 @@ def test_half_month_start_states_the_first_month(account, session, make_message)
     request_id = _request(session, account, make_message, extracted=_extracted(start))
     draft = _draft(session, account, request_id, {"body": HOLD_DRAFT})
     assert "first month is billed as half a month" in draft.body
-    assert "car VND 600,000 + VAT VND 60,000" in draft.body
+    assert "as the space starts on or after the 15th:" in draft.body
+    assert "- Car: VND 600,000 + VAT VND 60,000 = **VND 660,000**" in draft.body
 
 
 # The customer's answer and approval

@@ -256,4 +256,6 @@ def test_a_company_at_its_lease_limit_is_not_queued(
     [check] = read.availability_checks
     assert (check.space_limit, check.space_used) == (1, 1)
     [draft] = [d for d in read.drafts if d.status == "current"]
-    assert "Your company's lease allows 1 scooter space and 1 is in use" in (draft.body or "")
+    assert "Under your company's lease, 1 scooter space is included and 1 is currently in use" in (
+        draft.body or ""
+    )

@@ -39,12 +39,12 @@ FR_EMAIL = (
 )
 
 VI_DRAFT = (
-    "Kính gửi Quý khách,\n\nChúng tôi đã nhận được yêu cầu số {{request_number}} đăng ký chỗ "
+    "Kính gửi Quý khách,\n\nChúng tôi đã nhận được yêu cầu đăng ký chỗ "
     "{{vehicle_type}} cho xe biển số {{plate}} từ ngày {{start_date}}.\n\n{{free_spaces}}\n\n"
     "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm.\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
 )
 EN_DRAFT = (
-    "Dear customer,\n\nThank you for request {{request_number}}: a {{vehicle_type}} space for "
+    "Dear customer,\n\nThank you for your request: a {{vehicle_type}} space for "
     "plate {{plate}} from {{start_date}}.\n\n{{free_spaces}}\n\nBeBee staff will check it and "
     "reply soon.\n\nKind regards,\nBeBee Parking"
 )
@@ -122,10 +122,10 @@ def test_vietnamese_email_gets_a_vietnamese_draft(
     [draft] = read.drafts
     assert (draft.language, draft.detected_language, draft.language_note) == ("vi", "vi", None)
     assert (draft.status, draft.trigger, draft.instruction) == ("current", "auto", "acknowledge")
-    assert draft.prompt_version == "draft_reply.v2"
+    assert draft.prompt_version == "draft_reply.v3"
     assert draft.subject == "Re: Đăng ký"
     # Values are filled in by code from data, Vietnamese names for the vehicle type.
-    assert "yêu cầu số 1 đăng ký chỗ xe máy cho xe biển số 59X1-123.45 từ ngày 15/12/2026" in (
+    assert "yêu cầu đăng ký chỗ xe máy cho xe biển số 59X1-123.45 từ ngày 15/12/2026" in (
         draft.body or ""
     )
     assert "<language>vi</language>" in draft_call(wired)
@@ -387,7 +387,7 @@ def test_draft_output_rejects_bad_placeholders(body: str) -> None:
 
     with pytest.raises(ValidationError):
         replies.DraftOutput.model_validate(
-            {"body": body}, context={"placeholders": ["plate", "request_number"]}
+            {"body": body}, context={"placeholders": ["plate", "vehicle_type"]}
         )
 
 
@@ -410,7 +410,7 @@ def test_ambiguous_dates_are_not_offered_to_the_model() -> None:
         unclear=False,
         not_found=[],
     )
-    assert replies.facts_for(7, extracted, "vi") == {"request_number": "7", "vehicle_type": "ô tô"}
+    assert replies.facts_for(extracted, "vi") == {"vehicle_type": "ô tô"}
 
 
 def test_vnd_amounts_are_formatted_by_code() -> None:
@@ -480,7 +480,7 @@ def test_the_mock_drafts_in_both_languages(session: Session, account, make_messa
     labelling.label_request(
         session, account.tenant_id, request_id, settings=SETTINGS, transport=MockTransport()
     )
-    for language, greeting in (("vi", "Kính gửi Quý khách"), ("en", "Dear customer")):
+    for language, greeting in (("vi", "Kính gửi Quý khách"), ("en", "Dear Customer,")):
         row = drafting.draft_request(
             session,
             account.tenant_id,
@@ -580,9 +580,11 @@ def test_vietnamese_diacritics_survive_the_mime_message() -> None:
     )
     parsed = email.message_from_bytes(base64.urlsafe_b64decode(raw), policy=policy.default)
     assert parsed["Subject"] == "Re: Đăng ký chỗ đậu xe"
-    assert parsed.get_content_charset() == "utf-8"
+    plain = parsed.get_body(preferencelist=("plain",))
+    assert plain.get_content_charset() == "utf-8"
     # CRLF on the wire, as SMTP requires.
-    assert parsed.get_content().replace("\r\n", "\n").rstrip("\n") == body
+    assert plain.get_content().replace("\r\n", "\n").rstrip("\n") == body
+    assert "Trân trọng,<br>Ban quản lý" in parsed.get_body(preferencelist=("html",)).get_content()
     assert parsed["In-Reply-To"] == "<abc@mail.example>"
     assert parsed["References"] == "<root@mail.example> <abc@mail.example>"
     # Seven-bit on the wire: nothing is lost to a gateway that drops eight-bit text.
@@ -612,11 +614,55 @@ def test_the_draft_input_hides_the_summary_numbers() -> None:
         request_type="new_space",
         summary_en="Customer wants 3 motorbike spaces and 2 car spaces (plate 51B1-129.97).",
         missing_fields=["plate"],
-        placeholders=["request_number"],
+        placeholders=["plate"],
     )
     prompt = llm.build_draft_input(view, "en", "Thank the customer.")
     assert "summary: Customer wants [number] motorbike spaces and [number] car spaces" in prompt
     assert "51B1" not in prompt and " 3 " not in prompt
+
+
+def _extracted(**fields):
+    from deeco.modules.channels.analysis import Extracted
+
+    base = {
+        "vehicle_type": None,
+        "plate": None,
+        "start_date": None,
+        "end_date": None,
+        "notice_number": None,
+        "missing_fields": [],
+        "unclear": False,
+        "not_found": [],
+    }
+    return Extracted.model_validate({**base, **fields})
+
+
+def test_spaces_asked_is_one_several_or_unknown() -> None:
+    # DC-71: code tells the model "space" or "spaces"; it never counts itself.
+    assert replies.spaces_asked(None) == "unknown"
+    assert replies.spaces_asked(_extracted()) == "unknown"
+    assert replies.spaces_asked(_extracted(vehicle_type="car")) == "one"
+    counts = [{"vehicle_type": "scooter", "count": 2, "text": "2 xe máy"}]
+    assert replies.spaces_asked(_extracted(vehicle_counts=counts)) == "several"
+    one_each = [
+        {"vehicle_type": "car", "count": 1, "text": "1 car"},
+        {"vehicle_type": "scooter", "count": 1, "text": "1 scooter"},
+    ]
+    assert replies.spaces_asked(_extracted(vehicle_counts=one_each)) == "several"
+    # Several vehicles listed, none with a type yet.
+    assert replies.spaces_asked(_extracted(vehicles=[{}, {}])) == "several"
+
+
+def test_the_draft_input_says_how_many_spaces_were_asked_for() -> None:
+    view = replies.view_for(
+        "new_space",
+        None,
+        _extracted(vehicle_counts=[{"vehicle_type": "car", "count": 2, "text": "2 cars"}]),
+        {},
+    )
+    assert view.spaces_asked == "several"
+    prompt = llm.build_draft_input(view, "en", "Thank the customer.")
+    assert "spaces asked for: several\n</request>" in prompt
 
 
 def test_draft_output_rejects_the_hidden_number_mark() -> None:
@@ -632,34 +678,46 @@ def test_draft_output_rejects_the_hidden_number_mark() -> None:
 @pytest.mark.parametrize(
     ("found", "language", "start", "text"),
     [
-        ([("car", 1, 4)], "en", date(2026, 12, 15), "There is a free car space from 15/12/2026."),
-        ([("car", 1, 0)], "en", None, "There is no free car space at the moment."),
+        (
+            [("car", 1, 4)],
+            "en",
+            date(2026, 12, 15),
+            "**We currently have a car parking space available from 15/12/2026.**",
+        ),
+        ([("car", 1, 0)], "en", None, "**We currently have no car parking space available.**"),
         (
             [("scooter", 3, 5), ("car", 2, 1)],
             "en",
             None,
-            "There are free spaces for the 3 scooters. For cars, there is 1 free space at the "
-            "moment, not the 2 you asked for.",
+            "**We currently have parking spaces available for the 3 scooters.** **We currently "
+            "have only 1 car parking space available, which is not enough for the 2 cars you "
+            "requested.**",
         ),
-        ([("car", 2, 0)], "en", None, "There are no free car spaces at the moment."),
+        ([("car", 2, 0)], "en", None, "**We currently have no car parking spaces available.**"),
         (
             [("scooter", 3, 5), ("car", 2, 1)],
             "vi",
             date(2026, 12, 15),
-            "Hiện bãi xe còn đủ chỗ trống cho 3 xe máy từ ngày 15/12/2026. Với ô tô, hiện bãi "
-            "xe chỉ còn 1 chỗ trống, chưa đủ 2 chỗ Quý khách cần.",
+            "**Hiện tại, bãi xe còn đủ 3 chỗ trống dành cho xe máy từ ngày 15/12/2026.** "
+            "**Hiện tại, bãi xe chỉ còn 1 chỗ trống dành cho ô tô, chưa đáp ứng đủ 2 chỗ theo "
+            "yêu cầu của Quý khách.**",
         ),
-        ([("car", 1, 0)], "vi", None, "Hiện bãi xe không còn chỗ trống cho ô tô."),
+        (
+            [("car", 1, 0)],
+            "vi",
+            None,
+            "**Hiện tại, bãi xe không còn chỗ trống dành cho ô tô.**",
+        ),
     ],
 )
 def test_the_free_space_sentence_says_enough_or_not_per_type(found, language, start, text):
     sentence = replies.availability_sentence(found, start, language)
     assert sentence.startswith(text + " ")
-    # Never a promise: staff confirm.
+    # Never a promise: staff confirm (a plain note after the bold answer).
     assert sentence.endswith(
-        "Ban quản lý sẽ xác nhận chỗ đậu khi duyệt yêu cầu."
+        "** Việc bố trí chỗ đỗ sẽ được Ban quản lý xác nhận sau khi xem xét và phê duyệt yêu cầu."
         if language == "vi"
-        else "BeBee staff confirm the spaces when they approve the request."
+        else "** Please note that all parking requests are subject to confirmation by BeBee staff."
     )
 
 
@@ -669,26 +727,27 @@ def test_the_free_space_sentence_says_enough_or_not_per_type(found, language, st
         (
             [("car", 1, 10, SpaceUse(limit=1, used=1, day=date(2026, 12, 1)))],
             "en",
-            "Your company's lease allows 1 car space and 1 is in use, so BeBee cannot add "
-            "another car space.",
+            "**Under your company's lease, 1 car space is included and 1 is currently in use, so "
+            "we are unable to register an additional car space at this time.**",
         ),
         (
             [("car", 1, 10, SpaceUse(limit=1, used=1, day=date(2026, 12, 1)))],
             "vi",
-            "Theo hợp đồng, công ty Quý khách được dùng 1 chỗ ô tô và đã dùng 1 chỗ, nên BeBee "
-            "chưa thể đăng ký thêm chỗ ô tô.",
+            "**Theo hợp đồng thuê, công ty Quý khách được sử dụng 1 chỗ ô tô và hiện đã sử dụng "
+            "1 chỗ, vì vậy BeBee chưa thể đăng ký thêm chỗ ô tô cho Quý khách.**",
         ),
         (
             [("car", 3, 10, SpaceUse(limit=3, used=1, day=date(2026, 12, 1)))],
             "en",
-            "Your company's lease allows 3 car spaces and 1 is in use, so BeBee can add 2 more, "
-            "not the 3 cars you asked for.",
+            "**Under your company's lease, 3 car spaces are included and 1 is currently in use, "
+            "so we can register only 2 more, which is not enough for the 3 cars you requested.**",
         ),
         (
             [("car", 3, 10, SpaceUse(limit=3, used=1, day=date(2026, 12, 1)))],
             "vi",
-            "Theo hợp đồng, công ty Quý khách được dùng 3 chỗ ô tô và đã dùng 1 chỗ, nên BeBee "
-            "chỉ có thể đăng ký thêm 2 chỗ, chưa đủ 3 chỗ Quý khách cần.",
+            "**Theo hợp đồng thuê, công ty Quý khách được sử dụng 3 chỗ ô tô và hiện đã sử dụng "
+            "1 chỗ, vì vậy BeBee chỉ có thể đăng ký thêm 2 chỗ, chưa đáp ứng đủ 3 chỗ theo yêu "
+            "cầu của Quý khách.**",
         ),
     ],
 )
@@ -696,13 +755,14 @@ def test_a_full_lease_is_told_instead_of_the_free_spaces(found, language, text) 
     sentence = replies.availability_sentence(found, None, language)
     assert sentence.startswith(text + " ")
     # The building's free spaces are not offered when the lease has no room.
-    assert "10" not in sentence and "free" not in sentence and "còn chỗ trống" not in sentence
+    assert "10" not in sentence and "available" not in sentence
+    assert "free" not in sentence and "còn chỗ trống" not in sentence
 
 
 def test_a_lease_with_room_still_says_there_is_a_free_space() -> None:
     use = SpaceUse(limit=3, used=1, day=date(2026, 12, 1))
     sentence = replies.availability_sentence([("car", 1, 4, use)], None, "en")
-    assert sentence.startswith("There is a free car space.")
+    assert sentence.startswith("**We currently have a car parking space available.**")
 
 
 def test_the_free_space_paragraph_comes_before_the_missing_details() -> None:

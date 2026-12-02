@@ -101,10 +101,10 @@ def test_a_count_without_details_asks_for_each_vehicle() -> None:
         ["vehicle_owner", "plate", "vehicle_model"]
     ] * 2
     text = replies.questions(extracted, "new_space", "vi")
-    assert text.splitlines() == [
-        "- Xe số 1: Chủ xe (họ tên người đứng tên xe); Số xe (biển số); Loại, nhãn hiệu xe",
-        "- Xe số 2: Chủ xe (họ tên người đứng tên xe); Số xe (biển số); Loại, nhãn hiệu xe",
-        "- Ngày bắt đầu gửi xe (ngày/tháng/năm)",
+    assert text.split(replies.DETAIL_SEPARATOR) == [
+        "Xe số 1: Chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 2: Chủ xe; Biển số xe; Hãng và dòng xe",
+        "Ngày bắt đầu gửi xe: Vui lòng cung cấp ngày cụ thể theo định dạng ngày/tháng/năm.",
     ]
 
 
@@ -134,15 +134,18 @@ def test_a_plate_given_twice_is_asked_about_and_the_date_confirmed() -> None:
     assert extracted.duplicate_plates == ["59X123456"]
     assert analysis.needs_asking(extracted, "new_space")
     assert replies.instruction_for("new_space", extracted) == replies.ASK_MISSING_DETAILS
-    assert replies.questions(extracted, "new_space", "vi").splitlines() == [
-        "- Biển số 59X1-234.56 được ghi cho cả xe số 1 và 2. Quý khách vui lòng kiểm tra lại "
+    assert replies.questions(extracted, "new_space", "vi").split(replies.DETAIL_SEPARATOR) == [
+        "Biển số 59X1-234.56 được ghi cho cả xe số 1 và 2. Quý khách vui lòng kiểm tra lại "
         "biển số của từng xe.",
-        '- Ngày bắt đầu gửi xe: BeBee hiểu "giữa tháng sau" là ngày 15/12/2026. Quý khách vui '
+        'Ngày bắt đầu gửi xe: BeBee hiểu "giữa tháng sau" là ngày 15/12/2026. Quý khách vui '
         "lòng xác nhận hoặc cho biết ngày cụ thể.",
     ]
-    assert replies.questions(extracted, "new_space", "en").splitlines()[0] == (
-        "- Plate 59X1-234.56 is given for vehicles 1 and 2. Please check the plate of each vehicle."
-    )
+    en = replies.questions(extracted, "new_space", "en").split(replies.DETAIL_SEPARATOR)
+    assert en == [
+        "Plate 59X1-234.56 is given for vehicles 1 and 2. Please check the plate of each vehicle.",
+        'Start date: we understand "giữa tháng sau" as 15/12/2026. Please confirm this date or '
+        "give the exact date.",
+    ]
 
 
 def test_an_exact_date_needs_no_confirmation() -> None:
@@ -210,14 +213,17 @@ def test_a_date_that_reads_two_ways_is_asked_about() -> None:
     extracted = check(output(start_date_text="03/04/2027"), body, TODAY)
     assert extracted.start_date.ambiguous
     assert analysis.needs_asking(extracted, "new_space")
-    vi = replies.questions(extracted, "new_space", "vi").splitlines()
+    vi = replies.questions(extracted, "new_space", "vi").split(replies.DETAIL_SEPARATOR)
     assert vi == [
-        '- Ngày bắt đầu gửi xe: "03/04/2027" có thể là ngày 3 tháng 4 năm 2027 hoặc ngày 4 '
+        'Ngày bắt đầu gửi xe: "03/04/2027" có thể là ngày 3 tháng 4 năm 2027 hoặc ngày 4 '
         "tháng 3 năm 2027. Quý khách vui lòng cho biết đúng ngày nào (ví dụ: ngày 5 tháng 12 "
         "năm 2026)."
     ]
     en = replies.questions(extracted, "new_space", "en")
-    assert '"03/04/2027" could be 3 April 2027 or 4 March 2027' in en
+    assert en == (
+        'Start date: "03/04/2027" could be 3 April 2027 or 4 March 2027. Please let us know '
+        "which one (for example, 5 December 2026)."
+    )
 
 
 def test_one_confirmation_lists_every_vehicle() -> None:

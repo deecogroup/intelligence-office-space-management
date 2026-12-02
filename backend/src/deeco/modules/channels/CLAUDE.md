@@ -197,12 +197,25 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   raises `DraftWritten` after commit; the worker sends it with `replying.send_staff_reply`
   (actor `system`, key `ai-reply:<draft id>`), with the fixed notice
   `templates.AI_NOTICE` (en, vi) added by code under the text. An ask draft moves the
-  request to `needs_info`; any other to `needs_review`, so it stays with staff until they approve the
-  allocation (or the other change). Only while the request is `ai_draft_ready`, the draft
+  request to `needs_info`; any other to `needs_review`, so it stays with staff until they
+  approve the allocation (or the other change). Only while the request is `ai_draft_ready`, the draft
   answers the latest customer email, and no reply to that email was sent yet. Staff drafts
   (draft again, switch language) are staff's to send. A failed send leaves the draft for
   staff; `run_worker` retries it for two days (5 attempts). `AUTO_SEND_AI_REPLIES=false`
   turns it off.
+- Reply tone and layout (DC-71, US-25): prompt `draft_reply.v3` (formal, the reply goes
+  straight to the customer, one point per paragraph, no line breaks inside a sentence). No
+  request number in customer emails: `{{request_number}}` is not a placeholder.
+  `{{vehicle_model}}` is (the brand and model, not personal data). `ReplyView.spaces_asked`
+  (`one`, `several`, `unknown`, by code) tells the model "space" or "spaces"; code
+  paragraphs (`availability_sentence`, `holds.details`, the hold templates) pick it from the
+  counts. Missing details are "Label: what to send" lines (`MISSING_DETAIL_HINTS`), an empty
+  line between them. Emails are written in light markup (`rich_text.py`): an empty line
+  between paragraphs, `- ` list lines, `**bold**` for the main point (free space or not,
+  monthly total, first month, end of a hold) and `*italic*` for notes (release warning, AI
+  notice). `adapters/gmail.build_reply_raw` sends a text/plain part (marks removed) and a
+  text/html part, and joins a line broken mid-sentence; the staff app shows the marks as
+  bold and italic (`frontend/src/features/requests/rich-text.tsx`).
 - Hold until confirmed (US-24 #70, `holds.py`, `working_hours.py`): an automatic draft
   (with `AUTO_SEND_AI_REPLIES` on) for a New space request with every detail, free spaces
   and lease room for every vehicle, and a billing rate card for the fee, holds one space per
