@@ -1,6 +1,7 @@
 """Public Parking functions. Other modules call these; they never query Parking tables."""
 
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
@@ -38,6 +39,7 @@ from deeco.modules.parking.models import (
     Zone,
 )
 from deeco.modules.parking.schemas import (
+    MAX_BULK_CARDS,
     AllocationCancel,
     AllocationCreate,
     AllocationEnd,
@@ -1977,6 +1979,37 @@ def add_cards(
         raise ConflictError("Một mã thẻ vừa được người khác thêm. Thử lại.") from exc
     session.commit()
     return CardBulkResult(added=added, duplicates=duplicates, invalid=invalid)
+
+
+_RANGE_CODE = re.compile(r"^(.*?)(\d+)$")
+
+
+def card_range_codes(first: str, last: str) -> list[str]:
+    """Every code from `first` to `last`, such as "BB-0413" to "BB-0450".
+
+    Both codes end in a number and share what comes before it. The number keeps the first
+    code's width (leading zeros), so "0099" to "0102" gives "0099", "0100", "0101", "0102".
+    """
+    first, last = first.strip().upper(), last.strip().upper()
+    start, end = _RANGE_CODE.match(first), _RANGE_CODE.match(last)
+    if not start or not end:
+        raise BusinessRuleError("Mã thẻ đầu và cuối phải kết thúc bằng số.")
+    if start.group(1) != end.group(1):
+        raise BusinessRuleError("Mã thẻ đầu và cuối phải có cùng phần chữ phía trước số.")
+    prefix, width = start.group(1), len(start.group(2))
+    low, high = int(start.group(2)), int(end.group(2))
+    if low > high:
+        raise BusinessRuleError("Mã thẻ đầu phải nhỏ hơn hoặc bằng mã thẻ cuối.")
+    if high - low + 1 > MAX_BULK_CARDS:
+        raise BusinessRuleError(f"Mỗi lần chỉ thêm được tối đa {MAX_BULK_CARDS} thẻ.")
+    return [f"{prefix}{n:0{width}d}" for n in range(low, high + 1)]
+
+
+def add_card_range(
+    session: Session, tenant_id: uuid.UUID, first: str, last: str, actor: str
+) -> CardBulkResult:
+    """Add every code from `first` to `last` to stock; same skips as `add_cards`."""
+    return add_cards(session, tenant_id, card_range_codes(first, last), actor)
 
 
 def change_card_status(
