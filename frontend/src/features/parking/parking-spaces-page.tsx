@@ -76,7 +76,7 @@ function CardCell({ space }: { space: ParkingSpace }) {
   const registration = space.holder ?? space.booked;
   const code = registration?.card_code;
   const status = registration?.card_status;
-  if (!code || !status) return <span className="ops-note">—</span>;
+  if (!code || !status) return <span className="ops-note">No card</span>;
   return (
     <span className="spaces-card">
       <Link href={cardHref(code)} title="Open on Parking cards">
