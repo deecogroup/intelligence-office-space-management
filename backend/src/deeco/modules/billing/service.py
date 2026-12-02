@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -31,6 +31,9 @@ from deeco.modules.billing.schemas import (
     SendQuota,
     SendReadyResult,
 )
+
+if TYPE_CHECKING:
+    from deeco.modules.parking.schemas import ParkedVehicle
 
 FeeBasis = Literal["full", "half"]
 
@@ -101,6 +104,8 @@ def calculate_line(
 log = logging.getLogger(__name__)
 
 _VAT_RATE = Decimal("0.10")
+# The card replacement fee is charged with no VAT (US-23); the parking fee uses _VAT_RATE.
+_NO_VAT_RATE = Decimal("0")
 
 
 # ---------------------------------------------------------------------------
@@ -526,7 +531,9 @@ def _add_lines(
         )
 
     for cf in card_fees:
-        amt, vat_amt, total = calculate_line(cf.fee_amount)
+        # The card replacement fee (120,000 VND) is NOT subject to VAT: it is charged at the
+        # flat amount, with no 10% added (confirmed with BeBee). Only the parking fee has VAT.
+        amount = int(cf.fee_amount)
         desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
         session.add(
             NoticeLine(
@@ -534,10 +541,10 @@ def _add_lines(
                 notice_id=notice.id,
                 line_type="card_fee",
                 description=desc,
-                amount=int(amt),
-                vat_rate=_VAT_RATE,
-                vat_amount=int(vat_amt),
-                total=int(total),
+                amount=amount,
+                vat_rate=_NO_VAT_RATE,
+                vat_amount=0,
+                total=amount,
             )
         )
     return sorted(missing)
@@ -656,6 +663,7 @@ def send_notice(
     # Deferred import to avoid a module-level circular dependency.
     from deeco.modules.channels import outbound
     from deeco.modules.channels.outbound import SendResult
+    from deeco.modules.channels.schemas import EmailAttachment
 
     notice = _get_notice(session, tenant_id, notice_id)
     if notice.status == "proposed":
@@ -663,9 +671,18 @@ def send_notice(
         raise BusinessRuleError("Accounting has not approved this corrected notice yet.")
     if notice.status not in ("approved", "failed"):
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
+    # If the snapshot has no recipient (e.g. the notice address was added after the notice was
+    # made), fill it from the company's current addresses now, so staff need not re-make the
+    # notice. Only fill when empty; a stored address is never overwritten (it is the record of
+    # where the notice was sent).
+    if (not notice.email_to or not notice.email_to.strip()) and notice.company_id is not None:
+        import deeco.modules.directory.service as directory
+
+        recipients = directory.get_notice_recipients(session, tenant_id, notice.company_id)
+        notice.email_to = ", ".join(recipients) or None
     if not notice.email_to or not notice.email_to.strip():
         raise BusinessRuleError(
-            "No email address on this notice. Approve with an email_to override."
+            "No email address on this notice. Add a notice address under the company first."
         )
 
     detail = get_notice(session, tenant_id, notice_id)
@@ -676,6 +693,21 @@ def send_notice(
         else None
     )
     subject, body = _build_notice_email(detail, replaces=replaces)
+
+    # Attach the company's monthly vehicle list as a PDF (US-20). Built fresh at send time from
+    # the current data; it is not persisted, so a resend rebuilds it under the same key.
+    attachments: list[EmailAttachment] = []
+    if notice.company_id is not None:
+        pdf = export_monthly_list_pdf(
+            session, tenant_id, notice.period_year, notice.period_month, notice.company_id
+        )
+        attachments.append(
+            EmailAttachment(
+                filename=f"danh-sach-xe-thang-{notice.period_month:02d}-{notice.period_year}.pdf",
+                content=pdf,
+                content_type="application/pdf",
+            )
+        )
 
     # Idempotency key: one send per notice, per approval timestamp.
     idempotency_key = f"notice:{notice_id}"
@@ -690,6 +722,7 @@ def send_notice(
         body=body,
         idempotency_key=idempotency_key,
         actor=actor,
+        attachments=attachments,
     )
 
     # outbound reports the delivery as a status; anything but "sent" is not delivered.
@@ -759,15 +792,23 @@ def send_ready(
         )
         .order_by(Notice.notice_number)
     ).all()
+    import deeco.modules.directory.service as directory
+
     held = no_email = 0
     ready: list[uuid.UUID] = []
     for notice in candidates:
         if notice.status == "draft" and (notice.input_snapshot or {}).get("missing_rates"):
             held += 1
-        elif not (notice.email_to or "").strip():
-            no_email += 1
-        else:
+        elif (notice.email_to or "").strip():
             ready.append(notice.id)
+        elif notice.company_id is not None and directory.get_notice_recipients(
+            session, tenant_id, notice.company_id
+        ):
+            # Snapshot has no recipient, but the company has an address now: send_notice fills
+            # it from the current data, so the notice is ready after all.
+            ready.append(notice.id)
+        else:
+            no_email += 1
 
     remaining = send_quota(session, tenant_id, daily_limit).remaining
     sent: list[NoticeRead] = []
@@ -1617,24 +1658,19 @@ def _accounting_email(
 # ---------------------------------------------------------------------------
 
 
-def export_monthly_list(
+def _priced_monthly_vehicles(
     session: Session,
     tenant_id: uuid.UUID,
     year: int,
     month: int,
     company_id: uuid.UUID | None = None,
-) -> bytes:
-    """Export the monthly parking registration list as an XLSX file in BeBee's template.
+) -> tuple[date, list[tuple["ParkedVehicle", str, int, int, int, bool]]]:
+    """Vehicles holding a space in the billing month, each priced from the current rate cards.
 
-    Columns match BeBee's "Danh sách đăng ký đậu xe tháng" template (DC-26 import).
-    Each row is one vehicle holding a space in the billing period, with the fee basis,
-    amount, VAT and total calculated from the current rate cards.
-    When company_id is given, only that company's rows are exported.
+    Shared by the XLSX and PDF monthly-list exports (US-20) so the fee calculation lives in one
+    place. Returns (billing_month, rows), where each row is
+    (vehicle, basis, amount, vat_amount, total, rate_missing) with whole-VND integer amounts.
     """
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    from openpyxl.utils import get_column_letter
-
     import deeco.modules.parking.service as parking
 
     billing_month = date(year, month, 1)
@@ -1653,6 +1689,39 @@ def export_monthly_list(
         company_id=company_id,
         limit=10_000,
     )
+
+    rows: list[tuple[ParkedVehicle, str, int, int, int, bool]] = []
+    for v in vehicles:
+        basis = fee_basis(billing_month, v.start_date, v.end_date)
+        billing_unit = "full_month" if basis == "full" else "half_month"
+        rate = rates.get((v.vehicle_type, billing_unit))
+        if rate is not None:
+            amt, vat_amt, line_total = calculate_line(rate)
+        else:
+            amt = vat_amt = line_total = Decimal(0)
+        rows.append((v, basis, int(amt), int(vat_amt), int(line_total), rate is None))
+    return billing_month, rows
+
+
+def export_monthly_list(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID | None = None,
+) -> bytes:
+    """Export the monthly parking registration list as an XLSX file in BeBee's template.
+
+    Columns match BeBee's "Danh sách đăng ký đậu xe tháng" template (DC-26 import).
+    Each row is one vehicle holding a space in the billing period, with the fee basis,
+    amount, VAT and total calculated from the current rate cards.
+    When company_id is given, only that company's rows are exported.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
 
     wb = Workbook()
     ws = wb.active
@@ -1715,21 +1784,11 @@ def export_monthly_list(
             ws.cell(row=4, column=col_idx).border = border
 
     row_num = 5
-    total_amount = Decimal(0)
-    total_vat = Decimal(0)
-    total_all = Decimal(0)
+    total_amount = 0
+    total_vat = 0
+    total_all = 0
 
-    for idx, v in enumerate(vehicles, 1):
-        basis = fee_basis(billing_month, v.start_date, v.end_date)
-        billing_unit = "full_month" if basis == "full" else "half_month"
-        rate_key = (v.vehicle_type, billing_unit)
-        rate = rates.get(rate_key)
-
-        if rate is not None:
-            amt, vat_amt, line_total = calculate_line(rate)
-        else:
-            amt = vat_amt = line_total = Decimal(0)
-
+    for idx, (v, basis, amt, vat_amt, line_total, rate_missing) in enumerate(priced, 1):
         total_amount += amt
         total_vat += vat_amt
         total_all += line_total
@@ -1747,10 +1806,10 @@ def export_monthly_list(
             v.end_date.strftime("%d/%m/%Y") if v.end_date else "",
             "✓" if basis == "full" else "",
             "✓" if basis == "half" else "",
-            int(amt),
-            int(vat_amt),
-            int(line_total),
-            "Chưa có giá" if rate is None else "",
+            amt,
+            vat_amt,
+            line_total,
+            "Chưa có giá" if rate_missing else "",
         ]
         for col_idx, val in enumerate(values, 1):
             cell = ws.cell(row=row_num, column=col_idx, value=val)
@@ -1782,3 +1841,60 @@ def export_monthly_list(
     output = BytesIO()
     wb.save(output)
     return output.getvalue()
+
+
+def export_monthly_list_pdf(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID | None = None,
+) -> bytes:
+    """Render the monthly parking list as a PDF (US-20), optionally for one company.
+
+    Same data and template columns as `export_monthly_list`, laid out bilingually for the
+    customer. US-20 attaches this (per company) to the payment-notice email.
+    """
+    from deeco.modules.billing import notice_pdf
+
+    def money(value: int) -> str:
+        # Whole VND the Vietnamese way, dots between thousands: 250.000.
+        return f"{value:,}".replace(",", ".")
+
+    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
+
+    rows: list[list[str]] = []
+    total_amount = 0
+    total_vat = 0
+    total_all = 0
+    for idx, (v, basis, amt, vat_amt, line_total, rate_missing) in enumerate(priced, 1):
+        total_amount += amt
+        total_vat += vat_amt
+        total_all += line_total
+        rows.append(
+            [
+                str(idx),
+                v.company_name,
+                v.card_code or "",
+                v.member_name,
+                v.plate,
+                v.brand_model or "",
+                "✓" if v.vehicle_type == "car" else "",
+                "✓" if v.vehicle_type == "scooter" else "",
+                v.start_date.strftime("%d/%m/%Y"),
+                v.end_date.strftime("%d/%m/%Y") if v.end_date else "",
+                "✓" if basis == "full" else "",
+                "✓" if basis == "half" else "",
+                money(amt),
+                money(vat_amt),
+                money(line_total),
+                "Chưa có giá" if rate_missing else "",
+            ]
+        )
+
+    return notice_pdf.render_monthly_list_pdf(
+        year=year,
+        month=month,
+        rows=rows,
+        totals=(money(total_amount), money(total_vat), money(total_all)),
+    )

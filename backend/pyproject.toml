@@ -20,6 +20,7 @@ dependencies = [
     "openpyxl>=3.1.5",
     "authlib>=1.9.10,<2",
     "joserfc>=1.8,<2",
+    "reportlab>=4.2,<5",
 ]
 
 [dependency-groups]
@@ -33,6 +34,9 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/deeco"]
+# Bundled fonts (DejaVu, Vietnamese coverage) for the notice PDF (US-20). The runtime image
+# installs the wheel and copies only the venv, so these non-Python files must ship inside it.
+force-include = { "src/deeco/modules/billing/assets/fonts" = "deeco/modules/billing/assets/fonts" }
 
 [project.scripts]
 deeco-worker = "deeco.worker:main"

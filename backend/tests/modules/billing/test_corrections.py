@@ -85,11 +85,14 @@ def make_wrong(client: TestClient, notice_id: str, amount: Decimal) -> None:
             .where(NoticeLine.notice_id == uuid.UUID(notice_id))
             .order_by(NoticeLine.id)
         ).first()
-        vat = amount / 10
+        # Money columns are BigInteger (whole VND); write ints, not Decimal, so the driver
+        # binds them on SQLite as well as PostgreSQL.
+        whole = int(amount)
+        vat = whole // 10
         session.execute(
             update(NoticeLine)
             .where(NoticeLine.id == first.id)
-            .values(amount=amount, vat_amount=vat, total=amount + vat)
+            .values(amount=whole, vat_amount=vat, total=whole + vat)
         )
         session.commit()
 

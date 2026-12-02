@@ -40,6 +40,7 @@ from deeco.modules.channels.adapters.gmail import message_ids
 from deeco.modules.channels.models import OutboundMessage, Request, RequestMessage
 from deeco.modules.channels.schemas import (
     ChannelAccountRead,
+    EmailAttachment,
     OutgoingNew,
     OutgoingReply,
     SentMessage,
@@ -132,12 +133,22 @@ def send_new(
     idempotency_key: str,
     actor: str,
     request_id: uuid.UUID | None = None,
+    attachments: list[EmailAttachment] | None = None,
 ) -> SendResult:
     """A new message: staff notices (US-16) and monthly notices (US-20). The adapter marks
-    it as our own notice, so the poller never turns it into a request. Commits."""
+    it as our own notice, so the poller never turns it into a request. Commits.
+
+    `attachments` are files sent with the email (US-20: the company's monthly vehicle list
+    as a PDF). They are not persisted; a resend rebuilds them from the current data."""
     if not to:
         raise BusinessRuleError("Give at least one recipient.")
-    message = OutgoingNew(to=to, subject=subject, body=body, idempotency_key=idempotency_key)
+    message = OutgoingNew(
+        to=to,
+        subject=subject,
+        body=body,
+        idempotency_key=idempotency_key,
+        attachments=attachments or [],
+    )
     return _deliver(
         session,
         account,

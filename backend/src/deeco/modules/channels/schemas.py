@@ -87,6 +87,15 @@ class OutgoingReply(BaseModel):
     idempotency_key: str
 
 
+class EmailAttachment(BaseModel):
+    """A file attached to an outgoing email (US-20: the monthly vehicle list as a PDF)."""
+
+    filename: str
+    content: bytes
+    # MIME type, e.g. "application/pdf". Split on "/" into maintype/subtype when building.
+    content_type: str = "application/octet-stream"
+
+
 class OutgoingNew(BaseModel):
     """A new message: staff notices (US-16) and monthly notices (US-20)."""
 
@@ -95,6 +104,7 @@ class OutgoingNew(BaseModel):
     body: str
     idempotency_key: str
     headers: dict[str, str] = Field(default_factory=dict)
+    attachments: list[EmailAttachment] = Field(default_factory=list)
 
 
 class SentMessage(BaseModel):

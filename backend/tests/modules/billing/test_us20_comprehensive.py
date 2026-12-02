@@ -6,14 +6,19 @@ Runs on SQLite (default) and PostgreSQL (TEST_DATABASE_URL).
 Seed: BeBee, November 2026 — Acme has 2 cars + 2 scooters; Lotus has 2 scooters.
 """
 
+import uuid
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+import deeco.modules.parking.service as parking_service
 from deeco.core.tenancy import set_tenant
+from deeco.modules.billing import service as billing_service
+from deeco.modules.billing.models import Notice
 from deeco.modules.billing.service import _build_notice_email, calculate_line, fee_basis
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import SendError, SendRateLimited
@@ -406,16 +411,33 @@ class TestAC7_Export:
 
 
 # =========================================================================
-# AC-8: Card fee lines (120,000 VND) — no seed data, so test the logic
+# AC-8: Card fee lines (120,000 VND) — charged flat, with NO VAT
 # =========================================================================
 
 
 class TestAC8_CardFeeLines:
-    def test_card_fee_line_calculation(self):
-        amt, vat, total = calculate_line(Decimal("120000"))
-        assert amt == Decimal("120000")
-        assert vat == Decimal("12000")
-        assert total == Decimal("132000")
+    def test_card_fee_line_has_no_vat(self, priced: TestClient, monkeypatch):
+        """The 120,000 VND card fee is billed flat: no 10% VAT (only the parking fee has VAT)."""
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        company_id = _detail(priced, lotus["id"])["company_id"]
+
+        fee = SimpleNamespace(
+            company_id=uuid.UUID(company_id),
+            fee_amount=Decimal("120000"),
+            old_card_code="C1-01",
+            new_card_code="C1-02",
+        )
+        monkeypatch.setattr(parking_service, "list_card_fee_lines", lambda *a, **k: [fee])
+
+        _generate(priced)  # rebuild the draft from source data; now includes the card fee
+        lines = _detail(priced, lotus["id"])["lines"]
+        card_lines = [ln for ln in lines if ln["line_type"] == "card_fee"]
+        assert len(card_lines) == 1
+        line = card_lines[0]
+        assert Decimal(line["amount"]) == Decimal("120000")
+        assert Decimal(line["vat_amount"]) == Decimal("0")  # no VAT on the card fee
+        assert Decimal(line["total"]) == Decimal("120000")
 
 
 # =========================================================================
@@ -795,3 +817,75 @@ class TestValidation:
             headers=HEADERS,
         )
         assert r.status_code == 422
+
+
+# =========================================================================
+# Vehicle-list PDF attached to the notice email (US-20 follow-up)
+# =========================================================================
+
+
+class TestNoticePdfAttachment:
+    def test_export_pdf_returns_valid_pdf_bytes(self, priced: TestClient):
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            pdf = billing_service.export_monthly_list_pdf(session, BEBEE, 2026, 11)
+        assert pdf[:4] == b"%PDF"
+        assert len(pdf) > 1000
+
+    def test_export_pdf_per_company_differs_from_building(self, priced: TestClient):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        lotus_company = uuid.UUID(_detail(priced, lotus["id"])["company_id"])
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            whole = billing_service.export_monthly_list_pdf(session, BEBEE, 2026, 11)
+            one = billing_service.export_monthly_list_pdf(
+                session, BEBEE, 2026, 11, company_id=lotus_company
+            )
+        # Both are valid PDFs; one company's list is a different document from the whole building.
+        assert one[:4] == b"%PDF" and whole[:4] == b"%PDF"
+        assert one != whole
+
+    def test_sent_email_attaches_vehicle_list_pdf(self, priced: TestClient, mailbox: FakeMailbox):
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        assert r.status_code == 200, r.text
+
+        [(_, _, msg, _)] = mailbox.sent
+        assert len(msg.attachments) == 1
+        att = msg.attachments[0]
+        assert att.content_type == "application/pdf"
+        assert att.filename == "danh-sach-xe-thang-11-2026.pdf"
+        assert att.content[:4] == b"%PDF"
+
+
+# =========================================================================
+# No notice address: filled from the company at send time (US-20 follow-up)
+# =========================================================================
+
+
+class TestNoticeAddressFallback:
+    def test_send_fills_missing_address_from_company(
+        self, priced: TestClient, mailbox: FakeMailbox
+    ):
+        """A notice made before the address existed still sends: send fills the recipient from
+        the company's current notice address, with no need to re-make the notice."""
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+
+        # Simulate a snapshot made before the company had a notice address.
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            row = session.get(Notice, uuid.UUID(lotus["id"]))
+            row.email_to = None
+            session.commit()
+
+        priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
+        r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "sent"
+
+        [(_, _, msg, _)] = mailbox.sent
+        assert len(msg.to) >= 1  # recipient filled from the company's current address
