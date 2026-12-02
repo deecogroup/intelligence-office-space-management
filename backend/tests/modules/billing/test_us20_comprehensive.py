@@ -735,8 +735,8 @@ class TestEmailTemplate:
     def test_body_has_vn_and_en_sections(self):
         detail = self._make_detail()
         _, body = _build_notice_email(detail)
-        assert "Thông báo thanh toán phí đậu xe" in body
-        assert "Parking fee notice" in body
+        assert "Kính gửi Quý Công ty" in body  # Vietnamese greeting
+        assert "parking fee notice" in body  # English block
 
     def test_body_has_payment_deadline(self):
         detail = self._make_detail()
@@ -744,12 +744,13 @@ class TestEmailTemplate:
         assert "ngày 15" in body
         assert "15th" in body
 
-    def test_body_has_line_amounts(self):
+    def test_body_points_to_pdf_not_line_amounts(self):
         detail = self._make_detail()
         _, body = _build_notice_email(detail)
-        assert "250.000" in body
-        assert "25.000" in body
-        assert "275.000" in body
+        assert "PDF đính kèm" in body
+        assert "attached PDF" in body
+        # The per-line amount and VAT are not repeated in the body — they are in the PDF.
+        assert "250.000" not in body
 
     def test_body_has_total(self):
         detail = self._make_detail()
