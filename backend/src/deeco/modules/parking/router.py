@@ -28,6 +28,7 @@ from deeco.modules.parking.schemas import (
     CardStatusChange,
     CardStock,
     CardSummary,
+    CompanySpacesHeld,
     CompanyVehicles,
     HoldDecline,
     OfferFreeSpace,
@@ -122,6 +123,15 @@ def check_availability(
     return service.check_availability(
         session, tenant_id, vehicle_type, start_date or _today(), limit=limit
     )
+
+
+@router.get("/companies/{company_id}/spaces-held")
+def company_spaces_held(
+    company_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> CompanySpacesHeld:
+    """The most car and scooter spaces the company holds on any day from today, counted as
+    the lease-limit check counts them (#73, the company form's limit warning)."""
+    return service.company_spaces_held(session, tenant_id, company_id)
 
 
 # Zones, spaces and usage (US-21 #62)

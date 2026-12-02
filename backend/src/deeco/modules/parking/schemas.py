@@ -829,6 +829,15 @@ class SwapWaitlistResult(BaseModel):
     drafts: list[ConfirmationDraft]
 
 
+class CompanySpacesHeld(BaseModel):
+    """#73: the most spaces of each type a company holds on any one day from `start`,
+    counted as the lease-limit check counts them, whatever its limit."""
+
+    start: date
+    car: int
+    scooter: int
+
+
 class SpaceUse(BaseModel):
     """A company's lease limit for one vehicle type and the most spaces it holds on one day
     (`day`) from the date asked about. `used >= limit`: no space can be added."""
