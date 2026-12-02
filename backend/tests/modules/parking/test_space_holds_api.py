@@ -116,11 +116,11 @@ def test_a_future_end_is_offered_by_the_daily_pass_from_the_day_after(
     assert holds(seeded) == []
     later = datetime.combine(TODAY + timedelta(days=3), time(9), tzinfo=TENANT_TIME_ZONE)
     done = daily.run_once(seeded.app.state.engine, [BEBEE], now=later)
-    assert done[BEBEE] == (1, 0)
+    assert done[BEBEE] == (1, 0, 0)
     [hold] = holds(seeded)
     assert (hold["waitlist_entry_id"], hold["held_from"]) == (BINH, str(TODAY + timedelta(days=3)))
     # The pass is idempotent.
-    assert daily.run_once(seeded.app.state.engine, [BEBEE], now=later)[BEBEE] == (0, 0)
+    assert daily.run_once(seeded.app.state.engine, [BEBEE], now=later)[BEBEE] == (0, 0, 0)
     assert len(holds(seeded)) == 1
 
 
@@ -155,7 +155,7 @@ def test_an_unconfirmed_hold_expires_and_the_next_is_offered(seeded: TestClient)
     end(seeded, S1_01_ALLOC, YESTERDAY)
     after = deadline(3) + timedelta(minutes=1)
     done = daily.run_once(seeded.app.state.engine, [BEBEE], now=after.astimezone(UTC))
-    assert done[BEBEE] == (0, 1)
+    assert done[BEBEE] == (0, 1, 0)
     [hold] = holds(seeded)
     assert hold["waitlist_entry_id"] == MAI
     expired = get(seeded, "holds", active_only=False)
@@ -172,7 +172,7 @@ def test_a_confirmed_hold_waits_for_staff_and_does_not_expire(seeded: TestClient
     assert confirmed.json()["status"] == "confirmed"
     assert post(seeded, f"holds/{hold['id']}/confirm").status_code == 200  # again: no change
     far = datetime.now(UTC) + timedelta(days=60)
-    assert daily.run_once(seeded.app.state.engine, [BEBEE], now=far)[BEBEE] == (0, 0)
+    assert daily.run_once(seeded.app.state.engine, [BEBEE], now=far)[BEBEE] == (0, 0, 0)
     assert holds(seeded)[0]["status"] == "confirmed"
 
 

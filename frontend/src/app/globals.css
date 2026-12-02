@@ -497,6 +497,8 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .waitlist-offer { margin: 4px 0 12px; padding: 12px 14px; background: #e4eef1; color: #1f5568; font-weight: 600; }
 .waitlist-actions { display: flex; flex-direction: column; gap: 10px; }
 .waitlist-actions .ops-note { margin: -4px 0 0; }
+.waitlist-alert { margin-bottom: 16px; }
+.waitlist-email { max-height: 260px; overflow-y: auto; padding: 12px; background: var(--ops-bg); border: 1px solid var(--ops-border); white-space: pre-wrap; }
 .ap-all td { vertical-align: top; }
 .ap-card-code { width: 120px; }
 .ops-alert-warn { padding: 12px 14px; background: #fff0d1; color: #6b4200; }

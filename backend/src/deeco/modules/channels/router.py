@@ -17,6 +17,7 @@ from deeco.modules.channels import (
     holds,
     labelling,
     notifications,
+    offers,
     reminders,
     replying,
     resume,
@@ -39,6 +40,7 @@ from deeco.modules.channels.schemas import (
     DraftLanguageInput,
     HandleManuallyInput,
     HoldReleaseInput,
+    OfferEmailPreview,
     RelabelInput,
     ReminderSettingInput,
     ReminderSettingRead,
@@ -326,6 +328,15 @@ def release_hold(
 ) -> RequestRead:
     """Release the spaces held for the request (US-24); the reason is kept in the audit."""
     return holds.release(session, tenant_id, request_id, reason=data.reason, actor=user.id)
+
+
+@router.get("/{request_id}/offer-email")
+def preview_offer_email(
+    request_id: uuid.UUID, vehicle_type: VehicleType, tenant_id: TenantIdDep, session: SessionDep
+) -> OfferEmailPreview:
+    """The "space held for you" email a waitlist offer would send this customer now (#72).
+    Saves and sends nothing; staff offer with `POST /parking/waitlist/offer`."""
+    return offers.preview_offered(session, tenant_id, request_id, vehicle_type)
 
 
 @router.get("/{request_id}/vehicle-change")

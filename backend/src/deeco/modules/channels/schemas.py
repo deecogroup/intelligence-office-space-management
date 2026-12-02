@@ -792,6 +792,17 @@ class ProposalStep(BaseModel):
     message: str
 
 
+class OfferEmailPreview(BaseModel):
+    """#72: the "space held for you" email a waitlist offer would send now. Fixed text,
+    built in code; nothing is saved or sent."""
+
+    to: str
+    language: Literal["vi", "en"]
+    body: str
+    # The last day to confirm: today plus the tenant's offer hold days.
+    hold_until: date
+
+
 class VehicleChangeProposal(BaseModel):
     """What the AI's reading of a Change vehicle email proposes (US-10). Built by code from
     the request's checked details, Directory and Parking; it never changes data. Staff

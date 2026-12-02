@@ -1,6 +1,6 @@
 "use client";
 
-import { App, Button, Empty, Form, Input, Modal, Radio, Table, Tabs } from "antd";
+import { Alert, App, Button, Empty, Form, Input, Modal, Radio, Spin, Table, Tabs } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -27,6 +27,9 @@ import {
  * held for the first in line; the panel shows the offer with "They accepted: approve
  * allocation" and "Offer to next in line now", or "Offer space" when a space is free and
  * nobody holds an offer. The hold length is edited on the Rates and rules page (later).
+ * #72: the worker's hourly pass offers free spaces to the queue by itself; until it does, a
+ * warning shows that spaces are free while customers wait. Offering by hand asks first and
+ * shows the email the customer gets.
  */
 
 const TABS: { key: VehicleType; label: string }[] = [
@@ -39,6 +42,13 @@ const SPACES: Record<VehicleType, [string, string]> = {
   car: ["car space", "car spaces"],
   scooter: ["scooter space", "scooter spaces"],
 };
+
+function plural(count: number, [one, many]: [string, string]) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** Backend `OfferEmailPreview` (#72): the "space held for you" email an offer sends now. */
+type OfferEmail = { to: string; language: "vi" | "en"; body: string; hold_until: string };
 
 type Queues = Record<VehicleType, WaitlistEntry[]>;
 
@@ -60,6 +70,14 @@ function since(queuedAt: string) {
   });
 }
 
+/** How long the customer has waited, counted in days in Asia/Ho_Chi_Minh (#72). */
+function waited(queuedAt: string) {
+  const day = (value: string) => Date.parse(`${value}T00:00:00Z`);
+  const queued = new Date(queuedAt).toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+  const days = Math.round((day(localToday()) - day(queued)) / 86_400_000);
+  return days <= 0 ? "today" : plural(days, ["day", "days"]);
+}
+
 function StatusChip({ entry }: { entry: WaitlistEntry }) {
   const style = WAITLIST_STATUS_STYLES[entry.status];
   return style ? <Chip tone={style.tone}>{style.label}</Chip> : <Chip tone="inactive">{entry.status}</Chip>;
@@ -69,7 +87,16 @@ const COLUMNS: TableColumnsType<WaitlistEntry> = [
   { title: "Place", dataIndex: "position", width: 80 },
   { title: "Company", dataIndex: "company_name" },
   { title: "Wants", key: "wants", width: 200, render: (_, entry) => wants(entry) },
-  { title: "Since", dataIndex: "queued_at", width: 140, render: (queuedAt: string) => since(queuedAt) },
+  {
+    title: "Since",
+    dataIndex: "queued_at",
+    width: 170,
+    render: (queuedAt: string) => (
+      <>
+        {since(queuedAt)} <span className="ops-note">· {waited(queuedAt)}</span>
+      </>
+    ),
+  },
   { title: "Status", key: "status", width: 130, render: (_, entry) => <StatusChip entry={entry} /> },
 ];
 
@@ -84,6 +111,7 @@ export function WaitlistPage() {
   const [removing, setRemoving] = useState<WaitlistEntry | null>(null);
   const [declining, setDeclining] = useState<WaitlistEntry | null>(null);
   const [swapping, setSwapping] = useState<WaitlistEntry | null>(null);
+  const [offering, setOffering] = useState<WaitlistEntry | null>(null);
   const [holdDays, setHoldDays] = useState<number | null>(null);
   const router = useRouter();
 
@@ -113,7 +141,10 @@ export function WaitlistPage() {
 
   const rows = queues?.[tab] ?? [];
   const selected = rows.find((entry) => entry.id === selectedId) ?? null;
-  const firstWaiting = rows.find((entry) => entry.status === "waiting")?.id ?? null;
+  const firstWaitingEntry = rows.find((entry) => entry.status === "waiting") ?? null;
+  const firstWaiting = firstWaitingEntry?.id ?? null;
+  const waitingCount = rows.filter((entry) => entry.status === "waiting").length;
+  const freeCount = free[tab]?.free_count ?? 0;
 
   function reload() {
     setLoading(true);
@@ -126,6 +157,7 @@ export function WaitlistPage() {
         vehicle_type: type,
       });
       message.success(`Space ${hold.space_number} is held until ${formatDay(hold.expires_at)}.`);
+      setOffering(null);
       reload();
     } catch (error) {
       message.error(errorMessage(error, "Could not offer the space. Please try again."));
@@ -173,6 +205,19 @@ export function WaitlistPage() {
         }))}
       />
 
+      {!loading && freeCount > 0 && firstWaitingEntry && (
+        <Alert
+          type="warning"
+          showIcon
+          className="waitlist-alert"
+          title={`${plural(freeCount, SPACES[tab])} free while ${plural(waitingCount, ["customer waits", "customers wait"])} without an offer.`}
+          description={`Free spaces are offered to the queue automatically within the hour. You can offer one now to ${firstWaitingEntry.company_name}, first in line.`}
+          action={
+            <Button onClick={() => setOffering(firstWaitingEntry)}>Offer space to {firstWaitingEntry.company_name}</Button>
+          }
+        />
+      )}
+
       <div className="cards-layout">
         <div className="list-card waitlist-list">
           <Table<WaitlistEntry>
@@ -205,7 +250,7 @@ export function WaitlistPage() {
                 entry={selected}
                 canOffer={selected.id === firstWaiting && (free[tab]?.free_count ?? 0) > 0}
                 holdDays={holdDays}
-                onOffer={() => void offerSpace(tab)}
+                onOffer={() => setOffering(selected)}
                 onAccepted={() => void accepted(selected)}
                 onDecline={() => setDeclining(selected)}
                 onRemove={() => setRemoving(selected)}
@@ -217,6 +262,15 @@ export function WaitlistPage() {
         </div>
       </div>
 
+      <OfferModal
+        key={offering?.id ?? "offer-closed"}
+        tenantId={tenantId}
+        entry={offering}
+        space={free[tab]?.candidates[0] ?? null}
+        holdDays={holdDays}
+        onClose={() => setOffering(null)}
+        onOffer={() => offerSpace(tab)}
+      />
       <DeclineModal
         key={declining?.id ?? "decline-closed"}
         tenantId={tenantId}
@@ -343,6 +397,93 @@ function EntryPanel({
         </Button>
       </div>
     </>
+  );
+}
+
+/**
+ * #72: offering sends the customer an email at once, so staff confirm first: who, which
+ * space, until when, and the email itself (built by the backend, never here).
+ */
+function OfferModal({
+  tenantId,
+  entry,
+  space,
+  holdDays,
+  onClose,
+  onOffer,
+}: {
+  tenantId: string;
+  entry: WaitlistEntry | null;
+  space: Availability["candidates"][number] | null;
+  holdDays: number | null;
+  onClose: () => void;
+  onOffer: () => Promise<void>;
+}) {
+  const [email, setEmail] = useState<OfferEmail | null>(null);
+  const [emailFailed, setEmailFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const requestId = entry?.request_id ?? null;
+  const vehicleType = entry?.vehicle_type ?? null;
+
+  useEffect(() => {
+    if (!requestId || !vehicleType) return;
+    let current = true;
+    tenantRequest<OfferEmail>(tenantId, `/v1/requests/${requestId}/offer-email?vehicle_type=${vehicleType}`)
+      .then((found) => current && setEmail(found))
+      .catch(() => current && setEmailFailed(true));
+    return () => {
+      current = false;
+    };
+  }, [tenantId, requestId, vehicleType]);
+
+  if (!entry) return null;
+  const spaceName = space ? `space ${space.number}` : `a ${entry.vehicle_type} space`;
+
+  async function offer() {
+    setSaving(true);
+    try {
+      await onOffer();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={`Offer ${spaceName} to ${entry.company_name}?`}
+      open
+      okText={requestId ? "Offer and send email" : "Offer space"}
+      cancelText="Cancel"
+      confirmLoading={saving}
+      okButtonProps={{ disabled: Boolean(requestId) && !email && !emailFailed }}
+      onOk={() => void offer()}
+      onCancel={onClose}
+      destroyOnHidden
+    >
+      <p>
+        {entry.member_name} · place {entry.position}. The space is held for them
+        {email ? ` until ${formatDay(email.hold_until)}` : holdDays ? ` for ${holdDays} days` : ""}; if they do not confirm
+        in time, it goes to the next in
+        line.
+      </p>
+      {!requestId ? (
+        <p className="ops-note">No email is sent: this customer has no request to reply to. Tell them yourself.</p>
+      ) : email ? (
+        <>
+          <p className="ops-note">
+            Sent at once to {email.to} in their request&apos;s thread ({email.language === "vi" ? "Vietnamese" : "English"}),
+            without review. Staff get the &ldquo;offer ready&rdquo; email.
+          </p>
+          <div className="waitlist-email">{email.body}</div>
+        </>
+      ) : emailFailed ? (
+        <p className="ops-note">
+          Could not show the email. The customer still gets the usual &ldquo;space held for you&rdquo; email.
+        </p>
+      ) : (
+        <Spin size="small" />
+      )}
+    </Modal>
   );
 }
 
