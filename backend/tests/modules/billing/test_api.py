@@ -123,7 +123,7 @@ def test_approve_then_send_to_every_address(seeded: TestClient, mailbox: FakeMai
     [(_, kind, message, _)] = mailbox.sent
     assert kind == "new"
     assert message.to == ["ketoan@acme.example", "vanphong@acme.example"]
-    assert acme["notice_number"] in message.subject
+    assert message.subject.startswith("BeBee Space | Payment Request")
 
 
 def test_send_needs_an_approved_notice_and_a_mailbox(seeded: TestClient) -> None:

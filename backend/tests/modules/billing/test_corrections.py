@@ -228,13 +228,13 @@ def test_a_correction_is_sent_only_after_approval(billing) -> None:
     assert sent.json()["status"] == "sent"
     [(_, _, message, _)] = box.sent
     assert message.to == ["ketoan@lotus.example"]
-    assert message.subject.startswith("Thông báo phí đã điều chỉnh")
+    assert message.subject.startswith("BeBee Space | Payment Request (Revised)")
     assert f"thay thế thông báo {lotus['notice_number']}" in message.body
     # Vietnamese writes thousands with dots, English with commas.
     assert "chênh lệch: -55.000 VND" in message.body
-    assert "Tổng cộng: 550.000 VND" in message.body
+    assert "Tổng cộng: **550.000 VND**" in message.body
     assert "difference: -55,000 VND" in message.body
-    assert "Total: 550,000 VND" in message.body
+    assert "Total: **550,000 VND**" in message.body
 
 
 # Scenario 4: the audit log has the approver and the old and new totals.

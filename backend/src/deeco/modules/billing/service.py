@@ -889,11 +889,14 @@ def _build_notice_email(
     first, English below. A corrected notice (US-14) also states the notice it replaces and
     the difference.
     """
-    month_vi = detail.period_month
+    import calendar
+
+    month = detail.period_month
     year = detail.period_year
     num = detail.notice_number or ""
     company = detail.company_name or "Quý khách"
     total_all = sum(line.total for line in detail.lines)
+    month_name = calendar.month_name[month]  # English month name, e.g. "January"
 
     correction_vi = correction_en = ""
     if replaces is not None:
@@ -910,32 +913,34 @@ def _build_notice_email(
             f"difference: {int(diff):+,} VND.\n\n"
         )
 
+    # Bold (rendered by rich_text.to_html on send): company name, total, the 7th-of-month date.
     body_vi = (
-        f"Kính gửi Quý Công ty {company},\n\n"
-        f"BeBee xin gửi đề nghị thanh toán phí gửi xe tháng {month_vi:02d}/{year} "
-        f"(số phiếu {num}).\n\n" + correction_vi + f"Tổng cộng: {_vi_number(total_all)} VND.\n"
-        "Chi tiết danh sách xe và phí có trong tệp PDF đính kèm.\n\n"
-        "Quý Công ty vui lòng kiểm tra; nếu không có điều chỉnh, BeBee sẽ xuất hóa đơn GTGT.\n"
-        "Vui lòng thanh toán trước ngày 15 của tháng tiếp theo.\n"
-        "Nếu có thắc mắc, vui lòng phản hồi email này kèm số phiếu.\n\n"
+        f"Kính gửi Quý Công ty **{company}**,\n\n"
+        f"Em xin gửi đề nghị thanh toán chi phí gửi xe tháng {month:02d}/{year} "
+        f"(số phiếu {num}).\n\n" + correction_vi + f"Tổng cộng: **{_vi_number(total_all)} VND**.\n"
+        "Chi tiết danh sách xe và phí có trong các tệp PDF đính kèm.\n\n"
+        "Anh/Chị vui lòng kiểm tra giúp em. Trường hợp không có điều chỉnh, bên em sẽ tiến "
+        "hành xuất hóa đơn GTGT **trước ngày 07 hàng tháng**.\n"
+        "Nếu có thắc mắc, Anh/Chị vui lòng phản hồi email này kèm số phiếu.\n\n"
         "Trân trọng,\nBan quản lý BeBee\n"
     )
 
     body_en = (
-        f"\n---\nDear {company},\n\n"
-        f"Please find BeBee's parking fee notice for {month_vi:02d}/{year} "
-        f"(notice {num}).\n\n" + correction_en + f"Total: {int(total_all):,} VND.\n"
-        "The per-vehicle list and the fees are in the attached PDF.\n\n"
-        "Please review; if there is nothing to adjust, BeBee will issue the VAT invoice.\n"
-        "Please settle by the 15th of the following month.\n"
-        "Reply to this email quoting the notice number if you have questions.\n\n"
+        f"\n---\nDear **{company}**,\n\n"
+        f"Please find BeBee's parking fee request for {month:02d}/{year} (notice {num}).\n\n"
+        + correction_en
+        + f"Total: **{int(total_all):,} VND**.\n"
+        "The vehicle list and the fees are in the attached PDFs.\n\n"
+        "Please review. If there is nothing to adjust, we will issue the VAT invoice "
+        "**before the 7th of the month**.\n"
+        "Reply to this email quoting the notice number if you have any questions.\n\n"
         "Best regards,\nBeBee Management\n"
     )
 
-    prefix = (
-        "Thông báo phí đã điều chỉnh" if replaces is not None else "Đề nghị thanh toán phí gửi xe"
-    )
-    subject = f"{prefix} tháng {month_vi:02d}/{year} – {num}"
+    if replaces is not None:
+        subject = f"BeBee Space | Payment Request (Revised) — Due in {month_name} {year}"
+    else:
+        subject = f"BeBee Space | Payment Request Due in {month_name} {year}"
     return subject, body_vi + body_en
 
 
