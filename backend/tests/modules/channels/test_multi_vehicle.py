@@ -12,8 +12,8 @@ TODAY = date(2026, 11, 28)
 
 EMAIL = (
     "Toi muốn giữ 2 chiếc xe máy:\n"
-    "- Honda Lead (59X1-234.56) | Lê Thị Hoa\n"
-    "- Yamaha Janus (59X2-345.67) | Phạm Văn Nam\n\n"
+    "- Honda Lead (59X1-234.56) | Lê Thị Hoa | hoa@acme.vn\n"
+    "- Yamaha Janus (59X2-345.67) | Phạm Văn Nam | nam@acme.vn\n\n"
     "Cả 2 xe sẽ bắt đầu được giữ từ giữa tháng sau."
 )
 
@@ -36,12 +36,14 @@ def output(**changes) -> AnalyzeOutput:
             {
                 "vehicle_type": "scooter",
                 "vehicle_owner_text": "Lê Thị Hoa",
+                "owner_email_text": "hoa@acme.vn",
                 "vehicle_model_text": "Honda Lead",
                 "plate_text": "59X1-234.56",
             },
             {
                 "vehicle_type": None,
                 "vehicle_owner_text": "Phạm Văn Nam",
+                "owner_email_text": "nam@acme.vn",
                 "vehicle_model_text": "Yamaha Janus",
                 "plate_text": "59X2-345.67",
             },
@@ -98,12 +100,12 @@ def test_a_count_without_details_asks_for_each_vehicle() -> None:
     )
     assert len(extracted.vehicles) == 2
     assert [v.missing_fields for v in extracted.vehicles] == [
-        ["vehicle_owner", "plate", "vehicle_model"]
+        ["vehicle_owner", "owner_email", "plate", "vehicle_model"]
     ] * 2
     text = replies.questions(extracted, "new_space", "vi")
     assert text.split(replies.DETAIL_SEPARATOR) == [
-        "Xe số 1: Chủ xe; Biển số xe; Hãng và dòng xe",
-        "Xe số 2: Chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 1: Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 2: Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
         "Ngày bắt đầu gửi xe: Vui lòng cung cấp ngày cụ thể theo định dạng ngày/tháng/năm.",
     ]
 
@@ -157,7 +159,9 @@ def test_an_exact_date_needs_no_confirmation() -> None:
 
 def test_a_reply_fills_the_vehicles_in_order() -> None:
     first = check(output(vehicles=[]), "Tôi muốn giữ 2 chiếc xe máy từ giữa tháng sau.", TODAY)
-    reply_text = "Xe số 2: Yamaha Janus, biển số 59X2-345.67, chủ xe Phạm Văn Nam"
+    reply_text = (
+        "Xe số 2: Yamaha Janus, biển số 59X2-345.67, chủ xe Phạm Văn Nam, email nam@acme.vn"
+    )
     reply = check(
         output(
             vehicle_counts=[],
@@ -172,6 +176,7 @@ def test_a_reply_fills_the_vehicles_in_order() -> None:
                 {
                     "vehicle_type": None,
                     "vehicle_owner_text": "Phạm Văn Nam",
+                    "owner_email_text": "nam@acme.vn",
                     "vehicle_model_text": "Yamaha Janus",
                     "plate_text": "59X2-345.67",
                 },
@@ -185,7 +190,12 @@ def test_a_reply_fills_the_vehicles_in_order() -> None:
         None,
         "59X234567",
     ]
-    assert merged.vehicles[0].missing_fields == ["vehicle_owner", "plate", "vehicle_model"]
+    assert merged.vehicles[0].missing_fields == [
+        "vehicle_owner",
+        "owner_email",
+        "plate",
+        "vehicle_model",
+    ]
     assert merged.vehicles[1].missing_fields == []
     # The start date from the first email stays.
     assert merged.start_date.value == date(2026, 12, 15)
@@ -210,7 +220,8 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
     assert [v.vehicle_type for v in first.vehicles] == ["car"] + ["scooter"] * 5
     plates = ["59-F1 102.34", "59-F1 215.67", "59-F1 328.90", "59-F1 431.12", "59-F1 544.35"]
     reply_text = "Here are the 5 motorbikes:\n" + "\n".join(
-        f"Vehicle {i} Owner {i} {plate} Honda Vision" for i, plate in enumerate(plates, start=1)
+        f"Vehicle {i} Owner {i} owner{i}@acme.vn {plate} Honda Vision"
+        for i, plate in enumerate(plates, start=1)
     )
     reply = check(
         output(
@@ -220,6 +231,7 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
                 {
                     "vehicle_type": "scooter",
                     "vehicle_owner_text": f"Owner {i}",
+                    "owner_email_text": f"owner{i}@acme.vn",
                     "vehicle_model_text": "Honda Vision",
                     "plate_text": plate,
                 }
@@ -235,7 +247,12 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
         ("scooter", 5),
     ]
     assert [v.vehicle_type for v in merged.vehicles] == ["car"] + ["scooter"] * 5
-    assert merged.vehicles[0].missing_fields == ["vehicle_owner", "plate", "vehicle_model"]
+    assert merged.vehicles[0].missing_fields == [
+        "vehicle_owner",
+        "owner_email",
+        "plate",
+        "vehicle_model",
+    ]
     assert all(v.missing_fields == [] for v in merged.vehicles[1:])
     assert analysis.needs_asking(merged, "new_space")
     asked = replies.questions(merged, "new_space", "en").split(replies.DETAIL_SEPARATOR)
@@ -243,11 +260,11 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
     assert asked[:2] == [
         "Number of vehicles: your request was for 1 car and 5 scooters, but your reply gives "
         "details for 5 scooters. Please confirm how many vehicles of each type you need.",
-        "Vehicle 1 (car): Vehicle owner; Licence plate; Brand and model",
+        "Vehicle 1 (car): Vehicle owner; Owner's email; Licence plate; Brand and model",
     ]
     assert not any(line.startswith("Vehicle 2") for line in asked)
     # A later reply that gives the car clears the check.
-    car_text = "The car: Owner Six 51A-123.45 Toyota Vios"
+    car_text = "The car: Owner Six six@acme.vn 51A-123.45 Toyota Vios"
     car_reply = check(
         output(
             start_date_text=None,
@@ -257,6 +274,7 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
                 {
                     "vehicle_type": "car",
                     "vehicle_owner_text": "Owner Six",
+                    "owner_email_text": "six@acme.vn",
                     "vehicle_model_text": "Toyota Vios",
                     "plate_text": "51A-123.45",
                 },
@@ -281,8 +299,8 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
     # Before the reply, the first email's ask names each vehicle's type.
     first_ask = replies.questions(first, "new_space", "vi").split(replies.DETAIL_SEPARATOR)
     assert first_ask[:2] == [
-        "Xe số 1 (ô tô): Chủ xe; Biển số xe; Hãng và dòng xe",
-        "Xe số 2 (xe máy): Chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 1 (ô tô): Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 2 (xe máy): Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
     ]
 
 
@@ -430,3 +448,29 @@ def test_one_confirmation_lists_every_vehicle() -> None:
     )
     # One vehicle: the usual one-vehicle confirmation.
     assert "We confirm a scooter space for vehicle 59X1-234.56" in en.body
+
+
+def test_the_confirmation_names_each_vehicles_owner() -> None:
+    from deeco.modules.channels import templates
+
+    hoa = templates.owner_text("Lê Thị Hoa", "hoa@acme.vn")
+    assert hoa == "Lê Thị Hoa (hoa@acme.vn)"
+    assert templates.owner_text("Lê Thị Hoa", None) == "Lê Thị Hoa"
+    assert templates.owner_text(None, None) is None
+    spaces = [
+        templates.ConfirmedSpace("scooter", "59X1-234.56", "S3-001", "B1", "C-101", hoa),
+        templates.ConfirmedSpace("scooter", "59X2-345.67", "S3-002", "B1", "C-102", "Nam"),
+    ]
+    common = {"subject": None, "request_number": 44, "start_date": date(2026, 12, 1)}
+    vi = templates.allocations_confirmation("vi", spaces=spaces, first_month="full", **common)
+    assert "mã thẻ xe C-101, chủ xe Lê Thị Hoa (hoa@acme.vn)" in vi.body
+    en = templates.allocations_confirmation("en", spaces=spaces, first_month="full", **common)
+    assert "parking card C-102, owner Nam" in en.body
+    one_vi = templates.allocations_confirmation(
+        "vi", spaces=spaces[:1], first_month="full", **common
+    )
+    assert "- Chủ xe: Lê Thị Hoa (hoa@acme.vn)\n- Chỗ đậu: S3-001" in one_vi.body
+    one_en = templates.allocations_confirmation(
+        "en", spaces=spaces[:1], first_month="full", **common
+    )
+    assert "- Vehicle owner: Lê Thị Hoa (hoa@acme.vn)\n- Space: S3-001" in one_en.body

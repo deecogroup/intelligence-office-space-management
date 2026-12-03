@@ -502,10 +502,14 @@ class AvailabilityCheckRead(BaseModel):
 
 
 class NewVehicleSuggestion(BaseModel):
-    """The vehicle to create in Directory when the new plate is not there yet: same owner
-    as the space. Staff create it (with `plate_confirmed` for an unverified plate)."""
+    """The vehicle to create in Directory when the new plate is not there yet, for the
+    owner the request names (`approval.owner_of`). Staff create it (with `plate_confirmed`
+    for an unverified plate). No `member_id`: the owner is not known yet (the `owner` check
+    says why), and approving is blocked."""
 
-    member_id: uuid.UUID
+    member_id: uuid.UUID | None
+    owner_name: str | None = None
+    owner_email: str | None = None
     plate: str
     plate_verified: bool
     brand_model: str | None
@@ -533,6 +537,8 @@ class ApprovalVehicle(BaseModel):
     vehicle_type: Literal["car", "scooter"]
     brand_model: str | None
     member_name: str
+    # The owner in Directory (None on the screen of an approved vehicle).
+    member_id: uuid.UUID | None = None
     # Already holds a space today or from a later start: cannot get a second one.
     has_space: bool
 
@@ -572,6 +578,8 @@ class EmailVehicle(BaseModel):
     index: int
     vehicle_type: Literal["car", "scooter"] | None
     vehicle_owner: str | None
+    owner_email: str | None = None
+    owner_is_sender: bool = False
     vehicle_model: str | None
     plate_text: str | None
     # Approved already: an allocation from this request holds this plate.
@@ -601,6 +609,10 @@ class ApprovalProposal(BaseModel):
     vehicle_to_create: NewVehicleSuggestion | None = None
     # The plate in the email is already in Directory: whose it is.
     plate_registered: RegisteredPlate | None = None
+    # Whose the vehicle is (DC-41): Directory's owner of the vehicle picked, or the owner the
+    # request names for a new vehicle. None while the owner is not known (`owner` check).
+    owner_name: str | None = None
+    owner_email: str | None = None
     start_date: date
     # `requested`: read from the email; `earliest`: none could be read; `staff`: changed here.
     start_date_source: Literal["requested", "earliest", "staff"]
@@ -654,6 +666,7 @@ class ApprovalLine(BaseModel):
 
     index: int
     vehicle_owner: str | None
+    owner_email: str | None = None
     vehicle_model: str | None
     plate_text: str | None
     duplicate_plate: bool
@@ -729,8 +742,8 @@ class ApprovalAllResult(BaseModel):
 
 
 class NewVehicleInput(BaseModel):
-    """The vehicle to add to Directory on approval, for the sender. `plate_confirmed`:
-    staff checked a plate that does not match the Vietnamese format."""
+    """The vehicle to add to Directory on approval, for the owner the request names.
+    `plate_confirmed`: staff checked a plate that does not match the Vietnamese format."""
 
     model_config = ConfigDict(extra="forbid")
 
