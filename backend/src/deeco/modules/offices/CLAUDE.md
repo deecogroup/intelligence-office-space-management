@@ -1,13 +1,13 @@
 # Module: offices
 
 Owner: Di. Office spaces: floors with their plan images, private offices and cowork rooms
-marked on them (#75, DC-75), AI room detection (#76, DC-76). Next: room leases (#77), rent on
-the payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spaces.md`.
+marked on them (#75, DC-75), AI room detection (#76, DC-76), room leases (#77, DC-77). Next:
+rent on the payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spaces.md`.
 
 ## Owns
 
 - Tables: `offices_floors`, `offices_floor_plans`, `offices_rooms` (migration 0032),
-  `offices_llm_calls` (0033).
+  `offices_llm_calls` (0033), `offices_room_leases` (0034).
 - Floors: unique name per tenant (case-insensitive, trimmed, inner spaces collapsed), listed
   by `sort_order` then name. `delete_floor` only for a floor with no rooms; its plan goes with it.
 - Plan images: one per floor, the bytes in `offices_floor_plans.data`. `read_plan_image`
@@ -38,13 +38,33 @@ the payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spa
   Nothing is saved; every call writes one `offices_llm_calls` row (ids, counts, error codes)
   and commits it. No usable answer raises `DetectionFailed` (422, a message telling staff to
   draw). `MOCK_LLM=1` answers two fixed rooms; tests replace `detection.default_transport`.
-- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `detection.py`, `prompts/`.
+- Room leases (DC-77, `leases.py`): a private office leased whole to one company, or seats in
+  a cowork room. A lease copies the room's fees when made (`rules.lease_fees`: private = room
+  fee + service charge per m² × area; cowork = seat fee × seats, no service charge) and
+  proposes `rules.proposed_deposit` (deposit months × fees, editable). Parking defaults to the
+  room's for a private office, none for cowork. `_check_capacity`, with the room row locked:
+  one company per private office on any day; a cowork room's seats and parking never past the
+  room's on any day (checked at the window's first day and each later start). A later last day
+  is checked again; a lease is voided only before its first day; never deleted. Status
+  (`upcoming`, `running`, `ended`, `voided`) is derived from today (Vietnam). The room's own
+  rules: kind, inactive, fewer seats or parking than leased ahead are refused
+  (`check_room_change`); a room with any lease is not deleted. `occupancy` gives today's
+  companies and use for the rooms list. `quote` gives fees, deposit and what is free.
+- Space limits: after each lease change, and in the daily pass (`daily.py`, worker thread
+  `offices-daily`), `refresh_space_limits` sets each company's car and scooter limits in
+  Directory to the parking of its running leases (`directory.set_space_limits_from_leases`),
+  and releases them (staff may type them again, last values kept) once it leases no room.
+- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `rules.py`, `leases.py`,
+  `daily.py`, `detection.py`, `prompts/`.
 
 ## Calls
 
 - `platform` for the staff user, and Claude (Anthropic SDK) for room detection. Not
-  `channels/llm.py`: see "Shared code" in the design log. Leases (#77) will call `directory.service`
-  for companies and the space limit; billing (#78) will call `offices.service` for rent lines.
+  `channels/llm.py`: see "Shared code" in the design log.
+- `directory.service` for companies (`get_company`, `get_companies`) and their space limits
+  (`set_space_limits_from_leases`, `companies_with_limits_from_leases`). The lease table has a
+  composite foreign key to `directory_companies` (like parking's), never a query of it.
+- Billing (#78) will read rent lines through `offices` public functions.
 
 ## Rules
 

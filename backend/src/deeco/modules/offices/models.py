@@ -1,12 +1,12 @@
 """Office spaces tables (DC-75): floors, their plan images and the rooms marked on them.
 
-Every table carries `tenant_id` with row-level security (migration 0032), a unique
+Every table carries `tenant_id` with row-level security (migrations 0032 to 0034), a unique
 `(tenant_id, id)` and composite foreign keys that include `tenant_id`, so a row can never
-point at another tenant's row. Room leases come with DC-77.
+point at another tenant's row. A lease refers to a Directory company the same way.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -14,8 +14,10 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKeyConstraint,
+    Index,
     Integer,
     LargeBinary,
     Numeric,
@@ -172,3 +174,75 @@ class OfficeLlmCall(TenantRow, Base):
     # Rooms the answer suggested, and how many were dropped as invalid.
     rooms_found: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     rooms_dropped: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+LEASE_STATUSES = ("active", "voided")
+
+
+class RoomLease(TenantRow, Base):
+    """A room leased to a customer company (DC-77): a whole private office, or seats in a
+    cowork room. Fees, parking and the deposit are copied when the lease is made, so a later
+    change to the room does not change the lease. A lease is ended with its last day, or voided
+    before it starts; it is never deleted.
+    """
+
+    __tablename__ = "offices_room_leases"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_offices_room_leases_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "room_id"],
+            ["offices_rooms.tenant_id", "offices_rooms.id"],
+            name="fk_offices_room_leases_room",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "company_id"],
+            ["directory_companies.tenant_id", "directory_companies.id"],
+            name="fk_offices_room_leases_company",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("kind", ROOM_KINDS), name="kind"),
+        CheckConstraint(_in("status", LEASE_STATUSES), name="status"),
+        # A private office is leased whole; a cowork lease is a number of seats.
+        CheckConstraint(
+            "(kind = 'private_office' AND seats IS NULL) OR (kind = 'cowork' AND seats >= 1)",
+            name="seats",
+        ),
+        CheckConstraint("car_parking >= 0 AND scooter_parking >= 0", name="parking"),
+        CheckConstraint(
+            "monthly_fee >= 0 AND (service_fee IS NULL OR service_fee >= 0) AND deposit >= 0",
+            name="money",
+        ),
+        CheckConstraint("end_date IS NULL OR end_date >= start_date", name="dates"),
+        CheckConstraint(
+            "deposit_returned_on IS NULL OR (deposit_received_on IS NOT NULL "
+            "AND deposit_returned_on >= deposit_received_on)",
+            name="deposit_dates",
+        ),
+        Index("ix_offices_room_leases_room", "tenant_id", "room_id"),
+        Index("ix_offices_room_leases_company", "tenant_id", "company_id"),
+    )
+
+    room_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # Refers to Directory's company (composite key with tenant_id), read through its service.
+    company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(Text)
+    seats: Mapped[int | None] = mapped_column(Integer)
+    car_parking: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    scooter_parking: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Whole VND a month before VAT: the room's fee, or the seat fee × seats for cowork.
+    monthly_fee: Mapped[int] = mapped_column(BigInteger)
+    # Cowork: the fee for one seat when the lease was made; None for a private office.
+    seat_fee: Mapped[int | None] = mapped_column(BigInteger)
+    # Private office: service charge per m² × area, a month; None when there is none.
+    service_fee: Mapped[int | None] = mapped_column(BigInteger)
+    deposit: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    deposit_received_on: Mapped[date | None] = mapped_column(Date)
+    deposit_returned_on: Mapped[date | None] = mapped_column(Date)
+    start_date: Mapped[date] = mapped_column(Date)
+    # The last day of the lease (inclusive); None while it runs with no end set.
+    end_date: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(Text, default="active", server_default="active")
+    voided_reason: Mapped[str | None] = mapped_column(Text)
+    # For staff only; never sent to the AI or to customers.
+    notes: Mapped[str | None] = mapped_column(Text)

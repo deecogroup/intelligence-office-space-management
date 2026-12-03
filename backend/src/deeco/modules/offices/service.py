@@ -9,7 +9,7 @@ import logging
 import uuid
 import warnings
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, select
@@ -18,7 +18,9 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.modules.offices import leases
 from deeco.modules.offices.models import Floor, FloorPlan, Room
+from deeco.modules.offices.rules import monthly_service_fee, seats_for_area  # noqa: F401
 from deeco.modules.offices.schemas import (
     FloorCreate,
     FloorRead,
@@ -27,6 +29,7 @@ from deeco.modules.offices.schemas import (
     RoomCreate,
     RoomFeature,
     RoomKind,
+    RoomOccupancy,
     RoomRead,
     RoomUpdate,
 )
@@ -38,22 +41,6 @@ PLAN_MAX_BYTES = 10 * 1024 * 1024
 PLAN_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 # A larger image is refused before it is decoded (a small file can claim a huge size).
 PLAN_MAX_PIXELS = 100_000_000
-
-
-def seats_for_area(area_m2: Decimal | None, m2_per_seat: Decimal) -> int | None:
-    """Seats a room of this area suggests: area ÷ m² per seat, rounded down (part of a seat is
-    no seat). None without an area or when not even one seat fits."""
-    if area_m2 is None or area_m2 <= 0:
-        return None
-    seats = int(area_m2 // m2_per_seat)
-    return seats if seats >= 1 else None
-
-
-def monthly_service_fee(service_fee_per_m2: int | None, area_m2: Decimal) -> int | None:
-    """A private office's service charge per month: rate per m² × area, whole VND, half up."""
-    if service_fee_per_m2 is None:
-        return None
-    return int((Decimal(service_fee_per_m2) * area_m2).quantize(Decimal(1), ROUND_HALF_UP))
 
 
 # Floors
@@ -239,11 +226,13 @@ def list_rooms(session: Session, tenant_id: uuid.UUID, floor_id: uuid.UUID) -> l
         .where(Room.tenant_id == tenant_id, Room.floor_id == floor_id)
         .order_by(func.lower(Room.name))
     ).all()
-    return [_room_read(room) for room in rooms]
+    used = leases.occupancy(session, tenant_id, [room.id for room in rooms])
+    return [_room_read(room, used.get(room.id)) for room in rooms]
 
 
 def get_room(session: Session, tenant_id: uuid.UUID, room_id: uuid.UUID) -> RoomRead:
-    return _room_read(_get_room(session, tenant_id, room_id))
+    room = _get_room(session, tenant_id, room_id)
+    return _room_read(room, leases.occupancy(session, tenant_id, [room.id]).get(room.id))
 
 
 def add_room(
@@ -305,6 +294,22 @@ def update_room(
     sent = data.model_fields_set
     changes: dict[str, object] = {}
 
+    def new(field: str):
+        value = getattr(data, field) if field in sent else None
+        return getattr(room, field) if value is None else value
+
+    # DC-77: current and future leases must still fit the room after the change.
+    leases.check_room_change(
+        session,
+        tenant_id,
+        room,
+        kind=data.kind.value if data.kind is not None else room.kind,
+        max_seats=new("max_seats"),
+        car_parking=new("car_parking"),
+        scooter_parking=new("scooter_parking"),
+        status=new("status"),
+    )
+
     def change(field: str, value: object) -> None:
         if getattr(room, field) != value:
             setattr(room, field, value)
@@ -345,9 +350,13 @@ def update_room(
 
 
 def delete_room(session: Session, tenant_id: uuid.UUID, room_id: uuid.UUID, actor: str) -> None:
-    """Delete a room added by mistake. (Once leases exist, DC-77, a leased room is only
-    deactivated.)"""
+    """Delete a room added by mistake. A room that has ever been leased (DC-77) is kept for
+    its leases' history: make it inactive instead."""
     room = _get_room(session, tenant_id, room_id, lock=True)
+    if leases.room_has_leases(session, tenant_id, room.id):
+        raise BusinessRuleError(
+            "This room has leases, so it is kept for their history. Make it inactive instead."
+        )
     session.delete(room)
     audit.record(
         tenant_id=tenant_id, actor=actor, action="delete", entity="office_room", entity_id=room.id
@@ -488,7 +497,7 @@ def _floor_reads(session: Session, tenant_id: uuid.UUID, floors) -> list[FloorRe
     ]
 
 
-def _room_read(room: Room) -> RoomRead:
+def _room_read(room: Room, occupancy: RoomOccupancy | None = None) -> RoomRead:
     area = Decimal(room.area_m2)
     return RoomRead(
         id=room.id,
@@ -509,4 +518,5 @@ def _room_read(room: Room) -> RoomRead:
         outline_source=room.outline_source,
         outline_to_check=room.outline_to_check,
         status=room.status,
+        occupancy=occupancy,
     )

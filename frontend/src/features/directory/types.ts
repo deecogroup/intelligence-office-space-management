@@ -17,6 +17,8 @@ export type CompanyListItem = Deactivatable & {
   /** Spaces the lease allows; null means no limit set. */
   car_space_limit: number | null;
   scooter_space_limit: number | null;
+  /** DC-77: the limits are the sum of the company's running room leases, not typed. */
+  space_limit_from_leases: boolean;
   member_count: number;
   vehicle_count: number;
 };

@@ -177,6 +177,24 @@
   resource. If plans become many or large (well over 100 images, or more than 10 MB each),
   Azure Blob Storage would be better and needs a Terraform change first.
 
+### 11. Built in DC-77 (3 Dec 2026)
+
+- A lease's fees are copied from the room when it is made (decision 1), so a later price change
+  does not change it. A cowork lease keeps its seat fee; its monthly fee is seat fee × seats.
+- Capacity is checked on every day of the lease, not only its first: on the first day and on
+  each later start of another lease, the days use can go up. The refusal names the day ("On 15
+  Jan 2027 3.05 would have 21 of 20 seats leased. 8 are free then.").
+- A lease that has started is ended with its last day; only a lease that has not started can
+  be voided (made by mistake). Seats and parking of a lease do not change after it is made:
+  end it and make a new one, so billing history stays true.
+- A room keeps what its current and future leases need: no new kind, no fewer seats or parking
+  than leased on some day ahead, not inactive. A room that was ever leased is not deleted.
+- Space limits (decision 5): the flag `space_limit_from_leases` on the company marks limits
+  set from leases. When the company no longer leases a room, the flag is released and the last
+  limits stay, so parking it still holds is not suddenly unlimited; staff may change them.
+- The daily pass runs with parking's (hourly, `parking_daily_interval_seconds`), for the
+  tenants the worker serves, until the job queue (#21).
+
 ## Questions still open
 
 None. BeBee confirmed the service charge (7), the deposit (8) and 2 m² per seat (2a) on

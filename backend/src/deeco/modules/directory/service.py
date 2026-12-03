@@ -579,6 +579,13 @@ def update_company(
 ) -> CompanyRead:
     company = _get(session, Company, tenant_id, company_id, "Company not found.")
     fields = data.model_dump(exclude_unset=True)
+    if company.space_limit_from_leases and any(
+        name in fields and fields[name] != getattr(company, name) for name in _LIMIT_FIELDS
+    ):
+        raise BusinessRuleError(
+            "This company's space limits come from its room leases. Change the leases in "
+            "Office spaces instead."
+        )
     if "tax_code" in fields and fields["tax_code"] != company.tax_code:
         _check_tax_code(session, tenant_id, fields["tax_code"], company.id)
     before, after = _apply(company, fields)
@@ -586,6 +593,55 @@ def update_company(
     _audit_changes(session, Action.COMPANY_UPDATED, company.id, actor, before, after)
     session.commit()
     return CompanyRead.model_validate(company)
+
+
+_LIMIT_FIELDS = ("car_space_limit", "scooter_space_limit")
+
+
+def set_space_limits_from_leases(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    *,
+    car: int | None,
+    scooter: int | None,
+    actor: str,
+) -> CompanyRead:
+    """DC-77, for Office spaces: the company's space limits from its running room leases.
+
+    With `car` and `scooter` set, they become the limits and staff can no longer type them.
+    Both None means the company leases no room today: the limits stay as they are and staff
+    can change them again. Locks the company row like `get_space_limit(lock=True)`, so an
+    allocation counted at the same moment waits. Flushes; the caller commits.
+    """
+    company = _get(session, Company, tenant_id, company_id, "Company not found.")
+    if car is None and scooter is None:
+        fields: dict[str, object] = {"space_limit_from_leases": False}
+    else:
+        fields = {
+            "car_space_limit": car or 0,
+            "scooter_space_limit": scooter or 0,
+            "space_limit_from_leases": True,
+        }
+    before, after = {}, {}
+    for name, value in fields.items():
+        if getattr(company, name) != value:
+            before[name], after[name] = getattr(company, name), value
+            setattr(company, name, value)
+    session.flush()
+    _audit_changes(session, Action.COMPANY_UPDATED, company.id, actor, before, after)
+    return CompanyRead.model_validate(company)
+
+
+def companies_with_limits_from_leases(session: Session, tenant_id: uuid.UUID) -> set[uuid.UUID]:
+    """DC-77: the companies whose space limits Office spaces keeps."""
+    return set(
+        session.scalars(
+            select(Company.id).where(
+                Company.tenant_id == tenant_id, Company.space_limit_from_leases.is_(True)
+            )
+        ).all()
+    )
 
 
 def deactivate_company(

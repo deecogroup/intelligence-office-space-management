@@ -243,6 +243,8 @@ def test_a_room_is_added_with_its_outline(client: TestClient) -> None:
         "outline_source": "staff",
         "outline_to_check": False,
         "status": "active",
+        # DC-77: nobody leases the room today.
+        "occupancy": None,
     }
     assert client.get(f"{API}/floors/{floor['id']}", headers=HEADERS).json()["room_count"] == 1
 

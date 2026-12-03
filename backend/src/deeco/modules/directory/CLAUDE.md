@@ -14,6 +14,12 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
   tenant has (active or deactivated, 409 naming it). It runs only when a code is entered or
   changed, so companies saved before the check keep their old code until staff change it.
 
+- Space limits from room leases (DC-77, migration 0034): `space_limit_from_leases` on a
+  company is set by Office spaces through `set_space_limits_from_leases` (flush only, audited,
+  company row locked) while the company leases a room; its car and scooter limits are then the
+  parking of its running leases, and `update_company` refuses typed limits. Released (limits
+  kept, typing allowed) when it leases no room. `companies_with_limits_from_leases` lists them.
+
 ## Calls
 
 - `platform` for the current staff user. Other modules read directory data only through

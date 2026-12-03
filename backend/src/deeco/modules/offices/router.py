@@ -7,16 +7,21 @@ security) and the acting staff user from `StaffUserDep`.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, Request, Response, UploadFile, status
+from fastapi import APIRouter, File, Query, Request, Response, UploadFile, status
 
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
-from deeco.modules.offices import detection, service
+from deeco.modules.offices import detection, leases, service
 from deeco.modules.offices.schemas import (
     DetectRoomsResult,
     FloorCreate,
     FloorRead,
     FloorUpdate,
+    LeaseCreate,
+    LeaseQuote,
+    LeaseRead,
+    LeaseUpdate,
+    LeaseVoid,
     RoomCreate,
     RoomRead,
     RoomUpdate,
@@ -166,3 +171,78 @@ def delete_room(
     """Delete a room added by mistake."""
     service.delete_room(session, tenant_id, room_id, user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# Room leases (DC-77)
+
+
+@router.get("/rooms/{room_id}/leases")
+def list_room_leases(
+    room_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> list[LeaseRead]:
+    """The room's leases, newest first, voided ones included."""
+    return leases.list_room_leases(session, tenant_id, room_id)
+
+
+@router.get("/rooms/{room_id}/lease-quote")
+def lease_quote(
+    room_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    seats: Annotated[int | None, Query(ge=1, le=1000)] = None,
+) -> LeaseQuote:
+    """What a lease would cost a month, the deposit proposed, and what is free from today."""
+    return leases.quote(session, tenant_id, room_id, seats)
+
+
+@router.post("/rooms/{room_id}/leases", status_code=status.HTTP_201_CREATED)
+def create_lease(
+    room_id: uuid.UUID,
+    data: LeaseCreate,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> LeaseRead:
+    """Lease the room to a company. 409 when it would overbook the room on some day; 422 for
+    an inactive room or company, or seats on a private office."""
+    return leases.create_lease(session, tenant_id, room_id, data, user.id)
+
+
+@router.get("/leases")
+def list_company_leases(
+    company_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> list[LeaseRead]:
+    """A company's leases, newest first (the company page in Directory)."""
+    return leases.list_company_leases(session, tenant_id, company_id)
+
+
+@router.get("/leases/{lease_id}")
+def get_lease(
+    lease_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> LeaseRead:
+    return leases.get_lease(session, tenant_id, lease_id)
+
+
+@router.patch("/leases/{lease_id}")
+def update_lease(
+    lease_id: uuid.UUID,
+    data: LeaseUpdate,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> LeaseRead:
+    """Set the last day, the deposit and its dates, or the notes."""
+    return leases.update_lease(session, tenant_id, lease_id, data, user.id)
+
+
+@router.post("/leases/{lease_id}/void")
+def void_lease(
+    lease_id: uuid.UUID,
+    data: LeaseVoid,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> LeaseRead:
+    """Void a lease made by mistake, before its first day; 422 once it has started."""
+    return leases.void_lease(session, tenant_id, lease_id, data, user.id)
