@@ -10,10 +10,14 @@ The money columns (the 1 Tháng and 1/2 Tháng ticks, Thành tiền, Thuế, T�
 the full or half month follows from the dates, and the amount, VAT and total are worked out
 from Billing's rate card, for staff to see. They are never saved.
 
-A dry run reads and checks only. A load saves each company in its own transaction, and only
-companies none of whose rows has an error. Running the same file again changes nothing:
-existing companies, members (same name in the same company) and vehicles (same plate, same
-owner) are matched, not created again.
+A dry run reads and checks only. A load saves every row without an error, each in its own
+savepoint, and commits once per company (#79: a row with an error no longer holds back its
+company). Running the same file again changes nothing: existing companies, members (same name
+in the same company, ignoring case and accents) and vehicles (same plate, same owner) are
+matched, not created again.
+
+The whole-workbook import (#79) reads the list from a sheet of a larger file: it calls
+`read_parking_list`, `check_parking_list` and `load_parking_company`, and commits itself.
 """
 
 import re
@@ -28,7 +32,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
 from openpyxl.utils.exceptions import InvalidFileException
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
@@ -43,6 +47,7 @@ from deeco.modules.directory.schemas import (
     MemberCreate,
     VehicleCreate,
 )
+from deeco.shared.spreadsheet import fold
 
 MAX_BYTES = 5 * 1024 * 1024
 # The template has 21 numbered rows; real lists may be longer, but not unbounded.
@@ -82,22 +87,34 @@ _ROW_IDENTITY = ("company", "card_code", "owner", "plate", "brand_model", "start
 _MONTH_IN_TITLE = re.compile(r"tháng\s+(\d{1,2})/(\d{4})")
 _FROM_DATE = re.compile(r"từ ngày:?\s*(\d{1,2}/\d{1,2}/\d{4})")
 _DATE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
+_LOAD_ERRORS = (BusinessRuleError, ConflictError, NotFoundError, ValidationError)
 
 
 def import_parking_list(
     session: Session, tenant_id: uuid.UUID, content: bytes, *, dry_run: bool, actor: str
 ) -> ImportReport:
-    """Read and check the list; unless `dry_run`, load the companies that have no errors."""
-    report = _read(content)
+    """Read and check the list; unless `dry_run`, load every row without an error,
+    committing once per company."""
+    report = read_parking_list(content)
     report.dry_run = dry_run
     if report.errors:
         return report
+    check_parking_list(session, tenant_id, report)
+    if not dry_run:
+        try:
+            for company in report.companies:
+                load_parking_company(session, tenant_id, company, actor)
+                session.commit()
+        except Exception:
+            session.rollback()
+            raise
+    return report
+
+
+def check_parking_list(session: Session, tenant_id: uuid.UUID, report: ImportReport) -> None:
+    """Price the rows from the rate card and match them against Directory. Reads only."""
     _price_rows(session, tenant_id, report)
     _check_directory(session, tenant_id, report)
-    if not dry_run:
-        for company in report.companies:
-            _load_company(session, tenant_id, company, actor)
-    return report
 
 
 # Reading the sheet
@@ -110,25 +127,42 @@ class _Layout:
     columns: dict[str, int] = field(default_factory=dict)
 
 
-def _read(content: bytes) -> ImportReport:
+def read_parking_list(content: bytes, sheet: str | None = None) -> ImportReport:
+    """Read the list from the sheet named `sheet`; without a name, from the first visible
+    sheet that has the template's header (or the first sheet, to say what is missing)."""
     report = ImportReport(sheet=None, month=None, dry_run=True)
     if len(content) > MAX_BYTES:
         report.errors.append("The file is larger than 5 MB.")
         return report
     try:
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
-    except (BadZipFile, InvalidFileException, KeyError, OSError):
+    except (BadZipFile, InvalidFileException, KeyError, OSError, ValueError):
         report.errors.append("The file cannot be read. Send an Excel file (.xlsx).")
         return report
-    sheet = workbook.worksheets[0]
-    report.sheet = sheet.title
-    rows = [list(r) for r in sheet.iter_rows(max_row=MAX_ROWS, values_only=True)]
-    workbook.close()
+    rows: list[list] = []
+    layout = None
+    try:
+        if sheet is not None and sheet not in workbook.sheetnames:
+            report.errors.append(f"The file has no sheet named {sheet}.")
+            return report
+        candidates = [workbook[sheet]] if sheet is not None else workbook.worksheets
+        for index, worksheet in enumerate(candidates):
+            if index and worksheet.sheet_state != "visible":
+                continue
+            found = [list(r) for r in worksheet.iter_rows(max_row=MAX_ROWS, values_only=True)]
+            found_layout = _find_layout(found)
+            if index == 0 or found_layout is not None:
+                report.sheet, rows, layout = worksheet.title, found, found_layout
+            if found_layout is not None:
+                break
+    finally:
+        workbook.close()
 
-    layout = _find_layout(rows)
     if layout is None:
         report.errors.append("No header row was found. Use the monthly parking list template.")
         return report
+    report.header_row = layout.header_row + 1
+    report.columns = {name: col + 1 for name, col in layout.columns.items()}
     missing = [name for name in _REQUIRED if name not in layout.columns]
     if missing:
         report.errors.append(f"Missing columns: {', '.join(_COLUMN_NAMES[n] for n in missing)}.")
@@ -302,7 +336,7 @@ def _check_directory(session: Session, tenant_id: uuid.UUID, report: ImportRepor
         for row in company.rows:
             if row.errors:
                 continue
-            matches = members.get(row.owner.lower(), [])
+            matches = members.get(fold(row.owner), [])
             if len(matches) > 1:
                 row.errors.append(f"The company has {len(matches)} members named {row.owner}.")
                 continue
@@ -329,8 +363,10 @@ def _check_directory(session: Session, tenant_id: uuid.UUID, report: ImportRepor
 def _members_by_name(
     session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID
 ) -> dict[str, list[uuid.UUID]]:
+    """The company's active members by name, ignoring case and accents (#79): "Nguyen Van An"
+    in the list matches "Nguyễn Văn An" in Directory."""
     rows = session.execute(
-        select(func.lower(Member.full_name), Member.id).where(
+        select(Member.full_name, Member.id).where(
             Member.tenant_id == tenant_id,
             Member.company_id == company_id,
             Member.deactivated_at.is_(None),
@@ -338,45 +374,69 @@ def _members_by_name(
     )
     found: dict[str, list[uuid.UUID]] = {}
     for name, member_id in rows:
-        found.setdefault(name, []).append(member_id)
+        found.setdefault(fold(name), []).append(member_id)
     return found
 
 
 # Loading
 
 
-def _load_company(
+def load_parking_company(
     session: Session, tenant_id: uuid.UUID, company: ImportCompany, actor: str
 ) -> None:
-    if any(row.errors for row in company.rows):
+    """Save the company's rows that have no error, each in a savepoint: a row the database
+    refuses gets the reason as an error, and the other rows still load. Flush only: the
+    caller commits."""
+    good = [row for row in company.rows if not row.errors]
+    if not good:
         return
-    try:
-        existing = service.find_company_by_name(session, tenant_id, company.name)
-        if existing:
-            company_id = existing.id
-        else:
-            company_id = service._add_company(
-                session, tenant_id, CompanyCreate(name=company.name), actor
-            ).id
-        members = {k: v[0] for k, v in _members_by_name(session, tenant_id, company_id).items()}
-        for row in company.rows:
-            key = row.owner.lower()
-            if key not in members:
-                data = MemberCreate(company_id=company_id, full_name=row.owner)
-                members[key] = service._add_member(session, tenant_id, data, actor).id
-            if row.vehicle_action == "new":
-                data = VehicleCreate(
-                    member_id=members[key],
-                    plate=row.plate,
-                    vehicle_type=row.vehicle_type,
-                    brand_model=row.brand_model,
-                )
-                service._add_vehicle(session, tenant_id, data, actor)
-        session.commit()
-        company.loaded = True
-    except (BusinessRuleError, ConflictError, NotFoundError, ValidationError) as exc:
-        session.rollback()
-        company.errors.append(str(exc))
+    existing = service.find_company_by_name(session, tenant_id, company.name)
+    if existing:
+        company_id = existing.id
+    else:
+        try:
+            with session.begin_nested():
+                company_id = service._add_company(
+                    session, tenant_id, CompanyCreate(name=company.name), actor
+                ).id
+        except _LOAD_ERRORS as exc:
+            company.errors.append(str(exc))
+            for row in good:
+                _refused(row, f"the company could not be added: {exc}")
+            return
+    # A name two saved members share was an error at the check, so it does not load here.
+    members = {
+        name: ids[0]
+        for name, ids in _members_by_name(session, tenant_id, company_id).items()
+        if len(ids) == 1
+    }
+    for row in good:
+        key = fold(row.owner)
+        try:
+            with session.begin_nested():
+                member_id = members.get(key)
+                if member_id is None:
+                    data = MemberCreate(company_id=company_id, full_name=row.owner)
+                    member_id = service._add_member(session, tenant_id, data, actor).id
+                if row.vehicle_action == "new":
+                    vehicle = VehicleCreate(
+                        member_id=member_id,
+                        plate=row.plate,
+                        vehicle_type=row.vehicle_type,
+                        brand_model=row.brand_model,
+                    )
+                    service._add_vehicle(session, tenant_id, vehicle, actor)
+        except _LOAD_ERRORS as exc:
+            _refused(row, str(exc))
+            continue
+        members[key] = member_id
+        row.loaded = True
+    company.loaded = any(row.loaded for row in company.rows)
+
+
+def _refused(row: ImportRow, reason: str) -> None:
+    row.errors.append(f"Not saved: {reason}")
+    row.member_action = row.vehicle_action = None
 
 
 # Cell values

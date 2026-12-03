@@ -12,16 +12,17 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from deeco.core.exceptions import BusinessRuleError
 from deeco.core.tenancy import set_tenant
 from deeco.modules.billing import service as billing
 from deeco.modules.billing.schemas import RateCardUpsert
 from deeco.modules.directory import service
 from deeco.modules.directory.models import Company, Member, Vehicle
-from deeco.modules.directory.parking_list import _read, import_parking_list
+from deeco.modules.directory.parking_list import import_parking_list, read_parking_list
 from deeco.modules.parking import seed as parking_seed
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
@@ -112,7 +113,7 @@ def count(db: Session, model) -> int:
 
 
 def test_reads_the_template_layout() -> None:
-    report = _read(workbook(line("Công ty Mới", "Lý Văn A", "59-F5 678.12", card=1234)))
+    report = read_parking_list(workbook(line("Công ty Mới", "Lý Văn A", "59-F5 678.12", card=1234)))
     assert (report.sheet, report.month, report.errors) == ("Parking Tháng", nov(1), [])
     (company,) = report.companies
     (row,) = company.rows
@@ -125,7 +126,7 @@ def test_reads_the_template_layout() -> None:
 
 
 def test_dates_typed_as_text_are_read_day_first() -> None:
-    report = _read(
+    report = read_parking_list(
         workbook(
             line("Công ty Mới", "A", "59-F5 678.12", start="05/11/2026", end="30/11/2026"),
             line("Công ty Mới", "B", "59-F5 678.13", start="11/05/2026x"),
@@ -139,17 +140,18 @@ def test_dates_typed_as_text_are_read_day_first() -> None:
 
 
 def test_the_month_comes_from_the_title_or_else_from_tu_ngay() -> None:
-    assert _read(workbook(title="DANH SÁCH ĐĂNG KÝ ĐẬU XE THÁNG mm/yyyy")).month == nov(1)
+    template_title = workbook(title="DANH SÁCH ĐĂNG KÝ ĐẬU XE THÁNG mm/yyyy")
+    assert read_parking_list(template_title).month == nov(1)
     blank = Workbook()
     blank.active.append(HEADER)
     buffer = BytesIO()
     blank.save(buffer)
-    report = _read(buffer.getvalue())
+    report = read_parking_list(buffer.getvalue())
     assert report.month is None and "The month was not found" in report.errors[0]
 
 
 def test_a_file_that_is_not_excel_is_refused() -> None:
-    assert _read(b"not a workbook").errors == [
+    assert read_parking_list(b"not a workbook").errors == [
         "The file cannot be read. Send an Excel file (.xlsx)."
     ]
 
@@ -158,7 +160,7 @@ def test_a_file_that_is_not_excel_is_refused() -> None:
 
 
 def test_row_errors() -> None:
-    report = _read(
+    report = read_parking_list(
         workbook(
             line("Công ty Mới", None, "59-F5 678.12"),
             line("Công ty Mới", "Bad Plate", "ABC-123"),
@@ -178,7 +180,7 @@ def test_row_errors() -> None:
 
 
 def test_the_money_columns_are_not_read() -> None:
-    report = _read(
+    report = read_parking_list(
         workbook(
             # Registered on the 20th but ticked as a full month: the dates decide, half.
             line("Công ty Mới", "A", "59-F5 000.01", start=nov(20), full=1),
@@ -270,7 +272,8 @@ def test_load_creates_what_is_new_once(db: Session) -> None:
     )  # fmt: skip
 
 
-def test_a_company_with_an_error_row_loads_nothing(db: Session) -> None:
+def test_a_row_with_an_error_does_not_hold_back_its_company(db: Session) -> None:
+    """#79: every good row loads; a row with an error is skipped on its own."""
     before = (count(db, Company), count(db, Member), count(db, Vehicle))
     report = run(
         db,
@@ -286,11 +289,80 @@ def test_a_company_with_an_error_row_loads_nothing(db: Session) -> None:
     assert sen.rows[1].errors == [
         "This plate already belongs to Nguyễn Văn Anh (Công ty TNHH Acme)."
     ]
-    assert (sen.loaded, mai.loaded) == (False, True)
-    assert service.find_company_by_name(db, BEBEE, "Công ty Sen Vàng") is None
+    assert [r.loaded for r in sen.rows] == [True, False]
+    assert (sen.loaded, mai.loaded) == (True, True)
+    assert service.find_company_by_name(db, BEBEE, "Công ty Sen Vàng") is not None
     assert (count(db, Company), count(db, Member), count(db, Vehicle)) == (
-        before[0] + 1, before[1] + 1, before[2] + 1
+        before[0] + 2, before[1] + 2, before[2] + 2
     )  # fmt: skip
+
+
+def test_owners_match_without_accents(db: Session) -> None:
+    """The list is often typed without accents: "Nguyen Van Anh" is Acme's Nguyễn Văn Anh."""
+    before = count(db, Member)
+    report = run(
+        db,
+        workbook(line("Công ty TNHH Acme", "NGUYEN VAN ANH", "59-F5 111.22")),
+        dry_run=False,
+    )
+    row = report.companies[0].rows[0]
+    assert (row.member_action, row.vehicle_action, row.loaded) == ("existing", "new", True)
+    assert count(db, Member) == before
+    assert service.find_vehicle_by_plate(db, BEBEE, "59F511122").member.full_name == (
+        "Nguyễn Văn Anh"
+    )
+
+
+def test_a_row_the_database_refuses_is_reported(db: Session, monkeypatch) -> None:
+    """A row refused at load (here, a vehicle the service turns down) keeps the reason; the
+    company's other rows still load."""
+    real = service._add_vehicle
+
+    def refuse(session, tenant_id, data, actor):
+        if data.plate == "59-F5 678.13":
+            raise BusinessRuleError("Refused for the test.")
+        return real(session, tenant_id, data, actor)
+
+    monkeypatch.setattr(service, "_add_vehicle", refuse)
+    report = run(
+        db,
+        workbook(
+            line("Công ty Sen Vàng", "Trịnh Văn Phúc", "59-F5 678.12"),
+            line("Công ty Sen Vàng", "Lý Thị Quỳnh", "59-F5 678.13"),
+        ),
+        dry_run=False,
+    )
+    good, refused = report.companies[0].rows
+    assert (good.loaded, refused.loaded) == (True, False)
+    assert refused.errors == ["Not saved: Refused for the test."]
+    sen = service.find_company_by_name(db, BEBEE, "Công ty Sen Vàng")
+    names = db.scalars(select(Member.full_name).where(Member.company_id == sen.id)).all()
+    # Quỳnh's member was undone with her vehicle.
+    assert names == ["Trịnh Văn Phúc"]
+
+
+def test_reads_the_named_sheet_or_the_first_with_the_header() -> None:
+    wb = Workbook()
+    wb.active.title = "Notes"
+    wb.active.append(["How to fill in"])
+    list_sheet = wb.create_sheet("Tháng 11")
+
+    template = load_workbook(
+        BytesIO(workbook(line("Công ty Mới", "Lý Văn A", "59-F5 678.12")))
+    ).active
+    for row in template.iter_rows(values_only=True):
+        list_sheet.append(list(row))
+    buffer = BytesIO()
+    wb.save(buffer)
+    content = buffer.getvalue()
+
+    found = read_parking_list(content)
+    assert (found.sheet, found.header_row, found.errors) == ("Tháng 11", 4, [])
+    assert read_parking_list(content, "Tháng 11").companies[0].name == "Công ty Mới"
+    assert read_parking_list(content, "Notes").errors == [
+        "No header row was found. Use the monthly parking list template."
+    ]
+    assert read_parking_list(content, "Missing").errors == ["The file has no sheet named Missing."]
 
 
 def test_a_vehicle_type_that_differs_from_the_saved_one_is_an_error(db: Session) -> None:
@@ -327,3 +399,27 @@ def test_api_dry_run_by_default(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert (body["dry_run"], body["companies"][0]["loaded"]) == (True, False)
+
+
+def test_api_takes_corrections(client: TestClient) -> None:
+    """#79: a cell corrected on the check screen (here the missing plate, column E of row 6)
+    is written into the file before it is read."""
+    with Session(client.app.state.engine) as session:
+        parking_seed.seed(session)
+    content = workbook(line("Công ty Mới", "Lý Văn A", None))
+    files = {"file": ("list.xlsx", content)}
+    headers = {"X-Tenant-Id": str(BEBEE)}
+    first = client.post("/api/v1/directory/import/parking-list", files=files, headers=headers)
+    body = first.json()
+    assert body["companies"][0]["rows"][0]["errors"] == ["Plate is missing."]
+    assert (body["header_row"], body["columns"]["plate"]) == (4, 5)
+
+    edits = '[{"sheet": "Parking Tháng", "row": 6, "column": 5, "value": "59-F5 678.12"}]'
+    fixed = client.post(
+        "/api/v1/directory/import/parking-list",
+        files=files,
+        headers=headers,
+        data={"edits": edits},
+    ).json()
+    row = fixed["companies"][0]["rows"][0]
+    assert (row["plate"], row["errors"]) == ("59-F5 678.12", [])
