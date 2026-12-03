@@ -16,6 +16,7 @@ from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import gmail_http
 from deeco.modules.channels.router import router as channels_router
 from deeco.modules.directory.router import router as directory_router
+from deeco.modules.imports.router import router as imports_router
 from deeco.modules.parking.router import router as parking_router
 from deeco.modules.platform.auth import build_sign_in
 from deeco.modules.platform.router import auth_router
@@ -76,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(parking_router, prefix="/api/v1")
     app.include_router(channels_router, prefix="/api/v1")
     app.include_router(billing_router, prefix="/api/v1")
+    app.include_router(imports_router, prefix="/api/v1")
 
     # The staff app is a static export served from the same container. Mounted last so the
     # routes above win; API routes stay under /api/v1 and the app is served at /.

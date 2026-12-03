@@ -71,7 +71,8 @@ export type ImportRow = {
   /** Null when the row has errors. */
   member_action: ImportAction | null;
   vehicle_action: ImportAction | null;
-  /** Errors stop the row's company from loading; warnings do not. */
+  /** Saved by the load. A row with an error is skipped on its own (#79). */
+  loaded: boolean;
   errors: string[];
   warnings: string[];
 };
@@ -80,6 +81,7 @@ export type ImportCompany = {
   name: string;
   action: ImportAction;
   rows: ImportRow[];
+  /** At least one of its rows was saved. */
   loaded: boolean;
   /** Why loading failed, when the database refused it. */
   errors: string[];
@@ -90,6 +92,10 @@ export type ImportReport = {
   /** First day of the list's month, ISO. */
   month: string | null;
   dry_run: boolean;
+  /** The Excel row number of the header, once found. */
+  header_row: number | null;
+  /** Each field's column in Excel (1 = A), for corrections on the check screen. */
+  columns: Record<string, number>;
   /** Problems with the file itself: nothing is checked further. */
   errors: string[];
   companies: ImportCompany[];
@@ -128,30 +134,3 @@ export type CompanyProfile = CompanyListItem & { emails: CompanyEmail[] };
 
 /** The member detail panel: active identities first, removed ones after. */
 export type MemberProfile = MemberListItem & { identities: MemberIdentity[] };
-
-/** What loading does with a row of the member list (#60). */
-export type MemberImportAction = "new" | "fill_email" | "existing";
-
-export type MemberImportRow = {
-  row: number;
-  company: string | null;
-  full_name: string | null;
-  email: string | null;
-  phone: string | null;
-  role: "administrator" | "member" | null;
-  /** Null when the row has errors. */
-  company_action: ImportAction | null;
-  member_action: MemberImportAction | null;
-  loaded: boolean;
-  /** Errors keep the row out; the other rows still load. Warnings do not stop it. */
-  errors: string[];
-  warnings: string[];
-};
-
-export type MemberImportReport = {
-  sheet: string | null;
-  dry_run: boolean;
-  /** Problems with the file itself: nothing loads. */
-  errors: string[];
-  rows: MemberImportRow[];
-};

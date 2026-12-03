@@ -1,11 +1,11 @@
 import { IMPORT_TABS, PageTabs } from "@/components/ops";
-import { ImportComingSoon } from "@/features/imports/import-links";
+import { ImportSheetsPage } from "@/features/imports/import-page";
 
 export default function Page() {
   return (
     <>
       <PageTabs label="Data import views" tabs={IMPORT_TABS} />
-      <ImportComingSoon kind="workbook" />
+      <ImportSheetsPage kind="workbook" />
     </>
   );
 }
