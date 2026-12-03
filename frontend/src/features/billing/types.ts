@@ -46,7 +46,8 @@ export type SendReadyResult = {
 
 export type NoticeLine = {
   id: string;
-  line_type: "allocation" | "card_fee";
+  /** DC-78: office rent and service charge from room leases. */
+  line_type: "allocation" | "card_fee" | "office_rent" | "office_service";
   vehicle_type: "car" | "scooter" | null;
   billing_unit: "full_month" | "half_month" | null;
   description: string | null;

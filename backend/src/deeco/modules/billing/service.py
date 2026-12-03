@@ -15,7 +15,13 @@ from sqlalchemy.orm import Session
 
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
-from deeco.modules.billing.models import DisputeEscalation, Notice, NoticeLine, RateCard
+from deeco.modules.billing.models import (
+    OFFICE_LINE_TYPES,
+    DisputeEscalation,
+    Notice,
+    NoticeLine,
+    RateCard,
+)
 from deeco.modules.billing.schemas import (
     CorrectionRead,
     EscalationRead,
@@ -339,6 +345,7 @@ def generate_notices(
     # Deferred imports to keep module-level imports light and avoid circular deps.
     import deeco.modules.directory.service as directory
     import deeco.modules.parking.service as parking
+    from deeco.modules.offices import leases as offices
 
     billing_month = date(year, month, 1)
     last_day = date(year, month, monthrange(year, month)[1])
@@ -356,6 +363,8 @@ def generate_notices(
     )
     # Card replacement fees for this billing month.
     card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
+    # DC-78: rent and service charge of the room leases running in the month.
+    rent = offices.rent_lines(session, tenant_id, year, month)
 
     # Group by company.
     by_company: dict[uuid.UUID, list] = defaultdict(list)
@@ -366,7 +375,12 @@ def generate_notices(
     for cf in card_fees:
         card_fees_by_company[cf.company_id].append(cf)
 
-    all_company_ids = set(by_company) | set(card_fees_by_company)
+    rent_by_company: dict[uuid.UUID, list] = defaultdict(list)
+    for line in rent:
+        rent_by_company[line.company_id].append(line)
+
+    # A company with only a room lease gets a notice too (DC-78).
+    all_company_ids = set(by_company) | set(card_fees_by_company) | set(rent_by_company)
     if not all_company_ids:
         return []
 
@@ -407,7 +421,14 @@ def generate_notices(
                     by_company.get(company_id, []),
                     card_fees_by_company.get(company_id, []),
                 )
-                existing.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
+                office = _add_office_lines(
+                    session, tenant_id, existing, rent_by_company.get(company_id, [])
+                )
+                existing.input_snapshot = {
+                    "rates": snapshot_rates,
+                    "missing_rates": missing,
+                    "office": office,
+                }
                 # Refresh the recipient snapshot: a draft is rebuilt from today's data, so a
                 # notice address added since the draft was first made now takes effect.
                 existing.email_to = (
@@ -458,7 +479,12 @@ def generate_notices(
             by_company.get(company_id, []),
             card_fees_by_company.get(company_id, []),
         )
-        notice.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
+        office = _add_office_lines(session, tenant_id, notice, rent_by_company.get(company_id, []))
+        notice.input_snapshot = {
+            "rates": snapshot_rates,
+            "missing_rates": missing,
+            "office": office,
+        }
         created.append(notice)
 
     session.flush()
@@ -547,6 +573,74 @@ def _add_lines(
             )
         )
     return sorted(missing)
+
+
+def _add_office_lines(
+    session: Session, tenant_id: uuid.UUID, notice: Notice, rent_lines: list
+) -> dict[str, dict]:
+    """DC-78: one rent line per room lease, and a service charge line where the lease has
+    one, each with 10% VAT. Amounts come from Office spaces (`rules.prorate`, by day). Returns
+    each line's inputs for the snapshot, keyed "<lease id>:<line type>", so the recheck can
+    work the amount out again."""
+    snapshot: dict[str, dict] = {}
+    for rent in rent_lines:
+        charges = [("office_rent", rent.monthly_fee, rent.rent)]
+        if rent.service is not None:
+            charges.append(("office_service", rent.service_fee, rent.service))
+        for line_type, fee, base in charges:
+            amt, vat_amt, total = calculate_line(Decimal(base), _VAT_RATE)
+            session.add(
+                NoticeLine(
+                    tenant_id=tenant_id,
+                    notice_id=notice.id,
+                    line_type=line_type,
+                    source_id=rent.lease_id,
+                    description=office_line_description(rent, line_type),
+                    amount=int(amt),
+                    vat_rate=_VAT_RATE,
+                    vat_amount=int(vat_amt),
+                    total=int(total),
+                )
+            )
+            snapshot[f"{rent.lease_id}:{line_type}"] = {
+                "fee": fee,
+                "days": rent.days,
+                "days_in_month": rent.days_in_month,
+            }
+    return snapshot
+
+
+def office_line_description(rent, line_type: str) -> str:
+    """The text of an office line, English then Vietnamese (customers read it):
+    "Office rent: Room 3.02 (1–31 Dec 2026) / Tiền thuê văn phòng: Phòng 3.02 (01/12/2026 –
+    31/12/2026)". A part month says the days: "· 17 of 31 days / 17/31 ngày"."""
+    first, last = rent.first_day, rent.last_day
+    en_period = f"{first.day}–{last.day} {last:%b %Y}"
+    vi_period = f"{first:%d/%m/%Y} – {last:%d/%m/%Y}"
+    if rent.days < rent.days_in_month:
+        en_period += f" · {rent.days} of {rent.days_in_month} days"
+        vi_period += f" · {rent.days}/{rent.days_in_month} ngày"
+    room = rent.room_name
+    if line_type == "office_service":
+        area = f"{rent.area_m2.normalize():f}"
+        return (
+            f"Service charge: Room {room}, {area} m² ({en_period}) / "
+            f"Phí quản lý: Phòng {room}, {area} m² ({vi_period})"
+        )
+    if rent.kind == "cowork":
+        return (
+            f"Cowork: Room {room}, {rent.seats} seats ({en_period}) / "
+            f"Chỗ ngồi chung: Phòng {room}, {rent.seats} chỗ ({vi_period})"
+        )
+    return (
+        f"Office rent: Room {room} ({en_period}) / Tiền thuê văn phòng: Phòng {room} ({vi_period})"
+    )
+
+
+def _vietnamese_part(description: str | None) -> str:
+    """The Vietnamese half of a bilingual office line, for the Vietnamese PDF invoice."""
+    text = description or ""
+    return text.split(" / ", 1)[1] if " / " in text else text
 
 
 # ---------------------------------------------------------------------------
@@ -955,24 +1049,28 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
     Uses the same calculate_line function that generated the original lines so the
     two can never drift apart. Returns 'correct', 'mismatch' or 'cannot_tell'.
     """
+    from deeco.modules.offices import rules as office_rules
+
     notice = _get_notice(session, tenant_id, notice_id)
-
-    # Cannot tell if the snapshot is missing or malformed.
-    snapshot_rates = (notice.input_snapshot or {}).get("rates")
-    if not snapshot_rates:
-        return RecheckResult(
-            notice_id=notice_id,
-            outcome="cannot_tell",
-            cannot_tell_reason="Snapshot rates are missing; cannot recompute lines.",
-        )
-
-    rates: dict[str, Decimal] = {k: Decimal(v) for k, v in snapshot_rates.items()}
 
     lines_rows = session.scalars(
         select(NoticeLine)
         .where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id)
         .order_by(NoticeLine.created_at)
     ).all()
+
+    # Cannot tell if the snapshot is missing or malformed. Rates are needed only for parking
+    # allocation lines (a notice with only office lines may have none, DC-78).
+    snapshot_rates = (notice.input_snapshot or {}).get("rates")
+    if not snapshot_rates and any(line.line_type == "allocation" for line in lines_rows):
+        return RecheckResult(
+            notice_id=notice_id,
+            outcome="cannot_tell",
+            cannot_tell_reason="Snapshot rates are missing; cannot recompute lines.",
+        )
+
+    rates: dict[str, Decimal] = {k: Decimal(v) for k, v in (snapshot_rates or {}).items()}
+    office_inputs: dict = (notice.input_snapshot or {}).get("office") or {}
 
     comparisons: list[RecheckLineComparison] = []
     has_mismatch = False
@@ -988,6 +1086,22 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
                 )
             computed_amt, computed_vat, computed_total = calculate_line(
                 rates[rate_key], line.vat_rate
+            )
+        elif line.line_type in OFFICE_LINE_TYPES:
+            # DC-78: the lease's fee for the days in the month, with the same rule as when the
+            # line was made.
+            inputs = office_inputs.get(f"{line.source_id}:{line.line_type}")
+            if not inputs:
+                return RecheckResult(
+                    notice_id=notice_id,
+                    outcome="cannot_tell",
+                    cannot_tell_reason="Snapshot is missing the inputs of an office line.",
+                )
+            base = office_rules.prorate(
+                int(inputs["fee"]), int(inputs["days"]), int(inputs["days_in_month"])
+            )
+            computed_amt, computed_vat, computed_total = calculate_line(
+                Decimal(base), line.vat_rate
             )
         else:
             # Card fee: recompute from stored amount using stored VAT rate.
@@ -1174,6 +1288,7 @@ def propose_correction(
                 vehicle_type=line.vehicle_type,
                 billing_unit=line.billing_unit,
                 description=line.description,
+                source_id=line.source_id,
                 amount=int(compared.computed_amount),
                 vat_rate=line.vat_rate,
                 vat_amount=int(compared.computed_vat_amount),
@@ -1902,6 +2017,7 @@ def _build_invoice_lines(
     card_fees: list,
     year: int,
     month: int,
+    office_lines: list | tuple = (),
 ) -> tuple[list[tuple], dict]:
     """Group priced vehicle rows + card fees into invoice lines and totals.
 
@@ -1958,6 +2074,20 @@ def _build_invoice_lines(
                 int(cf.fee_amount),
                 int(cf.vat_amount),
                 int(cf.total_amount),
+            )
+        )
+
+    # DC-78: office rent and service charge, one line each, as stored on the notice.
+    for line in office_lines:
+        lines.append(
+            (
+                _vietnamese_part(line.description),
+                1,
+                int(line.amount),
+                int(Decimal(line.vat_rate) * 100),
+                int(line.amount),
+                int(line.vat_amount),
+                int(line.total),
             )
         )
 
@@ -2104,7 +2234,18 @@ def build_notice_invoice_pdf(
         else []
     )
 
-    lines, totals = _build_invoice_lines(priced, company_card_fees, year, month)
+    stored_office_lines = session.scalars(
+        select(NoticeLine)
+        .where(
+            NoticeLine.tenant_id == tenant_id,
+            NoticeLine.notice_id == notice.id,
+            NoticeLine.line_type.in_(OFFICE_LINE_TYPES),
+        )
+        .order_by(NoticeLine.description)
+    ).all()
+    lines, totals = _build_invoice_lines(
+        priced, company_card_fees, year, month, office_lines=stored_office_lines
+    )
 
     # Fixed issuer / bank from config — override via BILLING_INVOICE_* env vars if needed.
     s = Settings()

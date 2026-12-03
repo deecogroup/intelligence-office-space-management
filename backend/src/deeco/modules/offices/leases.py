@@ -16,6 +16,7 @@ Public functions filter by tenant and commit (the route is the outer caller), ex
 
 import logging
 import uuid
+from calendar import monthrange
 from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
@@ -35,6 +36,7 @@ from deeco.modules.offices.schemas import (
     LeaseRead,
     LeaseUpdate,
     LeaseVoid,
+    RentLine,
     RoomKind,
     RoomOccupancy,
 )
@@ -150,6 +152,67 @@ def occupancy(
             scooter_parking_used=sum(r.scooter_parking for r in mine),
         )
     return result
+
+
+def rent_lines(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID | None = None,
+) -> list[RentLine]:
+    """DC-78, for Billing: one entry per lease that runs on some day of the month (voided
+    ones left out), with its days in the month and the rent and service charge for them.
+    By room name, then first day."""
+    first = date(year, month, 1)
+    days_in_month = monthrange(year, month)[1]
+    last = date(year, month, days_in_month)
+    query = select(RoomLease).where(
+        RoomLease.tenant_id == tenant_id,
+        RoomLease.status == "active",
+        RoomLease.start_date <= last,
+        or_(RoomLease.end_date.is_(None), RoomLease.end_date >= first),
+    )
+    if company_id is not None:
+        query = query.where(RoomLease.company_id == company_id)
+    rows = session.scalars(query).all()
+    if not rows:
+        return []
+    rooms = {
+        r.id: r
+        for r in session.scalars(
+            select(Room).where(Room.tenant_id == tenant_id, Room.id.in_({x.room_id for x in rows}))
+        )
+    }
+    lines = []
+    for lease in rows:
+        room = rooms[lease.room_id]
+        start = max(lease.start_date, first)
+        end = min(lease.end_date or last, last)
+        days = (end - start).days + 1
+        lines.append(
+            RentLine(
+                lease_id=lease.id,
+                company_id=lease.company_id,
+                room_name=room.name,
+                kind=RoomKind(lease.kind),
+                seats=lease.seats,
+                area_m2=Decimal(room.area_m2),
+                first_day=start,
+                last_day=end,
+                days=days,
+                days_in_month=days_in_month,
+                monthly_fee=lease.monthly_fee,
+                service_fee=lease.service_fee,
+                rent=rules.prorate(lease.monthly_fee, days, days_in_month),
+                service=(
+                    None
+                    if lease.service_fee is None
+                    else rules.prorate(lease.service_fee, days, days_in_month)
+                ),
+            )
+        )
+    return sorted(lines, key=lambda line: (line.room_name.lower(), line.first_day))
 
 
 # Changes

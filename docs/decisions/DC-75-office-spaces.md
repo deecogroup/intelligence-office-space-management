@@ -195,6 +195,21 @@
 - The daily pass runs with parking's (hourly, `parking_daily_interval_seconds`), for the
   tenants the worker serves, until the job queue (#21).
 
+### 12. Built in DC-78 (3 Dec 2026)
+
+- `rules.prorate` (Office spaces) is the only by-day rule: generation and the recheck both
+  call it, from the inputs kept in the notice's snapshot (`fee`, `days`, `days_in_month` per
+  office line), so they cannot disagree.
+- A notice with only office lines rechecks without rate cards: rates are needed only for
+  parking allocation lines.
+- The PDF invoice takes office lines from the stored notice lines, so it always shows what the
+  notice charges; parking rows are still rebuilt from the allocations, as before.
+- The line text is English then Vietnamese, split on " / ": the staff page shows the English
+  half, the Vietnamese PDF the Vietnamese half, the email only the total.
+- Migration 0035 widens `ck_billing_notice_lines_line_type`. On SQLite that check had been lost
+  when 0030 rebuilt the table, so 0035 drops it only where present and its downgrade leaves
+  each database as it was.
+
 ## Questions still open
 
 None. BeBee confirmed the service charge (7), the deposit (8) and 2 m² per seat (2a) on

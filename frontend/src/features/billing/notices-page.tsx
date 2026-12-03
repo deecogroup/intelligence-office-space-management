@@ -68,7 +68,8 @@ function rateLabel(key: string) {
 type GroupKey = "scooter_full" | "scooter_half" | "car_full" | "car_half" | "card_fee";
 
 interface GroupedLine {
-  key: GroupKey;
+  /** A group key, or the line id for an office line (each lease is its own row, DC-78). */
+  key: GroupKey | string;
   label: string;
   qty: number;
   /** Sum of line.amount in the group (pre-VAT). */
@@ -96,11 +97,29 @@ function getGroupKey(line: NoticeLine): GroupKey {
   return `${v}_${u}` as GroupKey;
 }
 
-/** Group allocation lines by (vehicle_type, billing_unit) and all card-fee lines together.
- * Result is ordered: scooter full, scooter half, car full, car half, card fee. */
+/** The English half of an office line's text ("Office rent: Room 3.02 (…) / Tiền thuê …"). */
+function englishPart(description: string | null) {
+  return (description ?? "Office space").split(" / ")[0];
+}
+
+/** Group allocation lines by (vehicle_type, billing_unit) and all card-fee lines together;
+ * office rent and service charge lines (DC-78) follow one by one, each lease its own row.
+ * Result is ordered: scooter full, scooter half, car full, car half, card fee, office. */
 function groupLines(lines: NoticeLine[]): GroupedLine[] {
   const map = new Map<GroupKey, GroupedLine>();
+  const office: GroupedLine[] = [];
   for (const line of lines) {
+    if (line.line_type === "office_rent" || line.line_type === "office_service") {
+      office.push({
+        key: line.id,
+        label: englishPart(line.description),
+        qty: 1,
+        amount: Number(line.amount),
+        vat_rate: line.vat_rate,
+        total: Number(line.total),
+      });
+      continue;
+    }
     const key = getGroupKey(line);
     const existing = map.get(key);
     if (existing) {
@@ -118,7 +137,7 @@ function groupLines(lines: NoticeLine[]): GroupedLine[] {
       });
     }
   }
-  return GROUP_ORDER.filter((k) => map.has(k)).map((k) => map.get(k)!);
+  return [...GROUP_ORDER.filter((k) => map.has(k)).map((k) => map.get(k)!), ...office];
 }
 
 const COLUMNS: TableColumnsType<Notice> = [
@@ -630,8 +649,12 @@ function NoticePanel({
         </div>
       )}
       <p className="ops-note sr-mt">
-        Start before the 15th: full month; on or after the 15th: half month. End on or before the
-        15th: half month; after: full month. Snapshot saved{" "}
+        {/* Each rule only where the notice has such lines (DC-78: office lines go by day). */}
+        {detail?.lines.some((l) => l.line_type === "allocation") &&
+          "Parking: start before the 15th: full month; on or after the 15th: half month. End on or before the 15th: half month; after: full month. "}
+        {detail?.lines.some((l) => l.line_type === "office_rent" || l.line_type === "office_service") &&
+          "Office rent and service charge: a part month is charged by day. "}
+        Snapshot saved{" "}
         {new Date(row.created_at).toLocaleString("en-GB", { timeZone: "Asia/Ho_Chi_Minh" })}.
       </p>
       {row.corrects_notice_id && (

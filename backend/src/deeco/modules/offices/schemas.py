@@ -359,3 +359,24 @@ class LeaseRead(BaseModel):
     status: LeaseStatus
     voided_reason: str | None
     notes: str | None
+
+
+class RentLine(BaseModel):
+    """DC-78, for Billing: what one lease charges in a month. Fees are the lease's own (copied
+    when it was made); `rent` and `service` are worked out by day (`rules.prorate`)."""
+
+    lease_id: uuid.UUID
+    company_id: uuid.UUID
+    room_name: str
+    kind: RoomKind
+    seats: int | None
+    area_m2: Decimal
+    # The lease's days in the month, inclusive.
+    first_day: date
+    last_day: date
+    days: int
+    days_in_month: int
+    monthly_fee: int
+    service_fee: int | None
+    rent: int
+    service: int | None
