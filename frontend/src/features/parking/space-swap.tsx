@@ -3,8 +3,10 @@
 import { Alert, App, Button, Input, Radio, Select, Spin, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
+import { formatPlate } from "@/lib/plate";
 import type { VehicleListItem } from "@/features/directory/types";
 import { ApiError, errorMessage } from "@/lib/api";
+import { ApproveHint, CHECKING, type PlanReporter, missingText } from "./missing";
 import { DraftTabs } from "./card-replacement";
 import {
   type Availability,
@@ -13,9 +15,8 @@ import {
   VEHICLE_TYPE_NAMES,
   type VehicleType,
   formatDate,
-  localTomorrow,
 } from "./types";
-import { AddVehicle, type CardAction } from "./vehicle-change";
+import type { CardAction } from "./vehicle-change";
 
 /* Adjust a space (US-11, #52): switch a space's type, for example car to scooter.
  *
@@ -55,6 +56,8 @@ type Outcome =
   | { kind: "withdrawn"; text: string; drafts: ConfirmationDraft[] };
 
 const OTHER: Record<VehicleType, VehicleType> = { car: "scooter", scooter: "car" };
+/** The "a new car / scooter" choice of the vehicle dropdown: approving adds it to Directory. */
+const NEW_VEHICLE = "__new__";
 
 export function SpaceSwapPanel({
   tenantId,
@@ -62,6 +65,12 @@ export function SpaceSwapPanel({
   allocations,
   askedType,
   askedDate,
+  initialAllocationId = null,
+  suggestedVehicle = null,
+  proposeIndex = 0,
+  refresh = 0,
+  onApproved,
+  onPlan,
 }: {
   tenantId: string;
   requestId: string;
@@ -70,25 +79,48 @@ export function SpaceSwapPanel({
   /** What the AI read from the email, when it could. */
   askedType: VehicleType | null;
   askedDate: string | null;
+  /** The allocation the request names (found by code from its plate or owner). */
+  initialAllocationId?: string | null;
+  /** The new vehicle the emails describe (a plate not parked now, and its model), to fill in
+   * when the holder has no vehicle of the new type. */
+  suggestedVehicle?: { plate: string | null; brand_model: string | null } | null;
+  /** Several vehicles moving at once: this one is proposed the free space at this place, so
+   * two panels do not propose the same space. */
+  proposeIndex?: number;
+  /** Changes when another vehicle of the request was approved: free spaces load again. */
+  refresh?: number;
+  /** Called after an approval, a queue entry or a withdrawal is saved. */
+  onApproved?: () => void;
+  /** Review change: the page has one Approve for all the vehicles. The panel then shows no
+   * Approve of its own and reports what it lacks and how to save it. */
+  onPlan?: PlanReporter;
 }) {
   const { message, modal } = App.useApp();
-  const [allocationId, setAllocationId] = useState(allocations[0]?.allocation_id);
+  const [allocationId, setAllocationId] = useState<string | undefined>(
+    // Never a guess: the vehicle the emails name, or the only one.
+    initialAllocationId ?? (allocations.length === 1 ? allocations[0].allocation_id : undefined),
+  );
   const current = allocations.find((a) => a.allocation_id === allocationId);
   const [newType, setNewType] = useState<VehicleType>(
     askedType && current && askedType !== current.vehicle_type ? askedType : OTHER[current?.vehicle_type ?? "car"],
   );
-  const [date, setDate] = useState(askedDate ?? localTomorrow());
+  // The date the email gives; without one, staff enter it (or the reply has asked for it).
+  const [date, setDate] = useState(askedDate ?? "");
   const [preview, setPreview] = useState<SwapPreview | null>(null);
   const [vehicles, setVehicles] = useState<VehicleListItem[] | null>(null);
   const [vehicleId, setVehicleId] = useState<string | undefined>();
   const [spaceId, setSpaceId] = useState<string | undefined>();
   const [cardAction, setCardAction] = useState<CardAction>("replace");
-  const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [reload, setReload] = useState(0);
   // Set synchronously, so a double click sends one request.
   const submitting = useRef(false);
+  // The vehicle to add when the holder has none of the new type, and the one added (kept,
+  // so a retry or a confirmation does not add it twice).
+  const [newPlate, setNewPlate] = useState(suggestedVehicle?.plate ?? "");
+  const [newModel, setNewModel] = useState(suggestedVehicle?.brand_model ?? "");
+  const added = useRef<{ type: VehicleType; id: string } | null>(null);
 
   // Step 1: the preview for the chosen allocation, type and date.
   useEffect(() => {
@@ -99,14 +131,33 @@ export function SpaceSwapPanel({
       .then((shown) => {
         if (!live) return;
         setPreview(shown);
-        // Propose the first free space; staff can pick another.
-        setSpaceId(shown.availability.candidates[0]?.space_id);
+        // Propose a free space (the next one along for a second vehicle); staff can pick another.
+        const candidates = shown.availability.candidates;
+        setSpaceId((candidates[proposeIndex] ?? candidates[0])?.space_id);
       })
       .catch((e) => live && message.error(errorMessage(e, "Could not check the free spaces.")));
     return () => {
       live = false;
     };
-  }, [tenantId, allocationId, newType, date, reload, message]);
+  }, [tenantId, allocationId, newType, date, reload, refresh, proposeIndex, message]);
+
+  // Every free space of the new type from the date (the preview names only the first few),
+  // so staff pick the zone first, then a space in it. Same rule as the preview's count.
+  const [freeSpaces, setFreeSpaces] = useState<Availability["candidates"] | null>(null);
+  useEffect(() => {
+    if (!date) return;
+    let live = true;
+    const query = new URLSearchParams({ vehicle_type: newType, start_date: date, limit: "500" });
+    tenantRequest<Availability>(tenantId, `/v1/parking/availability?${query}`)
+      .then((shown) => live && setFreeSpaces(shown.candidates))
+      .catch(() => live && setFreeSpaces(null));
+    return () => {
+      live = false;
+    };
+  }, [tenantId, newType, date, reload, refresh]);
+  const spaceList = freeSpaces ?? preview?.availability.candidates ?? [];
+  const zones = [...new Set(spaceList.map((c) => c.zone_name))].sort();
+  const zone = spaceList.find((c) => c.space_id === spaceId)?.zone_name ?? zones[0];
 
   // The holder's vehicles of the new type (a car does not move onto a scooter space).
   const memberId = preview?.allocation.member_id;
@@ -117,7 +168,9 @@ export function SpaceSwapPanel({
             .then((rows) => {
               const ofType = rows.filter((v) => v.vehicle_type === newType);
               setVehicles(ofType);
-              setVehicleId((id) => (id && ofType.some((v) => v.id === id) ? id : ofType[0]?.id));
+              setVehicleId((id) =>
+                id === NEW_VEHICLE || (id && ofType.some((v) => v.id === id)) ? id : ofType[0]?.id,
+              );
             })
             .catch(() => setVehicles([]))
         : Promise.resolve(),
@@ -127,12 +180,156 @@ export function SpaceSwapPanel({
     void loadVehicles();
   }, [loadVehicles]);
 
+  const typeName = VEHICLE_TYPE_NAMES[newType].toLowerCase();
+  // A new vehicle of the new type: the holder has none, or staff chose "a new …". Approving
+  // adds it to Directory first, then moves the space onto it.
+  const needsNew = vehicles !== null && (vehicles.length === 0 || vehicleId === NEW_VEHICLE);
+  const ready = !!allocationId && !!date && !!preview;
+  const planMissing = [
+    !allocationId && "the vehicle to adjust",
+    !date && "the effective date",
+    ready && (preview?.availability.free_count ?? 0) > 0 && !spaceId && "the new space",
+    ready && (needsNew ? !newPlate.trim() && `the new ${typeName}'s plate` : !vehicleId && "the vehicle on the new space"),
+    ready && needsNew && !newModel.trim() && `the new ${typeName}'s make and model`,
+  ].filter((m): m is string => !!m);
+  const planBlocked =
+    !allocationId || !date
+      ? null
+      : !preview
+        ? CHECKING
+        : (preview.limit_reason ??
+          (preview.availability.free_count === 0
+            ? `No ${typeName} space is free from ${formatDate(date)}: join the queue instead.`
+            : null));
+
+  // Saves the move; the panel's Approve or the page's one calls it.
+  const save = async (confirm: boolean): Promise<Outcome> => {
+    if (!allocationId || !preview) throw new Error("Not ready.");
+    // A new vehicle of the new type: add it for the holder first (once, even when the swap
+    // then asks for a confirmation and this runs again).
+    let newVehicleId = vehicleId;
+    if (needsNew) {
+      if (added.current?.type !== newType) {
+        const vehicle = await tenantRequest<{ id: string }>(tenantId, "/v1/directory/vehicles", "POST", {
+          member_id: preview.allocation.member_id,
+          plate: newPlate.trim(),
+          vehicle_type: newType,
+          brand_model: newModel.trim() || null,
+          // An unusual plate format is confirmed with the same "Approve anyway".
+          plate_confirmed: confirm,
+        });
+        added.current = { type: newType, id: vehicle.id };
+      }
+      newVehicleId = added.current?.id;
+    }
+    const result = await tenantRequest<{
+      old_allocation: ParkedVehicle;
+      new_allocation: ParkedVehicle;
+      drafts: ConfirmationDraft[];
+    }>(tenantId, `/v1/parking/allocations/${allocationId}/swap`, "POST", {
+      new_vehicle_type: newType,
+      new_vehicle_id: newVehicleId,
+      space_id: spaceId,
+      effective_date: date,
+      card_action: cardAction,
+      confirm_short_notice: confirm,
+      confirm_past_date: confirm,
+      source_request_id: requestId,
+    });
+    const n = result.new_allocation;
+    return {
+      kind: "swapped",
+      text: `${formatPlate(n.plate)} moves to space ${n.space_number} (${n.zone_name}) from ${formatDate(n.start_date)}; the old space ends on ${formatDate(result.old_allocation.end_date!)}.`,
+      drafts: result.drafts,
+    };
+  };
+  const saveRef = useRef(save);
+  useEffect(() => {
+    saveRef.current = save;
+  });
+  const planKey = planMissing.join("|");
+  useEffect(() => {
+    if (!onPlan || !allocationId) return;
+    onPlan(allocationId, {
+      missing: planKey ? planKey.split("|") : [],
+      blocked: planBlocked,
+      run: async (confirm) => {
+        const done = await saveRef.current(confirm);
+        return { text: done.text, drafts: done.drafts };
+      },
+    });
+  }, [onPlan, allocationId, planKey, planBlocked]);
+  useEffect(() => {
+    if (!onPlan || !allocationId) return;
+    return () => onPlan(allocationId, null);
+  }, [onPlan, allocationId]);
+
   if (allocations.length === 0) return null;
-  if (!preview) return <Spin />;
+
+  // The vehicle, the new type and the date: shown first, before the preview can load.
+  const head = (
+    <>
+        {allocations.length > 1 && (
+          <label className="filter-field">
+            <Typography.Text type="secondary">Vehicle to adjust</Typography.Text>
+            <Select
+              aria-label="Vehicle to adjust"
+              placeholder="Choose the vehicle"
+              value={allocationId}
+              onChange={(value) => {
+                setAllocationId(value);
+                setOutcome(null);
+              }}
+              options={allocations.map((a) => ({
+                value: a.allocation_id,
+                label: `${VEHICLE_TYPE_NAMES[a.vehicle_type]} · ${formatPlate(a.plate)} · space ${a.space_number} (${a.zone_name})`,
+              }))}
+            />
+          </label>
+        )}
+        <div className="filter-bar" style={{ alignItems: "flex-start" }}>
+          <label className="filter-field">
+            <Typography.Text type="secondary">New space type</Typography.Text>
+            <Radio.Group
+              value={newType}
+              onChange={(e) => setNewType(e.target.value)}
+              // As tall as the date box beside it, so both labels and both fields line up.
+              style={{ minHeight: 40, display: "flex", alignItems: "center" }}
+            >
+              <Radio value="car">Car</Radio>
+              <Radio value="scooter">Scooter</Radio>
+            </Radio.Group>
+          </label>
+          <label className="filter-field">
+            <Typography.Text type="secondary">Effective date (first day on the new space)</Typography.Text>
+            <Input aria-label="Effective date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </label>
+        </div>
+    </>
+  );
+  if (!allocationId || !date || !preview) {
+    return (
+      <div className="ap-decide">
+        {head}
+        {allocationId && date ? (
+          <Spin />
+        ) : onPlan ? null : (
+          <div className="card-actions">
+            <Button type="primary" disabled>
+              Approve new space
+            </Button>
+            <ApproveHint
+              text={missingText([!allocationId && "the vehicle to adjust", !date && "the effective date"])}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const free = preview.availability.free_count > 0;
   const blocked = preview.limit_reason;
-  const typeName = VEHICLE_TYPE_NAMES[newType].toLowerCase();
+  const approveMissing = missingText(planMissing);
 
   // Runs one action once, asking again when the backend wants a confirmation.
   async function run(send: (confirm: boolean) => Promise<Outcome>, title: string) {
@@ -152,6 +349,7 @@ export function SpaceSwapPanel({
       setOutcome(done);
       message.success(done.text);
       setReload((n) => n + 1);
+      onApproved?.();
     } catch (error) {
       message.error(errorMessage(error, "Could not save. Please try again."));
     } finally {
@@ -160,29 +358,7 @@ export function SpaceSwapPanel({
     }
   }
 
-  const approve = () =>
-    run(async (confirm) => {
-      const result = await tenantRequest<{
-        old_allocation: ParkedVehicle;
-        new_allocation: ParkedVehicle;
-        drafts: ConfirmationDraft[];
-      }>(tenantId, `/v1/parking/allocations/${allocationId}/swap`, "POST", {
-        new_vehicle_type: newType,
-        new_vehicle_id: vehicleId,
-        space_id: spaceId,
-        effective_date: date,
-        card_action: cardAction,
-        confirm_short_notice: confirm,
-        confirm_past_date: confirm,
-        source_request_id: requestId,
-      });
-      const n = result.new_allocation;
-      return {
-        kind: "swapped",
-        text: `Space ${n.space_number} (${n.zone_name}) from ${formatDate(n.start_date)} for ${n.plate}; the old space ends on ${formatDate(result.old_allocation.end_date!)}.`,
-        drafts: result.drafts,
-      };
-    }, "Check the effective date");
+  const approve = () => run(save, "Check before approving");
 
   const queue = () =>
     run(async () => {
@@ -221,36 +397,7 @@ export function SpaceSwapPanel({
 
   return (
     <div className="ap-decide">
-      {allocations.length > 1 && (
-        <label className="filter-field">
-          <Typography.Text type="secondary">Allocation to adjust</Typography.Text>
-          <Select
-            aria-label="Allocation to adjust"
-            value={allocationId}
-            onChange={(value) => {
-              setAllocationId(value);
-              setOutcome(null);
-            }}
-            options={allocations.map((a) => ({
-              value: a.allocation_id,
-              label: `${VEHICLE_TYPE_NAMES[a.vehicle_type]} · ${a.plate} · space ${a.zone_name}-${a.space_number}`,
-            }))}
-          />
-        </label>
-      )}
-      <div className="filter-bar">
-        <label className="filter-field">
-          <Typography.Text type="secondary">New space type</Typography.Text>
-          <Radio.Group value={newType} onChange={(e) => setNewType(e.target.value)}>
-            <Radio value="car">Car</Radio>
-            <Radio value="scooter">Scooter</Radio>
-          </Radio.Group>
-        </label>
-        <label className="filter-field">
-          <Typography.Text type="secondary">Effective date (first day on the new space)</Typography.Text>
-          <Input aria-label="Effective date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-        </label>
-      </div>
+      {head}
 
       {preview.waiting ? (
         <Alert
@@ -274,47 +421,78 @@ export function SpaceSwapPanel({
             showIcon
             title={`${preview.availability.free_count} ${typeName} space(s) free from ${formatDate(date)}.`}
           />
-          <label className="filter-field">
-            <Typography.Text type="secondary">New space</Typography.Text>
-            <Select
-              aria-label="New space"
-              value={spaceId}
-              onChange={setSpaceId}
-              options={preview.availability.candidates.map((c) => ({
-                value: c.space_id,
-                label: `${c.number} (${c.zone_name})`,
-              }))}
-            />
-          </label>
-          <label className="filter-field">
-            <Typography.Text type="secondary">Vehicle on the new space ({typeName}s of the holder)</Typography.Text>
-            <Select
-              aria-label="Vehicle on the new space"
-              value={vehicleId}
-              onChange={setVehicleId}
-              loading={vehicles === null}
-              notFoundContent={`The holder has no ${typeName} in Directory. Add it below.`}
-              options={(vehicles ?? []).map((v) => ({
-                value: v.id,
-                label: `${v.plate_raw}${v.brand_model ? ` · ${v.brand_model}` : ""}`,
-              }))}
-            />
-          </label>
-          {adding ? (
-            <AddVehicle
-              tenantId={tenantId}
-              row={{ ...preview.allocation, vehicle_type: newType }}
-              suggestion={null}
-              onCancel={() => setAdding(false)}
-              onAdded={(id) => {
-                setAdding(false);
-                void loadVehicles().then(() => setVehicleId(id));
-              }}
+          <div className="swap-space-pick">
+            <label className="filter-field">
+              <Typography.Text type="secondary">Zone</Typography.Text>
+              <Select
+                aria-label="Zone"
+                value={zone}
+                // A new zone starts on its first free space.
+                onChange={(z: string) => setSpaceId(spaceList.find((c) => c.zone_name === z)?.space_id)}
+                options={zones.map((z) => {
+                  const count = spaceList.filter((c) => c.zone_name === z).length;
+                  return { value: z, label: `${z} · ${count} available space${count === 1 ? "" : "s"}` };
+                })}
+              />
+            </label>
+            <label className="filter-field">
+              <Typography.Text type="secondary">Space</Typography.Text>
+              <Select
+                aria-label="New space"
+                value={spaceId}
+                onChange={setSpaceId}
+                options={spaceList
+                  .filter((c) => c.zone_name === zone)
+                  .map((c) => ({ value: c.space_id, label: c.number }))}
+              />
+            </label>
+          </div>
+          {vehicles !== null && vehicles.length === 0 ? (
+            // The holder has no vehicle of the new type: staff enter it here and approving adds
+            // it to Directory, then moves the space onto it. Without its details the reply has
+            // already asked the customer for them (DC-51, by code).
+            <Alert
+              type="warning"
+              showIcon
+              title={`${preview.allocation.member_name} has no ${typeName} in Directory`}
+              description={`Enter the ${typeName} below: approving adds it to Directory for ${preview.allocation.member_name} and moves the space onto it. If the email does not give it, the reply asks the customer for its plate and brand and model.`}
             />
           ) : (
-            <Button type="link" size="small" onClick={() => setAdding(true)}>
-              Add a {typeName} for {preview.allocation.member_name}
-            </Button>
+            <label className="filter-field">
+              <Typography.Text type="secondary">Vehicle on the new space</Typography.Text>
+              <Select
+                aria-label="Vehicle on the new space"
+                value={vehicleId}
+                onChange={setVehicleId}
+                loading={vehicles === null}
+                options={[
+                  ...(vehicles ?? []).map((v) => ({
+                    value: v.id,
+                    label: `${formatPlate(v.plate_raw)}${v.brand_model ? ` · ${v.brand_model}` : ""}`,
+                  })),
+                  // Approving adds it to Directory, as for a holder with none.
+                  { value: NEW_VEHICLE, label: `A new ${typeName} (approving adds it to Directory)` },
+                ]}
+              />
+            </label>
+          )}
+          {needsNew && (
+            <div className="swap-space-pick">
+              <label className="filter-field">
+                <Typography.Text type="secondary">New {typeName}&apos;s plate</Typography.Text>
+                <Input aria-label="New vehicle plate" maxLength={20} value={newPlate} onChange={(e) => setNewPlate(e.target.value)} />
+              </label>
+              <label className="filter-field">
+                <Typography.Text type="secondary">Make and model</Typography.Text>
+                <Input
+                  aria-label="New vehicle make and model"
+                  maxLength={100}
+                  placeholder={newType === "car" ? "For example, Toyota Vios" : "For example, Honda Lead"}
+                  value={newModel}
+                  onChange={(e) => setNewModel(e.target.value)}
+                />
+              </label>
+            </div>
           )}
           <fieldset className="replace-reasons">
             <legend>Parking card</legend>
@@ -334,11 +512,17 @@ export function SpaceSwapPanel({
             </Radio.Group>
             {/* A new card by default; staff may keep it (DC-52 question 1, Ti, 28 Nov 2026). */}
           </fieldset>
-          <Button type="primary" loading={busy} disabled={!vehicleId || !spaceId} onClick={() => void approve()}>
-            Approve new space
-          </Button>
+          {!onPlan && (
+          <div className="card-actions">
+            <Button type="primary" loading={busy} disabled={approveMissing !== null} onClick={() => void approve()}>
+              {needsNew ? `Add the ${typeName} and approve new space` : "Approve new space"}
+            </Button>
+            <ApproveHint text={approveMissing} />
+          </div>
+          )}
           <span className="sr-note">
-            The old space ends on {formatDate(previousDay(date))}; billing charges each space for its own dates.
+            The old space ends on {formatDate(previousDay(date))} and is free from{" "}
+            {formatDate(date)}; billing charges each space for its own dates.
           </span>
         </>
       ) : (

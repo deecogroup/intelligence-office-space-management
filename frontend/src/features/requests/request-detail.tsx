@@ -281,7 +281,7 @@ export function RequestDetailPanel({
           />
         )}
         {detail.type === "change_vehicle" && (
-          <VehicleChangeCard tenantId={tenantId} requestId={detail.id} />
+          <VehicleChangeCard tenantId={tenantId} requestId={detail.id} messages={detail.messages} extracted={detail.extracted} />
         )}
         <RelabelPanel tenantId={tenantId} detail={detail} onChanged={changed} />
         <HistoryPanel detail={detail} />
