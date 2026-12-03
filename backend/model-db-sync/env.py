@@ -5,6 +5,7 @@ from deeco.core.database import Base, build_engine
 from deeco.modules.billing import models as billing_models  # noqa: F401
 from deeco.modules.channels import models as channels_models  # noqa: F401
 from deeco.modules.directory import models as directory_models  # noqa: F401
+from deeco.modules.offices import models as offices_models  # noqa: F401
 from deeco.modules.parking import models as parking_models  # noqa: F401
 from deeco.modules.platform import models as platform_models  # noqa: F401
 from deeco.modules.users import models as user_models  # noqa: F401

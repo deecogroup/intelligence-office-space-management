@@ -1,0 +1,146 @@
+"""Office spaces API (DC-75): floors, plan images and rooms.
+
+Routes take the tenant from `TenantIdDep` (which binds the session to it for row-level
+security) and the acting staff user from `StaffUserDep`.
+"""
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, File, Response, UploadFile, status
+
+from deeco.core.database import SessionDep
+from deeco.core.tenancy import TenantIdDep
+from deeco.modules.offices import service
+from deeco.modules.offices.schemas import (
+    FloorCreate,
+    FloorRead,
+    FloorUpdate,
+    RoomCreate,
+    RoomRead,
+    RoomUpdate,
+)
+from deeco.modules.platform.auth import StaffUserDep
+
+router = APIRouter(prefix="/offices", tags=["offices"])
+
+
+# Floors
+
+
+@router.get("/floors")
+def list_floors(tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep) -> list[FloorRead]:
+    """Floors by sort order then name, with room counts and plan details (not the image)."""
+    return service.list_floors(session, tenant_id)
+
+
+@router.post("/floors", status_code=status.HTTP_201_CREATED)
+def add_floor(
+    data: FloorCreate, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> FloorRead:
+    """Add a floor; 409 when the tenant already has that name."""
+    return service.add_floor(session, tenant_id, data, user.id)
+
+
+@router.get("/floors/{floor_id}")
+def get_floor(
+    floor_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> FloorRead:
+    return service.get_floor(session, tenant_id, floor_id)
+
+
+@router.patch("/floors/{floor_id}")
+def update_floor(
+    floor_id: uuid.UUID,
+    data: FloorUpdate,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> FloorRead:
+    """Rename, reorder, deactivate or reactivate a floor."""
+    return service.update_floor(session, tenant_id, floor_id, data, user.id)
+
+
+@router.delete("/floors/{floor_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_floor(
+    floor_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> Response:
+    """Delete a floor added by mistake; 422 while it has rooms."""
+    service.delete_floor(session, tenant_id, floor_id, user.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/floors/{floor_id}/plan")
+def upload_plan(
+    floor_id: uuid.UUID,
+    file: Annotated[UploadFile, File(description="PNG, JPEG or WebP, up to 10 MB")],
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> FloorRead:
+    """Upload or replace the floor's plan. The type is checked from the file's content."""
+    # One byte over the limit is enough to refuse it without reading a huge upload.
+    content = file.file.read(service.PLAN_MAX_BYTES + 1)
+    return service.upload_plan(session, tenant_id, floor_id, content, user.id)
+
+
+@router.get(
+    "/floors/{floor_id}/plan",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}, "image/jpeg": {}, "image/webp": {}}}},
+)
+def get_plan(
+    floor_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> Response:
+    """The plan image itself."""
+    data, content_type = service.get_plan(session, tenant_id, floor_id)
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+# Rooms
+
+
+@router.get("/floors/{floor_id}/rooms")
+def list_rooms(
+    floor_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> list[RoomRead]:
+    """The floor's rooms by name, inactive ones included."""
+    return service.list_rooms(session, tenant_id, floor_id)
+
+
+@router.post("/floors/{floor_id}/rooms", status_code=status.HTTP_201_CREATED)
+def add_room(
+    floor_id: uuid.UUID,
+    data: RoomCreate,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RoomRead:
+    """Add a room to the floor, usually with the outline drawn on its plan; 409 when the
+    floor already has that room name."""
+    return service.add_room(session, tenant_id, floor_id, data, user.id)
+
+
+@router.patch("/rooms/{room_id}")
+def update_room(
+    room_id: uuid.UUID,
+    data: RoomUpdate,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RoomRead:
+    """Change a room's details or outline. Only the fields sent change."""
+    return service.update_room(session, tenant_id, room_id, data, user.id)
+
+
+@router.delete("/rooms/{room_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_room(
+    room_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> Response:
+    """Delete a room added by mistake."""
+    service.delete_room(session, tenant_id, room_id, user.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
