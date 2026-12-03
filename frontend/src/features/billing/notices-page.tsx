@@ -269,29 +269,26 @@ export function PaymentNoticesPage() {
       },
     });
 
-  const approveAndSend = (row: Notice) =>
-    modal.confirm({
-      title: `${row.status === "draft" ? "Approve and send" : "Send"} ${row.notice_number}?`,
-      content: `${formatVnd(row.total)} to ${row.email_to ?? "the company"}. A sent email cannot be taken back.`,
-      okText: row.status === "draft" ? "Approve and send" : row.status === "failed" ? "Send again" : "Send",
-      onOk: async () => {
-        setBusy(true);
-        try {
-          if (row.status === "draft") {
-            await tenantRequest(tenantId, `/v1/billing/notices/${row.id}/approve`, "POST", {});
-          }
-          const sent = await tenantRequest<Notice>(tenantId, `/v1/billing/notices/${row.id}/send`, "POST");
-          if (sent.status === "sent") message.success(`${row.notice_number} sent.`);
-          else message.error(`${row.notice_number} was not sent (${sent.failed_reason ?? "send failed"}). Try again later.`);
-        } catch (e) {
-          // An approved notice stays approved when only the sending failed.
-          message.error(errorMessage(e, "Could not send the notice."));
-        } finally {
-          setBusy(false);
-          reload();
-        }
-      },
-    });
+  // Send straight away (no extra confirm dialog): the detail modal already shows the amount
+  // and recipients, so the button there is the deliberate step. The batch "Approve and send
+  // all ready" keeps its own confirm because it fires for many companies at once.
+  const approveAndSend = async (row: Notice) => {
+    setBusy(true);
+    try {
+      if (row.status === "draft") {
+        await tenantRequest(tenantId, `/v1/billing/notices/${row.id}/approve`, "POST", {});
+      }
+      const sent = await tenantRequest<Notice>(tenantId, `/v1/billing/notices/${row.id}/send`, "POST");
+      if (sent.status === "sent") message.success(`${row.notice_number} sent.`);
+      else message.error(`${row.notice_number} was not sent (${sent.failed_reason ?? "send failed"}). Try again later.`);
+    } catch (e) {
+      // An approved notice stays approved when only the sending failed.
+      message.error(errorMessage(e, "Could not send the notice."));
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
 
   const exportList = async () => {
     setExporting(true);
