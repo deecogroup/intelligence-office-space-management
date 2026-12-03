@@ -63,7 +63,17 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   with `end_allocation`. The final month is half when the last day is on or before the 15th
   (same as billing). The day after the last day, the daily pass (`daily.py`,
   `process_ended_allocations`, US-09) locks the card and offers the space to the queue.
-- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `daily.py`.
+- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `daily.py`,
+  `sheets.py`.
+- Data import (#79, Vy): `sheets.py` checks and loads the Parking spaces sheet for
+  `imports`. A zone or space that is not saved is added (`_add_zone`, `_add_space`: flush
+  only, no offer, no commit), and a holder plate gets a registration through
+  `create_allocation(commit=False, card_issued_on=...)` with the usual overlap, hold and
+  lease checks (the start may be in the past; the card's warranty counts from the day the
+  building gave it). Each row is one savepoint; `offer_new_spaces` offers the new free
+  spaces to the queue after the zone's commit. `_flush` keeps a clash inside a savepoint to
+  that savepoint (the session stays usable); outside one it rolls back and re-raises as
+  before.
 - Lease limit: `_check_space_limit` refuses an allocation past the company's limit;
   `company_space_use` (read only, `SpaceUse`) gives the same count for Channels' free-space
   check, draft and approval screen. Both use `_space_use`, so they cannot disagree.

@@ -53,8 +53,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   and raises `SenderMatched`; labelling listens to it like `RequestCreated`, so the flow
   continues from status `new`. `match_senders_on_directory_changes` (registered in the API
   lifespan, #60) runs `match_senders` after each Directory commit that may have made a
-  sender known (`directory.service.on_sender_known`). The reason is `member_deactivated`
-  when `directory.service.find_deactivated_member_by_identity` finds the address on a
+  sender known (`directory.service.on_sender_known`). `count_waiting_on_senders` (read only)
+  tells the data import (#79) how many waiting requests a new member email will resume.
+  The reason is `member_deactivated` when
+  `directory.service.find_deactivated_member_by_identity` finds the address on a
   deactivated member or company, else `no_member_match`; a read works both out again
   from Directory and fills `RequestRead.deactivated_sender`. Stall buttons carry the
   `reasons` they are for: "Add as member" (`add_member`, the staff app opens the Add member

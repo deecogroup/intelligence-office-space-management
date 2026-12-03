@@ -5,7 +5,7 @@ The poller and other modules call these; they never query Channels tables.
 """
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime
 
 from sqlalchemy import and_, exists, func, or_, select
@@ -600,6 +600,32 @@ def match_senders(
     for event in raised:
         events.publish(event)
     return [event.request_id for event in raised]
+
+
+def count_waiting_on_senders(
+    session: Session, tenant_id: uuid.UUID, channel: str, external_ids: Iterable[str]
+) -> int:
+    """How many requests wait in `unknown_sender` on one of these senders: those
+    `match_senders` re-checks once Directory knows them. Reads only (#79: the data import
+    shows the count before staff load new member emails)."""
+    channel = channel.strip().lower()
+    ids = {i.strip().lower() if channel == "email" else i.strip() for i in external_ids}
+    ids.discard("")
+    if not ids:
+        return 0
+    from_channel = exists().where(
+        RequestMessage.tenant_id == Request.tenant_id,
+        RequestMessage.request_id == Request.id,
+        RequestMessage.channel == channel,
+    )
+    return session.scalar(
+        select(func.count()).where(
+            Request.tenant_id == tenant_id,
+            Request.status == statuses.UNKNOWN_SENDER,
+            Request.sender_external_id.in_(ids),
+            from_channel,
+        )
+    )
 
 
 def match_senders_on_directory_changes() -> Callable[[], None]:

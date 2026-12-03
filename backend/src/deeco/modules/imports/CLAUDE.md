@@ -7,10 +7,20 @@ kind at a time from its Data import tab.
 
 - No tables. `service.run_import` opens the file (`shared/spreadsheet.py`), finds each sheet's
   kind (a Read me sheet is skipped; then the monthly parking list, the sheet's name, its
-  header row), hands the sheets to the module that owns them, commits once per company, and
-  builds the report (each row's cells, status and messages). The monthly parking list loads
-  last, checked again after the other sheets so it matches what they added.
+  header row), hands the sheets to the module that owns them, commits once per company (once
+  per zone for Parking spaces), and builds the report (each row's cells, status and
+  messages). Load order: companies, members, vehicles, parking spaces, then the monthly
+  parking list, checked again after the other sheets so it matches what they added.
   `service.report_workbook` gives the file back with Status and Messages columns.
+- A Parking spaces row can make two records: the space, and the holder's registration
+  (`linked_status`, `linked_loaded`, counted apart in `linked_counts`). The space loads even
+  when its registration cannot.
+- `ImportReport.effects` says, on a check, what loading sets off besides the rows (after a
+  load, only `offers` is filled in: the offers made). `offers` (new spaces left free,
+  offered to the waitlist after the zone's commit), `resumed_requests` (requests waiting on
+  an unknown sender whose email the file adds to a member; Directory's sender-known hook
+  resumes them after commit) and `billing_gaps` (companies that will hold spaces without a
+  notice email, tax code or billing address).
 - `templates.py` builds the downloadable templates from the same sheet specs (column hints,
   examples, dropdowns); `scripts/import_templates.py` writes them to
   `frontend/public/templates/`, and `test_templates.py` fails while those files are stale.
@@ -28,7 +38,10 @@ kind at a time from its Data import tab.
 - `directory.workbook` (Companies, Members, Vehicles: `SHEETS`, `check_sheets`, `load_group`).
 - `directory.parking_list` (the monthly parking list: `read_parking_list`,
   `check_parking_list`, `load_parking_company`). Its own tab keeps its Directory route.
-- Parking spaces and their holders join in #79 PR 3.
+- `parking.sheets` (Parking spaces: `SPACES`, `check_spaces`, `load_zone`,
+  `offer_new_spaces`). Holder plates are found with `directory.find_vehicle_by_plate`, or
+  on the file's Vehicles sheet when it will load.
+- `channels.count_waiting_on_senders` (read only) for `resumed_requests`.
 - Never another module's models or tables; each sheet's rules stay in the module that owns
   its records.
 

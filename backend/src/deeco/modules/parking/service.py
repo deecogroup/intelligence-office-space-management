@@ -353,6 +353,13 @@ def list_zones(
 def add_zone(session: Session, tenant_id: uuid.UUID, data: ZoneCreate, actor: str) -> ZoneRead:
     """DC-70: add an empty, active zone; refused when the tenant already has a zone of that
     name (case-insensitive)."""
+    zone = _add_zone(session, tenant_id, data, actor)
+    session.commit()
+    return _zone_read(session, tenant_id, zone.id)
+
+
+def _add_zone(session: Session, tenant_id: uuid.UUID, data: ZoneCreate, actor: str) -> Zone:
+    """`add_zone` without the commit (the #79 import commits once per zone)."""
     existing = session.scalar(
         select(Zone.name).where(
             Zone.tenant_id == tenant_id, func.lower(Zone.name) == data.name.lower()
@@ -382,8 +389,7 @@ def add_zone(session: Session, tenant_id: uuid.UUID, data: ZoneCreate, actor: st
         entity_id=zone.id,
         changes={"name": zone.name, "vehicle_type": zone.vehicle_type},
     )
-    session.commit()
-    return _zone_read(session, tenant_id, zone.id)
+    return zone
 
 
 def _zone_read(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID) -> ZoneRead:
@@ -511,6 +517,16 @@ def get_space(
 def add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor: str) -> SpaceRead:
     """Add a numbered space to a zone; refused when the zone already has that number
     (case-insensitive)."""
+    space = _add_space(session, tenant_id, data, actor)
+    # US-09: a new space goes to the first in the queue before anyone else.
+    offer_space_to_queue(session, tenant_id, space.id, tenant_today(), actor)
+    session.commit()
+    return get_space(session, tenant_id, space.id)
+
+
+def _add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor: str) -> Space:
+    """`add_space` without the offer and the commit. The #79 import places a space's holder
+    first and offers the spaces still free after its commit."""
     zone = session.scalar(select(Zone).where(Zone.tenant_id == tenant_id, Zone.id == data.zone_id))
     if zone is None:
         raise NotFoundError("Không tìm thấy khu vực.")
@@ -541,10 +557,7 @@ def add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor: 
         entity_id=space.id,
         changes={"zone_id": zone.id, "number": space.number},
     )
-    # US-09: a new space goes to the first in the queue before anyone else.
-    offer_space_to_queue(session, tenant_id, space.id, tenant_today(), actor)
-    session.commit()
-    return get_space(session, tenant_id, space.id)
+    return space
 
 
 def disable_space(
@@ -810,6 +823,7 @@ def create_allocation(
     actor: str,
     *,
     commit: bool = True,
+    card_issued_on: date | None = None,
 ) -> ParkedVehicle:
     """Allocate a space to a vehicle (staff approval, US-07), optionally issuing a card.
 
@@ -818,6 +832,8 @@ def create_allocation(
     vehicle already has an allocation in the date range. The database constraints refuse
     the same overlap if two approvals race. `commit=False` leaves the transaction to the
     caller (approval from a service request, which records its own audit entry).
+    `card_issued_on` dates a card given with `card_code` (default today): the #79 import
+    loads cards the building issued before, and the chip warranty counts from that day.
     """
     vehicle = directory.get_vehicles(session, tenant_id, [data.vehicle_id]).get(data.vehicle_id)
     if vehicle is None:
@@ -901,7 +917,9 @@ def create_allocation(
         hint = _next_free_hint(session, tenant_id, zone_type, data.start_date)
         raise ConflictError(f"{exc}{hint}") from exc
     if data.issue_card and data.card_code:
-        issue_card_code(session, tenant_id, allocation, data.card_code, actor)
+        issue_card_code(
+            session, tenant_id, allocation, data.card_code, actor, issued_on=card_issued_on
+        )
     elif data.issue_card:
         take_card_from_stock(session, tenant_id, allocation, actor, card_id=data.card_id)
     if hold is not None:
@@ -1720,11 +1738,18 @@ def take_card_from_stock(
 
 
 def issue_card_code(
-    session: Session, tenant_id: uuid.UUID, allocation: Allocation, code: str, actor: str
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    code: str,
+    actor: str,
+    *,
+    issued_on: date | None = None,
 ) -> Card:
     """Issue the card the building gave for this vehicle (US-07). The code is taken from
     stock when it is there; a code BeBee does not have yet is added and issued at once. A
-    code already issued to a vehicle is refused. Flushes, never commits."""
+    code already issued to a vehicle is refused. `issued_on` defaults to today. Flushes,
+    never commits."""
     code = code.strip().upper()
     if not code:
         raise BusinessRuleError("Nhập mã thẻ.")
@@ -1737,16 +1762,15 @@ def issue_card_code(
         card = Card(tenant_id=tenant_id, code=code, status="in_stock", created_by=actor)
         session.add(card)
         try:
-            session.flush()
+            _flush(session)
         except IntegrityError as exc:
-            session.rollback()
             raise ConflictError(f"Mã thẻ {code} vừa được người khác thêm. Thử lại.") from exc
         _record_card_event(session, card, None, "add", None, actor)
     elif card.status != "in_stock":
         raise ConflictError(
             f"Thẻ {code} không còn trong kho ({_STATUS_NAMES[card.status]}). Nhập mã khác."
         )
-    _issue_card(session, card, allocation, actor, None)
+    _issue_card(session, card, allocation, actor, None, issued_on=issued_on)
     return card
 
 
@@ -1772,18 +1796,23 @@ def _pick_stock_card(
 
 
 def _issue_card(
-    session: Session, card: Card, allocation: Allocation, actor: str, reason: str | None
+    session: Session,
+    card: Card,
+    allocation: Allocation,
+    actor: str,
+    reason: str | None,
+    *,
+    issued_on: date | None = None,
 ) -> None:
-    issued_on = tenant_today()
+    issued_on = issued_on or tenant_today()
     card.allocation_id = allocation.id
     card.vehicle_id = allocation.vehicle_id
     card.issued_on = issued_on
     card.warranty_ends_on = _add_months(issued_on, CARD_WARRANTY_MONTHS)
     _change_card(session, card, "active", actor, reason, "issue")
     try:
-        session.flush()
+        _flush(session)
     except IntegrityError as exc:
-        session.rollback()
         raise ConflictError("Xe này đã có một thẻ đang hoạt động.") from exc
 
 
@@ -1810,11 +1839,23 @@ def _process_ended(
         )
 
 
-def _flush_or_conflict(session: Session) -> None:
+def _flush(session: Session) -> None:
+    """Flush; on a clash (IntegrityError, re-raised) the transaction is rolled back, as before,
+    unless the caller works in a savepoint (the #79 import saves each row in one). Then the
+    caller's savepoint undoes the clash when the error leaves it: rolling back here would
+    drop the caller's earlier rows too."""
     try:
         session.flush()
+    except IntegrityError:
+        if not session.in_nested_transaction():
+            session.rollback()
+        raise
+
+
+def _flush_or_conflict(session: Session) -> None:
+    try:
+        _flush(session)
     except IntegrityError as exc:
-        session.rollback()
         raise ConflictError(
             "Chỗ hoặc xe đã có đăng ký trùng ngày (có thể vừa được người khác duyệt)."
         ) from exc
