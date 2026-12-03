@@ -4,10 +4,11 @@ Office-space management for BeBee. Used by BeBee staff only (no customer sign-in
 API plus one worker (same Python package, same image), a Next.js static export served by the API,
 PostgreSQL 16, Terraform for Azure.
 
-Six modules in `backend/src/deeco/modules/`: `platform` (tenants, staff users, auth, audit, jobs),
+Seven modules in `backend/src/deeco/modules/`: `platform` (tenants, staff users, auth, audit, jobs),
 `directory` (companies, members, vehicles), `parking` (zones, spaces, allocations),
-`billing` (payment notices), `channels` (requests, mailbox, AI agent), `offices` (floors, floor
-plans, rooms). Each has its own
+`billing` (payment notices), `channels` (requests, mailbox, AI agent), `imports` (Excel data
+import across modules; owns no tables), `offices` (floors, floor plans, rooms, leases).
+Each has its own
 `CLAUDE.md`; read it before editing that module. `users` and `workspaces` are example modules,
 removed when the first real module replaces them.
 

@@ -1,11 +1,11 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, Query, UploadFile, status
 
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import STAFF_ACTOR, TenantIdDep
-from deeco.modules.directory import member_list, parking_list, service
+from deeco.modules.directory import parking_list, service
 from deeco.modules.directory.schemas import (
     CompanyCreate,
     CompanyEmailCreate,
@@ -20,7 +20,6 @@ from deeco.modules.directory.schemas import (
     MemberDeactivate,
     MemberIdentityCreate,
     MemberIdentityRead,
-    MemberImportReport,
     MemberListItem,
     MemberProfile,
     MemberRead,
@@ -32,6 +31,7 @@ from deeco.modules.directory.schemas import (
     VehicleUpdate,
 )
 from deeco.modules.parking import service as parking
+from deeco.shared.spreadsheet import WorkbookError, apply_edits, parse_edits
 
 router = APIRouter(prefix="/directory", tags=["directory"])
 
@@ -247,26 +247,20 @@ def import_parking_list(
     tenant_id: TenantIdDep,
     session: SessionDep,
     dry_run: bool = True,
+    edits: Annotated[
+        str | None,
+        Form(description="Cells corrected on the check screen, as JSON (see POST /imports)."),
+    ] = None,
 ) -> ImportReport:
-    """Check the list and report per row; with `dry_run=false`, also load the companies
-    that have no errors. A dry run is the default, so nothing is saved by mistake."""
+    """Check the list and report per row; with `dry_run=false`, also load every row without
+    an error. A dry run is the default, so nothing is saved by mistake. Corrected cells
+    (`edits`, #79) are written into the file before it is read."""
     # One byte over the limit is enough for the importer to refuse the file.
     content = file.file.read(parking_list.MAX_BYTES + 1)
+    try:
+        content = apply_edits(content, parse_edits(edits))
+    except WorkbookError as exc:
+        return ImportReport(sheet=None, month=None, dry_run=dry_run, errors=[str(exc)])
     return parking_list.import_parking_list(
-        session, tenant_id, content, dry_run=dry_run, actor=STAFF_ACTOR
-    )
-
-
-@router.post("/import/member-list")
-def import_member_list(
-    file: Annotated[UploadFile, File(description="The member list (.xlsx)")],
-    tenant_id: TenantIdDep,
-    session: SessionDep,
-    dry_run: bool = True,
-) -> MemberImportReport:
-    """Check the list and report per row; with `dry_run=false`, also load every row without
-    an error. A dry run is the default, so nothing is saved by mistake."""
-    content = file.file.read(member_list.MAX_BYTES + 1)
-    return member_list.import_member_list(
         session, tenant_id, content, dry_run=dry_run, actor=STAFF_ACTOR
     )

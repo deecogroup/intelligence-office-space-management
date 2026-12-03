@@ -574,6 +574,19 @@ def find_company_by_name(session: Session, tenant_id: uuid.UUID, name: str) -> C
     return CompanyRead.model_validate(company) if company else None
 
 
+def _fill_company(
+    session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, fields: dict, actor: str
+) -> None:
+    """Flush only, for the #79 import: sets the given fields, which the import only sends
+    for blank ones. A tax code is checked as in `update_company`."""
+    company = _active_company(session, tenant_id, company_id)
+    if fields.get("tax_code") and fields["tax_code"] != company.tax_code:
+        _check_tax_code(session, tenant_id, fields["tax_code"], company.id)
+    before, after = _apply(company, fields)
+    _save(session, "A company with this name already exists.")
+    _audit_changes(session, Action.COMPANY_UPDATED, company.id, actor, before, after)
+
+
 def update_company(
     session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, data: CompanyUpdate, actor: str
 ) -> CompanyRead:
@@ -698,14 +711,18 @@ def _fill_member_contact(
     email: str | None,
     phone: str | None,
     actor: str,
+    job_title: str | None = None,
 ) -> None:
-    """Flush only, for the member import: fills a blank email or phone, never overwrites."""
+    """Flush only, for the member imports: fills a blank email, phone or job title, never
+    overwrites."""
     member = _active_member(session, tenant_id, member_id)
     fields = {}
     if email and member.email is None:
         fields["email"] = email.lower()
     if phone and member.phone is None:
         fields["phone"] = phone
+    if job_title and member.job_title is None:
+        fields["job_title"] = job_title
     before, after = _apply(member, fields)
     _save(session, "This email already belongs to another member.")
     _audit_changes(session, Action.MEMBER_UPDATED, member.id, actor, before, after)
@@ -816,6 +833,18 @@ def _add_vehicle(
     created = {"member_id": data.member_id, "plate": plate, "vehicle_type": data.vehicle_type}
     _audit(session, Action.VEHICLE_CREATED, vehicle.id, actor, after=created)
     return vehicle
+
+
+def _fill_vehicle_brand(
+    session: Session, tenant_id: uuid.UUID, vehicle_id: uuid.UUID, brand_model: str, actor: str
+) -> None:
+    """Flush only, for the #79 import: fills a blank brand and model, never overwrites."""
+    vehicle = _get(session, Vehicle, tenant_id, vehicle_id, "Vehicle not found.")
+    if vehicle.brand_model is not None:
+        return
+    before, after = _apply(vehicle, {"brand_model": brand_model})
+    _save(session, "This plate is already registered to an active vehicle.")
+    _audit_changes(session, Action.VEHICLE_UPDATED, vehicle.id, actor, before, after)
 
 
 def update_vehicle(
@@ -952,6 +981,19 @@ def add_company_email(
     actor: str,
 ) -> CompanyEmailRead:
     """A notice address for the company. It is for sending only and never matches a sender."""
+    row = _add_company_email(session, tenant_id, company_id, data, actor)
+    session.commit()
+    return CompanyEmailRead.model_validate(row)
+
+
+def _add_company_email(
+    session: Session,
+    tenant_id: uuid.UUID,
+    company_id: uuid.UUID,
+    data: CompanyEmailCreate,
+    actor: str,
+) -> CompanyEmail:
+    """Flush only: the caller commits (the #79 import adds them with the company)."""
     _active_company(session, tenant_id, company_id)
     row = CompanyEmail(
         tenant_id=tenant_id,
@@ -969,8 +1011,7 @@ def add_company_email(
         actor,
         after={"company_id": company_id, "email": row.email, "label": row.label},
     )
-    session.commit()
-    return CompanyEmailRead.model_validate(row)
+    return row
 
 
 def remove_company_email(
@@ -1261,7 +1302,10 @@ def _save(session: Session, duplicate_message: str) -> None:
     try:
         session.flush()
     except IntegrityError as exc:
-        session.rollback()
+        # Inside a savepoint (the #79 import saves each row in one) only that row is undone,
+        # by the savepoint itself: rolling back here would drop the caller's earlier rows.
+        if not session.in_nested_transaction():
+            session.rollback()
         if "unique" in str(exc.orig).lower() or "duplicate" in str(exc.orig).lower():
             raise ConflictError(duplicate_message) from exc
         raise
