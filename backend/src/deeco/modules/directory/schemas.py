@@ -298,7 +298,9 @@ class ImportRow(BaseModel):
     # What loading would do: None when the row has errors.
     member_action: ImportAction | None = None
     vehicle_action: ImportAction | None = None
-    # Errors stop the row's company from loading; warnings do not.
+    # Saved by the load. A row with an error is skipped on its own (#79); warnings do not
+    # stop a row.
+    loaded: bool = False
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
@@ -307,7 +309,7 @@ class ImportCompany(BaseModel):
     name: str
     action: ImportAction
     rows: list[ImportRow]
-    # A company loads only when none of its rows has an error.
+    # At least one of its rows was saved.
     loaded: bool = False
     # Why loading failed, when the database refused it.
     errors: list[str] = Field(default_factory=list)
@@ -317,39 +319,12 @@ class ImportReport(BaseModel):
     sheet: str | None
     month: date | None
     dry_run: bool
+    # The Excel row number of the header, once found, and each field's column (1 = A), so
+    # a cell can be corrected on the check screen.
+    header_row: int | None = None
+    columns: dict[str, int] = Field(default_factory=dict)
     # Problems with the file itself (no header, no month): nothing loads.
     errors: list[str] = Field(default_factory=list)
     companies: list[ImportCompany] = Field(default_factory=list)
     # Rows with no company name, which belong to no company.
     unassigned_rows: list[ImportRow] = Field(default_factory=list)
-
-
-# Member list import (#60): the first load of members with their emails.
-
-MemberImportAction = Literal["new", "fill_email", "existing"]
-
-
-class MemberImportRow(BaseModel):
-    """One data row of the member list, as read and checked. `row` is the Excel row number."""
-
-    row: int
-    company: str | None
-    full_name: str | None
-    email: str | None
-    phone: str | None
-    role: Literal["administrator", "member"] | None
-    # What loading does: None when the row has errors.
-    company_action: ImportAction | None = None
-    member_action: MemberImportAction | None = None
-    loaded: bool = False
-    # Errors keep the row out; the other rows still load. Warnings do not stop it.
-    errors: list[str] = Field(default_factory=list)
-    warnings: list[str] = Field(default_factory=list)
-
-
-class MemberImportReport(BaseModel):
-    sheet: str | None
-    dry_run: bool
-    # Problems with the file itself (no header, missing columns): nothing loads.
-    errors: list[str] = Field(default_factory=list)
-    rows: list[MemberImportRow] = Field(default_factory=list)

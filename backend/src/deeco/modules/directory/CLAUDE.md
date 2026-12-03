@@ -7,8 +7,17 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
 - Tables: `directory_companies`, `directory_members`, `directory_vehicles`,
   `directory_company_emails`, `directory_member_identities`.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `permissions.py`, `audit.py`,
-  `seed.py`, `parking_list.py` (monthly parking list import, #26), `member_list.py` (member
-  list import with emails, #60).
+  `seed.py`, `parking_list.py` (monthly parking list import, #26: every row without an error
+  loads in its own savepoint, owners match ignoring case and accents; `imports` also runs it
+  on a sheet of a whole workbook), `workbook.py` (the Companies, Members and Vehicles sheets
+  of the data import, #79; `imports` runs it). The #60 member list import is now the Members
+  sheet of `workbook.py`.
+- Data import (#79): `workbook.check_sheets` checks the sheets against each other and the saved
+  directory and returns a plan by company; `workbook.load_group` saves one company's good rows,
+  each in a savepoint, and never commits (`imports` commits per company). It never overwrites:
+  only blank fields are filled (`_fill_company`, `_fill_member_contact`, `_fill_vehicle_brand`,
+  `_add_company_email`, all flush only). `_save` leaves a failed row to its savepoint instead
+  of rolling back the whole transaction.
 - Tax code (#73): `_check_tax_code` in `create_company` / `update_company` accepts 10 digits,
   or 10 digits, `-` and 3 digits for a branch, and refuses a code another company of the
   tenant has (active or deactivated, 409 naming it). It runs only when a code is entered or

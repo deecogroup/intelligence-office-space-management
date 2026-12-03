@@ -5,7 +5,7 @@ export default function Page() {
   return (
     <>
       <PageTabs label="Data import views" tabs={IMPORT_TABS} />
-      <ImportComingSoon kind="spaces" />
+      <ImportComingSoon />
     </>
   );
 }
