@@ -134,4 +134,3 @@ export type CompanyProfile = CompanyListItem & { emails: CompanyEmail[] };
 
 /** The member detail panel: active identities first, removed ones after. */
 export type MemberProfile = MemberListItem & { identities: MemberIdentity[] };
-
