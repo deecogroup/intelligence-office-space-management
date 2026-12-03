@@ -1,0 +1,236 @@
+"""What a Change vehicle, Adjust space or Cancel space reply asks about the vehicle (DC-51).
+
+Worked out by code, never by the AI, from the customer's emails and Parking and Directory:
+
+- Which vehicle: the company has several vehicles with a space and the emails name none of
+  them, neither by a plate parked now nor by the owner's name: the reply asks for one. An
+  email may name several (cancel two spaces, change two scooters): each is found, and
+  nothing is asked.
+- The new vehicle (Adjust space): the move is to a space of the other type and its holder
+  has no vehicle of that type in Directory, nor do the emails give its plate and brand and
+  model: the reply asks for them, since staff cannot approve the move without that vehicle.
+
+The questions join the missing details (`{{missing_details}}`), so the draft is an ask
+(`replies.ASK_INSTRUCTIONS`), sent like the other asks (DC-41) and the request waits on the
+customer. The same matching rule shows the found vehicle in the staff app
+(`frontend/src/features/requests/vehicle-match.ts`): keep the two in step.
+"""
+
+import re
+import unicodedata
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from deeco.modules.channels import quoting
+from deeco.modules.channels.analysis import Extracted
+from deeco.modules.channels.models import Request, RequestMessage
+from deeco.modules.directory import service as directory
+from deeco.modules.parking import service as parking
+from deeco.modules.parking.schemas import ParkedVehicle
+
+# The request types whose reply may ask, and the kind of change each one is.
+KINDS: dict[str, str] = {
+    "change_vehicle": "vehicle",
+    "adjust_space": "adjust",
+    "cancel_space": "cancel",
+}
+
+# Customer-facing, in the reply language; `**` is bold in the sent email (`rich_text.py`).
+WHICH_VEHICLE: dict[str, dict[str, str]] = {
+    "vehicle": {
+        "vi": "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
+        "về phương tiện cần thay thế, cụ thể là **biển số xe hiện đang đăng ký** gửi tại bãi "
+        "hoặc **họ và tên chủ phương tiện**.",
+        "en": "Please kindly provide the details of the vehicle to be replaced by specifying "
+        "either its **current license plate number** or the **full name of the registered "
+        "vehicle owner**.",
+    },
+    "adjust": {
+        "vi": "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
+        "về phương tiện có chỗ đậu cần điều chỉnh, cụ thể là **biển số xe hiện đang đăng ký** "
+        "gửi tại bãi hoặc **họ và tên chủ phương tiện**.",
+        "en": "Please kindly provide the details of the vehicle whose space is to be adjusted "
+        "by specifying either its **current license plate number** or the **full name of the "
+        "registered vehicle owner**.",
+    },
+    "cancel": {
+        "vi": "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
+        "về phương tiện có chỗ đậu cần hủy, cụ thể là **biển số xe hiện đang đăng ký** gửi "
+        "tại bãi hoặc **họ và tên chủ phương tiện**.",
+        "en": "Please kindly provide the details of the vehicle whose space is to be cancelled "
+        "by specifying either its **current license plate number** or the **full name of the "
+        "registered vehicle owner**.",
+    },
+}
+
+NEW_VEHICLE: dict[str, dict[str, str]] = {
+    "car": {
+        "vi": "Để có cơ sở xử lý yêu cầu chuyển sang chỗ đậu ô tô, kính mong Quý khách vui "
+        "lòng cung cấp thêm thông tin về xe ô tô sẽ gửi tại bãi, cụ thể là **biển số xe** và "
+        "**hãng và dòng xe** (ví dụ: Toyota Vios).",
+        "en": "To process your request for a car space, please kindly provide the details of "
+        "the car to be parked, namely its **license plate number** and its **make and model** "
+        "(for example, Toyota Vios).",
+    },
+    "scooter": {
+        "vi": "Để có cơ sở xử lý yêu cầu chuyển sang chỗ đậu xe máy, kính mong Quý khách vui "
+        "lòng cung cấp thêm thông tin về xe máy sẽ gửi tại bãi, cụ thể là **biển số xe** và "
+        "**hãng và dòng xe** (ví dụ: Honda Lead).",
+        "en": "To process your request for a scooter space, please kindly provide the details "
+        "of the scooter to be parked, namely its **license plate number** and its **make and "
+        "model** (for example, Honda Lead).",
+    },
+}
+
+# A plate shorter than this is not looked for inside the text: too many false matches.
+_MIN_PLATE = 6
+
+
+def questions(
+    session: Session, request: Request, extracted: Extracted | None, language: str
+) -> list[str]:
+    """The questions about the vehicle for this request's reply, in `language` ("vi" or
+    "en"); empty when there is nothing to ask. Reads only."""
+    kind = KINDS.get(request.type or "")
+    if kind is None or request.company_id is None:
+        return []
+    rows = parking.list_vehicles(
+        session,
+        request.tenant_id,
+        on_date=parking.tenant_today(),
+        company_id=request.company_id,
+        limit=500,
+    )
+    if not rows:
+        return []
+    texts = _customer_texts(session, request)
+    found = match_vehicles(rows, texts, extracted, new_plate_read=kind == "vehicle")
+    if not found:
+        return [WHICH_VEHICLE[kind][language]]
+    if kind == "adjust" and any(
+        _needs_new_vehicle(session, request, chosen, extracted, rows) for chosen in found
+    ):
+        new_type = extracted.vehicle_type if extracted else None
+        return [NEW_VEHICLE[str(new_type)][language]]
+    return []
+
+
+def match_vehicle(
+    rows: Sequence[ParkedVehicle],
+    texts: Sequence[str],
+    extracted: Extracted | None,
+    *,
+    new_plate_read: bool = False,
+) -> ParkedVehicle | None:
+    """The one vehicle the emails name (`match_vehicles`), or None when they name none or
+    several."""
+    found = match_vehicles(rows, texts, extracted, new_plate_read=new_plate_read)
+    return found[0] if len(found) == 1 else None
+
+
+def match_vehicles(
+    rows: Sequence[ParkedVehicle],
+    texts: Sequence[str],
+    extracted: Extracted | None,
+    *,
+    new_plate_read: bool = False,
+) -> list[ParkedVehicle]:
+    """The vehicles the emails name, newest email first: the plates parked now written in
+    the newest email that writes any, in the order written; else the owners' names (the
+    ones the AI read, or, when it read none, holders' names in the text), counted only for
+    an owner with one vehicle. The company's only vehicle when it has one. Empty when the
+    emails name none. `new_plate_read`: Change vehicle, where the plates the AI read are
+    the new vehicles."""
+    if len(rows) == 1:
+        return [rows[0]]
+    new_plates = set()
+    if new_plate_read and extracted:
+        new_plates = {
+            p.normalized
+            for p in [extracted.plate, *(v.plate for v in extracted.vehicles)]
+            if p is not None
+        }
+    for text in texts:
+        flat = re.sub(r"[^A-Z0-9]", "", directory.normalize_plate(text))
+        hits = [
+            (flat.index(plate), r)
+            for r in rows
+            if (plate := directory.normalize_plate(r.plate)) not in new_plates
+            and len(plate) >= _MIN_PLATE
+            and plate in flat
+        ]
+        if hits:
+            return [r for _, r in sorted(hits, key=lambda hit: hit[0])]
+
+    owners = [extracted.vehicle_owner] if extracted and extracted.vehicle_owner else []
+    owners += [
+        v.vehicle_owner for v in (extracted.vehicles if extracted else []) if v.vehicle_owner
+    ]
+    plain_owners = [_plain(o) for o in owners]
+    plain_texts = [] if plain_owners else [_plain(t) for t in texts]
+    by_owner: dict[str, list[ParkedVehicle]] = {}
+    for r in rows:
+        name = _plain(r.member_name or "")
+        if not name:
+            continue
+        if any(
+            o == name or _has_words(name, o) or _has_words(o, name) for o in plain_owners
+        ) or any(_has_words(t, name) for t in plain_texts):
+            by_owner.setdefault(name, []).append(r)
+    return [held[0] for held in by_owner.values() if len(held) == 1]
+
+
+def _needs_new_vehicle(
+    session: Session,
+    request: Request,
+    chosen: ParkedVehicle,
+    extracted: Extracted | None,
+    rows: Sequence[ParkedVehicle],
+) -> bool:
+    """A move to the other type with no vehicle of that type to put on the new space."""
+    new_type = extracted.vehicle_type if extracted else None
+    if new_type is None or new_type == _type(chosen.vehicle_type):
+        return False
+    owned = directory.list_vehicles(
+        session, request.tenant_id, member_id=chosen.member_id, include_inactive=False
+    )
+    if any(_type(v.vehicle_type) == new_type for v in owned):
+        return False
+    # The emails already describe it: a plate that is not one parked now, and its model.
+    parked = {directory.normalize_plate(r.plate) for r in rows}
+    plate = extracted.plate if extracted else None
+    given = plate is not None and plate.normalized not in parked
+    return not (given and extracted is not None and extracted.vehicle_model)
+
+
+def _customer_texts(session: Session, request: Request) -> list[str]:
+    """The customer's emails, newest first, without the earlier emails they quote."""
+    bodies = session.scalars(
+        select(RequestMessage.body_text)
+        .where(
+            RequestMessage.tenant_id == request.tenant_id,
+            RequestMessage.request_id == request.id,
+            RequestMessage.direction == "in",
+            RequestMessage.has_text.is_(True),
+        )
+        .order_by(RequestMessage.received_at.desc(), RequestMessage.created_at.desc())
+    ).all()
+    return [quoting.quoted_part_removed(b) or b for b in bodies]
+
+
+def _plain(text: str) -> str:
+    """Lower case, accents and đ removed, single spaces: "Trần  Văn Đức" -> "tran van duc"."""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    text = "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+
+
+def _has_words(text: str, words: str) -> bool:
+    return bool(words) and f" {words} " in f" {text} "
+
+
+def _type(value: object) -> str:
+    """The type as text ("car" or "scooter"), from Parking's enum or Directory's text."""
+    return str(getattr(value, "value", value))

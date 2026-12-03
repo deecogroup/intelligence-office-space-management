@@ -4,6 +4,8 @@ import { Alert, App, Button, Input, Select, Spin, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
+import { formatPlate } from "@/lib/plate";
+import { ApproveHint, CHECKING, type PlanReporter, missingText } from "./missing";
 import { DraftTabs } from "./card-replacement";
 import {
   type ConfirmationDraft,
@@ -53,6 +55,8 @@ export function CancelSpacePanel({
   companyId,
   allocations,
   askedEnd,
+  initialAllocationId = null,
+  onPlan,
 }: {
   tenantId: string;
   /** The company of the request: another company's allocation is refused. */
@@ -61,9 +65,17 @@ export function CancelSpacePanel({
   allocations: Allocation[];
   /** The last day of use the AI read from the email, when it could. */
   askedEnd: string | null;
+  /** The allocation the request names (found by code from its plate or owner). */
+  initialAllocationId?: string | null;
+  /** Review change: the page has one Approve for all the vehicles. The panel then shows no
+   * button of its own and reports what it lacks and how to save it. */
+  onPlan?: PlanReporter;
 }) {
   const { message, modal } = App.useApp();
-  const [allocationId, setAllocationId] = useState(allocations[0]?.allocation_id);
+  const [allocationId, setAllocationId] = useState<string | undefined>(
+    // Never a guess: the vehicle the emails name, or the only one.
+    initialAllocationId ?? (allocations.length === 1 ? allocations[0].allocation_id : undefined),
+  );
   const [endDate, setEndDate] = useState(askedEnd ?? "");
   const [reason, setReason] = useState("");
   const [preview, setPreview] = useState<CancelPreview | null>(null);
@@ -94,9 +106,50 @@ export function CancelSpacePanel({
     };
   }, [tenantId, companyId, allocationId, endDate]);
 
+  // The preview answers for the current choice only once it has arrived.
+  const current = preview && preview.allocation.allocation_id === allocationId && preview.end_date === endDate ? preview : null;
+  const needsReason = current?.reason_required ?? false;
+  const planMissing = [
+    !allocationId && "the vehicle whose space ends",
+    !endDate && "the last day of use",
+    needsReason && !reason.trim() && "a reason (the last day of use has passed)",
+  ].filter((m): m is string => !!m);
+  const planBlocked = planMissing.length > 0 ? null : (previewError ?? (current ? null : CHECKING));
+
+  // Saves the cancel; the page's Approve calls it through the plan.
+  const save = async (): Promise<CancelRead> => {
+    if (!allocationId) throw new Error("No vehicle chosen.");
+    const body = { end_date: endDate, company_id: companyId, reason: needsReason ? reason.trim() : null };
+    return tenantRequest<CancelRead>(tenantId, `/v1/parking/allocations/${allocationId}/cancel`, "POST", body);
+  };
+  const saveRef = useRef(save);
+  useEffect(() => {
+    saveRef.current = save;
+  });
+  const planKey = planMissing.join("|");
+  useEffect(() => {
+    if (!onPlan || !allocationId) return;
+    onPlan(allocationId, {
+      missing: planKey ? planKey.split("|") : [],
+      blocked: planBlocked,
+      run: async () => {
+        const done = await saveRef.current();
+        const ended = done.allocation;
+        return {
+          text: `${formatPlate(ended.plate)} on space ${ended.space_number} (${ended.zone_name}) ends ${formatDate(ended.end_date!)}; the card is locked from ${formatDate(done.card_locked_from)}.`,
+          drafts: done.drafts,
+        };
+      },
+    });
+  }, [onPlan, allocationId, planKey, planBlocked]);
+  useEffect(() => {
+    if (!onPlan || !allocationId) return;
+    return () => onPlan(allocationId, null);
+  }, [onPlan, allocationId]);
+
   if (allocations.length === 0) return null;
   const label = (a: Allocation) =>
-    `${VEHICLE_TYPE_NAMES[a.vehicle_type]} · ${a.plate} · space ${a.zone_name}-${a.space_number}`;
+    `${VEHICLE_TYPE_NAMES[a.vehicle_type]} · ${formatPlate(a.plate)} · space ${a.space_number} (${a.zone_name})`;
 
   if (done) {
     const ended = done.allocation;
@@ -115,17 +168,16 @@ export function CancelSpacePanel({
     );
   }
 
-  // The preview answers for the current choice only once it has arrived.
-  const current = preview && preview.allocation.allocation_id === allocationId && preview.end_date === endDate ? preview : null;
-  const needsReason = current?.reason_required ?? false;
-  const blocked = !allocationId
-    ? "Pick the allocation."
-    : !endDate
-      ? "The email has no last day of use. Ask the customer in the reply first."
-      : previewError
+  const missing = missingText([
+    !allocationId && "the vehicle whose space ends",
+    !endDate && "the last day of use (the reply asks the customer)",
+  ]);
+  const blocked = missing
+    ? missing
+    : previewError
         ? previewError
         : !current
-          ? "Checking…"
+          ? CHECKING
           : needsReason && !reason.trim()
             ? "The last day of use has passed. Give a reason."
             : null;
@@ -141,10 +193,7 @@ export function CancelSpacePanel({
         submitting.current = true;
         setBusy(true);
         try {
-          const body = { end_date: endDate, company_id: companyId, reason: needsReason ? reason.trim() : null };
-          setDone(
-            await tenantRequest<CancelRead>(tenantId, `/v1/parking/allocations/${allocationId}/cancel`, "POST", body),
-          );
+          setDone(await save());
           message.success("The space is cancelled.");
         } catch (e) {
           message.error(errorMessage(e, "Could not cancel the space."));
@@ -159,35 +208,35 @@ export function CancelSpacePanel({
   return (
     <div>
       <dl className="sr-facts">
-        <dt>Allocation</dt>
-        <dd>
-          {allocations.length > 1 ? (
-            <Select
-              aria-label="Allocation"
-              size="small"
-              style={{ minWidth: 300 }}
-              value={allocationId}
-              onChange={setAllocationId}
-              options={allocations.map((a) => ({ value: a.allocation_id, label: label(a) }))}
-            />
-          ) : (
-            label(allocations[0])
-          )}
-        </dd>
+        {/* One vehicle: chosen above the panel (Review change), so not repeated here. */}
+        {allocations.length > 1 && (
+          <>
+            <dt>Vehicle</dt>
+            <dd>
+              <Select
+                aria-label="Vehicle whose space ends"
+                style={{ minWidth: 300 }}
+                placeholder="Choose the vehicle"
+                value={allocationId}
+                onChange={setAllocationId}
+                options={allocations.map((a) => ({ value: a.allocation_id, label: label(a) }))}
+              />
+            </dd>
+          </>
+        )}
         <dt>Last day of use</dt>
         <dd>
           <Input
             aria-label="Last day of use"
             type="date"
-            size="small"
             style={{ width: 170 }}
             value={endDate}
             onChange={(e) => setEndDate(e.target.value)}
-          />{" "}
+          />
           {askedEnd ? (
-            <Typography.Text type="secondary">AI read {formatDate(askedEnd)}</Typography.Text>
+            <Typography.Text type="secondary" style={{ marginLeft: 20 }}>AI read {formatDate(askedEnd)}</Typography.Text>
           ) : (
-            <Typography.Text type="danger">Not in the email</Typography.Text>
+            <Typography.Text type="danger" style={{ marginLeft: 20 }}>Not in the email</Typography.Text>
           )}
         </dd>
         {current && (
@@ -205,7 +254,6 @@ export function CancelSpacePanel({
             <dd>
               <Input
                 aria-label="Reason for a past last day"
-                size="small"
                 maxLength={300}
                 placeholder="Why the last day is in the past"
                 value={reason}
@@ -227,11 +275,14 @@ export function CancelSpacePanel({
       {endDate && !current && !previewError && <Spin size="small" />}
       {previewError && <Alert type="warning" showIcon className="sr-mt" title={previewError} />}
 
-      <div className="card-actions sr-mt">
-        <Button type="primary" loading={busy} disabled={blocked !== null} title={blocked ?? undefined} onClick={approve}>
-          Approve cancel
-        </Button>
-      </div>
+      {!onPlan && (
+        <div className="card-actions sr-mt">
+          <Button type="primary" loading={busy} disabled={blocked !== null} title={blocked ?? undefined} onClick={approve}>
+            Approve cancel
+          </Button>
+          <ApproveHint text={blocked === "Checking…" ? null : blocked} />
+        </div>
+      )}
       <p className="sr-note sr-mt">
         Last day on or before the 15th: half a month; after the 15th: a full month. The card works
         through the last day and is locked the next day, when the space is offered to the first in

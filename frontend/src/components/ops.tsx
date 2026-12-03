@@ -131,13 +131,16 @@ export function RedirectTo({ href }: { href: string }) {
 /**
  * Tabs across the top of an Ops Hub page whose views are separate routes (for example
  * Parking spaces: Spaces, Usage, Registration). Each tab is a link; the open one is marked.
+ * Only the tab's own path is marked, not paths under it: Data import's first tab is
+ * "/admin/import" and its other tabs live under it (#79). The static export adds a
+ * trailing slash, which is ignored.
  */
 export function PageTabs({ label, tabs }: { label: string; tabs: { href: string; label: string }[] }) {
-  const pathname = usePathname();
+  const pathname = usePathname().replace(/(.)\/$/, "$1");
   return (
     <nav aria-label={label} className="page-tabs">
       {tabs.map((tab) => (
-        <Link key={tab.href} href={tab.href} aria-current={pathname.startsWith(tab.href) ? "page" : undefined}>
+        <Link key={tab.href} href={tab.href} aria-current={pathname === tab.href ? "page" : undefined}>
           {tab.label}
         </Link>
       ))}
@@ -153,8 +156,12 @@ export const SPACES_TABS = [
 ];
 
 export const IMPORT_TABS = [
-  { href: "/admin/import", label: "Monthly parking list" },
-  { href: "/admin/member-import", label: "Members with emails" },
+  { href: "/admin/import", label: "Whole workbook" },
+  { href: "/admin/import/companies", label: "Companies" },
+  { href: "/admin/import/members", label: "Members" },
+  { href: "/admin/import/vehicles", label: "Vehicles" },
+  { href: "/admin/import/spaces", label: "Parking spaces" },
+  { href: "/admin/import/parking-list", label: "Monthly parking list" },
 ];
 
 export const SETTINGS_TABS = [

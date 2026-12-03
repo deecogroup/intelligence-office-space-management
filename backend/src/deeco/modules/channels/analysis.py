@@ -41,10 +41,13 @@ TYPE_LABELS: dict[str, dict[str, str]] = {
 Language = Literal["vi", "en", "other"]
 VehicleType = Literal["car", "scooter"]
 # In the order of BeBee's monthly parking list template (Danh sách đăng ký đậu xe tháng):
-# vehicle owner (Chủ xe), plate (Số xe), brand and model (Loại nhãn hiệu xe), car or scooter,
-# start date; then the fields other types need. A question asks in this order.
+# vehicle owner (Chủ xe) and their email, plate (Số xe), brand and model (Loại nhãn hiệu xe),
+# car or scooter, start date; then the fields other types need. A question asks in this order.
+# The owner's email finds the owner in Directory: the vehicle is added for them, not for the
+# sender, unless the email says the vehicle is the sender's own (`owner_is_sender`).
 Field_ = Literal[
     "vehicle_owner",
+    "owner_email",
     "plate",
     "vehicle_model",
     "vehicle_type",
@@ -58,7 +61,14 @@ FIELDS: tuple[str, ...] = Field_.__args__  # type: ignore[attr-defined]
 # CONFIRM(US-06 #47): with BeBee in the requirements workshops. New space follows the
 # template; Change vehicle registers the new vehicle on the same space (its type stays).
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
-    "new_space": ("vehicle_owner", "plate", "vehicle_model", "vehicle_type", "start_date"),
+    "new_space": (
+        "vehicle_owner",
+        "owner_email",
+        "plate",
+        "vehicle_model",
+        "vehicle_type",
+        "start_date",
+    ),
     "change_vehicle": ("plate", "vehicle_model", "start_date"),
     "adjust_space": ("start_date",),
     "cancel_space": ("end_date",),
@@ -77,7 +87,16 @@ MAX_VEHICLE_COUNT = 50
 # The details asked per vehicle when a request is for several ("Xe số 2: Số xe"), and how
 # many vehicles are listed one by one. Above that, staff deal with the list (for example an
 # Excel file) and the request asks as for one vehicle.
-VEHICLE_FIELDS: tuple[str, ...] = ("vehicle_owner", "plate", "vehicle_model", "vehicle_type")
+VEHICLE_FIELDS: tuple[str, ...] = (
+    "vehicle_owner",
+    "owner_email",
+    "plate",
+    "vehicle_model",
+    "vehicle_type",
+)
+# The owner's details: given by the sender being the owner ("for me", "xe của tôi") too.
+OWNER_FIELDS: tuple[str, ...] = ("vehicle_owner", "owner_email")
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MAX_LISTED_VEHICLES = 10
 
 
@@ -89,6 +108,9 @@ class VehicleOutput(BaseModel):
 
     vehicle_type: VehicleType | None = None
     vehicle_owner_text: str | None = None
+    # analyze_request.v5: the owner's email, and whether the sender says it is their own.
+    owner_email_text: str | None = None
+    owner_is_sender: bool = False
     vehicle_model_text: str | None = None
     plate_text: str | None = None
 
@@ -118,6 +140,10 @@ class AnalyzeOutput(BaseModel):
     # Defaults keep answers to analyze_request.v1 valid; v2 always sends both.
     vehicle_owner_text: str | None = None
     vehicle_model_text: str | None = None
+    # analyze_request.v5: the owner's email as written, and whether the email says the
+    # vehicle is the sender's own ("for me", "my car", "cho tôi"). Defaults for v1-v4.
+    owner_email_text: str | None = None
+    owner_is_sender: bool = False
     plate_text: str | None
     start_date_text: str | None
     end_date_text: str | None
@@ -180,6 +206,11 @@ class Extracted(BaseModel):
     # keep details stored before US-06 readable.
     vehicle_owner: str | None = None
     vehicle_model: str | None = None
+    # The owner's email (lower case), which finds the owner in Directory on approval, and
+    # whether the email says the vehicle is the sender's own: then the sender is the owner
+    # and neither the name nor the email is asked for. An owner's email wins over it.
+    owner_email: str | None = None
+    owner_is_sender: bool = False
     # The start date leaves no full day to register the card (tomorrow or earlier, from the
     # latest email): staff are warned and decide; the date is never moved by code.
     start_date_too_soon: bool = False
@@ -212,6 +243,8 @@ class VehicleDetails(BaseModel):
 
     vehicle_type: VehicleType | None = None
     vehicle_owner: str | None = None
+    owner_email: str | None = None
+    owner_is_sender: bool = False
     plate: PlateValue | None = None
     vehicle_model: str | None = None
     # Of VEHICLE_FIELDS, what the request type needs and this vehicle lacks.
@@ -259,6 +292,8 @@ def for_vehicle(extracted: Extracted | None, index: int) -> Extracted | None:
         update={
             "vehicle_type": vehicle.vehicle_type,
             "vehicle_owner": vehicle.vehicle_owner,
+            "owner_email": vehicle.owner_email,
+            "owner_is_sender": vehicle.owner_is_sender,
             "plate": vehicle.plate,
             "vehicle_model": vehicle.vehicle_model,
             "vehicles": [],
@@ -340,6 +375,7 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
     vehicle_model = _grounded_text(
         "vehicle_model", output.vehicle_model_text, source_text, not_found
     )
+    owner_email = _grounded_email(output.owner_email_text, source_text, not_found)
 
     start_date = _date_field(
         "start_date",
@@ -365,6 +401,8 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
             vehicle_owner=_grounded_text(
                 "vehicle_owner", v.vehicle_owner_text, source_text, not_found
             ),
+            owner_email=_grounded_email(v.owner_email_text, source_text, not_found),
+            owner_is_sender=v.owner_is_sender,
             plate=_grounded_plate(v.plate_text, source_text, not_found),
             vehicle_model=_grounded_text(
                 "vehicle_model", v.vehicle_model_text, source_text, not_found
@@ -381,6 +419,8 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
         vehicle_counts=vehicle_counts,
         vehicle_owner=vehicle_owner,
         vehicle_model=vehicle_model,
+        owner_email=owner_email,
+        owner_is_sender=output.owner_is_sender,
         plate=plate,
         start_date=start_date,
         end_date=end_date,
@@ -424,9 +464,18 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
         # A reply about one of several vehicles ("the car: ..."): it fills that vehicle,
         # matched by type, instead of being lost when the vehicles are listed again.
         kept["vehicles"] = _merge_vehicles(previous.vehicles, [_single_vehicle(latest)])
-        kept.update(vehicle_owner=None, plate=None, vehicle_model=None)
+        kept.update(
+            vehicle_owner=None,
+            owner_email=None,
+            owner_is_sender=False,
+            plate=None,
+            vehicle_model=None,
+        )
     else:
         kept["vehicles"] = previous.vehicles
+    if "owner_is_sender" not in kept:
+        # "For me" is not taken back by a reply that leaves it out.
+        kept["owner_is_sender"] = previous.owner_is_sender or latest.owner_is_sender
     kept["count_check"] = _count_check(previous, latest)
     merged = latest.model_copy(update=kept)
     listed = {f for f in latest.missing_fields if f in FIELDS}
@@ -467,7 +516,7 @@ def _with_missing(extracted: Extracted, request_type: str, listed: set[str]) -> 
         v.model_copy(
             update={
                 "missing_fields": [
-                    f for f in VEHICLE_FIELDS if f in required and not _has_value(getattr(v, f))
+                    f for f in VEHICLE_FIELDS if f in required and not _vehicle_has(v, f)
                 ]
             }
         )
@@ -484,13 +533,22 @@ def _present(extracted: Extracted) -> set[str]:
         # The counts name the types, also when there are several (no single `vehicle_type`).
         found["vehicle_type"] = extracted.vehicle_counts[0].vehicle_type
     present = {f for f in FIELDS if _has_value(found[f])}
+    if extracted.owner_is_sender:
+        present.update(OWNER_FIELDS)
     if extracted.vehicles:
         for f in VEHICLE_FIELDS:
-            if all(_has_value(getattr(v, f)) for v in extracted.vehicles):
+            if all(_vehicle_has(v, f) for v in extracted.vehicles):
                 present.add(f)
             else:
                 present.discard(f)
     return present
+
+
+def _vehicle_has(vehicle: VehicleDetails, field: str) -> bool:
+    """The vehicle gives the detail; the owner's name and email are given by "for me"."""
+    if field in OWNER_FIELDS and vehicle.owner_is_sender:
+        return True
+    return _has_value(getattr(vehicle, field))
 
 
 def _arrange(extracted: Extracted) -> Extracted:
@@ -508,6 +566,14 @@ def _arrange(extracted: Extracted) -> Extracted:
     types = {c.vehicle_type for c in counts}
     if not types and extracted.vehicle_type:
         types = {extracted.vehicle_type}
+    if extracted.owner_is_sender:
+        # "Register my 2 scooters": every vehicle with no other owner is the sender's.
+        listed = [
+            v
+            if v.owner_email or v.vehicle_owner
+            else v.model_copy(update={"owner_is_sender": True})
+            for v in listed
+        ]
     if len(types) == 1:
         only = next(iter(types))
         listed = [
@@ -516,7 +582,12 @@ def _arrange(extracted: Extracted) -> Extracted:
     if 2 <= total <= MAX_LISTED_VEHICLES and len(listed) < total:
         for c in counts:
             have = sum(1 for v in listed if v.vehicle_type == c.vehicle_type)
-            listed += [VehicleDetails(vehicle_type=c.vehicle_type) for _ in range(c.count - have)]
+            listed += [
+                VehicleDetails(
+                    vehicle_type=c.vehicle_type, owner_is_sender=extracted.owner_is_sender
+                )
+                for _ in range(c.count - have)
+            ]
         listed = listed[: max(total, len(extracted.vehicles))]
     listed = listed[:MAX_LISTED_VEHICLES]
     if len(listed) < 2:
@@ -526,12 +597,15 @@ def _arrange(extracted: Extracted) -> Extracted:
             for f in VEHICLE_FIELDS:
                 if getattr(extracted, f) is None:
                     update[f] = getattr(listed[0], f)
+            update["owner_is_sender"] = extracted.owner_is_sender or listed[0].owner_is_sender
         return extracted.model_copy(update=update)
     kinds = {v.vehicle_type for v in listed}
     return extracted.model_copy(
         update={
             "vehicles": listed,
             "vehicle_owner": None,
+            "owner_email": None,
+            "owner_is_sender": False,
             "plate": None,
             "vehicle_model": None,
             "vehicle_type": next(iter(kinds)) if len(kinds) == 1 else None,
@@ -543,13 +617,18 @@ def _single_vehicle(extracted: Extracted) -> VehicleDetails:
     return VehicleDetails(
         vehicle_type=extracted.vehicle_type,
         vehicle_owner=extracted.vehicle_owner,
+        owner_email=extracted.owner_email,
+        owner_is_sender=extracted.owner_is_sender,
         plate=extracted.plate,
         vehicle_model=extracted.vehicle_model,
     )
 
 
 def _any_vehicle_value(vehicle: VehicleDetails) -> bool:
-    return any(getattr(vehicle, f) is not None for f in ("vehicle_owner", "plate", "vehicle_model"))
+    return any(
+        getattr(vehicle, f) is not None
+        for f in ("vehicle_owner", "owner_email", "plate", "vehicle_model")
+    )
 
 
 def _date_was_asked(previous: Extracted) -> bool:
@@ -635,7 +714,8 @@ def _merge_vehicle(earlier: VehicleDetails | None, latest: VehicleDetails) -> Ve
         **{
             f: getattr(latest, f) if getattr(latest, f) is not None else getattr(earlier, f)
             for f in VEHICLE_FIELDS
-        }
+        },
+        owner_is_sender=earlier.owner_is_sender or latest.owner_is_sender,
     )
 
 
@@ -728,6 +808,18 @@ def _grounded_text(
         not_found.append(name)
         return None
     return value
+
+
+def _grounded_email(value: str | None, source_text: str, not_found: list[str]) -> str | None:
+    """The owner's email as written in the email, lower case; anything that is not an email
+    address, or not in the email, is dropped."""
+    value = value.strip().strip("<>").strip() if value else None
+    if not value:
+        return None
+    if not _EMAIL.match(value) or not _text_in(value, source_text):
+        not_found.append("owner_email")
+        return None
+    return value.casefold()
 
 
 def _date_field(

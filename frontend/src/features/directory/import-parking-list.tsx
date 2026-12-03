@@ -78,15 +78,7 @@ function sendList(tenantId: string, file: File, dryRun: boolean) {
   });
 }
 
-export const IMPORT_HREF = "/admin/import";
-
-/** "Import from spreadsheet" on the Companies, Members and Vehicles lists. */
-export function ImportButton() {
-  const router = useRouter();
-  return <Button onClick={() => router.push(IMPORT_HREF)}>Import from spreadsheet</Button>;
-}
-
-/** Admin > Customers > Import parking list. */
+/** Data import > Monthly parking list. */
 export function ImportParkingListPage() {
   const router = useRouter();
   const [tenantId] = useDevTenant();

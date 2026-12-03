@@ -11,6 +11,8 @@ import {
   FIRST_MONTH,
   CheckMark,
   NewVehicleBox,
+  OwnerLine,
+  ownerWarning,
   RegisteredBox,
   VEHICLE_NAMES,
   newKey,
@@ -340,6 +342,13 @@ function ApproveAllocation({
                   {VEHICLE_NAMES[approved.vehicle_type]} ·{" "}
                   {approved.brand_model ?? ""} · {formatPlate(approved.plate)}
                 </dd>
+                <dt>Owner</dt>
+                <dd>
+                  {p.owner_name ?? approved.member_name}
+                  {p.owner_email && (
+                    <span className="sr-note"> · {p.owner_email}</span>
+                  )}
+                </dd>
                 <dt>Space</dt>
                 <dd>
                   {approved.space_number} · {approved.zone_name}
@@ -459,6 +468,13 @@ function ApproveAllocation({
                   </tbody>
                 </table>
               </div>
+            )}
+            {!approved && (p.vehicle || p.vehicle_to_create) && (
+              <OwnerLine
+                name={p.owner_name}
+                email={p.owner_email}
+                warning={ownerWarning(p.checks)}
+              />
             )}
           </section>
 

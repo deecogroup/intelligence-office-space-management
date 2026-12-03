@@ -1,23 +1,39 @@
 "use client";
 
-import { formatPlate } from "@/lib/plate";
-import { App, Spin } from "antd";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { formatPlate, normalizePlate } from "@/lib/plate";
+import { Alert, App, Button, Radio, Select, Spin } from "antd";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { CancelSpacePanel } from "@/features/parking/space-cancel";
-import { SpaceSwapPanel } from "@/features/parking/space-swap";
-import { StatusChip } from "./chips";
-import { ReplyPanel } from "./request-detail";
+import { DraftTabs } from "@/features/parking/card-replacement";
 import {
+  type ApprovalPlan,
+  type ApprovalResult,
+  CHECKING,
+  type PlanReporter,
+  missingText,
+} from "@/features/parking/missing";
+import { SpaceSwapPanel } from "@/features/parking/space-swap";
+import { type ParkedVehicle, localToday } from "@/features/parking/types";
+import type { CardAction } from "@/features/parking/vehicle-change";
+import { ApiError, errorMessage } from "@/lib/api";
+import type { VehicleListItem } from "@/features/directory/types";
+import { StatusChip } from "./chips";
+import { AiReadPanel, ReplyPanel } from "./request-detail";
+import { RichText } from "./rich-text";
+import {
+  type PlateValue,
   type RequestDetail,
   formatAge,
   formatDate,
 } from "./types";
+import { matchVehicles, plainName } from "./vehicle-match";
 
 /**
  * The review screen for a change, adjustment or cancellation (ui-ux-design: "Change, adjust,
- * cancel review (US-10 to US-12)"): what the customer wrote, the company's allocations, what
- * the change would be, and the reply, which is sent for real (US-17). Making the change from
+ * cancel review (US-10 to US-12)"): what the AI read (checked by code), the vehicle the
+ * change is about (found by code from the plate or the owner's name in the emails, else
+ * asked of the customer), what the change would be, and the reply, which is sent for real (US-17). Making the change from
  * here is not wired yet: that button says why (ui-guide.md, principle 6). New space requests
  * are approved on their own page (US-07, `/requests/approve`).
  */
@@ -29,19 +45,24 @@ type Props = {
   onChanged: () => void;
 };
 
-type Allocation = {
-  vehicle_id: string;
-  vehicle_type: "car" | "scooter";
-  plate: string;
-  brand_model: string | null;
-  allocation_id: string;
-  zone_name: string;
-  space_number: string;
-  start_date: string;
-  end_date: string | null;
-};
+/** A vehicle holding a space now (Parking's vehicle list). */
+type Allocation = ParkedVehicle;
+
+/** One vehicle in the summary above the page's single Approve. */
+type SummaryItem = { key: string; label: string; plan: ApprovalPlan };
+
+/** What the page's Approve saved, per vehicle (allocation id). */
+type Approved = Record<string, ApprovalResult & { label: string }>;
 
 const VEHICLE = { car: "Car", scooter: "Scooter" } as const;
+
+/** Spaces a company holds and the most its lease allows, per vehicle type (null: no limit). */
+type Lease = Record<"car" | "scooter", { held: number; limit: number | null }>;
+
+/** "1 car space", "2 scooter spaces". */
+function spaces(count: number, type: "car" | "scooter") {
+  return `${count} ${type} space${count === 1 ? "" : "s"}`;
+}
 
 export function RequestReview({ tenantId, requestId, onBack, onChanged }: Props) {
   const { message } = App.useApp();
@@ -135,9 +156,31 @@ function ReplyAndDecision({
   decisions,
   blockedNote,
 }: ScreenProps & { decisions: ReactNode; blockedNote: ReactNode }) {
+  // The reply to the customer's latest email went out already: the AI's reply is sent by
+  // itself (DC-41), so staff have nothing to check or send here.
+  const latestIn = [...detail.messages].reverse().find((m) => m.direction === "in");
+  const sent = latestIn
+    ? [...detail.messages].reverse().find((m) => m.direction === "out" && m.received_at >= latestIn.received_at)
+    : undefined;
   return (
     <>
-      <ReplyPanel tenantId={tenantId} detail={detail} onChanged={onChanged} />
+      {sent ? (
+        <section className="sr-panel" aria-label="Reply">
+          <h2 className="sr-review-h2">
+            Reply <span className="sr-ai">· {sent.sent_by === "system" ? "sent automatically" : "sent"} {formatAge(sent.received_at)}</span>
+          </h2>
+          <p className="sr-note">
+            {sent.sent_by === "system"
+              ? "The AI's reply went to the customer by itself; staff do not need to check it."
+              : "This reply went to the customer."}
+          </p>
+          <div className="sr-sent-reply">
+            <RichText text={sent.body_text} />
+          </div>
+        </section>
+      ) : (
+        <ReplyPanel tenantId={tenantId} detail={detail} onChanged={onChanged} />
+      )}
       <section className="sr-panel" aria-label="Decision">
         <h2 className="sr-review-h2">Decision</h2>
         <div className="sr-review-decisions">
@@ -162,49 +205,328 @@ const TABS: { key: Tab; label: string; type: string }[] = [
 /** US-10 to US-12: change the vehicle, adjust or cancel a space. */
 function ReviewChange(props: ScreenProps) {
   const { tenantId, detail } = props;
+  const { message, modal } = App.useApp();
   const suggested = TABS.find((t) => t.type === detail.type)?.key ?? "vehicle";
   const [tab, setTab] = useState<Tab>(suggested);
   const [allocations, setAllocations] = useState<Allocation[] | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
+  // The vehicles staff chose, one dropdown each; until they change one, those the emails name.
+  const [staffPicks, setStaffPicks] = useState<(string | null)[] | null>(null);
+  // Bumped after an approval: the vehicles and the vehicles' panels load again.
+  const [reload, setReload] = useState(0);
+  // Adjust and Cancel: what each vehicle's panel lacks and how to save it, by allocation id.
+  const [plans, setPlans] = useState<Record<string, ApprovalPlan>>({});
+  const reportPlan: PlanReporter = useCallback((id, plan) => {
+    setPlans((old) => {
+      const next = { ...old };
+      if (plan) next[id] = plan;
+      else delete next[id];
+      return next;
+    });
+  }, []);
+  // Change vehicle: the parking card per vehicle (kept unless staff choose a new one).
+  const [cards, setCards] = useState<Record<string, CardAction>>({});
+  // What the page's Approve saved, per tab and vehicle; saved ones are not sent again.
+  const [approvedBy, setApprovedBy] = useState<Record<Tab, Approved>>({ vehicle: {}, adjust: {}, cancel: {} });
+  const [busy, setBusy] = useState(false);
+  // Change vehicle: the Directory vehicle added for a new plate, so a retry adds it once.
+  const addedVehicles = useRef(new Map<string, string>());
   const e = detail.extracted;
-  const latestIn = [...detail.messages].reverse().find((m) => m.direction === "in");
 
   useEffect(() => {
     if (!detail.company_id) return;
     void tenantRequest<Allocation[]>(
       tenantId,
       `/v1/parking/vehicles?${new URLSearchParams({ company_id: detail.company_id })}`,
-    ).then((rows) => {
-      setAllocations(rows);
-      setPicked(rows[0]?.allocation_id ?? null);
-    });
+    ).then(setAllocations);
+  }, [tenantId, detail.company_id, reload]);
+
+  // Adjust space: what the company holds per type and what its lease still allows, counted
+  // by Parking as the lease-limit check counts them (holds for requests included).
+  const [lease, setLease] = useState<Lease | null>(null);
+  useEffect(() => {
+    if (!detail.company_id) return;
+    const id = detail.company_id;
+    void Promise.all([
+      tenantRequest<{ car: number; scooter: number }>(tenantId, `/v1/parking/companies/${id}/spaces-held`),
+      tenantRequest<{ car_space_limit: number | null; scooter_space_limit: number | null }>(
+        tenantId,
+        `/v1/directory/companies/${id}`,
+      ),
+    ])
+      .then(([held, company]) =>
+        setLease({
+          car: { held: held.car, limit: company.car_space_limit },
+          scooter: { held: held.scooter, limit: company.scooter_space_limit },
+        }),
+      )
+      .catch(() => setLease(null));
   }, [tenantId, detail.company_id]);
 
-  const allocationPicker = (legend: string) =>
-    !detail.company_id ? (
-      <p className="sr-missing-text">The sender is not matched to a company, so their allocations are unknown.</p>
-    ) : allocations === null ? (
-      <Spin size="small" />
-    ) : allocations.length === 0 ? (
-      <p className="sr-note">{detail.company_name} has no current allocation.</p>
-    ) : (
-      <fieldset className="sr-outcome">
-        <legend>{legend}</legend>
-        {allocations.map((a) => (
-          <label key={a.allocation_id} className="sr-radio-row">
-            <input
-              type="radio"
-              name="allocation"
-              checked={picked === a.allocation_id}
-              onChange={() => setPicked(a.allocation_id)}
-            />{" "}
-            {VEHICLE[a.vehicle_type]} · {formatPlate(a.plate)}
-            {a.brand_model ? ` · ${a.brand_model}` : ""} · space {a.zone_name}-{a.space_number}
-            {a.end_date ? ` · ends ${formatDate(a.end_date)}` : ""}
-          </label>
-        ))}
-      </fieldset>
+  // The vehicles the emails name (plates parked now, else owners' names), worked out again
+  // when a customer reply comes in. Staff can still choose others, add or remove one.
+  const found = allocations ? matchVehicles(allocations, detail.messages, e, tab === "vehicle") : null;
+  const foundIds = found?.rows.map((r) => r.allocation_id) ?? [];
+  const picks: (string | null)[] = staffPicks ?? (foundIds.length > 0 ? foundIds : [null]);
+  const pickedRows = picks.map((id) => allocations?.find((a) => a.allocation_id === id) ?? null);
+  const setPick = (i: number, id: string) => setStaffPicks(picks.map((old, j) => (j === i ? id : old)));
+  const several = picks.length > 1;
+
+  // The new vehicle the emails describe for an Adjust space move: a plate that is not one
+  // parked now, with its model. Fills in the panel when the holder has none of the new type.
+  const parkedPlates = new Set((allocations ?? []).map((a) => normalizePlate(a.plate)));
+  const suggestedVehicle =
+    !several && e?.plate && !parkedPlates.has(e.plate.normalized)
+      ? { plate: e.plate.text, brand_model: e.vehicle_model }
+      : { plate: null, brand_model: null };
+
+  // Change vehicle: the new vehicle for each one replaced. One vehicle: what the AI read for
+  // the request; several: the entry of the same owner, else the one in the same place.
+  const listed = e?.vehicles ?? [];
+  const newFor = (row: Allocation | null, i: number): { plate: PlateValue | null; model: string | null } => {
+    if (listed.length === 0) return { plate: e?.plate ?? null, model: e?.vehicle_model ?? null };
+    const owner = row ? plainName(row.member_name) : "";
+    const sameOwner = owner ? listed.filter((v) => v.vehicle_owner && plainName(v.vehicle_owner) === owner) : [];
+    const v = sameOwner.length === 1 ? sameOwner[0] : listed.length === picks.length ? listed[i] : null;
+    return { plate: v?.plate ?? null, model: v?.vehicle_model ?? null };
+  };
+  const changeStart = e?.start_date?.value ?? null;
+  /** One vehicle change: what it lacks, why it waits, and how to save it. */
+  const changePlan = (row: Allocation | null, plate: PlateValue | null, model: string | null): ApprovalPlan => ({
+    missing: [
+      !row && "the vehicle to replace",
+      // A plate parked now is a vehicle being replaced, never the new one.
+      (!plate || parkedPlates.has(plate.normalized)) && "the new plate",
+      !model && "the new brand and model",
+      !changeStart && "the effective date",
+    ].filter((m): m is string => !!m),
+    blocked:
+      changeStart && changeStart > localToday()
+        ? `The change starts on ${formatDate(changeStart)}: approve it on that day.`
+        : null,
+    run: async (confirm) => {
+      if (!row || !plate || !changeStart) throw new Error("Not ready.");
+      // The new plate may already be in Directory for the owner; else it is added (once).
+      let vehicleId = addedVehicles.current.get(plate.normalized);
+      if (!vehicleId) {
+        const owned = await tenantRequest<VehicleListItem[]>(
+          tenantId,
+          `/v1/directory/vehicles?member_id=${row.member_id}`,
+        );
+        vehicleId = owned.find((v) => v.plate === plate.normalized)?.id;
+        if (!vehicleId) {
+          const added = await tenantRequest<{ id: string }>(tenantId, "/v1/directory/vehicles", "POST", {
+            member_id: row.member_id,
+            plate: plate.text,
+            vehicle_type: row.vehicle_type,
+            brand_model: model,
+            // An unusual plate format is confirmed with the same "Approve anyway".
+            plate_confirmed: confirm,
+          });
+          vehicleId = added.id;
+        }
+        addedVehicles.current.set(plate.normalized, vehicleId);
+      }
+      const done = await tenantRequest<{
+        allocation: ParkedVehicle;
+        new_vehicle: { plate: string };
+        drafts: ApprovalResult["drafts"];
+      }>(tenantId, `/v1/parking/allocations/${row.allocation_id}/vehicle-change`, "POST", {
+        new_vehicle_id: vehicleId,
+        effective_date: changeStart,
+        card_action: cards[row.allocation_id] ?? "keep",
+        // Replace: the backend takes the lowest-numbered card in stock.
+        new_card_id: null,
+        confirm_past_date: confirm,
+        confirm_unverified_plate: confirm,
+        source_request_id: detail.id,
+      });
+      return {
+        text: `Space ${done.allocation.space_number} (${done.allocation.zone_name}) now has ${formatPlate(done.new_vehicle.plate)} instead of ${formatPlate(row.plate)}.`,
+        drafts: done.drafts,
+      };
+    },
+  });
+
+  /** The page's single Approve: saves every vehicle not saved yet, one after another. */
+  const approveAll = async (items: SummaryItem[]) => {
+    const todo = items.filter((item) => !approvedBy[tab][item.key]);
+    const ok = await modal.confirm({
+      title: todo.length === 1 ? "Approve this change?" : `Approve these ${todo.length} changes?`,
+      content: (
+        <ul style={{ paddingLeft: 18, margin: 0 }}>
+          {todo.map((item) => (
+            <li key={item.key}>{item.label}</li>
+          ))}
+        </ul>
+      ),
+      okText: "Approve",
+      cancelText: "Go back",
+    });
+    if (!ok) return;
+    setBusy(true);
+    const saved: Approved = {};
+    try {
+      for (const item of todo) {
+        let result: ApprovalResult;
+        try {
+          result = await item.plan.run(false);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.code === "confirmation_required")) throw error;
+          const go = await modal.confirm({
+            title: `Check before approving · ${item.label}`,
+            content: error.detail,
+            okText: "Approve anyway",
+            cancelText: "Stop here",
+          });
+          if (!go) break;
+          result = await item.plan.run(true);
+        }
+        saved[item.key] = { ...result, label: item.label };
+      }
+    } catch (error) {
+      message.error(errorMessage(error, "Could not approve. The vehicles approved so far are saved."));
+    } finally {
+      setBusy(false);
+      if (Object.keys(saved).length > 0) {
+        setApprovedBy((old) => ({ ...old, [tab]: { ...old[tab], ...saved } }));
+        setReload((n) => n + 1);
+        message.success(Object.keys(saved).length === 1 ? "Approved." : `${Object.keys(saved).length} changes approved.`);
+      }
+    }
+  };
+
+  /** At the end of the page: each vehicle ready or what it lacks, then the one Approve. */
+  const summary = (items: SummaryItem[], button: string) => {
+    if (items.length === 0) return null;
+    const done = approvedBy[tab];
+    const todo = items.filter((item) => !done[item.key]);
+    const ready = todo.length > 0 && todo.every((item) => item.plan.missing.length === 0 && !item.plan.blocked);
+    return (
+      <section className="sr-summary" aria-label="Summary">
+        <h3 className="sr-vehicle-h">Summary</h3>
+        <ul className="sr-summary-list">
+          {items.map((item) => {
+            const saved = done[item.key];
+            const { missing, blocked } = item.plan;
+            return (
+              <li key={item.key}>
+                <b>{item.label}</b>
+                {" · "}
+                {saved ? (
+                  <span className="sr-ready">Approved. {saved.text}</span>
+                ) : missing.length > 0 ? (
+                  <span className="sr-missing-text">{missingText(missing)}</span>
+                ) : blocked === CHECKING ? (
+                  <span className="sr-note">Checking…</span>
+                ) : blocked ? (
+                  <span className="sr-missing-text">{blocked}</span>
+                ) : (
+                  <span className="sr-ready">Every required detail is there.</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        {todo.length > 0 && (
+          <div className="card-actions sr-mt">
+            <Button type="primary" loading={busy} disabled={!ready} onClick={() => void approveAll(items)}>
+              {button}
+              {todo.length > 1 ? ` (${todo.length} vehicles)` : ""}
+            </Button>
+          </div>
+        )}
+        {items
+          .filter((item) => done[item.key]?.drafts.length)
+          .map((item) => (
+            <div key={item.key} className="sr-mt">
+              <p className="sr-note">Confirmation for {item.label}: check it, then send it in the reply.</p>
+              <DraftTabs drafts={done[item.key].drafts} />
+            </div>
+          ))}
+      </section>
     );
+  };
+
+  /** A vehicle's line in the summary: "Vehicle 2 · 59E4-567.89". */
+  const itemLabel = (row: Allocation | null, i: number) =>
+    `${several ? `Vehicle ${i + 1}` : "Vehicle"}${row ? ` · ${formatPlate(row.plate)}` : ""}`;
+  /** Adjust and Cancel: a vehicle's plan, as its panel reports it. */
+  const panelItem = (row: Allocation | null, i: number, missing: string): SummaryItem => ({
+    key: row?.allocation_id ?? `none-${i}`,
+    label: itemLabel(row, i),
+    plan: !row
+      ? { missing: [missing], blocked: null, run: () => Promise.reject(new Error("No vehicle chosen.")) }
+      : (plans[row.allocation_id] ?? { missing: [], blocked: CHECKING, run: () => Promise.reject(new Error("Not ready.")) }),
+  });
+
+  const vehicleLabel = (a: Allocation) =>
+    `${VEHICLE[a.vehicle_type]} · ${formatPlate(a.plate)}${a.brand_model ? ` · ${a.brand_model}` : ""}` +
+    ` · ${a.member_name} · space ${a.space_number} (${a.zone_name})` +
+    (a.end_date ? ` · ends ${formatDate(a.end_date)}` : "");
+
+  // Which vehicles the change is about: found by code, or asked of the customer.
+  const n = found?.rows.length ?? 0;
+  const vehicleFound =
+    allocations && allocations.length > 0 ? (
+      found && n > 0 ? (
+        <p className="sr-note sr-mb">
+          {found.by === "plate"
+            ? n === 1
+              ? `Found from the plate ${formatPlate(found.rows[0].plate)} in the email.`
+              : `Found ${n} vehicles from the plates in the email: ${found.rows.map((r) => formatPlate(r.plate)).join(", ")}.`
+            : found.by === "owner"
+              ? `Found from the owner's name${n === 1 ? "" : "s"} (${found.rows.map((r) => r.member_name).join(", ")}) in the email.`
+              : `${detail.company_name} has one vehicle with a space.`}
+        </p>
+      ) : (
+        <Alert
+          className="sr-mb"
+          type="warning"
+          showIcon
+          title="The email does not say which vehicle"
+          description="It names neither the plate parked now nor the vehicle owner, so the reply asks the customer. Choose the vehicle if you already know it."
+        />
+      )
+    ) : null;
+
+  // What code found, above the vehicles; or why there is nothing to choose from.
+  const vehicleIntro = !detail.company_id ? (
+    <p className="sr-missing-text">The sender is not matched to a company, so their allocations are unknown.</p>
+  ) : allocations === null ? (
+    <Spin size="small" />
+  ) : allocations.length === 0 ? (
+    <p className="sr-note">{detail.company_name} has no current allocation.</p>
+  ) : (
+    <div className="sr-mt">{vehicleFound}</div>
+  );
+
+  /** One vehicle: its dropdown, then what happens to it. A heading when there are several. */
+  const vehicleBlock = (row: Allocation | null, i: number, label: string, body: ReactNode) => (
+    <div key={row?.allocation_id ?? `none-${i}`} className={several ? "sr-vehicle-block" : undefined}>
+      {several && (
+        <div className="sr-vehicle-head">
+          <h3 className="sr-vehicle-h">Vehicle {i + 1}</h3>
+          <Button size="small" onClick={() => setStaffPicks(picks.filter((_, j) => j !== i))}>
+            Remove
+          </Button>
+        </div>
+      )}
+      <label className="filter-field sr-mb">
+        <span className="sr-note">{label}</span>
+        <Select
+          aria-label={several ? `${label} ${i + 1}` : label}
+          style={{ width: "100%" }}
+          placeholder="Choose the vehicle"
+          value={row?.allocation_id}
+          onChange={(value: string) => setPick(i, value)}
+          options={(allocations ?? [])
+            .filter((a) => a.allocation_id === row?.allocation_id || !picks.includes(a.allocation_id))
+            .map((a) => ({ value: a.allocation_id, label: vehicleLabel(a) }))}
+        />
+      </label>
+      {body}
+    </div>
+  );
 
   return (
     <Frame
@@ -220,23 +542,7 @@ function ReviewChange(props: ScreenProps) {
             // approved in their own panels; the reply is sent here.
             null
           }
-          blockedNote={
-            tab === "vehicle" ? (
-              <>
-                Approve the change in the <b>Vehicle change</b> panel of the request, then send
-                the reply here.
-              </>
-            ) : tab === "adjust" ? (
-              <>
-                Approve the new space or join the queue under <b>Adjust spaces</b>, then send the
-                reply here.
-              </>
-            ) : (
-              <>
-                Approve the cancel in the <b>Cancel space</b> section, then send the reply here.
-              </>
-            )
-          }
+          blockedNote={<>Approve at the end of the page on the left.</>}
         />
       }
     >
@@ -256,23 +562,62 @@ function ReviewChange(props: ScreenProps) {
         ))}
       </div>
 
-      <Section label="What the customer wrote" title="What they wrote">
-        <p className="sr-body">{latestIn?.has_text ? latestIn.body_text : "(No text)"}</p>
-      </Section>
+      <AiReadPanel detail={detail} />
 
       {tab === "vehicle" && (
         <Section label="Change vehicle" title="Change the vehicle on an allocation">
           <p className="sr-note">The space, card and fee stay the same. Only the plate changes; it is still one allocation.</p>
-          {allocationPicker("Which vehicle?")}
-          <dl className="sr-facts sr-mt">
-            <dt>New plate</dt>
-            <dd>{e?.plate?.normalized ?? <span className="sr-missing-text">Missing</span>}</dd>
-            <dt>New brand and model</dt>
-            <dd>{e?.vehicle_model ?? <span className="sr-missing-text">Missing</span>}</dd>
-            <dt>Effective from</dt>
-            <dd>{e?.start_date?.value ? formatDate(e.start_date.value) : <span className="sr-missing-text">Missing</span>}</dd>
-          </dl>
+          {vehicleIntro}
+          {allocations && allocations.length > 0 &&
+            pickedRows.map((row, i) => {
+              const { plate, model } = newFor(row, i);
+              const plateIsParked = !!plate && parkedPlates.has(plate.normalized);
+              return vehicleBlock(
+                row,
+                i,
+                "Vehicle to replace",
+                <dl className="sr-facts">
+                  <dt>New plate</dt>
+                  <dd>
+                    {plate && !plateIsParked ? (
+                      formatPlate(plate.normalized)
+                    ) : (
+                      <span className="sr-missing-text">
+                        Missing{plateIsParked ? ` (${formatPlate(plate.normalized)} is a vehicle parked now)` : ""}
+                      </span>
+                    )}
+                  </dd>
+                  <dt>New brand and model</dt>
+                  <dd>{model ?? <span className="sr-missing-text">Missing</span>}</dd>
+                  <dt>Effective from</dt>
+                  <dd>{changeStart ? formatDate(changeStart) : <span className="sr-missing-text">Missing</span>}</dd>
+                  {row && (
+                    <>
+                      <dt>Parking card</dt>
+                      <dd>
+                        <Radio.Group
+                          value={cards[row.allocation_id] ?? "keep"}
+                          onChange={(ev) => setCards({ ...cards, [row.allocation_id]: ev.target.value })}
+                        >
+                          <Radio value="keep">Keep{row.card_code ? ` card ${row.card_code}` : " the card"}</Radio>
+                          <Radio value="replace">Replace with a card from stock</Radio>
+                        </Radio.Group>
+                      </dd>
+                    </>
+                  )}
+                </dl>,
+              );
+            })}
           <p className="sr-note sr-mt">A change of vehicle type (scooter to car) goes through Adjust space, because the space and fee change.</p>
+          {allocations &&
+            allocations.length > 0 &&
+            summary(
+              pickedRows.map((row, i) => {
+                const { plate, model } = newFor(row, i);
+                return { key: row?.allocation_id ?? `none-${i}`, label: itemLabel(row, i), plan: changePlan(row, plate, model) };
+              }),
+              "Approve vehicle change",
+            )}
         </Section>
       )}
 
@@ -280,13 +625,34 @@ function ReviewChange(props: ScreenProps) {
         <Section label="Adjust space" title="Adjust spaces">
           <p className="sr-note">Add a space, or move to another one. A move ends the old allocation and starts a new one.</p>
           <dl className="sr-facts">
-            <dt>Now</dt>
+            <dt>Holds now</dt>
             <dd>
-              {allocations === null
+              {!detail.company_id
+                ? "Unknown: the sender is not matched to a company"
+                : lease === null
+                  ? "…"
+                  : `${spaces(lease.car.held, "car")} · ${spaces(lease.scooter.held, "scooter")}`}
+            </dd>
+            <dt>Left on lease</dt>
+            <dd>
+              {lease === null
                 ? "…"
-                : allocations.length === 0
-                  ? "No current allocation"
-                  : allocations.map((a) => `${VEHICLE[a.vehicle_type]} ${a.zone_name}-${a.space_number}`).join(", ")}
+                : (["car", "scooter"] as const).map((type, i) => {
+                    const { held, limit } = lease[type];
+                    const asked = e?.vehicle_type === type;
+                    const text =
+                      limit === null
+                        ? `${VEHICLE[type]}: no limit set`
+                        : `${spaces(Math.max(limit - held, 0), type)} (total ${limit} space${limit === 1 ? "" : "s"})`;
+                    return (
+                      <span key={type}>
+                        {i > 0 && " · "}
+                        <span className={asked && limit !== null && held >= limit ? "sr-missing-text" : undefined}>
+                          {text}
+                        </span>
+                      </span>
+                    );
+                  })}
             </dd>
             <dt>Asked</dt>
             <dd>
@@ -294,33 +660,71 @@ function ReviewChange(props: ScreenProps) {
               {e?.start_date?.value ? ` from ${formatDate(e.start_date.value)}` : ""}
             </dd>
           </dl>
-          {allocations && allocations.length > 0 && (
-            <div className="sr-mt">
-              <SpaceSwapPanel
-                tenantId={tenantId}
-                requestId={detail.id}
-                allocations={allocations}
-                askedType={e?.vehicle_type ?? null}
-                askedDate={e?.start_date?.value ?? null}
-              />
-            </div>
-          )}
+          {vehicleIntro}
+          {allocations && allocations.length > 0 &&
+            pickedRows.map((row, i) =>
+              vehicleBlock(
+                row,
+                i,
+                "Vehicle to adjust",
+                row ? (
+                  <SpaceSwapPanel
+                    key={row.allocation_id}
+                    initialAllocationId={row.allocation_id}
+                    tenantId={tenantId}
+                    requestId={detail.id}
+                    allocations={[row]}
+                    askedType={e?.vehicle_type ?? null}
+                    askedDate={e?.start_date?.value ?? null}
+                    suggestedVehicle={suggestedVehicle}
+                    proposeIndex={i}
+                    refresh={reload}
+                    onPlan={reportPlan}
+                  />
+                ) : null,
+              ),
+            )}
+          {allocations &&
+            allocations.length > 0 &&
+            summary(
+              pickedRows.map((row, i) => panelItem(row, i, "the vehicle to adjust")),
+              "Approve new space",
+            )}
         </Section>
       )}
 
       {tab === "cancel" && (
         <Section label="Cancel space" title="Cancel a space">
           <p className="sr-note">The allocation gets a last day of use; the space is free after it.</p>
-          {!detail.company_id || !allocations?.length ? (
-            allocationPicker("Which allocation?")
-          ) : (
-            <CancelSpacePanel
-              tenantId={tenantId}
-              companyId={detail.company_id}
-              allocations={allocations}
-              askedEnd={e?.end_date?.value ?? null}
-            />
-          )}
+          {vehicleIntro}
+          {detail.company_id &&
+            allocations &&
+            allocations.length > 0 &&
+            pickedRows.map((row, i) =>
+              vehicleBlock(
+                row,
+                i,
+                "Vehicle whose space ends",
+                row ? (
+                  <CancelSpacePanel
+                    key={row.allocation_id}
+                    initialAllocationId={row.allocation_id}
+                    tenantId={tenantId}
+                    companyId={detail.company_id!}
+                    allocations={[row]}
+                    askedEnd={e?.end_date?.value ?? null}
+                    onPlan={reportPlan}
+                  />
+                ) : null,
+              ),
+            )}
+          {detail.company_id &&
+            allocations &&
+            allocations.length > 0 &&
+            summary(
+              pickedRows.map((row, i) => panelItem(row, i, "the vehicle whose space ends")),
+              "Approve cancel",
+            )}
         </Section>
       )}
     </Frame>

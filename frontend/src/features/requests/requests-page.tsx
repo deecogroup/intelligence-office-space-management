@@ -37,9 +37,9 @@ import {
 /** The most rows one call returns (the API's limit). */
 const PAGE = 100;
 /** How often the queue is checked again while the AI works on a shown request. */
-const QUEUE_AI_POLL_MS = 10000;
+const QUEUE_AI_POLL_MS = 5000;
 /** How often the queue is checked otherwise, for new emails and replies sent automatically. */
-const QUEUE_POLL_MS = 15000;
+const QUEUE_POLL_MS = 8000;
 
 /**
  * Service requests (ui-guide.md; the "Service requests" board of ui-ux-template.html): the

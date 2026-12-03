@@ -15,7 +15,6 @@ import type { MemberImportReport, MemberImportRow } from "./types";
  * parking list, a row with an error is skipped on its own; the other rows still load.
  */
 
-export const MEMBER_IMPORT_HREF = "/admin/member-import";
 const TEMPLATE_HREF = "/templates/member-list-template.xlsx";
 const MAX_BYTES = 5 * 1024 * 1024;
 

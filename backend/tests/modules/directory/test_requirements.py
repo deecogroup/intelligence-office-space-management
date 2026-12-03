@@ -279,7 +279,7 @@ def test_notice_recipients_are_empty_without_addresses(db: Session) -> None:
 @pytest.mark.parametrize(
     ("request_type", "administrator", "member_own", "member_colleague"),
     [
-        (R.NEW_SPACE, True, False, False),
+        (R.NEW_SPACE, True, True, True),
         (R.CHANGE_VEHICLE, True, True, False),
         (R.ADJUST_SPACE, True, True, False),
         (R.CANCEL_SPACE, True, False, False),
@@ -353,9 +353,9 @@ def test_unknown_role_gets_nothing(db: Session) -> None:
 
 
 def test_matrix_is_data_that_can_be_changed(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
-    changed = {R.NEW_SPACE: {"member": permissions.ANY}}
+    changed = {R.FEE_DISPUTE: {"member": permissions.ANY}}
     monkeypatch.setattr(permissions, "matrix_for", lambda _tenant_id: changed)
-    assert service.check_permission(db, BEBEE, sid("member:binh"), R.NEW_SPACE).allowed
+    assert service.check_permission(db, BEBEE, sid("member:binh"), R.FEE_DISPUTE).allowed
 
 
 # The last administrator
