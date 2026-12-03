@@ -709,13 +709,14 @@ function rowColumns(sheet: SheetReport, result: boolean, editing?: Editing): Tab
       width: 340,
       render: (_, r) => <Problems row={r} />,
     },
-    // Any row can be edited on the check screen, not only one with a problem.
+    // Any row can be edited on the check screen, not only one with a problem: the Edit button
+    // ends each row, pinned on the right so it stays in reach.
     ...(editing
       ? [
           {
             title: "",
             key: "edit",
-            width: 84,
+            width: 76,
             fixed: "right" as const,
             align: "center" as const,
             render: (_: unknown, r: RowReport) => (
@@ -789,7 +790,7 @@ function SheetCard({
             64 +
             130 +
             340 +
-            (editing ? 84 : 0) +
+            (editing ? 76 : 0) +
             (sheet.linked_label ? 40 : 0) +
             sheet.columns.reduce((sum, c) => sum + widthOf(c.field), 0),
         }}

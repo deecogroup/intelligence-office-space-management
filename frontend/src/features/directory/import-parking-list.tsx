@@ -485,14 +485,15 @@ const ROW_COLUMNS: TableColumnsType<ImportRow> = [
 
 function RowsTable({ rows }: { rows: ImportRow[] }) {
   const editing = useContext(Editing);
-  // Any row can be edited on the check screen, not only one with a problem.
+  // Any row can be edited on the check screen, not only one with a problem: the Edit button
+  // ends each row, pinned on the right.
   const columns: TableColumnsType<ImportRow> = editing
     ? [
         ...ROW_COLUMNS,
         {
           title: "",
           key: "edit",
-          width: 84,
+          width: 76,
           fixed: "right",
           align: "center",
           render: (_, r) => <EditButton label={`Edit row ${r.row}`} onClick={() => editing.onEdit(r)} />,
@@ -506,7 +507,7 @@ function RowsTable({ rows }: { rows: ImportRow[] }) {
       columns={columns}
       dataSource={rows}
       pagination={false}
-      scroll={{ x: editing ? 1084 : 1000 }}
+      scroll={{ x: editing ? 1076 : 1000 }}
       rowClassName={(r) => (hasErrors(r) ? "import-row-error" : "")}
     />
   );
