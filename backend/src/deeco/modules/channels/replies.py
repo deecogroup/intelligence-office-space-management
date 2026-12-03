@@ -505,13 +505,18 @@ ASK_INSTRUCTIONS = (ASK_MISSING_DETAILS, ASK_REMAINING_DETAILS)
 
 
 def instruction_for(
-    request_type: str | None, extracted: Extracted | None, *, asked_before: bool = False
+    request_type: str | None,
+    extracted: Extracted | None,
+    *,
+    asked_before: bool = False,
+    more_to_ask: bool = False,
 ) -> str:
     """The instruction for an automatic draft. A request missing template details asks for
     all of them in one email (US-06); after the customer has been asked once, the shorter
     follow-up. The free-space check (US-05) waits for the vehicle type meanwhile. A plate
-    given for two vehicles, or a start date to confirm, is asked the same way."""
-    if analysis.needs_asking(extracted, request_type):
+    given for two vehicles, or a start date to confirm, is asked the same way, and so is
+    anything else code found to ask (`more_to_ask`: which vehicle a change is about, DC-51)."""
+    if more_to_ask or analysis.needs_asking(extracted, request_type):
         return ASK_REMAINING_DETAILS if asked_before else ASK_MISSING_DETAILS
     return DEFAULT_INSTRUCTION
 

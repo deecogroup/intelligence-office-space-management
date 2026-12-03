@@ -1,0 +1,99 @@
+import { normalizePlate } from "@/lib/plate";
+import type { Extracted, MessageRead } from "./types";
+
+/**
+ * Which of the customer's current vehicles a change is about (US-10 to US-12), worked out by
+ * code from the customer's emails: the plates parked now written in the newest email that
+ * writes any, else the owners' names (the ones the AI read, or, when it read none, holders'
+ * names written in an email), counted only for an owner with one vehicle. An email may name
+ * several vehicles (cancel two spaces); the company's only vehicle needs no naming. When
+ * none is found, the reply asks the customer.
+ * Same rule as the backend's `channels/vehicle_questions.py`, which writes that question:
+ * keep the two in step.
+ */
+
+type Row = { allocation_id: string; plate: string; member_name?: string | null };
+
+export type VehicleMatch<T extends Row> = { rows: T[]; by: "plate" | "owner" | "only" | null };
+
+export type SingleMatch<T extends Row> =
+  | { row: T; by: "plate" | "owner" | "only" }
+  | { row: null; by: null };
+
+/** Lower case, accents and đ removed, single spaces: "Trần  Văn Đức" → "tran van duc". */
+export function plainName(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function containsWords(text: string, words: string): boolean {
+  return words !== "" && ` ${text} `.includes(` ${words} `);
+}
+
+/** The plates the AI read for the request: on a Change vehicle, the new vehicles. */
+export function readPlates(extracted: Extracted | null): Set<string> {
+  return new Set(
+    [extracted?.plate, ...(extracted?.vehicles ?? []).map((v) => v.plate)]
+      .map((p) => p?.normalized)
+      .filter((p): p is string => !!p),
+  );
+}
+
+export function matchVehicles<T extends Row>(
+  rows: T[],
+  messages: MessageRead[],
+  extracted: Extracted | null,
+  /** Change vehicle: the plates the AI read are the new vehicles, never the ones replaced. */
+  newPlateRead = false,
+): VehicleMatch<T> {
+  if (rows.length === 1) return { rows: [rows[0]], by: "only" };
+  // The customer's emails, newest first: a reply naming the vehicles wins.
+  const texts = messages
+    .filter((m) => m.direction === "in" && m.has_text)
+    .reverse()
+    .map((m) => m.body_new ?? m.body_text);
+  const newPlates = newPlateRead ? readPlates(extracted) : new Set<string>();
+
+  for (const text of texts) {
+    // Plates are compared without spaces, dots and dashes, as Directory stores them.
+    const flat = normalizePlate(text).replace(/[^A-Z0-9]/g, "");
+    const hits = rows
+      .map((r) => ({ r, plate: normalizePlate(r.plate) }))
+      .filter(({ plate }) => !newPlates.has(plate) && plate.length >= 6 && flat.includes(plate))
+      .sort((a, b) => flat.indexOf(a.plate) - flat.indexOf(b.plate))
+      .map(({ r }) => r);
+    if (hits.length > 0) return { rows: hits, by: "plate" };
+  }
+
+  const owners = [extracted?.vehicle_owner, ...(extracted?.vehicles ?? []).map((v) => v.vehicle_owner)]
+    .filter((o): o is string => !!o)
+    .map(plainName);
+  const plainTexts = owners.length > 0 ? [] : texts.map(plainName);
+  const byOwner = new Map<string, T[]>();
+  for (const r of rows) {
+    const name = plainName(r.member_name ?? "");
+    if (!name) continue;
+    const named =
+      owners.some((o) => o === name || containsWords(name, o) || containsWords(o, name)) ||
+      plainTexts.some((t) => containsWords(t, name));
+    if (named) byOwner.set(name, [...(byOwner.get(name) ?? []), r]);
+  }
+  const found = [...byOwner.values()].filter((held) => held.length === 1).map((held) => held[0]);
+  return found.length > 0 ? { rows: found, by: "owner" } : { rows: [], by: null };
+}
+
+/** The one vehicle the emails name, or none when they name none or several. */
+export function matchVehicle<T extends Row>(
+  rows: T[],
+  messages: MessageRead[],
+  extracted: Extracted | null,
+  newPlateRead = false,
+): SingleMatch<T> {
+  const found = matchVehicles(rows, messages, extracted, newPlateRead);
+  return found.rows.length === 1 && found.by ? { row: found.rows[0], by: found.by } : { row: null, by: null };
+}

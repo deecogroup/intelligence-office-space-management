@@ -256,6 +256,7 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-stop { border-left: 4px solid #b3382c; }
 .sr-panel .sr-reason { margin-bottom: 8px; font-weight: 600; }
 .sr-ai { color: var(--ops-muted); font-size: 13px; font-weight: 400; }
+.sr-sent-reply { background: #f7f8fa; border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; margin-top: 8px; white-space: pre-wrap; }
 .sr-panel .sr-summary { margin-bottom: 4px; font-weight: 500; }
 .sr-subject { display: block; margin-bottom: 4px; font-weight: 500; }
 .sr-body { white-space: pre-wrap; }
@@ -283,7 +284,7 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-relabel { display: flex; flex-direction: column; gap: 10px; max-width: 560px; }
 .sr-note { color: var(--ops-muted); font-size: 13px; }
 .sr-panel .sr-mt, .sr-mt { margin-top: 12px; }
-.sr-mb { margin-bottom: 12px; }
+.sr-panel .sr-mb, .sr-mb { margin-bottom: 12px; }
 .sr-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .sr-more summary { color: #2a6478; font-weight: 500; cursor: pointer; }
 .sr-timeline { display: flex; flex-direction: column; gap: 10px; margin: 10px 0 0; padding-left: 18px; }
@@ -411,6 +412,7 @@ td .ap-checks { margin-top: 12px; }
 .ap-check-confirm { color: #6b4200; }
 .ap-check-note { color: var(--ops-muted); }
 .ap-decide { display: flex; flex-direction: column; gap: 10px; }
+.swap-space-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .ap-decide a, .ap-center { color: #2a6478; font-size: 13px; text-align: center; }
 
 /* Import parking list (#26) */
@@ -456,7 +458,8 @@ td .ap-checks { margin-top: 12px; }
 /* Directory detail panels (#60): master and detail, the panel beside the list. */
 .directory-split { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
 .directory-split-list { flex: 1 1 560px; min-width: 0; }
-.directory-detail { flex: 0 1 400px; min-width: 300px; position: sticky; top: 16px; }
+/* Sticks below the app header, so its title and buttons never slide under it; scrolls when taller than the screen. */
+.directory-detail { flex: 0 1 400px; min-width: 300px; position: sticky; top: calc(var(--ops-header-h) + 16px); max-height: calc(100vh - var(--ops-header-h) - 32px); overflow-y: auto; }
 .directory-detail-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .directory-detail-body { padding: 4px 16px 16px; }
 .directory-detail-section { padding-top: 14px; margin-top: 14px; border-top: 1px solid #eef1f4; }
@@ -519,6 +522,13 @@ td .ap-checks { margin-top: 12px; }
 .ap-card-code { width: 120px; }
 .ops-alert-warn { padding: 12px 14px; background: #fff0d1; color: #6b4200; }
 .registration-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.approve-hint { align-self: center; margin-left: 10px; }
+.sr-vehicle-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.sr-vehicle-block { border-top: 1px solid #e5e7eb; margin-top: 16px; padding-top: 12px; }
+.sr-vehicle-h { font-size: 14px; font-weight: 600; margin: 0; }
+.sr-summary { border-top: 1px solid #e5e7eb; margin-top: 16px; padding-top: 12px; }
+.sr-summary-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.sr-ready { color: #1f6f43; font-weight: 600; }
 
 /* Office spaces (DC-75): the floor plan with rooms drawn over it. */
 .breadcrumb { margin: 0 0 -8px; }
