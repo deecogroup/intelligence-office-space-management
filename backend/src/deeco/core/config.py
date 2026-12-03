@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime, time
+from decimal import Decimal
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -104,6 +105,15 @@ class Settings(BaseSettings):
     llm_model_analyze_request: str | None = None
     llm_model_draft_reply: str | None = None
     llm_timeout_seconds: float = 30.0
+    # Office spaces (DC-76): finding the rooms on a floor plan image. Reading a plan needs a
+    # stronger model and more time than labelling an email; it runs only when staff press
+    # "Detect rooms".
+    llm_model_detect_rooms: str = "claude-opus-5-5"
+    llm_timeout_detect_rooms_seconds: float = 120.0
+    # Office spaces: the floor area one seat needs, to suggest a room's max seats from its
+    # area when no desks are drawn on the plan (seats = area ÷ this, rounded down). Staff
+    # always confirm the number. A placeholder until BeBee gives its own figure.
+    offices_m2_per_seat: Decimal = Field(default=Decimal("2"), gt=0, le=100)
     # Attempts per call for timeouts, rate limits and server errors.
     llm_max_attempts: int = 3
     mock_llm: bool = False

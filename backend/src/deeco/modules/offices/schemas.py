@@ -205,3 +205,39 @@ class RoomRead(BaseModel):
     outline_source: Literal["ai", "staff"] | None
     outline_to_check: bool
     status: Status
+
+
+# Room detection (DC-76): suggestions only, never saved by the AI.
+
+
+class RoomSuggestion(BaseModel):
+    """A room the AI found on the plan, checked by code. Staff keep, change or discard it."""
+
+    label: str
+    # Private office or cowork when the AI could tell; None for a meeting room or unknown.
+    kind: RoomKind | None
+    kind_hint: Literal["private_office", "cowork", "meeting_room", "unknown"]
+    # The area printed on the plan, if any; the AI never estimates one.
+    area_m2: Decimal | None
+    # Desks the AI counted inside the room on the plan; None when none are drawn.
+    desks: int | None = None
+    # The suggested max seats: the desks counted, else area ÷ m² per seat (worked out in
+    # code), else None. Staff confirm it.
+    seats: int | None = None
+    seats_source: Literal["desks", "area"] | None = None
+    outline: list[list[float]]
+    # A room already on this floor with the same name: keeping the suggestion sets its outline.
+    existing_room_id: uuid.UUID | None = None
+
+
+class SeatRule(BaseModel):
+    """How the page suggests max seats from an area (`OFFICES_M2_PER_SEAT`)."""
+
+    m2_per_seat: Decimal
+
+
+class DetectRoomsResult(BaseModel):
+    rooms: list[RoomSuggestion]
+    # Rooms in the answer whose outline could not be a room on this plan.
+    dropped: int
+    model: str

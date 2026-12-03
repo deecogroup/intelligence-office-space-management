@@ -145,3 +145,30 @@ class Room(TenantRow, Base):
     # Set when a new plan image is uploaded: the outline may no longer fit.
     outline_to_check: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     status: Mapped[str] = mapped_column(Text, default="active", server_default="active")
+
+
+LLM_CALL_STATUSES = ("ok", "error", "invalid", "refused")
+
+
+class OfficeLlmCall(TenantRow, Base):
+    """One "Detect rooms" call to Claude (DC-76): ids, counts and error codes only, never the
+    image or the labels it read. Kept when the floor is deleted (no foreign key)."""
+
+    __tablename__ = "offices_llm_calls"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_offices_llm_calls_tenant_id_id"),
+        CheckConstraint(_in("status", LLM_CALL_STATUSES), name="status"),
+    )
+
+    floor_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    task: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    prompt_version: Mapped[str] = mapped_column(Text)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    latency_ms: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(Text)
+    error_type: Mapped[str | None] = mapped_column(Text)
+    # Rooms the answer suggested, and how many were dropped as invalid.
+    rooms_found: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    rooms_dropped: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

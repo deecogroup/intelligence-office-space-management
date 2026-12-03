@@ -40,6 +40,15 @@ PLAN_FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 PLAN_MAX_PIXELS = 100_000_000
 
 
+def seats_for_area(area_m2: Decimal | None, m2_per_seat: Decimal) -> int | None:
+    """Seats a room of this area suggests: area ÷ m² per seat, rounded down (part of a seat is
+    no seat). None without an area or when not even one seat fits."""
+    if area_m2 is None or area_m2 <= 0:
+        return None
+    seats = int(area_m2 // m2_per_seat)
+    return seats if seats >= 1 else None
+
+
 def monthly_service_fee(service_fee_per_m2: int | None, area_m2: Decimal) -> int | None:
     """A private office's service charge per month: rate per m² × area, whole VND, half up."""
     if service_fee_per_m2 is None:

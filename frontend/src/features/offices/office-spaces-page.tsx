@@ -20,7 +20,11 @@ import {
   PLAN_MAX_BYTES,
   plural,
   ROOM_KIND_NAMES,
+  type DetectRoomsResult,
+  KIND_HINT_NAMES,
   type Room,
+  type RoomSuggestion,
+  type SeatRule,
   uploadPlan,
 } from "./types";
 
@@ -255,6 +259,9 @@ function FloorDrawer({
   );
 }
 
+/** An AI suggestion on the page, with a key so it can be selected and discarded. */
+type Suggestion = RoomSuggestion & { key: string };
+
 /** What a finished shape on the plan is for: a new room, or a room's new outline. */
 type Drawing = { mode: Exclude<DrawMode, "view">; room: Room | null };
 
@@ -268,8 +275,26 @@ function FloorPage({ floorId }: { floorId: string }) {
   const [uploading, setUploading] = useState(false);
   const [drawing, setDrawing] = useState<Drawing | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // The room drawer: a room to edit, or a new room with the outline just drawn.
-  const [roomForm, setRoomForm] = useState<{ room: Room | null; outline: Outline | null } | null>(null);
+  // The room drawer: a room to edit, a new room with the outline just drawn, or one started
+  // from an AI suggestion.
+  const [roomForm, setRoomForm] = useState<{
+    room: Room | null;
+    outline: Outline | null;
+    suggestion?: Suggestion | null;
+  } | null>(null);
+  // DC-76: the AI suggestions for this plan; nothing is saved until staff keep one.
+  const [suggestions, setSuggestions] = useState<Suggestion[] | null>(null);
+  const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  // OFFICES_M2_PER_SEAT, to suggest a room's seats from its area.
+  const [m2PerSeat, setM2PerSeat] = useState<number | null>(null);
+
+  useEffect(() => {
+    tenantRequest<SeatRule>(tenantId, "/v1/offices/seat-rule")
+      .then((rule) => setM2PerSeat(Number(rule.m2_per_seat)))
+      .catch(() => setM2PerSeat(null));
+  }, [tenantId]);
 
   const load = useCallback(() => {
     return Promise.all([
@@ -315,6 +340,9 @@ function FloorPage({ floorId }: { floorId: string }) {
     try {
       const saved = await uploadPlan(tenantId, floorId, file);
       setFloor(saved);
+      // Suggestions were read from the old plan.
+      setSuggestions(null);
+      setDetectError(null);
       message.success(
         saved.rooms_to_check
           ? `Plan replaced. Check the outlines of ${plural(saved.rooms_to_check, "room")}.`
@@ -338,6 +366,45 @@ function FloorPage({ floorId }: { floorId: string }) {
     try {
       await tenantRequest<Room>(tenantId, `/v1/offices/rooms/${target.id}`, "PATCH", { outline });
       message.success(`Outline of ${target.name} saved.`);
+      void load();
+    } catch (error) {
+      message.error(errorMessage(error, "Could not save the outline. Please try again."));
+    }
+  }
+
+  async function detect() {
+    setDetecting(true);
+    setDetectError(null);
+    setSelectedSuggestion(null);
+    try {
+      const result = await tenantRequest<DetectRoomsResult>(
+        tenantId,
+        `/v1/offices/floors/${floorId}/detect-rooms`,
+        "POST",
+      );
+      setSuggestions(result.rooms.map((room, i) => ({ ...room, key: `${i}-${room.label}` })));
+      if (!result.rooms.length) setDetectError("The AI found no rooms on this plan. Draw them yourself.");
+    } catch (error) {
+      setSuggestions(null);
+      setDetectError(errorMessage(error, "The AI did not answer. Try again, or draw the rooms yourself."));
+    } finally {
+      setDetecting(false);
+    }
+  }
+
+  function discard(key: string) {
+    setSuggestions((list) => (list ?? []).filter((s) => s.key !== key));
+    setSelectedSuggestion(null);
+  }
+
+  async function outlineFromSuggestion(suggestion: Suggestion, room: Room) {
+    try {
+      await tenantRequest<Room>(tenantId, `/v1/offices/rooms/${room.id}`, "PATCH", {
+        outline: suggestion.outline,
+        outline_source: "ai",
+      });
+      message.success(`Outline of ${room.name} saved from the AI suggestion.`);
+      discard(suggestion.key);
       void load();
     } catch (error) {
       message.error(errorMessage(error, "Could not save the outline. Please try again."));
@@ -529,6 +596,9 @@ function FloorPage({ floorId }: { floorId: string }) {
                   Draw a room (rectangle)
                 </Button>
                 <Button onClick={() => startDrawing("polygon")}>Draw a room (polygon)</Button>
+                <Button loading={detecting} onClick={() => void detect()}>
+                  {detecting ? "Reading the plan…" : "Detect rooms (AI)"}
+                </Button>
                 {uploadButton("Replace plan")}
               </>
             )}
@@ -551,6 +621,9 @@ function FloorPage({ floorId }: { floorId: string }) {
             rooms={rooms}
             selectedId={selectedId}
             mode={drawing?.mode ?? "view"}
+            suggestions={suggestions ?? []}
+            selectedSuggestion={selectedSuggestion}
+            onSelectSuggestion={setSelectedSuggestion}
             onSelect={(room) => {
               setSelectedId(room.id);
               setRoomForm({ room, outline: null });
@@ -565,6 +638,24 @@ function FloorPage({ floorId }: { floorId: string }) {
           />
         )}
       </div>
+
+      {detectError && <Alert type="warning" role="alert" showIcon className="plan-alert" title={detectError} />}
+
+      {suggestions && suggestions.length > 0 && (
+        <SuggestionsCard
+          suggestions={suggestions}
+          rooms={rooms}
+          selected={selectedSuggestion}
+          onSelect={setSelectedSuggestion}
+          onAdd={(s) => setRoomForm({ room: null, outline: null, suggestion: s })}
+          onUseOutline={(s, room) => void outlineFromSuggestion(s, room)}
+          onDiscard={discard}
+          onDiscardAll={() => {
+            setSuggestions(null);
+            setSelectedSuggestion(null);
+          }}
+        />
+      )}
 
       <div className="list-card">
         <div className="list-card-head">
@@ -582,19 +673,132 @@ function FloorPage({ floorId }: { floorId: string }) {
       </div>
 
       <RoomDrawer
-        key={roomForm?.room?.id ?? "new"}
+        key={roomForm?.room?.id ?? roomForm?.suggestion?.key ?? "new"}
         tenantId={tenantId}
         floorId={floorId}
         open={roomForm !== null}
         room={roomForm?.room ?? null}
         outline={roomForm?.outline ?? null}
+        suggestion={roomForm?.suggestion ?? null}
+        m2PerSeat={m2PerSeat}
         onClose={() => setRoomForm(null)}
         onSaved={(saved) => {
+          if (roomForm?.suggestion) discard(roomForm.suggestion.key);
           setRoomForm(null);
           setSelectedId(saved.id);
           void load();
         }}
       />
     </>
+  );
+}
+
+/**
+ * DC-76: the rooms the AI found on the plan, shown dashed on it. Each is a suggestion: staff
+ * add it as a room (filling in seats and fees), use it as the outline of a room with the same
+ * name, or discard it. The AI never saves a room.
+ */
+function SuggestionsCard({
+  suggestions,
+  rooms,
+  selected,
+  onSelect,
+  onAdd,
+  onUseOutline,
+  onDiscard,
+  onDiscardAll,
+}: {
+  suggestions: Suggestion[];
+  rooms: Room[];
+  selected: string | null;
+  onSelect: (key: string) => void;
+  onAdd: (s: Suggestion) => void;
+  onUseOutline: (s: Suggestion, room: Room) => void;
+  onDiscard: (key: string) => void;
+  onDiscardAll: () => void;
+}) {
+  const byId = new Map(rooms.map((r) => [r.id, r]));
+  const columns: TableColumnsType<Suggestion> = [
+    {
+      title: "Suggested room",
+      dataIndex: "label",
+      render: (label: string, s) => (
+        <Button type="link" className="link-button" onClick={() => onSelect(s.key)}>
+          <strong>{label}</strong>
+        </Button>
+      ),
+    },
+    {
+      title: "Type (AI)",
+      dataIndex: "kind_hint",
+      width: 150,
+      render: (hint: Suggestion["kind_hint"]) => KIND_HINT_NAMES[hint],
+    },
+    {
+      title: "Seats",
+      key: "seats",
+      width: 150,
+      render: (_, s) =>
+        s.seats == null ? (
+          <span className="ops-note">Enter them</span>
+        ) : (
+          <span title={s.seats_source === "desks" ? "Desks the AI counted on the plan" : "Worked out from the area"}>
+            {s.seats} <span className="ops-note">{s.seats_source === "desks" ? "desks counted" : "from area"}</span>
+          </span>
+        ),
+    },
+    {
+      title: "Area on plan",
+      dataIndex: "area_m2",
+      width: 120,
+      align: "right",
+      render: (a: string | null) => (a ? `${Number(a)} m²` : <span className="ops-note">Not printed</span>),
+    },
+    {
+      title: "",
+      key: "actions",
+      width: 320,
+      align: "right",
+      render: (_, s) => {
+        const existing = s.existing_room_id ? byId.get(s.existing_room_id) : undefined;
+        return (
+          <div className="plan-toolbar suggestion-actions">
+            {existing ? (
+              <Button size="small" type="primary" onClick={() => onUseOutline(s, existing)}>
+                Use as outline of {existing.name}
+              </Button>
+            ) : (
+              <Button size="small" type="primary" onClick={() => onAdd(s)}>
+                Add as room
+              </Button>
+            )}
+            <Button size="small" onClick={() => onDiscard(s.key)}>
+              Discard
+            </Button>
+          </div>
+        );
+      },
+    },
+  ];
+  return (
+    <div className="list-card plan-card">
+      <div className="list-card-head">
+        <span>
+          AI suggestions <Chip tone="warn">{plural(suggestions.length, "room")} to check</Chip>
+        </span>
+        <Button onClick={onDiscardAll}>Discard all</Button>
+      </div>
+      <p className="ops-note ai-note">
+        Found by the AI from the plan and shown dashed on it. Nothing is saved until you add a room. Check each outline
+        and name; the AI does not set seats, parking or fees.
+      </p>
+      <Table<Suggestion>
+        rowKey="key"
+        columns={columns}
+        dataSource={suggestions}
+        pagination={false}
+        rowClassName={(s) => (s.key === selected ? "room-row-selected" : "")}
+      />
+    </div>
   );
 }

@@ -1,12 +1,13 @@
 # Module: offices
 
 Owner: Di. Office spaces: floors with their plan images, private offices and cowork rooms
-marked on them (#75, DC-75). Next: AI room detection (#76), room leases (#77), rent on the
-payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spaces.md`.
+marked on them (#75, DC-75), AI room detection (#76, DC-76). Next: room leases (#77), rent on
+the payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spaces.md`.
 
 ## Owns
 
-- Tables: `offices_floors`, `offices_floor_plans`, `offices_rooms` (migration 0032).
+- Tables: `offices_floors`, `offices_floor_plans`, `offices_rooms` (migration 0032),
+  `offices_llm_calls` (0033).
 - Floors: unique name per tenant (case-insensitive, trimmed, inner spaces collapsed), listed
   by `sort_order` then name. `delete_floor` only for a floor with no rooms; its plan goes with it.
 - Plan images: one per floor, the bytes in `offices_floor_plans.data`. `read_plan_image`
@@ -22,17 +23,34 @@ payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spaces.
   seat fee includes it); `monthly_service_fee` is worked out in code, whole VND half up.
   `features` are fixed codes (`schemas.RoomFeature`) the page shows in English and
   Vietnamese. `notes` are for staff only: never in logs, AI prompts or customer text.
-- Files: `models.py`, `schemas.py`, `service.py`, `router.py`.
+- Room detection (DC-76, `detection.py`, `POST /offices/floors/{id}/detect-rooms`): the plan,
+  shrunk to 1568 px on the long side and flattened on white, goes to Claude
+  (`LLM_MODEL_DETECT_ROOMS`, default `claude-opus-5-5`, effort `medium`) with the prompt in
+  `prompts/detect_rooms.v2.md` (v1 kept for the log) and a JSON schema (`output_config.format`). No forced tool use
+  (current models refuse it). Server-side refusal fallback (`fallbacks: "default"`). The SDK
+  retries twice. `_suggestion` checks each room: 3 to 50 points within the plan (2% slack moved
+  onto the edge), at least 0.05% of the plan, label trimmed to 60, printed area kept only when
+  0 < area <= 100,000; `existing_room_id` when a room of that name is already on the floor.
+  Seats: the AI's `desks` count (1 to 1,000, else ignored), otherwise
+  `service.seats_for_area(area, OFFICES_M2_PER_SEAT)` (default 2, rounded down), with
+  `seats_source` `desks` or `area`. `GET /offices/seat-rule` gives the page the same ratio.
+  A suggestion only: staff confirm max seats in the room form.
+  Nothing is saved; every call writes one `offices_llm_calls` row (ids, counts, error codes)
+  and commits it. No usable answer raises `DetectionFailed` (422, a message telling staff to
+  draw). `MOCK_LLM=1` answers two fixed rooms; tests replace `detection.default_transport`.
+- Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `detection.py`, `prompts/`.
 
 ## Calls
 
-- `platform` for the staff user. Nothing else yet. Leases (#77) will call `directory.service`
+- `platform` for the staff user, and Claude (Anthropic SDK) for room detection. Not
+  `channels/llm.py`: see "Shared code" in the design log. Leases (#77) will call `directory.service`
   for companies and the space limit; billing (#78) will call `offices.service` for rent lines.
 
 ## Rules
 
 - `tenant_id` on every table and query. Money is whole VND, worked out in code.
-- The AI never saves a room: its outlines are suggestions staff keep or discard (#76).
+- The AI never saves a room: its outlines are suggestions staff keep or discard. It never sets
+  seats, parking or money, and its prompt treats text on the plan as data, not instructions.
 - Never import another module's ORM models.
 
 ## Test

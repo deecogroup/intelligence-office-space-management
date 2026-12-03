@@ -102,3 +102,38 @@ export async function fetchPlanUrl(tenantId: string, floorId: string): Promise<s
   if (!response.ok) throw new Error(`Plan request failed (${response.status})`);
   return URL.createObjectURL(await response.blob());
 }
+
+/** DC-76: a room the AI found on the plan. A suggestion only: staff keep, change or discard it. */
+export type RoomSuggestion = {
+  label: string;
+  kind: RoomKind | null;
+  kind_hint: RoomKind | "meeting_room" | "unknown";
+  area_m2: string | null;
+  /** Desks the AI counted inside the room; null when none are drawn. */
+  desks: number | null;
+  /** Suggested max seats: the desks counted, else area ÷ m² per seat (worked out in code). */
+  seats: number | null;
+  seats_source: "desks" | "area" | null;
+  outline: Outline;
+  /** A room already on the floor with this name: keeping the suggestion sets its outline. */
+  existing_room_id: string | null;
+};
+
+/** `OFFICES_M2_PER_SEAT`: the floor area one seat needs, for suggesting max seats. */
+export type SeatRule = { m2_per_seat: string };
+
+/** Seats an area fits at the rule: rounded down, none when not even one fits (as the API). */
+export function seatsForArea(area: number | null | undefined, m2PerSeat: number | null): number | null {
+  if (!area || !m2PerSeat || area <= 0) return null;
+  const seats = Math.floor(area / m2PerSeat);
+  return seats >= 1 ? seats : null;
+}
+
+export type DetectRoomsResult = { rooms: RoomSuggestion[]; dropped: number; model: string };
+
+export const KIND_HINT_NAMES: Record<RoomSuggestion["kind_hint"], string> = {
+  private_office: "Private office",
+  cowork: "Cowork",
+  meeting_room: "Meeting room",
+  unknown: "Type not clear",
+};

@@ -541,3 +541,11 @@ td .ap-checks { margin-top: 12px; }
 .room-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
 .list-card .ant-table-wrapper .ant-table-tbody > tr.room-row-selected > td { background: #eef5f8; }
 .nowrap { white-space: nowrap; }
+/* DC-76: AI suggestions on the plan, dashed until staff keep or discard them. */
+.plan-suggestion { cursor: pointer; }
+.plan-suggestion polygon { fill: rgba(122, 78, 0, 0.1); stroke: #7a4e00; }
+.plan-suggestion.selected polygon { fill: rgba(122, 78, 0, 0.25); }
+.plan-suggestion text { fill: #7a4e00; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-width: 0.25em; pointer-events: none; }
+.drawing .plan-suggestion { cursor: crosshair; }
+.ai-note { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--ops-border); }
+.suggestion-actions { justify-content: flex-end; }
