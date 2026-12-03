@@ -117,11 +117,51 @@ export function NewVehicleBox({
         onChange={(e) => onModel(e.target.value)}
       />
       <span className="sr-note">
-        Approving adds it to {company ?? "the company"} in Ops Hub, for the
-        sender.
+        Approving adds it to {company ?? "the company"} in Ops Hub, for{" "}
+        {suggestion.owner_name
+          ? `${suggestion.owner_name}${suggestion.owner_email ? ` (${suggestion.owner_email})` : ""}`
+          : "its owner, once the owner is known"}
+        .
       </span>
     </div>
   );
+}
+
+/** Whose the vehicle is: the owner it is (or will be) registered to in Ops Hub, also
+ * written in the confirmation. */
+export function OwnerLine({
+  name,
+  email,
+  warning,
+}: {
+  name: string | null | undefined;
+  email: string | null | undefined;
+  /** The owner check's text when it blocks: why the owner is not known. */
+  warning?: string;
+}) {
+  const known = Boolean(name || email);
+  const who = name && email ? `${name} (${email})` : (name ?? email);
+  // A line like the checks: ✓ and the owner, or ✗ and why the owner is not known.
+  return (
+    <ul className="ap-checks ap-owner">
+      <li className={known ? "ap-check-ok" : "ap-check-block"}>
+        <CheckMark level={known ? "ok" : "block"} />
+        <span>
+          {known
+            ? `Owner: ${who}`
+            : (warning ?? "Owner: not known. The email gives neither the owner's name nor their email.")}
+          {!known && (
+            <span className="sr-visually-hidden"> (blocks approval)</span>
+          )}
+        </span>
+      </li>
+    </ul>
+  );
+}
+
+/** Why the owner is not known: the text of the blocking owner check, if any. */
+export function ownerWarning(checks: ApprovalCheck[]): string | undefined {
+  return checks.find((c) => c.key === "owner" && c.level === "block")?.text;
 }
 
 /** The plate is already in Ops Hub: whose vehicle it is, to compare with the email. */

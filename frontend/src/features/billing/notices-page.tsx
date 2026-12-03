@@ -1,9 +1,9 @@
 "use client";
 
-import { Alert, App, Button, Empty, Input, Spin, Table, Typography } from "antd";
+import { Alert, App, Button, Input, Modal, Spin, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
@@ -11,11 +11,11 @@ import { errorMessage } from "@/lib/api";
 import {
   type Notice,
   type NoticeDetail,
+  type NoticeLine,
   type NoticeStatus,
   type SendQuota,
   type SendReadyResult,
   formatVnd,
-  lineLabel,
 } from "./types";
 
 /* Payment notices (US-20, #61; ui-guide.md "Payment notices" and the "Admin > Payment
@@ -23,10 +23,9 @@ import {
  * approve and send it; every amount is calculated by the backend from the rate cards.
  *
  * Workflow on this page:
- * 1. Pick the month. "Make notices" generates the draft notices of every company with a
- *    space or a card fee that month. Running it again makes the drafts again from today's
- *    data (a fixed allocation or rate, a rate set for a held notice); approved and sent
- *    notices stay as they are.
+ * 1. Pick the month. When a month has no notices, they are generated automatically on first
+ *    open. "Regenerate" rebuilds drafts from today's data (a fixed allocation or rate, a
+ *    rate set for a held notice); approved and sent notices stay as they are.
  * 2. Pick a notice: its lines (full or half month, amount, VAT, total), its recipients and
  *    the snapshot time. A notice with a line that has no rate is held and cannot be approved.
  * 3. "Approve and send" approves the draft and sends it from the parking mailbox; a failed
@@ -64,6 +63,64 @@ function rateLabel(key: string) {
   return `${vehicle}, ${unit.join(" ")}`;
 }
 
+// --- Grouped line table helpers ---
+
+type GroupKey = "scooter_full" | "scooter_half" | "car_full" | "car_half" | "card_fee";
+
+interface GroupedLine {
+  key: GroupKey;
+  label: string;
+  qty: number;
+  /** Sum of line.amount in the group (pre-VAT). */
+  amount: number;
+  /** First line's vat_rate string, e.g. "0.10". */
+  vat_rate: string;
+  /** Sum of line.total in the group (VAT-inclusive). */
+  total: number;
+}
+
+const GROUP_ORDER: GroupKey[] = ["scooter_full", "scooter_half", "car_full", "car_half", "card_fee"];
+
+const GROUP_LABELS: Record<GroupKey, string> = {
+  scooter_full: "Scooter, full month",
+  scooter_half: "Scooter, half month",
+  car_full: "Car, full month",
+  car_half: "Car, half month",
+  card_fee: "Card fee",
+};
+
+function getGroupKey(line: NoticeLine): GroupKey {
+  if (line.line_type === "card_fee") return "card_fee";
+  const v = line.vehicle_type === "car" ? "car" : "scooter";
+  const u = line.billing_unit === "half_month" ? "half" : "full";
+  return `${v}_${u}` as GroupKey;
+}
+
+/** Group allocation lines by (vehicle_type, billing_unit) and all card-fee lines together.
+ * Result is ordered: scooter full, scooter half, car full, car half, card fee. */
+function groupLines(lines: NoticeLine[]): GroupedLine[] {
+  const map = new Map<GroupKey, GroupedLine>();
+  for (const line of lines) {
+    const key = getGroupKey(line);
+    const existing = map.get(key);
+    if (existing) {
+      existing.qty += 1;
+      existing.amount += Number(line.amount);
+      existing.total += Number(line.total);
+    } else {
+      map.set(key, {
+        key,
+        label: GROUP_LABELS[key],
+        qty: 1,
+        amount: Number(line.amount),
+        vat_rate: line.vat_rate,
+        total: Number(line.total),
+      });
+    }
+  }
+  return GROUP_ORDER.filter((k) => map.has(k)).map((k) => map.get(k)!);
+}
+
 const COLUMNS: TableColumnsType<Notice> = [
   { title: "Notice", dataIndex: "notice_number", width: 170 },
   {
@@ -71,7 +128,6 @@ const COLUMNS: TableColumnsType<Notice> = [
     dataIndex: "company_name",
     render: (name: string | null) => <strong style={{ fontWeight: 600 }}>{name ?? "Unknown company"}</strong>,
   },
-  { title: "Lines", dataIndex: "line_count", width: 70, align: "center" },
   {
     title: "Total with VAT",
     dataIndex: "total",
@@ -168,12 +224,36 @@ export function PaymentNoticesPage() {
     void fetchData();
   }
 
+  // Auto-generate once when a month has no notices (option A).
+  // The Set guard prevents an infinite loop when generating produces zero notices:
+  // once a month is marked, re-renders or reloads with an empty list do not retrigger.
+  const autoAttempted = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (loading || loadError !== null || rows.length > 0 || busy) return;
+    if (autoAttempted.current.has(month)) return;
+    // Mark before firing so a re-render of the same month does not retrigger.
+    autoAttempted.current.add(month);
+    setBusy(true);
+    void tenantRequest<Notice[]>(tenantId, "/v1/billing/notices/generate", "POST", {
+      period_year: year,
+      period_month: monthNumber,
+    })
+      .then(() => {
+        setLoading(true);
+        setLoadError(null);
+        void fetchData();
+      })
+      .catch(() => message.error("Could not auto-generate notices for this month."))
+      .finally(() => setBusy(false));
+  }, [loading, loadError, rows, busy, month, tenantId, year, monthNumber, message, fetchData]);
+
   const generate = () =>
     modal.confirm({
-      title: `Make the notices for ${monthName(year, monthNumber)}?`,
+      title: `Regenerate the notices for ${monthName(year, monthNumber)}?`,
       content:
-        "A draft notice is made for every company with a space or a card fee that month. Drafts are made again from today's allocations and rates, so a fix there shows here; approved and sent notices stay as they are.",
-      okText: "Make notices",
+        "Draft notices are rebuilt from today's allocations and rates, so a fix to an allocation or a rate card shows here. Approved and sent notices stay as they are.",
+      okText: "Regenerate",
       onOk: () => {
         setBusy(true);
         return tenantRequest<Notice[]>(tenantId, "/v1/billing/notices/generate", "POST", {
@@ -184,34 +264,31 @@ export function PaymentNoticesPage() {
             message.success(made.length ? `${made.length} notice(s) made or changed.` : "Nothing changed: every company already has its notice.");
             reload();
           })
-          .catch((e) => message.error(errorMessage(e, "Could not make the notices.")))
+          .catch((e) => message.error(errorMessage(e, "Could not regenerate the notices.")))
           .finally(() => setBusy(false));
       },
     });
 
-  const approveAndSend = (row: Notice) =>
-    modal.confirm({
-      title: `${row.status === "draft" ? "Approve and send" : "Send"} ${row.notice_number}?`,
-      content: `${formatVnd(row.total)} to ${row.email_to ?? "the company"}. A sent email cannot be taken back.`,
-      okText: row.status === "draft" ? "Approve and send" : row.status === "failed" ? "Send again" : "Send",
-      onOk: async () => {
-        setBusy(true);
-        try {
-          if (row.status === "draft") {
-            await tenantRequest(tenantId, `/v1/billing/notices/${row.id}/approve`, "POST", {});
-          }
-          const sent = await tenantRequest<Notice>(tenantId, `/v1/billing/notices/${row.id}/send`, "POST");
-          if (sent.status === "sent") message.success(`${row.notice_number} sent.`);
-          else message.error(`${row.notice_number} was not sent (${sent.failed_reason ?? "send failed"}). Try again later.`);
-        } catch (e) {
-          // An approved notice stays approved when only the sending failed.
-          message.error(errorMessage(e, "Could not send the notice."));
-        } finally {
-          setBusy(false);
-          reload();
-        }
-      },
-    });
+  // Send straight away (no extra confirm dialog): the detail modal already shows the amount
+  // and recipients, so the button there is the deliberate step. The batch "Approve and send
+  // all ready" keeps its own confirm because it fires for many companies at once.
+  const approveAndSend = async (row: Notice) => {
+    setBusy(true);
+    try {
+      if (row.status === "draft") {
+        await tenantRequest(tenantId, `/v1/billing/notices/${row.id}/approve`, "POST", {});
+      }
+      const sent = await tenantRequest<Notice>(tenantId, `/v1/billing/notices/${row.id}/send`, "POST");
+      if (sent.status === "sent") message.success(`${row.notice_number} sent.`);
+      else message.error(`${row.notice_number} was not sent (${sent.failed_reason ?? "send failed"}). Try again later.`);
+    } catch (e) {
+      // An approved notice stays approved when only the sending failed.
+      message.error(errorMessage(e, "Could not send the notice."));
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
 
   const exportList = async () => {
     setExporting(true);
@@ -275,6 +352,19 @@ export function PaymentNoticesPage() {
         ? `Today's limit of ${quota.limit} notices is reached. Try again tomorrow.`
         : null;
 
+  // Compute send action labels from the selected row for the modal footer.
+  const selectedHeld = selected ? isHeld(selected) : false;
+  const canSend = selected
+    ? (selected.status === "draft" && !selectedHeld) || selected.status === "approved" || selected.status === "failed"
+    : false;
+  const sendAction = selected
+    ? selected.status === "draft"
+      ? "Approve and send"
+      : selected.status === "failed"
+        ? "Send again"
+        : "Send"
+    : "Send";
+
   return (
     <>
       <SectionHeader
@@ -286,7 +376,7 @@ export function PaymentNoticesPage() {
             {readyRows.length})
           </Button>
         }
-        addLabel="Make notices"
+        addLabel="Regenerate"
         onAdd={generate}
       />
 
@@ -340,49 +430,67 @@ export function PaymentNoticesPage() {
           showIcon
           style={{ marginBottom: 16 }}
           title="The car rate is not set."
-          description="Notices with car lines are held until it is set. Set the car rate under the rate cards, then use Make notices again to complete them."
+          description="Notices with car lines are held until it is set. Set the car rate under the rate cards, then use Regenerate to complete them."
         />
       )}
       {batch && <BatchResult result={batch} onClose={() => setBatch(null)} />}
 
-      <div className="cards-layout">
-        <ListCard title="Notices" toolbar={<span className="ops-note">{shown.length} shown</span>}>
-          <Table<Notice>
-            className="cards-table"
-            rowKey="id"
-            loading={loading}
-            dataSource={shown}
-            columns={COLUMNS}
-            pagination={{ pageSize: 50, hideOnSinglePage: true }}
-            scroll={{ x: 680 }}
-            locale={{ emptyText: `No notices for ${monthName(year, monthNumber)} yet. Use "Make notices".` }}
-            rowClassName={(row) => (row.id === selectedId ? "card-row-selected" : "card-row")}
-            onRow={(row) => ({
-              onClick: () => setSelectedId(row.id),
-              onKeyDown: (e) => {
-                if (e.key === "Enter" || e.key === " ") setSelectedId(row.id);
-              },
-              tabIndex: 0,
-              "aria-selected": row.id === selectedId,
-            })}
-          />
-        </ListCard>
+      <ListCard title="Notices" toolbar={<span className="ops-note">{shown.length} shown</span>}>
+        <Table<Notice>
+          className="cards-table"
+          rowKey="id"
+          loading={loading}
+          dataSource={shown}
+          columns={COLUMNS}
+          pagination={{ pageSize: 50, hideOnSinglePage: true }}
+          scroll={{ x: 680 }}
+          locale={{ emptyText: `No notices for ${monthName(year, monthNumber)} yet. Use Regenerate to rebuild.` }}
+          rowClassName={(row) => (row.id === selectedId ? "card-row-selected" : "card-row")}
+          onRow={(row) => ({
+            onClick: () => setSelectedId(row.id),
+            onKeyDown: (e) => {
+              if (e.key === "Enter" || e.key === " ") setSelectedId(row.id);
+            },
+            tabIndex: 0,
+            "aria-selected": row.id === selectedId,
+          })}
+        />
+      </ListCard>
 
-        <aside className="panel card-detail" aria-label="Notice detail">
-          {selected ? (
-            <NoticePanel
-              // A new panel per notice and per reload, so its lines are read again.
-              key={`${selected.id}:${selected.status}:${selected.total}`}
-              tenantId={tenantId}
-              row={selected}
-              busy={busy}
-              onSend={() => approveAndSend(selected)}
-            />
-          ) : (
-            <Empty description="Choose a notice to see its lines." />
-          )}
-        </aside>
-      </div>
+      {/* Notice detail modal — opens when a row is selected, closes when selectedId is cleared. */}
+      <Modal
+        open={selected !== null}
+        onCancel={() => setSelectedId(null)}
+        title={
+          selected
+            ? `${selected.company_name ?? "Unknown company"} · ${selected.notice_number}`
+            : ""
+        }
+        width={700}
+        footer={[
+          <Button key="close" onClick={() => setSelectedId(null)}>
+            Close
+          </Button>,
+          <Button
+            key="send"
+            type="primary"
+            loading={busy}
+            disabled={!canSend || !(selected?.email_to)}
+            onClick={() => selected && approveAndSend(selected)}
+          >
+            {sendAction}
+          </Button>,
+        ]}
+      >
+        {selected && (
+          <NoticePanel
+            // Remount when the notice changes or after a reload (status or total changes).
+            key={`${selected.id}:${selected.status}:${selected.total}`}
+            tenantId={tenantId}
+            row={selected}
+          />
+        )}
+      </Modal>
     </>
   );
 }
@@ -412,17 +520,14 @@ function BatchResult({ result, onClose }: { result: SendReadyResult; onClose: ()
   );
 }
 
-/** The selected notice: recipients, lines and totals, and the actions it allows. */
+/** The selected notice body: recipients, grouped lines, and informational notes.
+ * Rendered inside the detail Modal; the action button lives in the modal footer. */
 function NoticePanel({
   tenantId,
   row,
-  busy,
-  onSend,
 }: {
   tenantId: string;
   row: Notice;
-  busy: boolean;
-  onSend: () => void;
 }) {
   const [detail, setDetail] = useState<NoticeDetail | null>(null);
   const [failed, setFailed] = useState(false);
@@ -442,14 +547,9 @@ function NoticePanel({
   }, [tenantId, row.id]);
 
   const held = isHeld(row);
-  const canSend = (row.status === "draft" && !held) || row.status === "approved" || row.status === "failed";
-  const action = row.status === "draft" ? "Approve and send" : row.status === "failed" ? "Send again" : "Send";
-  const vat = detail?.lines.reduce((sum, line) => sum + Number(line.vat_amount), 0) ?? 0;
+
   return (
     <>
-      <h2 style={{ marginTop: 0 }}>
-        {row.company_name ?? "Unknown company"} · {row.notice_number}
-      </h2>
       <p className="ops-note">
         To {row.email_to ?? "no notice address"} · {monthName(row.period_year, row.period_month)}
       </p>
@@ -470,7 +570,7 @@ function NoticePanel({
           showIcon
           className="sr-mt"
           title={`Held: there is no rate for ${row.missing_rates.map(rateLabel).join("; ")}.`}
-          description="Those lines are not on the notice yet, so it cannot be approved. Set the rate, then use Make notices again."
+          description="Those lines are not on the notice yet, so it cannot be approved. Set the rate, then use Regenerate."
         />
       )}
       {row.status === "failed" && (
@@ -491,23 +591,27 @@ function NoticePanel({
       ) : !detail ? (
         <Spin size="small" />
       ) : (
+        // Grouped table: one row per (vehicle_type × billing_unit) and one for all card fees.
+        // Columns: Line | Qty | Amount (pre-VAT) | VAT % | Total (VAT-inclusive).
         <div className="ap-table-wrap sr-mt">
           <table className="ap-table" style={{ minWidth: 0 }}>
             <thead>
               <tr>
                 <th>Line</th>
+                <th>Qty</th>
                 <th>Amount</th>
                 <th>VAT</th>
                 <th>Total</th>
               </tr>
             </thead>
             <tbody>
-              {detail.lines.map((line) => (
-                <tr key={line.id}>
-                  <td>{lineLabel(line)}</td>
-                  <td>{formatVnd(line.amount)}</td>
-                  <td>{formatVnd(line.vat_amount)}</td>
-                  <td>{formatVnd(line.total)}</td>
+              {groupLines(detail.lines).map((group) => (
+                <tr key={group.key}>
+                  <td>{group.label}</td>
+                  <td>{group.qty}</td>
+                  <td>{formatVnd(group.amount)}</td>
+                  <td>{Math.round(Number(group.vat_rate) * 100)}%</td>
+                  <td>{formatVnd(group.total)}</td>
                 </tr>
               ))}
               <tr>
@@ -515,7 +619,8 @@ function NoticePanel({
                   <strong>Total with VAT</strong>
                 </td>
                 <td />
-                <td>{formatVnd(vat)}</td>
+                <td />
+                <td />
                 <td>
                   <strong>{formatVnd(row.total)}</strong>
                 </td>
@@ -529,15 +634,9 @@ function NoticePanel({
         15th: half month; after: full month. Snapshot saved{" "}
         {new Date(row.created_at).toLocaleString("en-GB", { timeZone: "Asia/Ho_Chi_Minh" })}.
       </p>
-
-      <div className="card-actions">
-        <Button type="primary" loading={busy} disabled={!canSend || !row.email_to} onClick={onSend}>
-          {action}
-        </Button>
-        {row.corrects_notice_id && (
-          <span className="ops-note">This notice corrects an earlier one (US-14).</span>
-        )}
-      </div>
+      {row.corrects_notice_id && (
+        <p className="ops-note">This notice corrects an earlier one (US-14).</p>
+      )}
       <p className="ops-note sr-mt">
         A customer disputing this notice? Open their fee dispute request in{" "}
         <Link href="/requests">Service requests</Link> and use Open fee check.

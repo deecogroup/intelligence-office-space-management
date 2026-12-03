@@ -75,6 +75,8 @@ def analysed(**fields) -> dict:
         "notice_number": None,
         "missing_fields": [],
         "unclear": False,
+        # "my Toyota Vios": the sender's own vehicle, so no owner's email is asked for.
+        "owner_is_sender": True,
     }
     return {**base, **fields}
 
@@ -171,11 +173,92 @@ def test_owner_and_model_are_kept_only_when_the_email_has_them() -> None:
     assert found.missing_fields == []
 
     invented = check(
-        output(plate_text="51A-123.45"), "Car space, plate 51A-123.45, from 15/12/2026.", TODAY
+        output(plate_text="51A-123.45", owner_is_sender=False),
+        "Car space, plate 51A-123.45, from 15/12/2026.",
+        TODAY,
     )
     assert (invented.vehicle_owner, invented.vehicle_model) == (None, None)
     assert invented.not_found == ["vehicle_owner", "vehicle_model"]
-    assert invented.missing_fields == ["vehicle_owner", "vehicle_model"]
+    assert invented.missing_fields == ["vehicle_owner", "owner_email", "vehicle_model"]
+
+
+def test_the_owners_email_is_kept_only_when_the_email_has_it() -> None:
+    text = "Car space for Jane Doe's Toyota Vios 51A-123.45 from 15/12/2026. Email: Jane@Acme.vn"
+    found = check(
+        output(plate_text="51A-123.45", owner_is_sender=False, owner_email_text="Jane@Acme.vn"),
+        text,
+        TODAY,
+    )
+    assert found.owner_email == "jane@acme.vn"
+    assert found.missing_fields == []
+
+    for wrong in ("jane@other.vn", "Jane Doe"):
+        invented = check(
+            output(plate_text="51A-123.45", owner_is_sender=False, owner_email_text=wrong),
+            text,
+            TODAY,
+        )
+        assert invented.owner_email is None
+        assert "owner_email" in invented.not_found
+        assert invented.missing_fields == ["owner_email"]
+
+
+def test_the_sender_is_the_owner_only_when_the_email_says_so() -> None:
+    text = "Car space for Jane Doe, Toyota Vios 51A-123.45, from 15/12/2026."
+    for_someone = check(output(plate_text="51A-123.45", owner_is_sender=False), text, TODAY)
+    assert for_someone.missing_fields == ["owner_email"]
+    # "For me": neither the owner's name nor the email is asked for.
+    mine = check(
+        output(plate_text="51A-123.45", vehicle_owner_text=None, owner_is_sender=True),
+        "Please register my Toyota Vios 51A-123.45 for me from 15/12/2026.",
+        TODAY,
+    )
+    assert mine.owner_is_sender is True
+    assert mine.missing_fields == []
+
+
+def test_the_question_names_the_owner_whose_email_is_missing() -> None:
+    named = check(
+        output(plate_text="51A-123.45", owner_is_sender=False),
+        NO_PLATE_EMAIL + " 51A-123.45",
+        TODAY,
+    )
+    assert named.missing_fields == ["owner_email"]
+    assert replies.questions(named, "new_space", "en") == (
+        "Owner's email: The email address of Jane Doe, the vehicle owner"
+    )
+    assert replies.questions(named, "new_space", "vi") == (
+        "Email chủ xe: Vui lòng cung cấp địa chỉ email của chủ xe Jane Doe."
+    )
+    # No name either: both are asked for, the usual way.
+    nobody = check(
+        output(plate_text="51A-123.45", vehicle_owner_text=None, owner_is_sender=False),
+        "Car space for a Toyota Vios 51A-123.45 from 15/12/2026.",
+        TODAY,
+    )
+    assert replies.questions(nobody, "new_space", "en").split("\n\n")[1] == (
+        replies.detail_line("owner_email", "en")
+    )
+
+
+def test_a_reply_gives_the_owners_email() -> None:
+    first = check(output(plate_text="51A-123.45", owner_is_sender=False), NO_PLATE_EMAIL, TODAY)
+    assert "owner_email" in first.missing_fields
+    reply = check(
+        output(
+            vehicle_owner_text=None,
+            vehicle_model_text=None,
+            start_date_text=None,
+            owner_is_sender=False,
+            owner_email_text="jane@acme.vn",
+        ),
+        "The owner's email is jane@acme.vn.",
+        TODAY,
+    )
+    merged = merge(first, reply, "new_space", TODAY)
+    assert merged.owner_email == "jane@acme.vn"
+    assert merged.vehicle_owner == "Jane Doe"
+    assert "owner_email" not in merged.missing_fields
 
 
 def test_new_space_email_without_a_plate_misses_the_plate_only() -> None:
@@ -185,9 +268,12 @@ def test_new_space_email_without_a_plate_misses_the_plate_only() -> None:
 
 
 def test_missing_fields_follow_the_template_order() -> None:
-    result = check(output(vehicle_type=None, vehicle_owner_text=None), "a space", TODAY)
+    result = check(
+        output(vehicle_type=None, vehicle_owner_text=None, owner_is_sender=False), "a space", TODAY
+    )
     assert result.missing_fields == [
         "vehicle_owner",
+        "owner_email",
         "plate",
         "vehicle_model",
         "vehicle_type",
@@ -327,6 +413,7 @@ def test_new_space_without_a_plate_gets_a_draft_asking_for_the_plate_only(
     assert read.status == statuses.AI_DRAFT_READY
     assert read.details_required == [
         "vehicle_owner",
+        "owner_email",
         "plate",
         "vehicle_model",
         "vehicle_type",
@@ -355,7 +442,9 @@ def test_a_vietnamese_question_lists_the_details_in_vietnamese(
         "{{missing_details}}\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
     )
     wired.items += [
-        analysed(language="vi", vehicle_owner_text=None, vehicle_model_text=None),
+        analysed(
+            language="vi", vehicle_owner_text=None, vehicle_model_text=None, owner_is_sender=False
+        ),
         {"body": vi_ask},
     ]
     request_id = ingest(session, account, first_message("vi", body))
@@ -363,6 +452,8 @@ def test_a_vietnamese_question_lists_the_details_in_vietnamese(
     assert draft.language == "vi"
     assert (
         "Chủ xe: Vui lòng cung cấp họ tên người đứng tên đăng ký xe.\n\n"
+        "Email chủ xe: Vui lòng cung cấp địa chỉ email của chủ xe (nếu là xe của Quý khách, "
+        "vui lòng cho chúng tôi biết).\n\n"
         "Biển số xe: Vui lòng cung cấp biển số theo giấy đăng ký xe.\n\n"
         "Hãng và dòng xe: Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead)."
     ) in (draft.body or "")
@@ -430,28 +521,29 @@ def test_a_reply_that_answers_one_of_two_gets_a_shorter_follow_up(
     session: Session, account, wired, parking
 ) -> None:
     first = first_message("partial", TWO_MISSING_EMAIL)
-    wired.items += [analysed(vehicle_owner_text=None), {"body": ASK}]
+    # Not the sender's own vehicle, and no owner named: the owner and their email are asked.
+    wired.items += [analysed(vehicle_owner_text=None, owner_is_sender=False), {"body": ASK}]
     request_id = ingest(session, account, first)
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.details_missing == ["vehicle_owner", "plate"]
-    both = replies.missing_details(["vehicle_owner", "plate"], "en")
+    assert read.details_missing == ["vehicle_owner", "owner_email", "plate"]
+    both = replies.missing_details(["vehicle_owner", "owner_email", "plate"], "en")
     assert f"reply to this email with:\n{both}\n\nKind regards" in (current_draft(read).body or "")
     drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")
 
     wired.items += [
-        analysed(vehicle_model_text=None, plate_text="51A-123.45"),
+        analysed(vehicle_model_text=None, plate_text="51A-123.45", owner_is_sender=False),
         {"body": FOLLOW_UP},
     ]
     service.ingest(session, account, reply_to(first, 1, "Plate 51A-123.45."))
 
     read = service.get_request(session, account.tenant_id, request_id)
-    # Still missing a detail: the follow-up asks only for that one.
-    assert read.details_missing == ["vehicle_owner"]
+    # Still missing details: the follow-up asks only for those.
+    assert read.details_missing == ["vehicle_owner", "owner_email"]
     draft = current_draft(read)
     assert (draft.trigger, draft.instruction) == ("reply", "ask_remaining_details")
     assert "still needs" in draft_call(wired)
     body = draft.body or ""
-    owner = "Vehicle owner: The name under which the vehicle is registered"
+    owner = replies.missing_details(["vehicle_owner", "owner_email"], "en")
     assert f"BeBee still needs:\n{owner}\n\nKind regards" in body
     # Staff send the follow-up: the request waits in Needs info again.
     read = drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")

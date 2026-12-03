@@ -104,8 +104,6 @@ def calculate_line(
 log = logging.getLogger(__name__)
 
 _VAT_RATE = Decimal("0.10")
-# The card replacement fee is charged with no VAT (US-23); the parking fee uses _VAT_RATE.
-_NO_VAT_RATE = Decimal("0")
 
 
 # ---------------------------------------------------------------------------
@@ -531,9 +529,10 @@ def _add_lines(
         )
 
     for cf in card_fees:
-        # The card replacement fee (120,000 VND) is NOT subject to VAT: it is charged at the
-        # flat amount, with no 10% added (confirmed with BeBee). Only the parking fee has VAT.
-        amount = int(cf.fee_amount)
+        # A card replacement row IS the card fee line (US-23): take the fee, VAT and total as
+        # Parking computed them, so the notice and the replacement never disagree. The card fee
+        # carries VAT at Parking's rate (10%, confirmed with BeBee); changing it in Parking
+        # (CARD_FEE_VAT_PERCENT) changes the notice line with it.
         desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
         session.add(
             NoticeLine(
@@ -541,10 +540,10 @@ def _add_lines(
                 notice_id=notice.id,
                 line_type="card_fee",
                 description=desc,
-                amount=amount,
-                vat_rate=_NO_VAT_RATE,
-                vat_amount=0,
-                total=amount,
+                amount=int(cf.fee_amount),
+                vat_rate=Decimal(cf.vat_rate_percent) / 100,
+                vat_amount=int(cf.vat_amount),
+                total=int(cf.total_amount),
             )
         )
     return sorted(missing)
@@ -694,17 +693,33 @@ def send_notice(
     )
     subject, body = _build_notice_email(detail, replaces=replaces)
 
-    # Attach the company's monthly vehicle list as a PDF (US-20). Built fresh at send time from
-    # the current data; it is not persisted, so a resend rebuilds it under the same key.
+    # Attach two PDFs (US-20): the BIZONE vehicle list and the PAYMENT REQUEST invoice.
+    # Both are built fresh at send time; a resend rebuilds them under the same idempotency key.
     attachments: list[EmailAttachment] = []
     if notice.company_id is not None:
-        pdf = export_monthly_list_pdf(
+        # Strip characters unsafe in file names so the name stays readable everywhere.
+        import re
+
+        safe_company = re.sub(r'[\\/:*?"<>|]', "", detail.company_name or "").strip()
+        mm = notice.period_month
+        yyyy = notice.period_year
+
+        vehicle_list_pdf = build_notice_vehicle_list_pdf(
             session, tenant_id, notice.period_year, notice.period_month, notice.company_id
         )
         attachments.append(
             EmailAttachment(
-                filename=f"danh-sach-xe-thang-{notice.period_month:02d}-{notice.period_year}.pdf",
-                content=pdf,
+                filename=f"{safe_company} - DS Gửi xe Tháng {mm:02d} Năm {yyyy}.pdf",
+                content=vehicle_list_pdf,
+                content_type="application/pdf",
+            )
+        )
+
+        invoice_pdf = build_notice_invoice_pdf(session, tenant_id, notice_id)
+        attachments.append(
+            EmailAttachment(
+                filename=f"INV_{safe_company}_invoice_primary.pdf",
+                content=invoice_pdf,
                 content_type="application/pdf",
             )
         )
@@ -869,86 +884,63 @@ def _build_notice_email(
 ) -> tuple[str, str]:
     """Build the subject and plain-text body for a payment notice email.
 
-    Returns (subject_vi, body_vi) — Vietnamese is the primary language.
-    English version is included below the Vietnamese block. A corrected notice (US-14)
-    starts with the notice it replaces, the old and new totals and the difference.
+    A short notice only: the greeting, the period, the total and a pointer to the attached
+    PDF, which carries the per-vehicle breakdown (so the email is not repeated). Vietnamese
+    first, English below. A corrected notice (US-14) also states the notice it replaces and
+    the difference.
     """
-    month_vi = detail.period_month
+    import calendar
+
+    month = detail.period_month
     year = detail.period_year
     num = detail.notice_number or ""
-
+    company = detail.company_name or "Quý khách"
     total_all = sum(line.total for line in detail.lines)
+    month_name = calendar.month_name[month]  # English month name, e.g. "January"
+
     correction_vi = correction_en = ""
     if replaces is not None:
         old_total = _total(replaces)
         diff = total_all - old_total
         correction_vi = (
-            f"Thông báo này thay thế thông báo {replaces.notice_number}.\n"
-            f"Tổng cũ: {_vi_number(old_total)} VND. Tổng mới: {_vi_number(total_all)} VND. "
-            f"Chênh lệch: {_vi_number(diff, signed=True)} VND.\n\n"
+            f"Thông báo này thay thế thông báo {replaces.notice_number}. "
+            f"Tổng cũ: {_vi_number(old_total)} VND; tổng mới: {_vi_number(total_all)} VND; "
+            f"chênh lệch: {_vi_number(diff, signed=True)} VND.\n\n"
         )
         correction_en = (
-            f"This notice replaces notice {replaces.notice_number}.\n"
-            f"Old total: {int(old_total):,} VND. New total: {int(total_all):,} VND. "
-            f"Difference: {int(diff):+,} VND.\n\n"
+            f"This notice replaces notice {replaces.notice_number}. "
+            f"Old total: {int(old_total):,} VND; new total: {int(total_all):,} VND; "
+            f"difference: {int(diff):+,} VND.\n\n"
         )
 
-    # --- Vietnamese block ---
-    lines_vi = []
-    for line in detail.lines:
-        if line.line_type == "allocation":
-            unit_label = "nguyên tháng" if line.billing_unit == "full_month" else "nửa tháng"
-            vtype = "xe máy" if line.vehicle_type == "scooter" else "ô tô"
-            amt_vi = (
-                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
-                f" = {_vi_number(line.total)}"
-            )
-            lines_vi.append(f"  {vtype} ({unit_label}): {amt_vi} VND")
-        else:
-            label_vi = line.description or "Phí thẻ"
-            amt_vi = (
-                f"{_vi_number(line.amount)} + VAT {_vi_number(line.vat_amount)}"
-                f" = {_vi_number(line.total)}"
-            )
-            lines_vi.append(f"  {label_vi}: {amt_vi} VND")
-
+    # Bold (rendered by rich_text.to_html on send): company name, total, the 7th-of-month date.
     body_vi = (
-        f"Thông báo thanh toán phí đậu xe tháng {month_vi:02d}/{year}\n"
-        f"Số phiếu: {num}\n\n"
-        + correction_vi
-        + "Chi tiết:\n"
-        + "\n".join(lines_vi)
-        + f"\n\nTổng cộng: {_vi_number(total_all)} VND\n\n"
-        "Vui lòng thanh toán trước ngày 15 của tháng tiếp theo.\n"
-        "Nếu có thắc mắc, vui lòng phản hồi email này kèm số phiếu.\n"
+        f"Kính gửi Quý Công ty **{company}**,\n\n"
+        f"Em xin gửi đề nghị thanh toán chi phí gửi xe tháng {month:02d}/{year} "
+        f"(số phiếu {num}).\n\n" + correction_vi + f"Tổng cộng: **{_vi_number(total_all)} VND**.\n"
+        "Chi tiết danh sách xe và phí có trong các tệp PDF đính kèm.\n\n"
+        "Anh/Chị vui lòng kiểm tra giúp em. Trường hợp không có điều chỉnh, bên em sẽ tiến "
+        "hành xuất hóa đơn GTGT **trước ngày 07 hàng tháng**.\n"
+        "Nếu có thắc mắc, Anh/Chị vui lòng phản hồi email này kèm số phiếu.\n\n"
+        "Trân trọng,\nBan quản lý BeBee\n"
     )
-
-    # --- English block ---
-    lines_en = []
-    for line in detail.lines:
-        if line.line_type == "allocation":
-            unit_label = "full month" if line.billing_unit == "full_month" else "half month"
-            vtype = "scooter" if line.vehicle_type == "scooter" else "car"
-            amt_en = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
-            lines_en.append(f"  {vtype} ({unit_label}): {amt_en} VND")
-        else:
-            label_en = line.description or "Card fee"
-            amt_en = f"{int(line.amount):,} + VAT {int(line.vat_amount):,} = {int(line.total):,}"
-            lines_en.append(f"  {label_en}: {amt_en} VND")
 
     body_en = (
-        f"\n---\nParking fee notice for {month_vi:02d}/{year}\n"
-        f"Notice number: {num}\n\n"
+        f"\n---\nDear **{company}**,\n\n"
+        f"Please find BeBee's parking fee request for {month:02d}/{year} (notice {num}).\n\n"
         + correction_en
-        + "Details:\n"
-        + "\n".join(lines_en)
-        + f"\n\nTotal: {int(total_all):,} VND\n\n"
-        "Please settle by the 15th of the following month.\n"
-        "Reply to this email quoting the notice number if you have questions.\n"
+        + f"Total: **{int(total_all):,} VND**.\n"
+        "The vehicle list and the fees are in the attached PDFs.\n\n"
+        "Please review. If there is nothing to adjust, we will issue the VAT invoice "
+        "**before the 7th of the month**.\n"
+        "Reply to this email quoting the notice number if you have any questions.\n\n"
+        "Best regards,\nBeBee Management\n"
     )
 
-    prefix = "Thông báo phí đã điều chỉnh" if replaces is not None else "Thông báo phí đậu xe"
-    subject = f"{prefix} tháng {month_vi:02d}/{year} – {num}"
+    if replaces is not None:
+        subject = f"BeBee Space | Payment Request (Revised) — Due in {month_name} {year}"
+    else:
+        subject = f"BeBee Space | Payment Request Due in {month_name} {year}"
     return subject, body_vi + body_en
 
 
@@ -1897,4 +1889,247 @@ def export_monthly_list_pdf(
         month=month,
         rows=rows,
         totals=(money(total_amount), money(total_vat), money(total_all)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Invoice PDF helpers (US-20): BIZONE vehicle list + PAYMENT REQUEST invoice
+# ---------------------------------------------------------------------------
+
+
+def _build_invoice_lines(
+    priced_rows: list[tuple],
+    card_fees: list,
+    year: int,
+    month: int,
+) -> tuple[list[tuple], dict]:
+    """Group priced vehicle rows + card fees into invoice lines and totals.
+
+    Groups rows by (vehicle_type, basis): one invoice line per group, then one
+    line per card fee. Empty groups are omitted. Order: scooter full, scooter
+    half, car full, car half, then card fees.
+
+    Returns (lines, totals) where each line is a tuple:
+      (description, qty, unit_price, vat_pct, amount, vat_amount, total)
+    and totals is a dict with keys {subtotal, discount, taxable, vat8, vat10,
+    total, due} all as integers (VND).  vat8 is always 0 (parking is 10%).
+    """
+    last_day = monthrange(year, month)[1]
+    full_period = f"từ ngày 01/{month:02d}/{year} đến ngày {last_day:02d}/{month:02d}/{year}"
+
+    desc_map = {
+        ("scooter", "full"): f"Phí gửi xe máy {full_period}",
+        ("scooter", "half"): f"Phí gửi xe máy (nửa tháng) Tháng {month:02d}/{year}",
+        ("car", "full"): f"Phí gửi ô tô {full_period}",
+        ("car", "half"): f"Phí gửi ô tô (nửa tháng) Tháng {month:02d}/{year}",
+    }
+    order = [("scooter", "full"), ("scooter", "half"), ("car", "full"), ("car", "half")]
+
+    # Group vehicles by (vehicle_type, basis): one line per group.
+    # unit_price = per-vehicle basis-adjusted rate (same for all in the group).
+    groups: dict[tuple[str, str], dict] = {}
+    for v, basis, amount, vat_amount, total, rate_missing in priced_rows:
+        if rate_missing:
+            continue  # Rows with no rate are omitted (the notice itself is held).
+        key = (v.vehicle_type, basis)
+        g = groups.setdefault(key, {"qty": 0, "unit": amount, "amount": 0, "vat": 0, "total": 0})
+        g["qty"] += 1
+        g["amount"] += amount
+        g["vat"] += vat_amount
+        g["total"] += total
+
+    lines: list[tuple] = []
+    for key in order:
+        if key not in groups:
+            continue
+        g = groups[key]
+        # VAT % for parking fees is always 10 (confirmed BeBee; vat_rate = 0.10).
+        lines.append((desc_map[key], g["qty"], g["unit"], 10, g["amount"], g["vat"], g["total"]))
+
+    # Card fees: one separate line per replacement, verbatim from parking.
+    for cf in card_fees:
+        desc = f"Phí cấp lại thẻ xe (mất/hỏng): {cf.old_card_code} → {cf.new_card_code}"
+        lines.append(
+            (
+                desc,
+                1,
+                int(cf.fee_amount),
+                cf.vat_rate_percent,
+                int(cf.fee_amount),
+                int(cf.vat_amount),
+                int(cf.total_amount),
+            )
+        )
+
+    subtotal = sum(line[4] for line in lines)
+    vat8 = 0  # Parking fees are 10 %; the 8 % row is kept per template but always 0.
+    vat10 = sum(line[5] for line in lines)
+    total_all = subtotal + vat8 + vat10
+    totals = {
+        "subtotal": subtotal,
+        "discount": 0,
+        "taxable": subtotal,
+        "vat8": vat8,
+        "vat10": vat10,
+        "total": total_all,
+        "due": total_all,
+    }
+    return lines, totals
+
+
+def build_notice_vehicle_list_pdf(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID,
+) -> bytes:
+    """Build the BIZONE-style vehicle list PDF for one company (US-20).
+
+    Gathers data via _priced_monthly_vehicles and directory.get_companies,
+    formats each row for display, then delegates rendering to invoice_pdf.py.
+    """
+    import deeco.modules.directory.service as directory
+    from deeco.modules.billing.invoice_pdf import VehicleListRow, render_parking_vehicle_list_pdf
+
+    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
+
+    # Full-month rates for the "Đơn giá" (unit price) column — always the full rate even
+    # for half-month vehicles, matching the BIZONE template.
+    full_month_rates: dict[str, int] = {
+        rc.vehicle_type: int(rc.amount)
+        for rc in list_rate_cards(session, tenant_id)
+        if rc.billing_unit == "full_month"
+    }
+
+    companies = directory.get_companies(session, tenant_id, {company_id})
+    company = companies.get(company_id)
+    company_name = company.name if company else ""
+
+    def _fmt(v: int) -> str:
+        """Whole VND, dotted the Vietnamese way: 2750000 → 2.750.000."""
+        return f"{v:,}".replace(",", ".")
+
+    rows: list[VehicleListRow] = []
+    scooter_factor = 0.0
+    car_factor = 0.0
+    company_fee = 0
+
+    for v, basis, amt, _vat_amt, _total, _rate_missing in priced:
+        unit_rate = full_month_rates.get(v.vehicle_type, 0)
+        rows.append(
+            VehicleListRow(
+                card_code=v.card_code or "",
+                member_name=v.member_name,
+                plate=v.plate,
+                vehicle_type_vi="Ô tô" if v.vehicle_type == "car" else "Xe máy",
+                brand_model=v.brand_model or "",
+                start_date=v.start_date.strftime("%d/%m/%Y"),
+                end_date=v.end_date.strftime("%d/%m/%Y") if v.end_date else "",
+                card_status="Đang dùng",
+                factor="1.0" if basis == "full" else "0.5",
+                unit_rate=_fmt(unit_rate),
+                amount=_fmt(amt),
+                note="",
+            )
+        )
+        if v.vehicle_type == "scooter":
+            scooter_factor += 1.0 if basis == "full" else 0.5
+        else:
+            car_factor += 1.0 if basis == "full" else 0.5
+        company_fee += amt
+
+    return render_parking_vehicle_list_pdf(
+        company_name=company_name,
+        year=year,
+        month=month,
+        rows=rows,
+        scooter_factor=scooter_factor,
+        car_factor=car_factor,
+        company_fee=company_fee,
+    )
+
+
+def build_notice_invoice_pdf(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+) -> bytes:
+    """Build the PAYMENT REQUEST invoice PDF for a notice (US-20).
+
+    Uses the notice's period, company and notice_number to gather data.
+    Invoice date = 1st of the month after the billing month.
+    Due date = 10th of that same month.
+    Issuer and bank details come from config defaults (billing_invoice_* settings).
+    """
+    import deeco.modules.directory.service as directory
+    import deeco.modules.parking.service as parking
+    from deeco.core.config import Settings
+    from deeco.modules.billing.invoice_pdf import (
+        BankInfo,
+        IssuerInfo,
+        render_payment_request_pdf,
+    )
+
+    notice = _get_notice(session, tenant_id, notice_id)
+    year = notice.period_year
+    month = notice.period_month
+
+    # Invoice date = 1st of next month; due date = 10th of that month.
+    inv_year = year + 1 if month == 12 else year
+    inv_month = 1 if month == 12 else month + 1
+    invoice_date = date(inv_year, inv_month, 1).strftime("%d/%m/%Y")
+    due_date = date(inv_year, inv_month, 10).strftime("%d/%m/%Y")
+
+    # Buyer company from directory.
+    buyer_name = ""
+    buyer_address = ""
+    buyer_tax = ""
+    if notice.company_id is not None:
+        companies = directory.get_companies(session, tenant_id, {notice.company_id})
+        company = companies.get(notice.company_id)
+        if company:
+            buyer_name = company.name
+            buyer_address = company.billing_address or ""
+            buyer_tax = company.tax_code or ""
+
+    # Priced vehicles and card fees for this company in this billing month.
+    billing_month = date(year, month, 1)
+    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, notice.company_id)
+    all_card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
+    # Card fees are for all companies; filter to this notice's company.
+    company_card_fees = (
+        [cf for cf in all_card_fees if cf.company_id == notice.company_id]
+        if notice.company_id is not None
+        else []
+    )
+
+    lines, totals = _build_invoice_lines(priced, company_card_fees, year, month)
+
+    # Fixed issuer / bank from config — override via BILLING_INVOICE_* env vars if needed.
+    s = Settings()
+    issuer = IssuerInfo(
+        name=s.billing_invoice_issuer_name,
+        address=s.billing_invoice_issuer_address,
+        city=s.billing_invoice_issuer_city,
+        tax=s.billing_invoice_issuer_tax,
+    )
+    bank = BankInfo(
+        payee_name=s.billing_invoice_payee_name,
+        bank_name=s.billing_invoice_bank_name,
+        bank_account=s.billing_invoice_bank_account,
+        reg_footer=s.billing_invoice_reg_footer,
+    )
+
+    return render_payment_request_pdf(
+        buyer_name=buyer_name,
+        buyer_address=buyer_address,
+        buyer_tax=buyer_tax,
+        invoice_number=notice.notice_number or "",
+        invoice_date=invoice_date,
+        due_date=due_date,
+        lines=lines,
+        totals=totals,
+        issuer=issuer,
+        bank=bank,
     )

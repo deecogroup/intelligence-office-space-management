@@ -766,6 +766,16 @@ export function AiReadPanel({ detail }: { detail: RequestDetail }) {
   );
 }
 
+/** The owner's email the request gives; "The sender's own vehicle" when the email says
+ * it is theirs; null when it is still missing. */
+function ownerEmail(
+  email: string | null | undefined,
+  isSender: boolean | undefined,
+): string | null {
+  if (email) return email;
+  return isSender ? "The sender's own vehicle" : null;
+}
+
 /** A request for several vehicles: one row each, with what it still lacks. */
 function VehicleTable({
   vehicles,
@@ -781,6 +791,7 @@ function VehicleTable({
         <tr>
           <th>#</th>
           <th>{FIELD_NAMES.vehicle_owner}</th>
+          <th>{FIELD_NAMES.owner_email}</th>
           <th>Plate</th>
           <th>{FIELD_NAMES.vehicle_model}</th>
           <th>Type</th>
@@ -790,7 +801,10 @@ function VehicleTable({
         {vehicles.map((v, i) => (
           <tr key={i}>
             <td>{i + 1}</td>
-            <td>{v.vehicle_owner ?? missing}</td>
+            <td>
+              {v.vehicle_owner ?? (v.owner_is_sender ? "The sender" : missing)}
+            </td>
+            <td>{ownerEmail(v.owner_email, v.owner_is_sender) ?? missing}</td>
             <td>
               {v.plate ? (
                 <>
@@ -862,7 +876,14 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
           ) : (
             <>
               <dt>{FIELD_NAMES.vehicle_owner}</dt>
-              <dd>{e.vehicle_owner ?? notFound}</dd>
+              <dd>
+                {e.vehicle_owner ??
+                  (e.owner_is_sender ? "The sender" : notFound)}
+              </dd>
+              <dt>{FIELD_NAMES.owner_email}</dt>
+              <dd>
+                {ownerEmail(e.owner_email, e.owner_is_sender) ?? notFound}
+              </dd>
               <dt>Plate</dt>
               <dd>
                 {e.plate ? (
