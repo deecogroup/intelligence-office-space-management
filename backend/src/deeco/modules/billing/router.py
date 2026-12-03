@@ -20,6 +20,7 @@ from deeco.modules.billing import service
 from deeco.modules.billing.schemas import (
     ApproveNoticeRequest,
     CorrectionRead,
+    EditNoticeLinesRequest,
     EscalateInput,
     EscalationOutcomeInput,
     EscalationRead,
@@ -27,9 +28,12 @@ from deeco.modules.billing.schemas import (
     HoldingReplyRead,
     NoticeDetail,
     NoticeRead,
+    NoticeSendRecord,
+    PaidRequest,
     RateCardRead,
     RateCardUpsert,
     RecheckResult,
+    ResendRequest,
     SendQuota,
     SendReadyRequest,
     SendReadyResult,
@@ -195,6 +199,116 @@ def get_notice(
 ):
     """Return a notice with its full line detail."""
     return service.get_notice(session, tenant_id, notice_id)
+
+
+# ---------------------------------------------------------------------------
+# Admin-ops (DC-61 notice-admin-ops)
+# ---------------------------------------------------------------------------
+
+
+@router.put("/notices/{notice_id}/lines", response_model=NoticeDetail)
+def update_notice_lines(
+    notice_id: uuid.UUID,
+    data: EditNoticeLinesRequest,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Add, update or delete lines on a draft or approved notice (A2).
+
+    Refused for sent or superseded notices. Each kept line's vat_amount defaults to
+    billing_vat_percent applied to the amount (rounded half-up); pass vat_amount to override.
+    Sets manually_adjusted=True on the notice; re-generating the month's notices skips
+    manually-adjusted drafts.
+    """
+    result = service.update_notice_lines(session, tenant_id, notice_id, data, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/correction", response_model=NoticeDetail, status_code=201)
+def create_manual_correction(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Create an editable correction of a sent notice (B1).
+
+    The original must be 'sent'. The correction starts as 'proposed', can be hand-edited via
+    PUT /lines (A2), and is approved via POST /corrections/{id}/approve (accounting required,
+    same rules as US-14). Sending the approved correction supersedes the original.
+    Returns the correction detail. Idempotent: a second call returns the existing correction.
+    """
+    result = service.create_manual_correction(session, tenant_id, notice_id, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/paid", response_model=NoticeRead)
+def mark_paid(
+    notice_id: uuid.UUID,
+    data: PaidRequest,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Record the date a notice was paid (C1). The notice must be 'sent'."""
+    result = service.mark_paid(session, tenant_id, notice_id, paid_on=data.paid_on, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/unpaid", response_model=NoticeRead)
+def mark_unpaid(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Clear the payment date on a notice (C1). Refused if the notice is not marked paid."""
+    result = service.mark_unpaid(session, tenant_id, notice_id, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/resend", response_model=NoticeRead)
+def resend_notice(
+    notice_id: uuid.UUID,
+    data: ResendRequest,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Resend a sent notice by email (up to RESEND_LIMIT times).
+
+    Uses a new idempotency key for each resend. If `to` is given in the body, it overrides
+    the recipient list for this resend only; the stored email_to is never changed.
+    """
+    account, adapter = _sender(request, session, tenant_id)
+    result = service.resend_notice(
+        session,
+        tenant_id,
+        notice_id,
+        to_override=data.to,
+        account=account,
+        adapter=adapter,
+        actor=user.id,
+    )
+    session.commit()
+    return result
+
+
+@router.get("/notices/{notice_id}/sends", response_model=list[NoticeSendRecord])
+def list_notice_sends(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Return the full send history of a notice (original send + each resend)."""
+    return service.list_notice_sends(session, tenant_id, notice_id)
 
 
 # ---------------------------------------------------------------------------

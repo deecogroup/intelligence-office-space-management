@@ -1163,27 +1163,35 @@ class TestInvoiceDates:
         assert pdf_bytes[:4] == b"%PDF"
         assert len(pdf_bytes) > 1000
 
-    def test_invoice_date_is_first_of_next_month(self, priced: TestClient, monkeypatch):
-        """Billing 11/2026 → invoice_date passed to renderer = '01/12/2026'."""
-        captured = self._capture_renderer(monkeypatch)
-        _generate(priced)
-        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
-        lotus_id = uuid.UUID(lotus["id"])
-        with Session(priced.app.state.engine) as session:
-            set_tenant(session, BEBEE)
-            billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
-        assert captured.get("invoice_date") == "01/12/2026"
+    def test_invoice_date_is_today(self, priced: TestClient, monkeypatch):
+        """invoice_date passed to renderer is today (the date the PDF is built), not a fixed date.
+        DC-61 changed from 1st-of-next-month to send-date (today).
+        """
+        from datetime import date
 
-    def test_due_date_is_10th_of_next_month(self, priced: TestClient, monkeypatch):
-        """Billing 11/2026 → due_date passed to renderer = '10/12/2026'."""
         captured = self._capture_renderer(monkeypatch)
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         lotus_id = uuid.UUID(lotus["id"])
+        today = date.today()
         with Session(priced.app.state.engine) as session:
             set_tenant(session, BEBEE)
             billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
-        assert captured.get("due_date") == "10/12/2026"
+        assert captured.get("invoice_date") == today.strftime("%d/%m/%Y")
+
+    def test_due_date_is_nine_days_after_invoice_date(self, priced: TestClient, monkeypatch):
+        """due_date = invoice_date + 9 days (10-day inclusive window). DC-61 changed from 10th."""
+        from datetime import date, timedelta
+
+        captured = self._capture_renderer(monkeypatch)
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        lotus_id = uuid.UUID(lotus["id"])
+        today = date.today()
+        with Session(priced.app.state.engine) as session:
+            set_tenant(session, BEBEE)
+            billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
+        assert captured.get("due_date") == (today + timedelta(days=9)).strftime("%d/%m/%Y")
 
     def test_notice_number_used_as_invoice_number(self, priced: TestClient, monkeypatch):
         """The notice's notice_number is passed as invoice_number to the renderer."""

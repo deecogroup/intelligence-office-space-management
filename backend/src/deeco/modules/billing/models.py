@@ -5,13 +5,14 @@ Enum-like columns are stored as Text with a CheckConstraint (same pattern as par
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKeyConstraint,
     Index,
@@ -159,6 +160,9 @@ class Notice(TenantRow, Base):
     proposed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Date when the customer marked this notice as paid (C1); NULL if unpaid.
+    paid_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+
     # JSON snapshot of the rate card amounts used when the notice was generated.
     # Shape: {"rates": {"scooter_full_month": "250000.00", "car_full_month": "1200000.00", ...}}
     # The car figure is a placeholder used in demos and tests, not a confirmed rate (ask Vy Phan).
@@ -304,3 +308,42 @@ class DisputeEscalation(TenantRow, Base):
     outcome_note: Mapped[str | None] = mapped_column(Text)
     resolved_by: Mapped[str | None] = mapped_column(Text)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# Send kinds: original send and each resend.
+NOTICE_SEND_KINDS = ("original", "resend")
+# Send outcomes logged in billing_notice_sends.
+NOTICE_SEND_STATUSES = ("sent", "failed")
+
+
+class NoticeSend(TenantRow, Base):
+    """Log of every send (original + resends) of a billing notice (admin-ops DC-61).
+
+    `created_by` = actor (staff user id or 'system').
+    `created_at` = when the row was inserted (≈ send time).
+    to_addresses is the list of recipient addresses for that specific send.
+    kind: 'original' for the first send, 'resend' for subsequent ones.
+    status: 'sent' or 'failed'.
+    """
+
+    __tablename__ = "billing_notice_sends"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_billing_notice_sends_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "notice_id"],
+            ["billing_notices.tenant_id", "billing_notices.id"],
+            name="fk_billing_notice_sends_notice",
+            ondelete="CASCADE",
+        ),
+        Index("ix_billing_notice_sends_tenant_notice", "tenant_id", "notice_id"),
+        CheckConstraint(_in("kind", NOTICE_SEND_KINDS), name="ck_billing_notice_sends_kind"),
+        CheckConstraint(_in("status", NOTICE_SEND_STATUSES), name="ck_billing_notice_sends_status"),
+    )
+
+    notice_id: Mapped[uuid.UUID] = mapped_column()
+    # Recipients for this specific send, as a JSON list of address strings.
+    to_addresses: Mapped[list] = mapped_column(JSON)
+    # 'original' for the initial notice.send, 'resend' for POST /resend calls.
+    kind: Mapped[str] = mapped_column(Text)
+    # 'sent' when the email left; 'failed' when it did not.
+    status: Mapped[str] = mapped_column(Text)

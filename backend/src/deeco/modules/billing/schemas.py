@@ -1,7 +1,7 @@
 """Pydantic schemas for the billing module (US-20, US-13, US-14)."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -101,6 +101,15 @@ class NoticeRead(BaseModel):
     # with any is held: it cannot be approved until the rate is set and notices are made
     # again for the month.
     missing_rates: list[str] = []
+    # Admin-ops (DC-61 notice-admin-ops):
+    # issue_date: the date the notice was sent (None if not sent yet).
+    # due_date:   issue_date + 9 days (10-day inclusive window); None if not sent.
+    issue_date: date | None = None
+    due_date: date | None = None
+    # Date the customer's payment was recorded; None if unpaid (C1).
+    paid_at: date | None = None
+    # True when lines were manually adjusted via PUT /notices/{id}/lines (A2).
+    manually_adjusted: bool = False
 
 
 class NoticeDetail(NoticeRead):
@@ -277,3 +286,59 @@ class HoldingReplyRead(BaseModel):
     reply_drafts: list[ReplyDraft]
     # Who accounting are: the configured addresses (for the screen's "Accounting are told").
     accounting_configured: bool
+
+
+# ---------------------------------------------------------------------------
+# Notice admin-ops (DC-61 notice-admin-ops)
+# ---------------------------------------------------------------------------
+
+
+class EditNoticeLineItem(BaseModel):
+    """One line being created, updated or deleted in PUT /notices/{id}/lines (A2).
+
+    If `id` is given, the existing line is updated or deleted; without it a new line is
+    added. `delete=True` removes the line. `vat_percent` is the VAT rate as a whole number
+    (e.g. 10 for 10%); if omitted it defaults to `billing_vat_percent`. The VAT amount and
+    total are computed from `amount` and this rate (rounded half-up).
+    """
+
+    id: uuid.UUID | None = None
+    line_type: str = "allocation"
+    vehicle_type: str | None = None
+    billing_unit: str | None = None
+    description: str | None = None
+    amount: int
+    vat_percent: int | None = None
+    delete: bool = False
+
+
+class EditNoticeLinesRequest(BaseModel):
+    """Body for PUT /notices/{id}/lines (A2)."""
+
+    lines: list[EditNoticeLineItem] = Field(min_length=1)
+
+
+class PaidRequest(BaseModel):
+    """Body for POST /notices/{id}/paid (C1)."""
+
+    paid_on: date
+
+
+class ResendRequest(BaseModel):
+    """Body for POST /notices/{id}/resend (admin-ops).
+
+    `to`: override recipient list for this resend only; if omitted the stored email_to
+    is used. The stored email_to is never overwritten by a resend.
+    """
+
+    to: list[str] | None = None
+
+
+class NoticeSendRecord(BaseModel):
+    """One entry in the notice send history, returned by GET /notices/{id}/sends."""
+
+    to: list[str]
+    sent_at: datetime
+    actor: str
+    status: str  # 'sent' | 'failed'
+    kind: str  # 'original' | 'resend'
