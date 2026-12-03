@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, SectionHeader } from "@/components/ops";
+import { ImportButton } from "@/features/imports/import-links";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
@@ -210,6 +211,7 @@ export function ParkingSpacesPage() {
       <SectionHeader
         title="Parking spaces"
         lead="Car and scooter spaces BeBee allocates by month. Each space has a number within its zone."
+        extra={<ImportButton kind="spaces" />}
         addLabel="Add parking space"
         onAdd={() => setAdding(true)}
       />

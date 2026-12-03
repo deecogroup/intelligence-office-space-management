@@ -25,8 +25,7 @@ import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { ApiError, errorMessage } from "@/lib/api";
 import { useRouter } from "next/navigation";
 import { CompanyDetail, MemberDetail } from "./detail-panels";
-import { ImportButton } from "./import-parking-list";
-import { MEMBER_IMPORT_HREF } from "./import-member-list";
+import { ImportButton } from "@/features/imports/import-links";
 import type { CompanyListItem, MemberListItem, VehicleListItem } from "./types";
 
 type Kind = "companies" | "members" | "vehicles";
@@ -397,7 +396,7 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
         title="Customer companies"
         lead="The tenants in the building. Deactivating keeps their history for parking and billing."
         addLabel="Add company"
-        extra={<ImportButton />}
+        extra={<ImportButton kind="companies" />}
         onAdd={() => setEditing("new")}
       />
       <Split
@@ -528,11 +527,6 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
 
 // Members
 
-function ImportMembersButton() {
-  const router = useRouter();
-  return <Button onClick={() => router.push(MEMBER_IMPORT_HREF)}>Import members with emails</Button>;
-}
-
 type MemberForm = Pick<
   MemberListItem,
   "company_id" | "full_name" | "email" | "phone" | "role" | "job_title" | "is_company_contact"
@@ -610,12 +604,7 @@ function MembersTab({ tenantId }: { tenantId: string }) {
         title="Members"
         lead="People working at customer companies. Their email address is how the AI recognises who wrote in."
         addLabel="Add member"
-        extra={
-          <>
-            <ImportMembersButton />
-            <ImportButton />
-          </>
-        }
+        extra={<ImportButton kind="members" />}
         onAdd={() => setEditing("new")}
       />
       <Split
@@ -818,7 +807,7 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
         title="Vehicles"
         lead="Cars and scooters registered to members. Plates are checked against bookings at the gate."
         addLabel="Add vehicle"
-        extra={<ImportButton />}
+        extra={<ImportButton kind="vehicles" />}
         onAdd={() => setEditing("new")}
       />
       <ListCard title={`${rows.length} vehicles`} toolbar={toolbar}>

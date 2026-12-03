@@ -5,6 +5,7 @@ import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, SectionHeader } from "@/components/ops";
+import { ImportButton } from "@/features/imports/import-links";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { type Zone, VEHICLE_TYPE_NAMES, zoneSpacesHref } from "./types";
@@ -126,6 +127,7 @@ export function ParkingZonesPage() {
       <SectionHeader
         title="Zones"
         lead="Zones group parking spaces by vehicle type. Add, rename or delete a zone here. Click a zone to open its spaces."
+        extra={<ImportButton kind="spaces" />}
         addLabel="Add zone"
         onAdd={() => setZoneForm("new")}
       />
