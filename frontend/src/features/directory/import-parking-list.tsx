@@ -8,7 +8,7 @@ import { type ReactNode, createContext, useContext, useState } from "react";
 import { Chip, SectionHeader, StatTile } from "@/components/ops";
 import { useDevTenant } from "@/features/dev-tenant";
 import { downloadCheckedFile } from "@/features/imports/checked-file";
-import { type CellEdit, type EditField, RowEditor, editKey } from "@/features/imports/row-editor";
+import { type CellEdit, type EditField, EditButton, RowEditor, editKey } from "@/features/imports/row-editor";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { apiRequest, errorMessage } from "@/lib/api";
 import type { ImportCompany, ImportReport, ImportRow } from "./types";
@@ -299,7 +299,7 @@ function ImportParkingList({
       )}
       {editing && checked && (
         <RowEditor
-          title={`Correct row ${editing.row}${editing.stt ? ` (STT ${editing.stt})` : ""}`}
+          title={`Edit row ${editing.row}${editing.stt ? ` (STT ${editing.stt})` : ""}`}
           problems={editing}
           fields={editFields(checked, editing)}
           onSave={(changed) => saveRow(checked, editing, changed)}
@@ -435,12 +435,7 @@ function RowCell({ row }: { row: ImportRow }) {
     <>
       {row.row}
       {row.stt && <small className="import-sub">STT {row.stt}</small>}
-      {edited && <small className="import-sub import-edited">Corrected</small>}
-      {editing && (hasErrors(row) || hasWarnings(row) || edited) && (
-        <Button type="link" size="small" className="import-edit" onClick={() => editing.onEdit(row)}>
-          Correct
-        </Button>
-      )}
+      {edited && <small className="import-sub import-edited">Edited</small>}
     </>
   );
 }
@@ -489,14 +484,29 @@ const ROW_COLUMNS: TableColumnsType<ImportRow> = [
 ];
 
 function RowsTable({ rows }: { rows: ImportRow[] }) {
+  const editing = useContext(Editing);
+  // Any row can be edited on the check screen, not only one with a problem.
+  const columns: TableColumnsType<ImportRow> = editing
+    ? [
+        ...ROW_COLUMNS,
+        {
+          title: "",
+          key: "edit",
+          width: 84,
+          fixed: "right",
+          align: "center",
+          render: (_, r) => <EditButton label={`Edit row ${r.row}`} onClick={() => editing.onEdit(r)} />,
+        },
+      ]
+    : ROW_COLUMNS;
   return (
     <Table<ImportRow>
       rowKey="row"
       size="small"
-      columns={ROW_COLUMNS}
+      columns={columns}
       dataSource={rows}
       pagination={false}
-      scroll={{ x: 1000 }}
+      scroll={{ x: editing ? 1084 : 1000 }}
       rowClassName={(r) => (hasErrors(r) ? "import-row-error" : "")}
     />
   );

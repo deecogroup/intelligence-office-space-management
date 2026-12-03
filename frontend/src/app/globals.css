@@ -454,8 +454,10 @@ td .ap-checks { margin-top: 12px; }
 .import-result:last-child { border-bottom: 0; }
 .import-skipped { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; padding: 10px 14px; background: #f6f8fa; border: 1px solid var(--ops-border); font-size: 13px; color: var(--ops-muted); }
 .import-skipped strong { color: #3e4e5c; font-weight: 600; }
-.import-edit.ant-btn { display: block; height: auto; margin-top: 4px; padding: 0; font-size: 13px; }
+.import-edit.ant-btn { gap: 4px; font-size: 13px; font-weight: 500; }
 .import-edited { color: #26408a; font-weight: 600; }
+.import-order { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.import-order-step { display: inline-flex; align-items: center; gap: 6px; }
 .import-editor-problems { display: grid; gap: 4px; margin-bottom: 14px; padding: 10px 12px; background: #fbfbfc; border: 1px solid var(--ops-border); }
 .import-editor-form .ant-form-item { margin-bottom: 12px; }
 .import-editor-two { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }

@@ -8,11 +8,11 @@ import { Chip, SectionHeader, StatTile } from "@/components/ops";
 import { useDevTenant } from "@/features/dev-tenant";
 import { apiRequest, errorMessage } from "@/lib/api";
 import { downloadCheckedFile } from "./checked-file";
-import { type CellEdit, type EditField, RowEditor, editKey } from "./row-editor";
-import type { ImportReport, RowReport, RowStatus, SheetKind, SheetReport } from "./types";
+import { type CellEdit, type EditField, EditButton, RowEditor, editKey } from "./row-editor";
+import type { ImportEffects, ImportReport, RowReport, RowStatus, SheetKind, SheetReport } from "./types";
 
 /**
- * Data import (#79): the Whole workbook, Companies, Members and Vehicles tabs. Same steps as
+ * Data import (#79): the Whole workbook, Companies, Members, Vehicles and Parking spaces tabs. Same steps as
  * the monthly parking list: upload, check (a dry run that saves nothing), then load every row
  * without an error. The server finds each sheet's kind, checks and loads; this page shows
  * what it reports, sheet by sheet, and can download the file with each row's result.
@@ -42,7 +42,7 @@ const NEVER_CHANGED: [string, ReactNode] = [
 const PAGES: Record<ImportPageKind, Page> = {
   workbook: {
     title: "Import a workbook",
-    lead: "Load companies, members and vehicles, and the monthly parking list, from one Excel file with a sheet for each. Each sheet is recognised and loaded in the right order.",
+    lead: "Load companies, members, vehicles and parking spaces with their holders, and the monthly parking list, from one Excel file with a sheet for each. Each sheet is recognised and loaded in the right order.",
     panel: "Workbook",
     template: "/templates/import-workbook-template.xlsx",
     drop: "Drop the workbook here, or click to choose a file",
@@ -50,11 +50,11 @@ const PAGES: Record<ImportPageKind, Page> = {
     facts: [
       [
         "Sheets",
-        "Companies, Members, Vehicles and the monthly parking list, recognised by the sheet's name or its header row. Other sheets are skipped and listed.",
+        "Companies, Members, Vehicles, Parking spaces and the monthly parking list, recognised by the sheet's name or its header row. Other sheets are skipped and listed.",
       ],
       [
         "Order",
-        "Companies first, then members, vehicles and the monthly parking list, so a member's company and a vehicle's owner can be in the same file.",
+        "Companies first, then members, vehicles, parking spaces and the monthly parking list, so a member's company, a vehicle's owner and a space's holder can be in the same file.",
       ],
       ["Rows", "Every row without an error loads. A row with an error is skipped on its own, with the reason."],
       NEVER_CHANGED,
@@ -63,6 +63,7 @@ const PAGES: Record<ImportPageKind, Page> = {
       { href: "/admin/companies", label: "View companies" },
       { href: "/admin/members", label: "View members" },
       { href: "/admin/vehicles", label: "View vehicles" },
+      { href: "/admin/spaces", label: "View spaces" },
     ],
   },
   companies: {
@@ -126,6 +127,36 @@ const PAGES: Record<ImportPageKind, Page> = {
     ],
     links: [{ href: "/admin/vehicles", label: "View vehicles" }],
   },
+  spaces: {
+    title: "Import parking spaces",
+    lead: "Add zones and parking spaces from a spreadsheet, with the vehicle that holds each space today. The file is checked first; nothing is saved until you load it.",
+    panel: "Parking space list",
+    template: "/templates/parking-space-list-template.xlsx",
+    drop: "Drop the parking space list here, or click to choose a file",
+    note: "Excel file (.xlsx), up to 5 MB and 2,000 rows, in the parking space list template.",
+    facts: [
+      [
+        "Columns",
+        "Zone and Space number are required. Vehicle type is needed only for a new zone. Holder plate, card code, card issued on, start date and end date describe who holds the space now.",
+      ],
+      [
+        "Holders",
+        "A holder plate registers the space to that vehicle from the start date (dd/mm/yyyy, may be past), with the usual checks: no other registration on those dates, a space not held for the waitlist, the company's space limit. The space still loads if its registration cannot.",
+      ],
+      [
+        "Cards",
+        "A card code is issued from stock, or added when it is not saved yet. No code means no card: a card is never taken from stock by itself.",
+      ],
+      [
+        "After loading",
+        "New spaces left free are offered to customers on the waitlist, as when a space is added by hand. Saved registrations are never ended, moved or changed.",
+      ],
+    ],
+    links: [
+      { href: "/admin/spaces", label: "View spaces" },
+      { href: "/admin/registration", label: "View registrations" },
+    ],
+  },
 };
 
 type Filter = "all" | "errors" | "warnings";
@@ -134,7 +165,12 @@ const plural = (n: number, word: string) =>
   `${n.toLocaleString("en-US")} ${n === 1 ? word : word.endsWith("y") ? `${word.slice(0, -1)}ies` : `${word}s`}`;
 const joinAnd = (parts: string[]) => parts.join(", ").replace(/, ([^,]*)$/, " and $1");
 const hasWarnings = (row: RowReport) => row.warnings.length > 0;
-const willSave = (row: RowReport) => row.status === "new" || row.status === "filled";
+const saves = (status: RowStatus | null) => status === "new" || status === "filled";
+const fails = (status: RowStatus | null) => status === "error" || status === "skipped";
+/** The row saves something: its own record, or the second one (a space's registration). */
+const willSave = (row: RowReport) => saves(row.status) || saves(row.linked_status);
+/** The row, or its second record, will not load. */
+const hasProblem = (row: RowReport) => fails(row.status) || fails(row.linked_status);
 const checkedSheets = (report: ImportReport) => report.sheets.filter((s) => s.status === "checked");
 const allRows = (report: ImportReport) => checkedSheets(report).flatMap((s) => s.rows);
 
@@ -146,16 +182,18 @@ function tally(rows: RowReport[]) {
     new: count("new"),
     filled: count("filled"),
     matched: count("matched"),
-    skipped: rows.filter((r) => r.status === "error" || r.status === "skipped").length,
+    skipped: rows.filter(hasProblem).length,
     ready: rows.filter(willSave).length,
+    linked: rows.filter((r) => saves(r.linked_status)).length,
   };
 }
 
-/** "3 new and 1 filled", or "" when nothing changes. */
+/** "3 new, 1 filled and 2 registrations", or "" when nothing changes. */
 function changesText(t: ReturnType<typeof tally>, done = false) {
   const parts = [
     t.new ? `${t.new.toLocaleString("en-US")} ${done ? "added" : "new"}` : null,
     t.filled ? `${t.filled.toLocaleString("en-US")} filled in` : null,
+    t.linked ? plural(t.linked, done ? "registration" : "new registration") : null,
   ];
   return joinAnd(parts.filter((p): p is string => p !== null));
 }
@@ -322,6 +360,7 @@ function ImportSheets({ kind, tenantId }: { kind: ImportPageKind; tenantId: stri
         style={{ maxWidth: 640 }}
         items={[{ title: "Upload the file" }, { title: "Check the rows" }, { title: "Load" }]}
       />
+      {!loaded && kind !== "workbook" && <LoadOrder kind={kind} />}
       {loaded && file ? (
         <LoadedView report={loaded} page={page} fileName={file.name} onAgain={reset} onDownload={download} />
       ) : checked && file ? (
@@ -350,7 +389,7 @@ function ImportSheets({ kind, tenantId }: { kind: ImportPageKind; tenantId: stri
       )}
       {editing && (
         <RowEditor
-          title={`Correct row ${editing.row.row} of ${editing.sheet.name}`}
+          title={`Edit row ${editing.row.row} of ${editing.sheet.name}`}
           problems={editing.row}
           fields={editFields(editing.sheet, editing.row)}
           onSave={(changed) => saveRow(editing.sheet, editing.row, changed)}
@@ -371,6 +410,55 @@ function editFields(sheet: SheetReport, row: RowReport): EditField[] {
       value: row.cells[column.field] ?? null,
       choices: column.choices,
     }));
+}
+
+/** The order records load in, across the one-kind tabs: each needs the ones before it. */
+const ORDER: { kind: SheetKind; label: string; href: string }[] = [
+  { kind: "companies", label: "Companies", href: "/admin/import/companies" },
+  { kind: "members", label: "Members", href: "/admin/import/members" },
+  { kind: "vehicles", label: "Vehicles", href: "/admin/import/vehicles" },
+  { kind: "spaces", label: "Parking spaces", href: "/admin/import/spaces" },
+];
+
+const NEEDS_FIRST: Record<SheetKind, string> = {
+  companies:
+    "Companies come first: members, vehicles and the holders of parking spaces belong to one, so load this file before theirs.",
+  members: "A member's company must be saved first. Load the company list before this file.",
+  vehicles: "A vehicle's owner must be saved first: load the companies, then the members, before this file.",
+  spaces:
+    "A space's holder must be saved first: load the companies, members and vehicles before this file. A space without a holder needs nothing first.",
+};
+
+/**
+ * The load order on a one-kind tab (#79). A file loaded too early is not harmful: its rows
+ * show "not found" errors, and loading it again later matches the rows already saved.
+ */
+function LoadOrder({ kind }: { kind: SheetKind }) {
+  return (
+    <Alert
+      type="info"
+      showIcon
+      title={
+        <span className="import-order">
+          <span>Load order:</span>
+          {ORDER.map((step, index) => (
+            <span key={step.kind} className="import-order-step">
+              {index > 0 && <span aria-hidden="true">→</span>}
+              {step.kind === kind ? <strong>{step.label}</strong> : <Link href={step.href}>{step.label}</Link>}
+            </span>
+          ))}
+        </span>
+      }
+      description={
+        <>
+          {NEEDS_FIRST[kind]} To load them all at once, in the right order, use{" "}
+          <Link href="/admin/import">Whole workbook</Link>. A file loaded too early does no harm: its rows show
+          &quot;not found&quot; errors, and loading it again later matches the rows already saved instead of adding them
+          twice.
+        </>
+      }
+    />
+  );
 }
 
 function UploadView({
@@ -516,10 +604,37 @@ const DID: Record<RowStatus, [string, Parameters<typeof Chip>[0]["tone"]]> = {
   skipped: ["Skipped", "danger"],
 };
 
-function RowResult({ row, result }: { row: RowReport; result: boolean }) {
-  if (result && willSave(row) && !row.loaded) return <Chip tone="danger">Not saved</Chip>;
+function RowResult({ row, result, spaces }: { row: RowReport; result: boolean; spaces: boolean }) {
+  if (result && saves(row.status) && !row.loaded) return <Chip tone="danger">Not saved</Chip>;
+  if (row.linked_status !== null && !fails(row.status)) return <BothResult row={row} result={result} />;
+  if (spaces && row.status === "new") return <Chip tone="new">{result ? "Space added" : "Add space"}</Chip>;
   const [text, tone] = (result ? DID : WILL)[row.status];
   return <Chip tone={tone}>{text}</Chip>;
+}
+
+type Tone = Parameters<typeof Chip>[0]["tone"];
+
+/**
+ * A row that also registers the space's holder: one phrase for both records, so the space and
+ * its registration read in one place. The reason a registration is skipped is in Problems.
+ */
+function BothResult({ row, result }: { row: RowReport; result: boolean }) {
+  const linked = row.linked_status as RowStatus;
+  const addsSpace = saves(row.status);
+  const addsLinked = saves(linked) && (!result || row.linked_loaded);
+  const skipsLinked = fails(linked) || (saves(linked) && result && !row.linked_loaded);
+  const [will, did, tone]: [string, string, Tone] = addsSpace
+    ? addsLinked
+      ? ["Add space + registration", "Space + registration added", "new"]
+      : skipsLinked
+        ? ["Add space only", "Space added, registration skipped", "warn"]
+        : ["Will add", "Added", "new"]
+    : addsLinked
+      ? ["Add registration", "Registration added", "new"]
+      : skipsLinked
+        ? ["Skip registration", "Registration skipped", "danger"]
+        : ["Already saved", "Already saved", "inactive"];
+  return <Chip tone={tone}>{result ? did : will}</Chip>;
 }
 
 /** Column widths in pixels; text wraps inside them and the table scrolls sideways if needed. */
@@ -538,6 +653,12 @@ const WIDTHS: Record<string, number> = {
   job_title: 120,
   role: 110,
   total: 100,
+  zone: 110,
+  number: 110,
+  card_code: 100,
+  card_issued_on: 110,
+  start_date: 105,
+  end_date: 105,
 };
 const widthOf = (field: string) => WIDTHS[field] ?? 95;
 
@@ -545,8 +666,6 @@ type Editing = {
   editedRows: Set<string>;
   onEdit: (sheet: SheetReport, row: RowReport) => void;
 };
-
-const needsLook = (row: RowReport) => row.errors.length > 0 || row.warnings.length > 0;
 
 function rowColumns(sheet: SheetReport, result: boolean, editing?: Editing): TableColumnsType<RowReport> {
   const cells: TableColumnsType<RowReport> = sheet.columns.map((column, index) => ({
@@ -571,7 +690,7 @@ function rowColumns(sheet: SheetReport, result: boolean, editing?: Editing): Tab
         <>
           {r.row}
           {editing?.editedRows.has(editKey({ sheet: sheet.name, row: r.row })) && (
-            <small className="import-sub import-edited">Corrected</small>
+            <small className="import-sub import-edited">Edited</small>
           )}
         </>
       ),
@@ -580,17 +699,9 @@ function rowColumns(sheet: SheetReport, result: boolean, editing?: Editing): Tab
     {
       title: result ? "Result" : "Loading will",
       key: "status",
-      width: 130,
-      render: (_, r) => (
-        <>
-          <RowResult row={r} result={result} />
-          {editing && (needsLook(r) || editing.editedRows.has(editKey({ sheet: sheet.name, row: r.row }))) && (
-            <Button type="link" size="small" className="import-edit" onClick={() => editing.onEdit(sheet, r)}>
-              Correct
-            </Button>
-          )}
-        </>
-      ),
+      // A space row's phrase also covers its holder's registration ("Add space only").
+      width: sheet.linked_label ? 170 : 130,
+      render: (_, r) => <RowResult row={r} result={result} spaces={sheet.linked_label !== null} />,
     },
     {
       title: "Problems",
@@ -598,6 +709,21 @@ function rowColumns(sheet: SheetReport, result: boolean, editing?: Editing): Tab
       width: 340,
       render: (_, r) => <Problems row={r} />,
     },
+    // Any row can be edited on the check screen, not only one with a problem.
+    ...(editing
+      ? [
+          {
+            title: "",
+            key: "edit",
+            width: 84,
+            fixed: "right" as const,
+            align: "center" as const,
+            render: (_: unknown, r: RowReport) => (
+              <EditButton label={`Edit row ${r.row} of ${sheet.name}`} onClick={() => editing.onEdit(sheet, r)} />
+            ),
+          },
+        ]
+      : []),
   ];
 }
 
@@ -627,9 +753,7 @@ function SheetCard({
   result: boolean;
   editing?: Editing;
 }) {
-  const rows = sheet.rows.filter(
-    (r) => filter === "all" || (filter === "errors" ? r.status === "error" || r.status === "skipped" : hasWarnings(r)),
-  );
+  const rows = sheet.rows.filter((r) => filter === "all" || (filter === "errors" ? hasProblem(r) : hasWarnings(r)));
   const t = tally(sheet.rows);
   const warnings = sheet.rows.filter(hasWarnings).length;
   if (!rows.length && filter !== "all") return null;
@@ -661,9 +785,15 @@ function SheetCard({
           showSizeChanger: false,
         }}
         scroll={{
-          x: 64 + 130 + 340 + sheet.columns.reduce((sum, c) => sum + widthOf(c.field), 0),
+          x:
+            64 +
+            130 +
+            340 +
+            (editing ? 84 : 0) +
+            (sheet.linked_label ? 40 : 0) +
+            sheet.columns.reduce((sum, c) => sum + widthOf(c.field), 0),
         }}
-        rowClassName={(r) => (r.status === "error" || r.status === "skipped" ? "import-row-error" : "")}
+        rowClassName={(r) => (fails(r.status) ? "import-row-error" : "")}
         locale={{ emptyText: "The sheet has no rows below its header." }}
       />
     </section>
@@ -744,7 +874,7 @@ function FileBar({
 }
 
 function FilterBar({ rows, filter, onChange }: { rows: RowReport[]; filter: Filter; onChange: (f: Filter) => void }) {
-  const errors = rows.filter((r) => r.status === "error" || r.status === "skipped").length;
+  const errors = rows.filter(hasProblem).length;
   const warnings = rows.filter(hasWarnings).length;
   return (
     <div className="import-actions-row" style={{ justifyContent: "space-between" }}>
@@ -768,6 +898,45 @@ function FilterBar({ rows, filter, onChange }: { rows: RowReport[]; filter: Filt
       />
       <span className="ops-note">Row = the row number in Excel.</span>
     </div>
+  );
+}
+
+/** What loading sets off besides the rows (#79): shown before staff load. */
+function WhatWillHappen({ effects }: { effects: ImportEffects }) {
+  const items: ReactNode[] = [];
+  if (effects.offers) {
+    items.push(
+      `${plural(effects.offers, "new space")} left free will be offered to customers on the waitlist, who are emailed the offer.`,
+    );
+  }
+  if (effects.resumed_requests) {
+    items.push(
+      `${plural(effects.resumed_requests, "request")} from a sender not known yet will be matched to a new member email and go on, with an AI draft for the recent ones.`,
+    );
+  }
+  for (const gap of effects.billing_gaps) {
+    items.push(
+      <>
+        <strong>{gap.company}</strong> will hold spaces but has no {joinAnd(gap.missing)}: payment notices need{" "}
+        {gap.missing.length === 1 ? "it" : "them"}. Add {gap.missing.length === 1 ? "it" : "them"} on the company.
+      </>,
+    );
+  }
+  if (!items.length) return null;
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      title="What will happen when you load"
+      description={
+        <ul className="import-list">
+          {items.map((item, index) => (
+            // The items have no id of their own and never move.
+            <li key={index}>{item}</li>
+          ))}
+        </ul>
+      }
+    />
   );
 }
 
@@ -826,7 +995,13 @@ function CheckView({
             <>
               {t.ready.toLocaleString("en-US")}{" "}
               <small className="import-tile-note">
-                {t.new} new · {t.filled} filled in
+                {[
+                  `${t.new} new`,
+                  t.filled || !t.linked ? `${t.filled} filled in` : null,
+                  t.linked ? plural(t.linked, "registration") : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </small>
             </>
           }
@@ -839,6 +1014,7 @@ function CheckView({
         />
       </div>
       <SheetNotes report={report} />
+      <WhatWillHappen effects={report.effects} />
       {editCount > 0 && (
         <Alert
           type="info"
@@ -866,7 +1042,7 @@ function CheckView({
           {t.skipped > 0 && (
             <>
               <br />
-              {plural(t.skipped, "row")} with errors {t.skipped === 1 ? "is" : "are"} skipped. Correct{" "}
+              {plural(t.skipped, "row")} with errors {t.skipped === 1 ? "is" : "are"} skipped. Edit{" "}
               {t.skipped === 1 ? "it" : "them"} here, or download the checked file to fix{" "}
               {t.skipped === 1 ? "it" : "them"} in Excel.
             </>
@@ -899,17 +1075,26 @@ function LoadedView({
   const [filter, setFilter] = useState<Filter>("all");
   const sheets = checkedSheets(report);
   const rows = allRows(report);
-  const saved = tally(rows.filter((r) => r.loaded && willSave(r)));
-  const left = rows.filter((r) => !r.loaded && r.status !== "matched").length;
+  const saved = {
+    ...tally(rows.filter((r) => r.loaded && saves(r.status))),
+    linked: rows.filter((r) => r.linked_loaded).length,
+  };
+  const left = rows.filter(
+    (r) => (saves(r.status) && !r.loaded) || (saves(r.linked_status) && !r.linked_loaded) || hasProblem(r),
+  ).length;
   return (
     <>
       <Alert
         type={left ? "warning" : "success"}
         showIcon
-        title={saved.rows ? `Saved ${changesText(saved, true)}.` : "Nothing new was saved."}
+        title={changesText(saved, true) ? `Saved ${changesText(saved, true)}.` : "Nothing new was saved."}
         description={`${
           left
             ? `${plural(left, "row")} ${left === 1 ? "was" : "were"} not saved: fix ${left === 1 ? "it" : "them"} and upload the file again. `
+            : ""
+        }${
+          report.effects.offers
+            ? `${plural(report.effects.offers, "new space")} ${report.effects.offers === 1 ? "was" : "were"} offered to customers on the waitlist. `
             : ""
         }Every change is recorded in the history.`}
       />

@@ -1,7 +1,7 @@
 /** The data import report (#79), as `POST /v1/imports` returns it. */
 
 /** The kinds a tab imports on its own; the whole workbook sends no kind. */
-export type SheetKind = "companies" | "members" | "vehicles";
+export type SheetKind = "companies" | "members" | "vehicles" | "spaces";
 
 /**
  * new: adds a record. filled: fills a saved record's empty fields. matched: already saved,
@@ -30,6 +30,13 @@ export type RowReport = {
   errors: string[];
   warnings: string[];
   loaded: boolean;
+  /**
+   * The second record the row makes, when its sheet has one (a space's registration): its
+   * own status and whether it was saved. Its messages are in errors and warnings, after
+   * the sheet's linked_label ("Registration: ...").
+   */
+  linked_status: RowStatus | null;
+  linked_loaded: boolean;
 };
 
 export type SheetReport = {
@@ -47,6 +54,20 @@ export type SheetReport = {
   loaded: number;
   columns: SheetColumn[];
   rows: RowReport[];
+  /** The second record its rows make, counted apart ("Registration"); null when none. */
+  linked_label: string | null;
+  linked_counts: Partial<Record<RowStatus, number>>;
+  linked_loaded: number;
+};
+
+/** What loading sets off besides the rows themselves (#79). */
+export type ImportEffects = {
+  /** New spaces left free that go to customers waiting: planned on a check, made on a load. */
+  offers: number;
+  /** Requests waiting on an unknown sender that a new member email makes known. */
+  resumed_requests: number;
+  /** Companies with holders that miss what payment notices need. */
+  billing_gaps: { company: string; missing: string[] }[];
 };
 
 export type ImportReport = {
@@ -55,4 +76,5 @@ export type ImportReport = {
   /** Problems with the file itself: nothing was read. */
   errors: string[];
   sheets: SheetReport[];
+  effects: ImportEffects;
 };
