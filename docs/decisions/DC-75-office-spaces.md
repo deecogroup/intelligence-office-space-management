@@ -72,9 +72,9 @@
   (`desks`, null when none are drawn, never estimated from size). When there are none, code
   works out `area ÷ OFFICES_M2_PER_SEAT`, rounded down (part of a seat is no seat), from the
   area printed on the plan. The suggestion says which it was ("desks counted" or "from area").
-- `OFFICES_M2_PER_SEAT` is config, default **2 m² per seat** (Di). That is dense: a 30 m² office
-  suggests 15 seats. It is a placeholder until BeBee gives its figure, and staff always
-  confirm or change the number before saving.
+- `OFFICES_M2_PER_SEAT` is config, default **2 m² per seat**, BeBee's figure (confirmed through
+  Di, 3 Dec 2026). A 30 m² office suggests 15 seats; staff always confirm or change the number
+  before saving.
 - Changing it needs no code change (Di): locally `OFFICES_M2_PER_SEAT=…` in `backend/.env`;
   on staging `offices_m2_per_seat` in `infra/envs/staging/terraform.tfvars`, then
   `terraform apply` (the model is `llm_model_detect_rooms` there). Unset keeps the app default.
@@ -137,6 +137,8 @@
 
 ### 7. Private offices carry a monthly service charge per m²
 
+- Confirmed by BeBee through Di, 3 Dec 2026: they charge it, as its own notice line.
+
 - Offices in Vietnam usually charge a management fee (phí quản lý: cleaning, security, common
   areas) per m² per month on top of rent. A private office lease copies
   `service_fee = service_fee_per_m2 × area_m2` (whole đồng, half up). Left empty, no line.
@@ -148,6 +150,9 @@
   separate feature if BeBee wants it.
 
 ### 8. The deposit is recorded on the lease, never on the notice
+
+- Confirmed by BeBee through Di, 3 Dec 2026: 2 months of fees, recorded on the lease, not billed
+  on the notice.
 
 - `deposit` is proposed as `monthly_fee × deposit_months` (plus the service charge for a
   private office) and staff can change it before saving. Staff tick the day it was received and
@@ -174,7 +179,8 @@
 
 ## Questions still open
 
-None. Changes to a money field (7, 8) need BeBee's agreement before PR 4.
+None. BeBee confirmed the service charge (7), the deposit (8) and 2 m² per seat (2a) on
+3 Dec 2026, so PR 4 has no open question left.
 
 ## Delivery: four PRs, each usable on its own
 

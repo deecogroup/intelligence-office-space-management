@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     llm_timeout_detect_rooms_seconds: float = 120.0
     # Office spaces: the floor area one seat needs, to suggest a room's max seats from its
     # area when no desks are drawn on the plan (seats = area ÷ this, rounded down). Staff
-    # always confirm the number. A placeholder until BeBee gives its own figure.
+    # always confirm the number. 2 is BeBee's figure (3 Dec 2026).
     offices_m2_per_seat: Decimal = Field(default=Decimal("2"), gt=0, le=100)
     # Attempts per call for timeouts, rate limits and server errors.
     llm_max_attempts: int = 3
