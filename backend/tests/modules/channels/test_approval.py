@@ -623,7 +623,7 @@ def test_any_member_of_the_company_may_ask_for_a_space(client, make_request, mai
     assert check == {
         "key": "sender",
         "level": "ok",
-        "text": "Sender is allowed to request for Acme",
+        "text": "Sender is allowed to request for Công ty TNHH Acme",
     }
     response = approve(client, request_id, body)
     assert response.status_code == 200, response.text
