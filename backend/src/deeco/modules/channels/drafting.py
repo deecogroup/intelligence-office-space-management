@@ -43,6 +43,7 @@ from deeco.modules.channels import (
     replies,
     service,
     statuses,
+    vehicle_questions,
 )
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
@@ -123,14 +124,20 @@ def draft_request(
         note = None
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None
     asked_before = _asked_before(session, request)
-    to_ask = analysis.needs_asking(extracted, request.type)
+    # DC-51: a change that names no vehicle, or a move to a type the holder has no vehicle
+    # of, is asked about like a missing detail (code decides, from Parking and Directory).
+    vehicle_lines = vehicle_questions.questions(session, request, extracted, target)
+    to_ask = analysis.needs_asking(extracted, request.type) or bool(vehicle_lines)
     if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not to_ask):
         # Nothing left to ask (for example a language switch after the reply came): the
         # instruction follows the details now.
-        instruction = replies.instruction_for(request.type, extracted, asked_before=asked_before)
+        instruction = replies.instruction_for(
+            request.type, extracted, asked_before=asked_before, more_to_ask=bool(vehicle_lines)
+        )
     extra: dict[str, str] = {}
     if instruction in replies.ASK_INSTRUCTIONS:
-        extra["missing_details"] = replies.questions(extracted, request.type, target)
+        lines = [replies.questions(extracted, request.type, target), *vehicle_lines]
+        extra["missing_details"] = replies.DETAIL_SEPARATOR.join(line for line in lines if line)
     # US-24: spaces held already, or to hold now (every detail in, free spaces, a fee).
     held = parking.get_request_holds(session, tenant_id, request_id)
     # Parking is asked once for the free spaces: for the hold and for the paragraph.

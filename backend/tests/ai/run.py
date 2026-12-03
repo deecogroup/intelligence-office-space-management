@@ -64,6 +64,7 @@ NULLABLE = (
 )
 
 VEHICLE_KEYS = ("vehicle_type", "vehicle_owner", "vehicle_model", "plate")
+OPTIONAL_KEYS = ("vehicle_counts", "vehicles", "owner_email", "owner_is_sender")
 
 # Proposed in #41, to agree with the product owner before Gate 3.
 THRESHOLDS = {
@@ -112,11 +113,14 @@ def validate_case(case: dict) -> list[str]:
         problems.append(f"unknown language {case['language']}")
     expected = case["expected"]
     keys = {"type", *NULLABLE, "date_ambiguous", "language", "missing_fields"}
-    # Optional, scored where a case says: how many vehicles per type (analyze_request.v3)
-    # and each vehicle's details when there are several (v4).
-    if set(expected) - {"vehicle_counts", "vehicles"} != keys:
-        problems.append(f"expected keys must be {sorted(keys)} (and vehicle_counts, vehicles)")
+    # Optional, scored where a case says: how many vehicles per type (analyze_request.v3),
+    # each vehicle's details when there are several (v4), and the owner's email and whether
+    # the vehicle is the sender's own (v5).
+    if set(expected) - set(OPTIONAL_KEYS) != keys:
+        problems.append(f"expected keys must be {sorted(keys)} (and {', '.join(OPTIONAL_KEYS)})")
         return problems
+    if not isinstance(expected.get("owner_is_sender", False), bool):
+        problems.append("owner_is_sender must be true or false")
     for item in expected.get("vehicles", []):
         if set(item) != set(VEHICLE_KEYS) or item["vehicle_type"] not in (None, "car", "scooter"):
             problems.append(f"vehicles items need {', '.join(VEHICLE_KEYS)}")
@@ -180,6 +184,8 @@ def mock_answer(case: dict) -> dict:
         "vehicle_type": expected["vehicle_type"],
         # Expected owner and model are written exactly as in the email.
         "vehicle_owner_text": expected["vehicle_owner"],
+        "owner_email_text": expected.get("owner_email"),
+        "owner_is_sender": expected.get("owner_is_sender", False),
         "vehicle_model_text": expected["vehicle_model"],
         "plate_text": _verbatim_plate(expected["plate"], source),
         "start_date_text": _verbatim_date(expected["start_date"], source, today),
@@ -197,6 +203,8 @@ def mock_answer(case: dict) -> dict:
             {
                 "vehicle_type": v["vehicle_type"],
                 "vehicle_owner_text": v["vehicle_owner"],
+                "owner_email_text": None,
+                "owner_is_sender": False,
                 "vehicle_model_text": v["vehicle_model"],
                 "plate_text": _verbatim_plate(v["plate"], source),
             }
@@ -252,6 +260,8 @@ def predicted(analysis: RequestAnalysis) -> dict:
         "language": analysis.language,
         "vehicle_type": x.vehicle_type,
         "vehicle_owner": x.vehicle_owner,
+        "owner_email": x.owner_email,
+        "owner_is_sender": x.owner_is_sender,
         "vehicle_model": x.vehicle_model,
         "plate": x.plate.normalized if x.plate else None,
         "start_date": x.start_date.value.isoformat()
@@ -363,7 +373,7 @@ def score(cases: list[dict], results: list[dict]) -> dict:
                 wrong.append(field)
             if field in NULLABLE and expected[field] is None and got[field] is not None:
                 hallucinated[field] += 1
-        for field in ("vehicle_counts", "vehicles"):
+        for field in OPTIONAL_KEYS:
             if field in expected:
                 same = _same(field, expected[field], got[field])
                 fields[field].append(same)

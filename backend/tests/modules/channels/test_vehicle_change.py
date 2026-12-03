@@ -162,6 +162,8 @@ def test_a_plate_not_in_directory_says_which_vehicle_to_create(seeded: TestClien
     suggestion = body["vehicle_to_create"]
     assert suggestion == {
         "member_id": sid("member:giang"),
+        "owner_name": None,
+        "owner_email": None,
         "plate": "59-K1 555.66",
         "plate_verified": True,
         "brand_model": "Honda Lead",

@@ -17,6 +17,7 @@ action. If the send fails the allocation stays saved and the screen offers to se
 import uuid
 from collections.abc import Callable
 from datetime import date
+from typing import NamedTuple
 
 from sqlalchemy.orm import Session
 
@@ -106,7 +107,9 @@ def proposal(
 ) -> ApprovalProposal:
     """The Approve allocation screen for the request, with staff's choices so far. Reads
     only. A plate that is in no company's vehicles yet is proposed as a new vehicle for the
-    sender (`new_vehicle_type`: staff's car or scooter for it). `vehicle_index` is one
+    vehicle's owner (`owner_of`: the member with the owner's email in the request, or the
+    sender when the email says the vehicle is theirs; `new_vehicle_type`: staff's car or
+    scooter for it). `vehicle_index` is one
     vehicle of a request for several (default the first not approved yet);
     `taken_spaces` and `taken_cards` are what other vehicles of the same approval take."""
     request = _new_space_request(session, tenant_id, request_id)
@@ -158,9 +161,10 @@ def proposal(
             raise BusinessRuleError("This vehicle is not one of the company's active vehicles.")
     else:
         vehicle = _match_plate(session, tenant_id, plate_text, vehicles)
+    owner = owner_of(session, tenant_id, request)
     to_create = None
     if vehicle is None and vehicle_id is None and registered is None:
-        to_create = _vehicle_to_create(request, new_vehicle_type)
+        to_create = _vehicle_to_create(request, new_vehicle_type, owner)
     if vehicle is not None:
         vehicle_type = vehicle.vehicle_type
     elif to_create is not None:
@@ -202,6 +206,24 @@ def proposal(
                 preferred.add(hold.space_id)
             chosen_space = next((c for c in open_spaces if c.space_id in preferred), open_spaces[0])
 
+    # Whose the vehicle is: Directory's owner of the vehicle picked, or the owner the
+    # request names for a new one (None while unknown).
+    if vehicle is not None:
+        owner_name, owner_email = _member_owner(
+            session, tenant_id, vehicle.member_id, vehicle.member_name
+        )
+    elif to_create is not None and to_create.member_id is not None:
+        # Only a known member: an email no member has is the owner check's to explain.
+        owner_name, owner_email = to_create.owner_name, to_create.owner_email
+    else:
+        owner_name, owner_email = None, None
+    # The confirmation names the owner even before they are found: the name the email gives
+    # for a vehicle to add (never an email no member has). Approval still waits for them.
+    named = request.extracted.vehicle_owner if request.extracted else None
+    reply_owner = templates.owner_text(owner_name, owner_email) or (
+        named if vehicle is None else None
+    )
+
     stock = parking.card_stock(session, tenant_id)
     typed = (card_code or "").strip().upper() or None
     if typed:
@@ -231,6 +253,7 @@ def proposal(
         request,
         vehicle=vehicle,
         to_create=to_create,
+        owner=owner,
         registered=registered,
         plate_text=plate_text,
         vehicle_type=vehicle_type,
@@ -331,6 +354,7 @@ def proposal(
             start_date=start,
             first_month=parking.first_month_basis(start),
             card_code=code,
+            owner=reply_owner,
         )
         reply = ApprovalReply(
             language=email.language,
@@ -352,6 +376,8 @@ def proposal(
         vehicles=vehicles,
         vehicle_to_create=to_create,
         plate_registered=registered,
+        owner_name=owner_name,
+        owner_email=owner_email,
         start_date=start,
         start_date_source=start_source,
         earliest_start_date=earliest,
@@ -384,6 +410,8 @@ def _email_vehicles(request: RequestRead) -> list[EmailVehicle]:
             index=i,
             vehicle_type=v.vehicle_type,
             vehicle_owner=v.vehicle_owner,
+            owner_email=v.owner_email,
+            owner_is_sender=v.owner_is_sender,
             vehicle_model=v.vehicle_model,
             plate_text=v.plate.text if v.plate else None,
             approved=bool(v.plate and v.plate.normalized in held),
@@ -454,6 +482,7 @@ def approve(
         confirm_short_notice=data.confirm_short_notice,
         actor=actor,
         actor_name=actor_name,
+        vehicle_index=_vehicle_index(listed, data.vehicle_index) if listed else None,
     )
     outcome = _outcome(request, listed, allocation, data.vehicle_index)
     if created:
@@ -499,10 +528,13 @@ def _allocate(
     confirm_short_notice: bool,
     actor: str,
     actor_name: str,
+    vehicle_index: int | None = None,
 ):
     """One vehicle's allocation and card, with the audit entry, in the caller's transaction
     (flushes). Returns (allocation, created): an allocation this request already holds for
-    the vehicle is returned as it is (an approve whose reply failed)."""
+    the vehicle is returned as it is (an approve whose reply failed). A new vehicle is added
+    for its owner (`owner_of` vehicle `vehicle_index` of a request for several), worked out
+    here again, never taken from the screen."""
     assert request.member_id is not None
     if new_vehicle is not None:
         # Added already (an approve whose reply failed, or staff added it meanwhile): reuse it.
@@ -520,12 +552,23 @@ def _allocate(
         return allocation, False
     if vehicle_id is None:
         assert new_vehicle is not None
-        # Staff approve the vehicle the email names; it is saved with the allocation.
+        listed = request.extracted is not None and bool(request.extracted.vehicles)
+        owner = owner_of(
+            session,
+            tenant_id,
+            _for_vehicle(request, vehicle_index)
+            if listed and vehicle_index is not None
+            else request,
+        )
+        if owner.member_id is None:
+            raise BusinessRuleError(owner.check.text)
+        # Staff approve the vehicle the email names; it is saved with the allocation, for
+        # the owner the request names (the sender only when it is their own vehicle).
         created = directory.create_vehicle(
             session,
             tenant_id,
             VehicleCreate(
-                member_id=request.member_id,
+                member_id=owner.member_id,
                 plate=new_vehicle.plate,
                 vehicle_type=new_vehicle.vehicle_type,
                 brand_model=(new_vehicle.brand_model or "").strip() or None,
@@ -690,6 +733,9 @@ def _approved(
         number=allocation.space_number,
     )
     stock = parking.card_stock(session, tenant_id)
+    owner_name, owner_email = _member_owner(
+        session, tenant_id, allocation.member_id, allocation.member_name
+    )
     reply = None
     if latest is not None and allocation.card_code:
         email = templates.allocation_confirmation(
@@ -703,6 +749,7 @@ def _approved(
             start_date=allocation.start_date,
             first_month=parking.first_month_basis(allocation.start_date),
             card_code=allocation.card_code,
+            owner=templates.owner_text(owner_name, owner_email),
         )
         reply = ApprovalReply(
             language=email.language,
@@ -725,6 +772,8 @@ def _approved(
         vehicle_type=allocation.vehicle_type,
         vehicle=vehicle,
         vehicles=[vehicle],
+        owner_name=owner_name,
+        owner_email=owner_email,
         start_date=allocation.start_date,
         start_date_source="staff",
         earliest_start_date=earliest,
@@ -779,6 +828,7 @@ def _company_vehicles(
             plate=v.plate_raw,
             vehicle_type=v.vehicle_type,
             brand_model=v.brand_model,
+            member_id=v.member_id,
             member_name=v.member_name,
             has_space=parking.has_active_allocation(session, tenant_id, v.id),
         )
@@ -805,16 +855,90 @@ def _registered(
     )
 
 
+class Owner(NamedTuple):
+    """Whose the vehicle is, for adding it to Directory: the member, or None with the check
+    saying why approval waits."""
+
+    member_id: uuid.UUID | None
+    name: str | None
+    email: str | None
+    check: ApprovalCheck
+
+
+def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Owner:
+    """The vehicle's owner, from what the request says (one vehicle's details): the active
+    member of the requesting company with the owner's email written in the request, or the
+    sender when the email says the vehicle is theirs ("for me") and names no other owner's
+    email. Without either, approval waits for the owner's email (the draft asks for it)."""
+    extracted = request.extracted
+    company = request.company_name or "the company"
+    email = extracted.owner_email if extracted else None
+    # The owner's name as the email writes it, to say who is meant while the owner is not
+    # found yet. Every text starts with "Owner:": the screens show it as the Owner line.
+    named = extracted.vehicle_owner if extracted else None
+    who = f"{named} ({email})" if named and email else (named or email)
+
+    def owner(level: str, text: str, member=None) -> Owner:
+        check = ApprovalCheck(key="owner", level=level, text=text)  # type: ignore[arg-type]
+        if member is None:
+            return Owner(None, None, email, check)
+        return Owner(member.id, member.full_name, email or member.email, check)
+
+    if email:
+        member = directory.find_member_by_identity(session, tenant_id, "email", email)
+        if member is None:
+            return owner(
+                "block",
+                f"Owner: {who}, but no active member of {company} has this email. Add the "
+                "owner as a member of the company in Directory, then check again.",
+            )
+        if member.company.id != request.company_id:
+            return owner(
+                "block",
+                f"Owner: {who}, but this email is {member.full_name}'s at "
+                f"{member.company.name}, not {company}. Check the owner with the customer.",
+            )
+        return owner("ok", f"Owner: {member.full_name} ({email}), a member of {company}", member)
+    if extracted is not None and extracted.owner_is_sender and request.member_id is not None:
+        member = directory.get_member(session, tenant_id, request.member_id)
+        if member is not None:
+            return owner(
+                "ok", f"Owner: the sender, {member.full_name} (the email says it is theirs)", member
+            )
+    wait = (
+        "Wait for the customer's answer (the draft asks for it), or pick one of the company's "
+        "vehicles below."
+    )
+    if named:
+        return owner("block", f"Owner: {named}, but the owner's email is missing. {wait}")
+    return owner(
+        "block",
+        f"Owner: not known. The email gives neither the owner's name nor their email. {wait}",
+    )
+
+
+def _member_owner(
+    session: Session, tenant_id: uuid.UUID, member_id: uuid.UUID | None, name: str | None
+) -> tuple[str | None, str | None]:
+    """A vehicle's owner in Directory: (name, email)."""
+    member = directory.get_member(session, tenant_id, member_id) if member_id else None
+    if member is None:
+        return name, None
+    return member.full_name, member.email
+
+
 def _vehicle_to_create(
-    request: RequestRead, vehicle_type: VehicleType | None
+    request: RequestRead, vehicle_type: VehicleType | None, owner: Owner
 ) -> NewVehicleSuggestion | None:
-    """The vehicle to add for the sender when the email's plate is in no company's vehicles:
+    """The vehicle to add for its owner when the email's plate is in no company's vehicles:
     plate, brand and model as written, car or scooter from staff or the email."""
     extracted = request.extracted
     if request.member_id is None or extracted is None or extracted.plate is None:
         return None
     return NewVehicleSuggestion(
-        member_id=request.member_id,
+        member_id=owner.member_id,
+        owner_name=owner.name,
+        owner_email=owner.email,
         plate=extracted.plate.text,
         plate_verified=extracted.plate.verified,
         brand_model=extracted.vehicle_model,
@@ -867,6 +991,7 @@ def _checks(
     *,
     vehicle: ApprovalVehicle | None,
     to_create: NewVehicleSuggestion | None,
+    owner: Owner,
     registered: RegisteredPlate | None,
     plate_text: str | None,
     vehicle_type: str | None,
@@ -905,6 +1030,13 @@ def _checks(
     email_model = request.extracted.vehicle_model if request.extracted else None
     if vehicle is not None:
         add("vehicle", "ok", f"Vehicle {vehicle.plate} is registered to {company}")
+        if owner.member_id is not None and vehicle.member_id not in (None, owner.member_id):
+            add(
+                "owner",
+                "note",
+                f"The email names {owner.name} as the owner; Ops Hub has {vehicle.plate} "
+                f"under {vehicle.member_name}. Check the owner with the customer.",
+            )
         if (
             registered is not None
             and registered.same_company
@@ -928,8 +1060,10 @@ def _checks(
             "vehicle",
             "note",
             f"Plate {to_create.plate} is new: approving adds it to {company} in Ops Hub, for "
-            "the sender. Check the vehicle below, or pick another one.",
+            f"{to_create.owner_name or 'its owner'}. Check the vehicle below, or pick another "
+            "one.",
         )
+        checks.append(owner.check)
         if not to_create.plate_verified:
             add(
                 "plate",

@@ -41,7 +41,7 @@ class Settings(BaseSettings):
 
     # Mailbox polling (#41, US-01). The start time applies to an account's first run only;
     # set it to go-live so older mail is never read.
-    channel_poll_interval_seconds: int = 30
+    channel_poll_interval_seconds: int = 10
     channel_poll_overlap_minutes: int = 10
     channel_poll_batch_size: int = 50
     channel_poll_start_at: datetime | None = None
@@ -107,3 +107,23 @@ class Settings(BaseSettings):
     # Attempts per call for timeouts, rate limits and server errors.
     llm_max_attempts: int = 3
     mock_llm: bool = False
+
+    # Invoice PDFs (US-20): fixed BeBee billing entity and bank info, attached to payment
+    # notices as the PAYMENT REQUEST invoice. Values from the real BeBee template; override
+    # via BILLING_INVOICE_* environment variables on the server if ever needed.
+    billing_invoice_issuer_name: str = "CONG TY TNHH THUONG MAI-DICH VU CHAU KHANH NGUYEN"
+    billing_invoice_issuer_address: str = (
+        "138 Nam Kỳ Khởi Nghĩa, Phường Sài Gòn, Thành phố Hồ Chí Minh, Việt Nam."
+    )
+    billing_invoice_issuer_city: str = "Hồ Chí Minh"
+    billing_invoice_issuer_tax: str = "0304114520"
+    billing_invoice_bank_name: str = (
+        "Vietnam Technological and Commercial Joint Stock Bank (Techcombank)"
+        " - Thang Loi Ho Chi Minh Branch"
+    )
+    billing_invoice_bank_account: str = "138187"
+    billing_invoice_payee_name: str = "CONG TY TNHH THUONG MAI-DICH VU CHAU KHANH NGUYEN"
+    billing_invoice_reg_footer: str = (
+        "Company Registration No: 0304114520. 138 Nam Kỳ Khởi Nghĩa, Phường Sài Gòn,"
+        " Thành phố Hồ Chí Minh, Việt Nam., Hồ Chí Minh."
+    )

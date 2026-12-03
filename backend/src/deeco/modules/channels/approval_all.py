@@ -112,6 +112,7 @@ def proposal_all(
             ApprovalLine(
                 index=vehicle.index,
                 vehicle_owner=vehicle.vehicle_owner,
+                owner_email=vehicle.owner_email,
                 vehicle_model=vehicle.vehicle_model,
                 plate_text=vehicle.plate_text,
                 duplicate_plate=vehicle.duplicate_plate,
@@ -229,6 +230,7 @@ def approve_all(
                 confirm_short_notice=data.confirm_short_notice,
                 actor=actor,
                 actor_name=actor_name,
+                vehicle_index=line.index,
             )
             allocations.append(allocation)
             created_any = created_any or created
@@ -367,6 +369,7 @@ def _confirmed(lines: list[ApprovalLine]) -> list[templates.ConfirmedSpace] | No
                     space=done.space_number,
                     zone=done.zone_name,
                     card_code=done.card_code,
+                    owner=templates.owner_text(p.owner_name, p.owner_email),
                 )
             )
             continue
@@ -385,6 +388,9 @@ def _confirmed(lines: list[ApprovalLine]) -> list[templates.ConfirmedSpace] | No
                 space=space.number,
                 zone=space.zone_name,
                 card_code=p.card_code,
+                # Before the owner is found: the name the email gives for a vehicle to add.
+                owner=templates.owner_text(p.owner_name, p.owner_email)
+                or (line.vehicle_owner if p.vehicle is None else None),
             )
         )
     return out
