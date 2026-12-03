@@ -63,6 +63,8 @@ def analysed(**fields) -> dict:
         "notice_number": None,
         "missing_fields": [],
         "unclear": False,
+        # "my Toyota Vios": the sender's own vehicle, so no owner's email is asked for.
+        "owner_is_sender": True,
     }
     return {**base, **fields}
 
@@ -372,6 +374,8 @@ def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
     wired.items += [
         analysed(
             vehicle_type=None,
+            # Five vehicles, not said to be the sender's own: each owner is asked for.
+            owner_is_sender=False,
             vehicle_counts=[
                 {"vehicle_type": "scooter", "count": 3, "count_text": "3 motorbike"},
                 {"vehicle_type": "car", "count": 2, "count_text": "2 cars"},

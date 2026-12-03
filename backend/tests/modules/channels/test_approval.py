@@ -62,6 +62,7 @@ def _extracted(plate: str | None = "51A-999.01", start=START) -> dict:
         "unclear": False,
         "not_found": [],
         "vehicle_owner": "Võ Thị Em",
+        "owner_email": "em@acme.example",
         "vehicle_model": "Hyundai Accent",
     }
 
@@ -410,6 +411,88 @@ def test_approving_adds_the_new_vehicle_and_its_space_once(client, make_request,
     assert len(allocations(client, request_id)) == 1
 
 
+def _vehicle_owner(client: TestClient, plate: str) -> str:
+    from deeco.modules.directory.models import Member
+
+    [vehicle] = directory_vehicles(client, plate)
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        return session.get(Member, vehicle.member_id).email
+
+
+def test_the_new_vehicle_is_added_for_the_owner_the_email_names(
+    client, make_request, mailbox
+) -> None:
+    # Anh (the sender, an administrator) asks for Em's car: the vehicle is Em's, not Anh's.
+    request_id = make_request(extracted=_extracted(plate=NEW_PLATE))
+    body = proposal(client, request_id)
+    suggested = body["vehicle_to_create"]
+    assert (suggested["owner_name"], suggested["owner_email"]) == ("Võ Thị Em", "em@acme.example")
+    owner = next(c for c in body["checks"] if c["key"] == "owner")
+    assert owner["level"] == "ok" and "Võ Thị Em" in owner["text"]
+    # The screen and the confirmation say whose the vehicle is.
+    assert (body["owner_name"], body["owner_email"]) == ("Võ Thị Em", "em@acme.example")
+    assert "Vehicle owner: Võ Thị Em (em@acme.example)" in body["reply"]["body"]
+    assert approve(client, request_id, body, **new_vehicle(body)).json()["sent"] is True
+    assert _vehicle_owner(client, NEW_PLATE) == "em@acme.example"
+    # Approved: the screen still names the owner.
+    assert proposal(client, request_id)["owner_name"] == "Võ Thị Em"
+
+
+def test_the_sender_is_the_owner_only_when_the_email_says_it_is_theirs(
+    client, make_request, mailbox
+) -> None:
+    extracted = _extracted(plate=NEW_PLATE) | {
+        "vehicle_owner": None,
+        "owner_email": None,
+        "owner_is_sender": True,
+    }
+    request_id = make_request(extracted=extracted)
+    body = proposal(client, request_id)
+    assert body["vehicle_to_create"]["owner_email"] == SENDER
+    assert approve(client, request_id, body, **new_vehicle(body)).json()["sent"] is True
+    assert _vehicle_owner(client, NEW_PLATE) == SENDER
+
+
+@pytest.mark.parametrize(
+    ("owner_email", "words"),
+    [
+        (None, "Owner: Võ Thị Em, but the owner's email is missing."),
+        ("nobody@acme.example", "Owner: Võ Thị Em (nobody@acme.example), but no active member"),
+        ("chi@lotus.example", "Lotus"),
+    ],
+)
+def test_approval_waits_for_an_owner_of_the_company(
+    client, make_request, mailbox, owner_email, words
+) -> None:
+    # No owner's email (and not the sender's own), an unknown one, or another company's.
+    request_id = make_request(extracted=_extracted(plate=NEW_PLATE) | {"owner_email": owner_email})
+    body = proposal(client, request_id)
+    assert body["vehicle_to_create"]["member_id"] is None
+    # No owner shown on the Owner line until the owner is a member of the company.
+    assert (body["owner_name"], body["owner_email"]) == (None, None)
+    # The confirmation names the owner the email gives, without an email no member has.
+    assert "- Vehicle owner: Võ Thị Em\n" in body["reply"]["body"]
+    owner = next(c for c in body["checks"] if c["key"] == "owner")
+    assert owner["level"] == "block" and words in owner["text"]
+    response = approve(client, request_id, body, **new_vehicle(body))
+    assert response.status_code == 422
+    assert directory_vehicles(client, NEW_PLATE) == []
+    assert allocations(client, request_id) == []
+
+
+def test_another_owner_of_a_registered_vehicle_is_noted(client, make_request) -> None:
+    # Em's car, but the email names Bình as its owner.
+    request_id = make_request(extracted=_extracted() | {"owner_email": "binh@acme.example"})
+    body = proposal(client, request_id)
+    assert body["vehicle"]["id"] == EM_CAR
+    # The vehicle stays Em's in Ops Hub: the screen and the confirmation name Em.
+    assert body["owner_name"] == "Võ Thị Em"
+    assert "Vehicle owner: Võ Thị Em (em@acme.example)" in body["reply"]["body"]
+    owner = next(c for c in body["checks"] if c["key"] == "owner")
+    assert owner["level"] == "note" and "Võ Thị Em" in owner["text"]
+
+
 def test_a_plate_of_another_company_shows_who_has_it(client, make_request, mailbox) -> None:
     # Chi's Mazda CX-5 at Lotus; the email comes from Anh at Acme.
     request_id = make_request(extracted=_extracted(plate="51F-246.80"))
@@ -578,6 +661,7 @@ def _two_scooters(plates=("59X1-111.11", "59X1-222.22")) -> dict:
             {
                 "vehicle_type": "scooter",
                 "vehicle_owner": owner,
+                "owner_email": email,
                 "plate": {
                     "text": plate,
                     "normalized": plate.replace("-", "").replace(".", ""),
@@ -586,8 +670,12 @@ def _two_scooters(plates=("59X1-111.11", "59X1-222.22")) -> dict:
                 "vehicle_model": model,
                 "missing_fields": [],
             }
-            for plate, owner, model in zip(
-                plates, ("Lê Thị Hoa", "Phạm Văn Nam"), ("Honda Lead", "Yamaha Janus"), strict=True
+            for plate, owner, email, model in zip(
+                plates,
+                ("Trần Thị Bình", "Ngô Thùy Linh"),
+                ("binh@acme.example", "linh@acme.example"),
+                ("Honda Lead", "Yamaha Janus"),
+                strict=True,
             )
         ],
         "duplicate_plates": [],
