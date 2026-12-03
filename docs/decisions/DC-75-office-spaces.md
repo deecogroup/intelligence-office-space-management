@@ -75,6 +75,9 @@
 - `OFFICES_M2_PER_SEAT` is config, default **2 m² per seat** (Di). That is dense: a 30 m² office
   suggests 15 seats. It is a placeholder until BeBee gives its figure, and staff always
   confirm or change the number before saving.
+- Changing it needs no code change (Di): locally `OFFICES_M2_PER_SEAT=…` in `backend/.env`;
+  on staging `offices_m2_per_seat` in `infra/envs/staging/terraform.tfvars`, then
+  `terraform apply` (the model is `llm_model_detect_rooms` there). Unset keeps the app default.
 - The room form also shows the area rule as staff type an area ("At 2 m² per seat, 24 m² fits
   12 seats. Use 12"), from `GET /offices/seat-rule`, with or without the AI.
 

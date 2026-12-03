@@ -178,3 +178,43 @@ run "staging_plan_with_google_sign_in" {
     error_message = "The Google client secret must come from Key Vault, never a value."
   }
 }
+
+run "staging_plan_with_office_settings" {
+  command = plan
+
+  variables {
+    offices_m2_per_seat    = 6.5
+    llm_model_detect_rooms = "claude-sonnet-5-5"
+  }
+
+  assert {
+    condition = alltrue([
+      for app in [azurerm_container_app.api, azurerm_container_app.worker] :
+      one([for e in app.template[0].container[0].env : e.value if e.name == "OFFICES_M2_PER_SEAT"]) == "6.5" &&
+      one([for e in app.template[0].container[0].env : e.value if e.name == "LLM_MODEL_DETECT_ROOMS"]) == "claude-sonnet-5-5"
+    ])
+    error_message = "Set office settings must reach both apps as OFFICES_M2_PER_SEAT and LLM_MODEL_DETECT_ROOMS (DC-76)."
+  }
+}
+
+run "office_settings_unset_keep_app_defaults" {
+  command = plan
+
+  assert {
+    condition = !anytrue([
+      for e in azurerm_container_app.api.template[0].container[0].env :
+      contains(["OFFICES_M2_PER_SEAT", "LLM_MODEL_DETECT_ROOMS"], e.name)
+    ])
+    error_message = "Unset office settings must be left out, so the app's own defaults apply (DC-76)."
+  }
+}
+
+run "office_m2_per_seat_must_be_positive" {
+  command = plan
+
+  variables {
+    offices_m2_per_seat = 0
+  }
+
+  expect_failures = [var.offices_m2_per_seat]
+}

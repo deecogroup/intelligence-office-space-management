@@ -52,6 +52,10 @@ locals {
   optional_env_vars = {
     GMAIL_MAILBOX         = var.gmail_mailbox
     CHANNEL_POLL_START_AT = var.channel_poll_start_at
+    # Office spaces (DC-76): the model that reads floor plans, and the m² per seat used to
+    # suggest max seats. Set in terraform.tfvars to change them without a new image.
+    LLM_MODEL_DETECT_ROOMS = var.llm_model_detect_rooms
+    OFFICES_M2_PER_SEAT    = var.offices_m2_per_seat == null ? null : tostring(var.offices_m2_per_seat)
   }
 
   app_env_vars = merge(
