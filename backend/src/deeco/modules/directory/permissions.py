@@ -18,7 +18,10 @@ Matrix = dict[str, dict[str, str]]
 
 # CONFIRM(#23, BeBee): these are the proposed defaults, not yet agreed.
 DEFAULT_MATRIX: Matrix = {
-    RequestType.NEW_SPACE: {"administrator": ANY, "member": NONE},
+    # Any active member of the company may ask for a space, for any of its vehicles: the
+    # sender's address is matched to the member in Directory first (US-02). The lease
+    # limit (DC-46) and staff approval still apply.
+    RequestType.NEW_SPACE: {"administrator": ANY, "member": ANY},
     RequestType.CHANGE_VEHICLE: {"administrator": ANY, "member": OWN},
     # A space is held through a vehicle and its owner, so "a space the member holds" is OWN.
     RequestType.ADJUST_SPACE: {"administrator": ANY, "member": OWN},

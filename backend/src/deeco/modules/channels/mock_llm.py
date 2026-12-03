@@ -86,6 +86,26 @@ _OWNER = re.compile(
     r"(?P<name>[^\n,.;:()]{2,60})",
     re.IGNORECASE,
 )
+# "Email chủ xe: a@b.vn", "owner email: a@b.com": an address after the word email.
+_OWNER_EMAIL = re.compile(
+    r"e-?mail[^@\n]{0,30}?[:\-]?\s*<?(?P<email>[^\s@<>,;:()]+@[^\s@<>,;:()]+\.[A-Za-z]{2,})",
+    re.IGNORECASE,
+)
+# The sender says the vehicle is their own ("for me", "my car", "xe của tôi"). "Cho tôi"
+# alone is not enough: "cho tôi hỏi" is "may I ask".
+_FOR_SENDER = (
+    "for me",
+    "for myself",
+    "my car",
+    "my motorbike",
+    "my scooter",
+    "my own",
+    "dang ky cho toi",
+    "dang ky cho em",
+    "xe cua toi",
+    "xe cua em",
+    "toi dung ten",
+)
 _BRANDS = (
     "Toyota|Honda|Yamaha|Kia|Hyundai|Mazda|Ford|VinFast|Mercedes|BMW|Suzuki|Piaggio|Vespa"
     "|Mitsubishi|Nissan|Lexus|Chevrolet|Peugeot|SYM"
@@ -120,6 +140,7 @@ class MockTransport:
         plate = _PLATE.search(email)
         notice = _NOTICE.search(email)
         owner = _OWNER.search(email)
+        owner_email = _OWNER_EMAIL.search(email)
         model = _MODEL.search(email)
         vehicle = (
             "scooter"
@@ -135,6 +156,8 @@ class MockTransport:
             "language": "vi" if vietnamese else "en",
             "vehicle_type": vehicle,
             "vehicle_owner_text": owner.group("name").strip() if owner else None,
+            "owner_email_text": owner_email.group("email") if owner_email else None,
+            "owner_is_sender": any(w in plain for w in _FOR_SENDER),
             "vehicle_model_text": model.group(0) if model else None,
             "plate_text": plate.group(0) if plate else None,
             # A cancellation's date is when the space stops (prompt rule).

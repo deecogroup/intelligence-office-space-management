@@ -272,6 +272,7 @@ def facts_for(
 # template. Code writes this list; the model only places it.
 MISSING_DETAIL_NAMES: dict[str, dict[str, str]] = {
     "vehicle_owner": {"en": "Vehicle owner", "vi": "Chủ xe"},
+    "owner_email": {"en": "Owner's email", "vi": "Email chủ xe"},
     "plate": {"en": "Licence plate", "vi": "Biển số xe"},
     "vehicle_model": {"en": "Brand and model", "vi": "Hãng và dòng xe"},
     "vehicle_type": {"en": "Vehicle type", "vi": "Loại phương tiện"},
@@ -284,6 +285,11 @@ MISSING_DETAIL_HINTS: dict[str, dict[str, str]] = {
     "vehicle_owner": {
         "en": "The name under which the vehicle is registered",
         "vi": "Vui lòng cung cấp họ tên người đứng tên đăng ký xe.",
+    },
+    "owner_email": {
+        "en": "The vehicle owner's email address (if the vehicle is yours, just tell us so)",
+        "vi": "Vui lòng cung cấp địa chỉ email của chủ xe (nếu là xe của Quý khách, vui lòng "
+        "cho chúng tôi biết).",
     },
     "plate": {
         "en": "The plate number as shown on the vehicle registration",
@@ -366,7 +372,13 @@ def questions(
             ]
             text = next(v.plate.text for v in vehicles if v.plate and v.plate.normalized == plate)
             lines.append(_duplicate_line(text, numbers, language))
-    lines += [detail_line(f, language) for f in missing]
+    owner = extracted.vehicle_owner if extracted is not None else None
+    lines += [
+        _owner_email_line(owner, language)
+        if f == "owner_email" and owner and "vehicle_owner" not in missing
+        else detail_line(f, language)
+        for f in missing
+    ]
     wrong = analysis.start_problem(extracted)
     if wrong is not None and wrong.problem == "invalid":
         lines.append(
@@ -406,6 +418,15 @@ def questions(
             "date or give the exact date."
         )
     return DETAIL_SEPARATOR.join(lines)
+
+
+def _owner_email_line(owner: str, language: ReplyLanguage) -> str:
+    """The owner's email, when the customer named the owner: "the email address of Minh
+    Tran". The name is the customer's own words, written by code (never in a prompt)."""
+    name = MISSING_DETAIL_NAMES["owner_email"][language]
+    if language == "vi":
+        return f"{name}: Vui lòng cung cấp địa chỉ email của chủ xe {owner}."
+    return f"{name}: The email address of {owner}, the vehicle owner"
 
 
 def _duplicate_line(plate: str, numbers: list[int], language: ReplyLanguage) -> str:
@@ -484,13 +505,18 @@ ASK_INSTRUCTIONS = (ASK_MISSING_DETAILS, ASK_REMAINING_DETAILS)
 
 
 def instruction_for(
-    request_type: str | None, extracted: Extracted | None, *, asked_before: bool = False
+    request_type: str | None,
+    extracted: Extracted | None,
+    *,
+    asked_before: bool = False,
+    more_to_ask: bool = False,
 ) -> str:
     """The instruction for an automatic draft. A request missing template details asks for
     all of them in one email (US-06); after the customer has been asked once, the shorter
     follow-up. The free-space check (US-05) waits for the vehicle type meanwhile. A plate
-    given for two vehicles, or a start date to confirm, is asked the same way."""
-    if analysis.needs_asking(extracted, request_type):
+    given for two vehicles, or a start date to confirm, is asked the same way, and so is
+    anything else code found to ask (`more_to_ask`: which vehicle a change is about, DC-51)."""
+    if more_to_ask or analysis.needs_asking(extracted, request_type):
         return ASK_REMAINING_DETAILS if asked_before else ASK_MISSING_DETAILS
     return DEFAULT_INSTRUCTION
 

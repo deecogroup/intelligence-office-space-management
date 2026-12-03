@@ -130,18 +130,22 @@ def allocation_confirmation(
     start_date: date,
     first_month: str,
     card_code: str,
+    owner: str | None = None,
 ) -> RenderedEmail:
     """US-07: the confirmation staff send when they approve an allocation. Every value comes
-    from the approval: space, start date, card code and the first month's fee basis. Staff
-    may edit it before sending. No amount: the payment notice (US-20) carries the fee."""
+    from the approval: space, start date, card code, the first month's fee basis and the
+    vehicle's owner (`owner_text`, as Directory registers the vehicle). Staff may edit it
+    before sending. No amount: the payment notice (US-20) carries the fee."""
     lang = _language(language)
     vehicle = _vehicle(vehicle_type, lang)
     start = format_date(start_date)
     basis = FIRST_MONTH[first_month][lang]
     if lang == "vi":
+        owner_line = f"- Chủ xe: {owner}\n" if owner else ""
         text = (
             f"Cảm ơn Quý khách đã gửi yêu cầu số {request_number}. Chúng tôi xác nhận chỗ đậu "
             f"{vehicle} cho xe {plate}:\n\n"
+            f"{owner_line}"
             f"- Chỗ đậu: {space} (khu {zone})\n"
             f"- Ngày bắt đầu: {start}\n"
             f"- Mã thẻ xe: {card_code}\n"
@@ -151,9 +155,11 @@ def allocation_confirmation(
             "Nếu có thông tin nào chưa đúng, vui lòng trả lời email này."
         )
     else:
+        owner_line = f"- Vehicle owner: {owner}\n" if owner else ""
         text = (
             f"Thank you for request {request_number}. We confirm a {vehicle} space for "
             f"vehicle {plate}:\n\n"
+            f"{owner_line}"
             f"- Space: {space} (zone {zone})\n"
             f"- Start date: {start}\n"
             f"- Parking card: {card_code}\n"
@@ -174,6 +180,15 @@ class ConfirmedSpace:
     space: str
     zone: str
     card_code: str
+    # `owner_text`: the vehicle's owner in Directory, or the owner the request names.
+    owner: str | None = None
+
+
+def owner_text(name: str | None, email: str | None) -> str | None:
+    """The vehicle's owner as the confirmation writes it: "Lan Pham (lan@acme.vn)"."""
+    if name and email:
+        return f"{name} ({email})"
+    return name or email
 
 
 def allocations_confirmation(
@@ -200,6 +215,7 @@ def allocations_confirmation(
             start_date=start_date,
             first_month=first_month,
             card_code=one.card_code,
+            owner=one.owner,
         )
     lang = _language(language)
     start = format_date(start_date)
@@ -207,7 +223,7 @@ def allocations_confirmation(
     if lang == "vi":
         lines = "\n".join(
             f"{i}. Xe {s.plate} ({_vehicle(s.vehicle_type, lang)}): chỗ đậu {s.space} "
-            f"(khu {s.zone}), mã thẻ xe {s.card_code}"
+            f"(khu {s.zone}), mã thẻ xe {s.card_code}" + (f", chủ xe {s.owner}" if s.owner else "")
             for i, s in enumerate(spaces, start=1)
         )
         text = (
@@ -223,6 +239,7 @@ def allocations_confirmation(
         lines = "\n".join(
             f"{i}. Vehicle {s.plate} ({_vehicle(s.vehicle_type, lang)}): space {s.space} "
             f"(zone {s.zone}), parking card {s.card_code}"
+            + (f", owner {s.owner}" if s.owner else "")
             for i, s in enumerate(spaces, start=1)
         )
         text = (

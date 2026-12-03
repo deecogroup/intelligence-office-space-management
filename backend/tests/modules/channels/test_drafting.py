@@ -27,7 +27,7 @@ SETTINGS = Settings(_env_file=None, anthropic_api_key="test-key")
 
 VI_EMAIL = (
     "Chào BQL, mình muốn đăng ký chỗ gửi xe máy Honda Vision biển số 59X1-123.45 từ ngày "
-    "15/12/2026, chủ xe Nguyễn Văn An."
+    "15/12/2026, chủ xe Nguyễn Văn An, email chủ xe an.nguyen@tenant-co.example."
 )
 EN_EMAIL = (
     "Hello, I would like a scooter space for my Honda Vision, plate 59X1-123.45, from "
@@ -67,6 +67,8 @@ def analysed(language: str, **fields) -> dict:
         "notice_number": None,
         "missing_fields": [],
         "unclear": False,
+        # "my Toyota Vios": the sender's own vehicle, so no owner's email is asked for.
+        "owner_is_sender": True,
     }
     return {**base, **fields}
 

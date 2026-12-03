@@ -11,6 +11,8 @@ import {
   FIRST_MONTH,
   CheckMark,
   NewVehicleBox,
+  OwnerLine,
+  ownerWarning,
   RegisteredBox,
   VEHICLE_NAMES,
   newKey,
@@ -575,7 +577,10 @@ function LineRow({
   ]
     .filter(Boolean)
     .join(" · ");
-  const checks = q.checks.filter((c) => c.level !== "ok");
+  // A blocking owner check is the Owner line's warning: not listed twice.
+  const checks = q.checks.filter(
+    (c) => c.level !== "ok" && !(c.key === "owner" && c.level === "block"),
+  );
   // The line number another line picked this for, or undefined when free to pick here.
   const otherLine = (lines: Map<string, number>, id: string) => {
     const index = lines.get(id);
@@ -684,6 +689,19 @@ function LineRow({
           )}
         </td>
       </tr>
+      {(done || q.vehicle || q.vehicle_to_create) && (
+        // Whose the vehicle is, across the row under it.
+        <tr className="ap-line-owner">
+          <td />
+          <td colSpan={3}>
+            <OwnerLine
+              name={q.owner_name}
+              email={q.owner_email}
+              warning={ownerWarning(q.checks)}
+            />
+          </td>
+        </tr>
+      )}
       {(showChecks || onRemove) && (
         // The line's checks under it: across the whole row, or beside the Remove button
         // (bottom-right) on a line that can be taken off.

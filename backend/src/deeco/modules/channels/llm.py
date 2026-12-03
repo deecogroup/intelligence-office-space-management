@@ -321,7 +321,7 @@ def _tool_input(response: Any, tool_name: str) -> tuple[dict, str | None]:
 # analyze_request (US-03, US-04, US-06)
 
 ANALYZE_TASK = "analyze_request"
-ANALYZE_PROMPT_VERSION = "analyze_request.v4"
+ANALYZE_PROMPT_VERSION = "analyze_request.v5"
 
 
 @cache
@@ -354,6 +354,8 @@ ANALYZE_TOOL = Tool(
             "language",
             "vehicle_type",
             "vehicle_owner_text",
+            "owner_email_text",
+            "owner_is_sender",
             "vehicle_model_text",
             "plate_text",
             "start_date_text",
@@ -376,6 +378,8 @@ ANALYZE_TOOL = Tool(
             "language": {"type": "string", "enum": ["vi", "en", "other"]},
             "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
             "vehicle_owner_text": _nullable(_TEXT),
+            "owner_email_text": _nullable(_TEXT),
+            "owner_is_sender": {"type": "boolean"},
             "vehicle_model_text": _nullable(_TEXT),
             "plate_text": _nullable(_TEXT),
             "start_date_text": _nullable(_TEXT),
@@ -415,12 +419,16 @@ ANALYZE_TOOL = Tool(
                     "required": [
                         "vehicle_type",
                         "vehicle_owner_text",
+                        "owner_email_text",
+                        "owner_is_sender",
                         "vehicle_model_text",
                         "plate_text",
                     ],
                     "properties": {
                         "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
                         "vehicle_owner_text": _nullable(_TEXT),
+                        "owner_email_text": _nullable(_TEXT),
+                        "owner_is_sender": {"type": "boolean"},
                         "vehicle_model_text": _nullable(_TEXT),
                         "plate_text": _nullable(_TEXT),
                     },

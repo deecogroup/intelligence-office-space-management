@@ -84,8 +84,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   and the email lacks: `REQUIRED_FIELDS`, plus the model's list for those fields only (the
   model also lists fields the type never needs). The vehicle owner and the brand and model (US-06) are grounded like
   the notice number. `FIELDS` is in the order of BeBee's monthly parking list template.
-- Required details (US-06): `REQUIRED_FIELDS` per type (New space: owner, plate, brand and
-  model, car or scooter, start date; CONFIRM with BeBee). `missing_required` is what a
+- Required details (US-06): `REQUIRED_FIELDS` per type (New space: owner, owner's email,
+  plate, brand and model, car or scooter, start date; CONFIRM with BeBee). `missing_required` is what a
   question asks for: only the type's fields, never the model's extras. `start_date_too_soon`
   flags a registration starting tomorrow or earlier for staff; the date is never moved.
 - Labelling (`labelling.py`) also reads a customer reply on a labelled request again
@@ -262,6 +262,22 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   button once the customer confirmed, and Customer confirmed opens Approve allocation. `run_worker`: a friendly reminder 4 working
   hours before the end (`hold-reminder:`), Parking's `expire_holds` at the end, then
   `templates.hold_released` (`hold-released:`) and `closed_no_reply` if still `space_held`.
+- Vehicle owner (DC-41, `analyze_request.v5`): the AI reads the owner's email
+  (`owner_email`, grounded, lower case) and `owner_is_sender` (the email says the vehicle is
+  the sender's own: "for me", "my car", "xe của tôi"), per vehicle too. New space needs the
+  owner's name and email unless `owner_is_sender`; the draft asks for them (a named owner:
+  "the email address of Minh Tran", written by code, `replies._owner_email_line`). The
+  owner check's text starts with "Owner:" and names who is meant. On approval
+  `approval.owner_of` finds the owner: the active member of the requesting company with
+  that email (an email wins over "for me"), else the sender when it is their own vehicle,
+  else none. A new vehicle is added for that member, never for the sender by default; the
+  `owner` check blocks approving when the owner is unknown, not a member, or in another
+  company, and notes a registered vehicle whose Directory owner differs. `_allocate` works
+  the owner out again from the request, never from the screen. Change vehicle keeps the
+  space holder as the new vehicle's owner. `ApprovalProposal.owner_name`/`owner_email` is
+  whose the vehicle is (Directory's owner of the vehicle picked, or the known owner of a new
+  one; None while unknown): the screens show it on an Owner line, and both confirmations
+  write it (`templates.owner_text`, "Vehicle owner" / "Chủ xe").
 - Approve allocation (US-07 #48, `approval.py`): starts on Service requests from a New space
   request ("Review and approve", page `/requests/approve?request=`). `GET
   /requests/{id}/approval` is the screen, worked out by code: the company's vehicle matched by
