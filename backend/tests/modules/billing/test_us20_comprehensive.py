@@ -244,15 +244,13 @@ class TestAC4_EmailAndBatching:
         assert "ketoan@acme.example" in msg.to
         assert "vanphong@acme.example" in msg.to
 
-    def test_email_contains_notice_number_in_subject(
-        self, priced: TestClient, mailbox: FakeMailbox
-    ):
+    def test_email_subject_is_payment_request(self, priced: TestClient, mailbox: FakeMailbox):
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS)
         priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
         [(_, _, msg, _)] = mailbox.sent
-        assert lotus["notice_number"] in msg.subject
+        assert msg.subject.startswith("BeBee Space | Payment Request")
 
     def test_email_body_contains_vietnamese_and_english(
         self, priced: TestClient, mailbox: FakeMailbox
@@ -263,7 +261,7 @@ class TestAC4_EmailAndBatching:
         priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
         [(_, _, msg, _)] = mailbox.sent
         assert "Kính gửi Quý Công ty" in msg.body  # Vietnamese greeting
-        assert "parking fee notice" in msg.body  # English block
+        assert "parking fee request" in msg.body  # English block
 
     def test_email_is_short_and_points_to_pdf(self, priced: TestClient, mailbox: FakeMailbox):
         """The email is a short notice: a greeting, the total and a pointer to the attached
@@ -726,23 +724,23 @@ class TestEmailTemplate:
             input_snapshot={"rates": {"scooter_full_month": "250000.00"}},
         )
 
-    def test_subject_contains_notice_number(self):
+    def test_subject_is_payment_request(self):
         detail = self._make_detail()
         subject, _ = _build_notice_email(detail)
-        assert "BEE-2026-11-001" in subject
-        assert "11/2026" in subject
+        assert subject.startswith("BeBee Space | Payment Request")
+        assert "November 2026" in subject
 
     def test_body_has_vn_and_en_sections(self):
         detail = self._make_detail()
         _, body = _build_notice_email(detail)
         assert "Kính gửi Quý Công ty" in body  # Vietnamese greeting
-        assert "parking fee notice" in body  # English block
+        assert "parking fee request" in body  # English block
 
-    def test_body_has_payment_deadline(self):
+    def test_body_has_vat_invoice_date(self):
         detail = self._make_detail()
         _, body = _build_notice_email(detail)
-        assert "ngày 15" in body
-        assert "15th" in body
+        assert "ngày 07" in body
+        assert "7th" in body
 
     def test_body_points_to_pdf_not_line_amounts(self):
         detail = self._make_detail()
