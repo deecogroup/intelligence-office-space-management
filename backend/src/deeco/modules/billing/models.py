@@ -310,6 +310,30 @@ class DisputeEscalation(TenantRow, Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class BillingSettings(TenantRow, Base):
+    """Per-tenant billing configuration (one row per tenant).
+
+    vat_percent is the VAT rate applied to parking allocation fees, as an integer
+    percent (0-100, e.g. 10 for 10%). When no row exists the env-configured
+    BILLING_VAT_PERCENT is used as the fallback. Card-replacement fees keep
+    Parking's own VAT rate and are not affected by this setting.
+    """
+
+    __tablename__ = "billing_settings"
+    __table_args__ = (
+        # Only one settings row per tenant.
+        UniqueConstraint("tenant_id", "id", name="uq_billing_settings_tenant_id_id"),
+        UniqueConstraint("tenant_id", name="uq_billing_settings_tenant_id"),
+        CheckConstraint(
+            "vat_percent >= 0 AND vat_percent <= 100",
+            name="ck_billing_settings_vat_percent",
+        ),
+    )
+
+    # VAT rate for parking allocation fees, in whole percent (e.g. 10 for 10%).
+    vat_percent: Mapped[int] = mapped_column(Integer)
+
+
 # Send kinds: original send and each resend.
 NOTICE_SEND_KINDS = ("original", "resend")
 # Send outcomes logged in billing_notice_sends.

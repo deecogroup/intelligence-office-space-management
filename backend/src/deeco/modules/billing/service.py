@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.modules.billing.models import (
+    BillingSettings,
     DisputeEscalation,
     Notice,
     NoticeLine,
@@ -23,6 +24,7 @@ from deeco.modules.billing.models import (
     RateCard,
 )
 from deeco.modules.billing.schemas import (
+    BillingSettingsRead,
     CorrectionRead,
     EditNoticeLinesRequest,
     EscalationRead,
@@ -115,15 +117,65 @@ log = logging.getLogger(__name__)
 RESEND_LIMIT = 5
 
 
-def _billing_vat_rate() -> Decimal:
-    """Return the configured VAT rate for parking allocation fees as a Decimal fraction.
+def get_vat_percent(session: Session, tenant_id: uuid.UUID) -> int:
+    """Return the billing VAT percent for the tenant (DB row, else env fallback).
 
-    Reads BILLING_VAT_PERCENT from settings (default 10), so changing the env var changes
-    the rate without touching any code. Card-replacement fees keep Parking's own VAT rate.
+    If the tenant has no row in billing_settings, returns BILLING_VAT_PERCENT from config
+    (default 10). Card-replacement fees are not affected by this setting.
     """
     from deeco.core.config import Settings
 
-    return Decimal(Settings().billing_vat_percent) / 100
+    row = session.scalar(
+        select(BillingSettings).where(BillingSettings.tenant_id == tenant_id)
+    )
+    if row is not None:
+        return row.vat_percent
+    return Settings().billing_vat_percent
+
+
+def set_vat_percent(
+    session: Session,
+    tenant_id: uuid.UUID,
+    percent: int,
+    actor: str,
+) -> BillingSettingsRead:
+    """Upsert the billing VAT percent for the tenant.
+
+    Validates that percent is in [0, 100], writes an audit entry, and returns the
+    updated settings. Commits are the caller's responsibility.
+    """
+    if not (0 <= percent <= 100):
+        raise BusinessRuleError("VAT percent must be between 0 and 100 (inclusive).")
+
+    row = session.scalar(
+        select(BillingSettings).where(BillingSettings.tenant_id == tenant_id)
+    )
+    if row is None:
+        row = BillingSettings(tenant_id=tenant_id, vat_percent=percent, created_by=actor)
+        session.add(row)
+    else:
+        row.vat_percent = percent
+    session.flush()
+
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="update_billing_settings",
+        entity="billing_settings",
+        entity_id=row.id,
+        changes={"vat_percent": percent},
+    )
+    return BillingSettingsRead(vat_percent=row.vat_percent)
+
+
+def _billing_vat_rate(session: Session, tenant_id: uuid.UUID) -> Decimal:
+    """Return the tenant's VAT rate for parking allocation fees as a Decimal fraction.
+
+    Reads the per-tenant billing_settings row (editable in Admin > Rates and settings),
+    falling back to BILLING_VAT_PERCENT from config (default 10). Card-replacement fees
+    keep Parking's own VAT rate and are unaffected.
+    """
+    return Decimal(get_vat_percent(session, tenant_id)) / 100
 
 
 # ---------------------------------------------------------------------------
@@ -401,8 +453,8 @@ def generate_notices(
 
     companies = directory.get_companies(session, tenant_id, all_company_ids)
 
-    # Use the configured billing VAT rate for all allocation lines created this run.
-    billing_vat = _billing_vat_rate()
+    # Use the tenant's billing VAT rate for all allocation lines created this run.
+    billing_vat = _billing_vat_rate(session, tenant_id)
 
     created: list[Notice] = []
     for company_id in sorted(all_company_ids, key=lambda c: companies[c].name.lower()):
@@ -1765,7 +1817,7 @@ def _priced_monthly_vehicles(
         limit=10_000,
     )
 
-    billing_vat = _billing_vat_rate()
+    billing_vat = _billing_vat_rate(session, tenant_id)
     rows: list[tuple[ParkedVehicle, str, int, int, int, bool]] = []
     for v in vehicles:
         basis = fee_basis(billing_month, v.start_date, v.end_date)
@@ -1986,6 +2038,7 @@ def _build_invoice_lines(
     card_fees: list,
     year: int,
     month: int,
+    vat_percent: int = 10,
 ) -> tuple[list[tuple], dict]:
     """Group priced vehicle rows + card fees into invoice lines and totals.
 
@@ -1993,10 +2046,15 @@ def _build_invoice_lines(
     line per card fee. Empty groups are omitted. Order: scooter full, scooter
     half, car full, car half, then card fees.
 
+    `vat_percent` is the allocation-fee VAT rate as a whole integer (e.g. 10 for 10%);
+    it comes from the tenant's billing settings. Card-fee VAT is taken from each
+    card_fee record (Parking's own rate) and is not affected by this parameter.
+
     Returns (lines, totals) where each line is a tuple:
       (description, qty, unit_price, vat_pct, amount, vat_amount, total)
     and totals is a dict with keys {subtotal, discount, taxable, vat8, vat10,
-    total, due} all as integers (VND).  vat8 is always 0 (parking is 10%).
+    total, due} all as integers (VND).  vat8 is always 0 (parking allocation fees
+    use the tenant-configured rate; vat10 collects that rate's amount).
     """
     last_day = monthrange(year, month)[1]
     full_period = f"từ ngày 01/{month:02d}/{year} đến ngày {last_day:02d}/{month:02d}/{year}"
@@ -2027,8 +2085,10 @@ def _build_invoice_lines(
         if key not in groups:
             continue
         g = groups[key]
-        # VAT % for parking fees is always 10 (confirmed BeBee; vat_rate = 0.10).
-        lines.append((desc_map[key], g["qty"], g["unit"], 10, g["amount"], g["vat"], g["total"]))
+        # VAT % for parking allocation fees is the tenant-configured rate.
+        lines.append(
+            (desc_map[key], g["qty"], g["unit"], vat_percent, g["amount"], g["vat"], g["total"])
+        )
 
     # Card fees: one separate line per replacement, verbatim from parking.
     for cf in card_fees:
@@ -2189,7 +2249,9 @@ def build_notice_invoice_pdf(
         else []
     )
 
-    lines, totals = _build_invoice_lines(priced, company_card_fees, year, month)
+    lines, totals = _build_invoice_lines(
+        priced, company_card_fees, year, month, vat_percent=get_vat_percent(session, tenant_id)
+    )
 
     # Fixed issuer / bank from config — override via BILLING_INVOICE_* env vars if needed.
     s = Settings()
@@ -2276,7 +2338,7 @@ def update_notice_lines(
             "notices can be adjusted."
         )
 
-    billing_vat = _billing_vat_rate()
+    billing_vat = _billing_vat_rate(session, tenant_id)
     billing_vat_pct = int(billing_vat * 100)
 
     # Build a map of existing lines by id for updates / deletes.

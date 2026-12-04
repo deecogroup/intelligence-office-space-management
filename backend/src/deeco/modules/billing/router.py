@@ -19,6 +19,8 @@ from deeco.core.tenancy import TenantIdDep
 from deeco.modules.billing import service
 from deeco.modules.billing.schemas import (
     ApproveNoticeRequest,
+    BillingSettingsRead,
+    BillingSettingsUpsert,
     CorrectionRead,
     EditNoticeLinesRequest,
     EscalateInput,
@@ -94,6 +96,38 @@ def upsert_rate_card(
 ):
     """Create or update a rate card. Commits immediately."""
     result = service.upsert_rate_card(session, tenant_id, data)
+    session.commit()
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Billing settings (VAT percent, editable per tenant)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/settings", response_model=BillingSettingsRead)
+def get_billing_settings(tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep):
+    """Return the current billing VAT percent for the tenant.
+
+    Falls back to the BILLING_VAT_PERCENT env var (default 10) when no DB value has
+    been set yet.
+    """
+    return BillingSettingsRead(vat_percent=service.get_vat_percent(session, tenant_id))
+
+
+@router.put("/settings", response_model=BillingSettingsRead, status_code=200)
+def update_billing_settings(
+    data: BillingSettingsUpsert,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Set the billing VAT percent for the tenant.
+
+    The new rate applies to notices generated from this point on; sent notices are
+    never changed.  Commits immediately.
+    """
+    result = service.set_vat_percent(session, tenant_id, data.vat_percent, actor=user.id)
     session.commit()
     return result
 

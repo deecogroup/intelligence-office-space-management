@@ -342,3 +342,21 @@ class NoticeSendRecord(BaseModel):
     actor: str
     status: str  # 'sent' | 'failed'
     kind: str  # 'original' | 'resend'
+
+
+# ---------------------------------------------------------------------------
+# Billing settings (VAT percent, editable per tenant)
+# ---------------------------------------------------------------------------
+
+
+class BillingSettingsRead(BaseModel):
+    """Current billing settings for the tenant."""
+
+    # VAT rate applied to parking allocation fees, as a whole percent (e.g. 10 for 10%).
+    vat_percent: int
+
+
+class BillingSettingsUpsert(BaseModel):
+    """Body for PUT /billing/settings. Sets the VAT percent for this tenant."""
+
+    vat_percent: int = Field(ge=0, le=100)
