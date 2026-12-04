@@ -217,6 +217,14 @@ async function fetchNotices(tenantId: string, year: number, month: number) {
   return { rows, rates, quota, errors };
 }
 
+/** Result of POST /notices/sync-from-parking. */
+type SyncResult = {
+  drafts_synced: number;
+  corrections_created: number;
+  corrections_updated: number;
+  unchanged: number;
+};
+
 export function PaymentNoticesPage() {
   const { message, modal } = App.useApp();
   // BeBee's sample tenant until sign-in gives the tenant (the tenant box left in #64).
@@ -241,6 +249,7 @@ export function PaymentNoticesPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [year, monthNumber] = month.split("-").map(Number);
 
@@ -276,6 +285,45 @@ export function PaymentNoticesPage() {
     setLoadError(null);
     void fetchData();
   }
+
+  // Re-sync the whole displayed month to current parking data. Drafts are rebuilt in place;
+  // a sent/approved notice that no longer matches gets a proposed correction to review
+  // (never changed directly). Reuses the correction flow already on this page.
+  const syncFromParking = async () => {
+    setSyncing(true);
+    try {
+      const r = await tenantRequest<SyncResult>(
+        tenantId,
+        "/v1/billing/notices/sync-from-parking",
+        "POST",
+        { period_year: year, period_month: monthNumber },
+      );
+      const parts: string[] = [];
+      if (r.drafts_synced) parts.push(`${r.drafts_synced} draft(s) updated`);
+      if (r.corrections_created) parts.push(`${r.corrections_created} correction(s) created`);
+      if (r.corrections_updated) parts.push(`${r.corrections_updated} correction(s) updated`);
+      if (r.unchanged) parts.push(`${r.unchanged} already in sync`);
+      message.success(
+        parts.length > 0 ? `Synced from parking: ${parts.join(", ")}.` : "Already in sync with parking.",
+      );
+      reload();
+    } catch {
+      message.error("Could not sync this month from parking.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const confirmSyncFromParking = () => {
+    modal.confirm({
+      title: "Sync this month from parking?",
+      content:
+        "Drafts are rebuilt from current parking data. Any sent or approved notice that no longer matches gets a proposed correction for you to review — sent notices are never changed directly.",
+      okText: "Sync",
+      cancelText: "Cancel",
+      onOk: syncFromParking,
+    });
+  };
 
   // Auto-generate drafts on every month load. The backend is idempotent and also covers
   // newly-active companies, so this runs for every month, not only an empty one. The Set
@@ -448,6 +496,7 @@ export function PaymentNoticesPage() {
           />
         </label>
         <Button onClick={reload}>Reload</Button>
+        <Button loading={syncing} onClick={confirmSyncFromParking}>Sync from parking</Button>
         <Button loading={exporting} onClick={exportList}>Export</Button>
         {quota && (
           <span className="ops-note">

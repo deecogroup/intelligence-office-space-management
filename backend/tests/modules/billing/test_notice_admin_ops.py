@@ -108,9 +108,10 @@ def get_detail(client: TestClient, notice_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def test_billing_vat_rate_default_is_10_percent() -> None:
-    """_billing_vat_rate() returns Decimal('0.10') with the default setting."""
-    assert _billing_vat_rate() == Decimal("0.10")
+def test_billing_vat_rate_default_is_10_percent(seeded: TestClient) -> None:
+    """With no billing_settings row for the tenant, the VAT rate falls back to 10%."""
+    with Session(seeded.app.state.engine) as session:
+        assert _billing_vat_rate(session, BEBEE) == Decimal("0.10")
 
 
 def test_billing_vat_percent_setting_applied_to_lines(
@@ -598,3 +599,204 @@ def test_generate_does_not_create_duplicate_for_superseded_notice(
     all_after = all_notices(priced)
     lotus_count_after = sum(1 for n in all_after if "Lotus" in n)
     assert lotus_count_after == lotus_count_before
+
+
+# ---------------------------------------------------------------------------
+# Sync a month's notices to current parking data (DC-61)
+# ---------------------------------------------------------------------------
+
+SYNC = f"{API}/notices/sync-from-parking"
+# Rates well above the seeded ones, so any allocation line changes when re-synced.
+BUMPED_RATES = [
+    ("scooter", "full_month", 400000),
+    ("scooter", "half_month", 200000),
+    ("car", "full_month", 1500000),
+    ("car", "half_month", 750000),
+]
+
+
+def sync(client: TestClient) -> dict:
+    r = client.post(SYNC, json=NOVEMBER, headers=HEADERS)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _sent_lotus(client: TestClient) -> dict:
+    """Generate November, then approve and send Lotus's notice so it is 'sent'."""
+    generate(client)
+    lotus = next(n for name, n in all_notices(client).items() if "Lotus" in name)
+    approve(client, lotus["id"])
+    send_notice(client, lotus["id"])
+    return lotus
+
+
+def test_sync_leaves_matching_sent_notice_untouched(
+    priced: TestClient, mailbox: FakeMailbox
+) -> None:
+    """A sent notice that still matches parking gets no correction."""
+    lotus = _sent_lotus(priced)
+    result = sync(priced)
+    assert result["corrections_created"] == 0
+    assert result["unchanged"] >= 1
+    # No correction exists for it.
+    r = priced.get(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS)
+    assert r.status_code == 404, r.text
+
+
+def test_sync_creates_correction_when_amounts_change(
+    priced: TestClient, mailbox: FakeMailbox
+) -> None:
+    """When the recomputed total differs, a proposed correction is built from current data;
+    the sent original is left untouched."""
+    lotus = _sent_lotus(priced)
+    before = get_detail(priced, lotus["id"])
+    set_rates(priced, BUMPED_RATES)
+    result = sync(priced)
+    assert result["corrections_created"] == 1
+    r = priced.get(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    corr = r.json()
+    assert corr["correction"]["status"] == "proposed"
+    assert corr["new_total"] != corr["old_total"]
+    assert corr["difference"] != 0
+    # Original notice is unchanged.
+    assert get_detail(priced, lotus["id"])["total"] == before["total"]
+
+
+def test_sync_is_idempotent(priced: TestClient, mailbox: FakeMailbox) -> None:
+    """Running sync twice re-fills the same correction rather than creating a second one."""
+    lotus = _sent_lotus(priced)
+    set_rates(priced, BUMPED_RATES)
+    first = sync(priced)
+    assert first["corrections_created"] == 1
+    corr1 = priced.get(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    second = sync(priced)
+    assert second["corrections_created"] == 0
+    assert second["corrections_updated"] >= 1
+    corr2 = priced.get(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    assert corr1["correction"]["id"] == corr2["correction"]["id"]
+
+
+def test_sync_rebuilds_draft_in_place(priced: TestClient) -> None:
+    """A draft (not yet sent) is rebuilt in place from current data; no correction made."""
+    generate(priced)
+    lotus = next(n for name, n in all_notices(priced).items() if "Lotus" in name)
+    assert lotus["status"] == "draft"
+    set_rates(priced, BUMPED_RATES)
+    result = sync(priced)
+    assert result["corrections_created"] == 0
+    assert result["drafts_synced"] >= 1
+    after = next(n for name, n in all_notices(priced).items() if "Lotus" in name)
+    assert after["id"] == lotus["id"]
+    assert after["status"] == "draft"
+    assert after["total"] != lotus["total"]
+
+
+def test_sync_reflects_a_real_parking_change(priced: TestClient, mailbox: FakeMailbox) -> None:
+    """Shortening an allocation to a half month in Parking flows into a correction for the
+    sent notice, with a lower total."""
+    import uuid
+
+    from sqlalchemy import or_, select
+
+    from deeco.modules.parking.models import Allocation
+
+    lotus = _sent_lotus(priced)
+    before = get_detail(priced, lotus["id"])
+    cid = uuid.UUID(lotus["company_id"])
+    with Session(priced.app.state.engine) as session:
+        allocs = session.scalars(
+            select(Allocation).where(
+                Allocation.tenant_id == BEBEE,
+                Allocation.company_id == cid,
+                Allocation.start_date <= date(2026, 11, 30),
+                or_(Allocation.end_date.is_(None), Allocation.end_date >= date(2026, 11, 1)),
+            )
+        ).all()
+        assert allocs, "Lotus should have a November allocation in the seed."
+        for a in allocs:
+            a.end_date = date(2026, 11, 10)  # last day on/before the 15th -> half month
+        session.commit()
+    result = sync(priced)
+    assert result["corrections_created"] == 1
+    corr = priced.get(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    assert corr["new_total"] < corr["old_total"]  # half month is cheaper
+    assert get_detail(priced, lotus["id"])["total"] == before["total"]
+
+
+# ---------------------------------------------------------------------------
+# Invoice PDF is built from the notice's stored lines (DC-61)
+# ---------------------------------------------------------------------------
+
+
+def test_invoice_lines_use_stored_per_line_vat() -> None:
+    """The invoice data is built from the notice's stored lines, so a per-line VAT edit (A2)
+    shows on the invoice instead of the configured default (10%)."""
+    from deeco.modules.billing.models import NoticeLine
+    from deeco.modules.billing.service import _build_invoice_lines_from_notice
+
+    stored = [
+        NoticeLine(
+            line_type="allocation",
+            vehicle_type="scooter",
+            billing_unit="full_month",
+            description="a",
+            amount=250000,
+            vat_rate=Decimal("0.08"),
+            vat_amount=20000,
+            total=270000,
+        ),
+        NoticeLine(
+            line_type="allocation",
+            vehicle_type="scooter",
+            billing_unit="full_month",
+            description="b",
+            amount=250000,
+            vat_rate=Decimal("0.08"),
+            vat_amount=20000,
+            total=270000,
+        ),
+    ]
+    lines, totals = _build_invoice_lines_from_notice(stored, 2026, 11)
+    assert len(lines) == 1  # grouped: scooter full
+    _desc, qty, _unit, pct, amount, vat_amount, total = lines[0]
+    assert (qty, pct, amount, vat_amount, total) == (2, 8, 500000, 40000, 540000)
+    assert totals["vat8"] == 40000  # 8% VAT lands in the 8% row, not the 10% row
+    assert totals["vat10"] == 0
+    assert totals["total"] == 540000
+
+
+def test_invoice_splits_vat_rows_by_actual_rate() -> None:
+    """An 8% allocation line and a 10% card-fee line fall into their own VAT rows."""
+    from deeco.modules.billing.models import NoticeLine
+    from deeco.modules.billing.service import _build_invoice_lines_from_notice
+
+    stored = [
+        NoticeLine(
+            line_type="allocation",
+            vehicle_type="car",
+            billing_unit="full_month",
+            description="car",
+            amount=1000000,
+            vat_rate=Decimal("0.08"),
+            vat_amount=80000,
+            total=1080000,
+        ),
+        NoticeLine(
+            line_type="card_fee",
+            vehicle_type=None,
+            billing_unit=None,
+            description="card",
+            amount=120000,
+            vat_rate=Decimal("0.10"),
+            vat_amount=12000,
+            total=132000,
+        ),
+    ]
+    lines, totals = _build_invoice_lines_from_notice(stored, 2026, 11)
+    assert len(lines) == 2
+    assert lines[0][3] == 8  # allocation line shows 8%
+    assert lines[1][3] == 10  # card fee shows its own 10%
+    assert totals["vat8"] == 80000
+    assert totals["vat10"] == 12000
+    assert totals["total"] == 1000000 + 120000 + 80000 + 12000

@@ -344,6 +344,26 @@ class NoticeSendRecord(BaseModel):
     kind: str  # 'original' | 'resend'
 
 
+class SyncFromParkingResult(BaseModel):
+    """What "Sync from parking" did to one month's notices (DC-61).
+
+    Draft notices are rebuilt from today's parking data; a sent or approved notice that no
+    longer matches parking gets a 'proposed' correction for staff to review and accounting
+    to approve (US-14), rather than being changed silently.
+    """
+
+    period_year: int
+    period_month: int
+    # Draft notices created or rebuilt from parking (a hand-edited draft is left untouched).
+    drafts_synced: int
+    # Sent/approved notices that now differ from parking and got a new proposed correction.
+    corrections_created: int
+    # Open corrections re-filled from parking (a repeat sync does not pile up corrections).
+    corrections_updated: int
+    # Sent/approved notices that still match parking exactly; left untouched.
+    unchanged: int
+
+
 # ---------------------------------------------------------------------------
 # Billing settings (VAT percent, editable per tenant)
 # ---------------------------------------------------------------------------

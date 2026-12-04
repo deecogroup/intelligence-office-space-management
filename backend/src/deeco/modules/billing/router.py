@@ -39,6 +39,7 @@ from deeco.modules.billing.schemas import (
     SendQuota,
     SendReadyRequest,
     SendReadyResult,
+    SyncFromParkingResult,
 )
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
@@ -146,6 +147,22 @@ def generate_notices(
     Idempotent: companies that already have a notice for the period are skipped.
     """
     result = service.generate_notices(
+        session, tenant_id, data.period_year, data.period_month, actor=user.id
+    )
+    session.commit()
+    return result
+
+
+@router.post("/notices/sync-from-parking", response_model=SyncFromParkingResult)
+def sync_from_parking(
+    data: GenerateNoticesRequest, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+):
+    """Re-sync a whole month's notices to today's parking data (DC-61).
+
+    Draft notices are rebuilt from parking; a sent or approved notice that no longer matches
+    gets a 'proposed' correction to review and approve (US-14) rather than being changed.
+    """
+    result = service.sync_month_from_parking(
         session, tenant_id, data.period_year, data.period_month, actor=user.id
     )
     session.commit()
