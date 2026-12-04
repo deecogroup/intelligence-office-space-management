@@ -1,11 +1,6 @@
-import { IMPORT_TABS, PageTabs } from "@/components/ops";
-import { ImportMemberListPage } from "@/features/directory/import-member-list";
+import { RedirectTo } from "@/components/ops";
 
+// Moved to Data import > Members (#79); old links still work.
 export default function Page() {
-  return (
-    <>
-      <PageTabs label="Data import views" tabs={IMPORT_TABS} />
-      <ImportMemberListPage />
-    </>
-  );
+  return <RedirectTo href="/admin/import/members" />;
 }

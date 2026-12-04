@@ -116,7 +116,7 @@ CHANNEL_POLL_START_AT=2026-11-26T09:00:00+07:00
    uv run --locked python -m deeco.worker
    ```
 
-   Check that it logs `mailbox polling=True`. It polls every 30 seconds
+   Check that it logs `mailbox polling=True`. It polls every 10 seconds
    (`CHANNEL_POLL_INTERVAL_SECONDS`).
 4. **Test.** From another address, send an email to the test mailbox. Within a minute it
    shows in **Service requests** with the AI label, the extracted details and a draft reply.

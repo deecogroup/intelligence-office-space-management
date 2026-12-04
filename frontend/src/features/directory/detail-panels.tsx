@@ -194,6 +194,8 @@ export function CompanyDetail({
   );
   if (!company) return <DetailShell title="Loading…" chips={null} onClose={onClose}>{null}</DetailShell>;
   const limit = (n: number | null) => (n === null ? "No limit" : n);
+  // Only the company's administrators: the full member list lives on the Members tab.
+  const admins = members?.filter((m) => m.role === "administrator") ?? null;
   return (
     <DetailShell
       title={company.name}
@@ -212,21 +214,20 @@ export function CompanyDetail({
         ]}
       />
       <NoticeEmails tenantId={tenantId} company={company} onChanged={reload} />
-      <Section title={`Members · ${company.member_count}`}>
-        {members === null ? (
+      <Section title={admins === null ? "Company administrators" : `Company administrators · ${admins.length}`}>
+        {admins === null ? (
           <span className="ops-note">Loading…</span>
-        ) : members.length === 0 ? (
-          <span className="ops-note">No active members.</span>
+        ) : admins.length === 0 ? (
+          <span className="ops-note">No active administrator.</span>
         ) : (
           <ul className="directory-rows">
-            {members.map((m) => (
+            {admins.map((m) => (
               <li key={m.id}>
                 <Button type="link" size="small" className="directory-link" onClick={() => onOpenMember(m.id)}>
                   {m.full_name}
                 </Button>
                 <span className="ops-note">
-                  {ROLE_NAMES[m.role]} · {m.email ?? "No email"} · {m.vehicle_count} vehicle
-                  {m.vehicle_count === 1 ? "" : "s"}
+                  {m.email ?? "No email"} · {m.phone ?? "No phone"}
                 </span>
               </li>
             ))}

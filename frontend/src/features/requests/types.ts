@@ -199,6 +199,7 @@ export function typeName(type: string | null): string {
 /** In the order of BeBee's monthly parking list template (US-06). */
 export const FIELD_NAMES: Record<string, string> = {
   vehicle_owner: "Vehicle owner",
+  owner_email: "Owner's email",
   plate: "Plate",
   vehicle_model: "Brand and model",
   vehicle_type: "Car or scooter",
@@ -236,6 +237,10 @@ export type Extracted = {
   /** US-06: as the customer wrote them. */
   vehicle_owner: string | null;
   vehicle_model: string | null;
+  /** The owner's email: approval adds the vehicle for that member. */
+  owner_email?: string | null;
+  /** The email says the vehicle is the sender's own ("for me"): the sender is the owner. */
+  owner_is_sender?: boolean;
   plate: PlateValue | null;
   start_date: DateValue | null;
   end_date: DateValue | null;
@@ -254,6 +259,8 @@ export type Extracted = {
 export type VehicleDetails = {
   vehicle_type: "car" | "scooter" | null;
   vehicle_owner: string | null;
+  owner_email?: string | null;
+  owner_is_sender?: boolean;
   plate: PlateValue | null;
   vehicle_model: string | null;
   missing_fields: string[];
@@ -504,9 +511,13 @@ export function formatDate(value: string): string {
   return `${day}/${month}/${year}`;
 }
 
-/** US-07: the plate is in no company's vehicles yet; approving adds it for the sender. */
+/** US-07: the plate is in no company's vehicles yet; approving adds it for the owner the
+ * request names (by the owner's email, or the sender for their own vehicle). No member_id:
+ * the owner is not known yet, and the "owner" check blocks approving. */
 export type NewVehicleSuggestion = {
-  member_id: string;
+  member_id: string | null;
+  owner_name: string | null;
+  owner_email: string | null;
   plate: string;
   plate_verified: boolean;
   brand_model: string | null;
@@ -557,6 +568,10 @@ export type ApprovalProposal = {
   vehicle_to_create: NewVehicleSuggestion | null;
   /** The plate is already in Ops Hub: whose vehicle it is. */
   plate_registered: RegisteredPlate | null;
+  /** Whose the vehicle is: Directory's owner of the vehicle picked, or the owner the
+   * request names for a new one. Null while the owner is not known. */
+  owner_name?: string | null;
+  owner_email?: string | null;
   start_date: string;
   start_date_source: "requested" | "earliest" | "staff";
   earliest_start_date: string;
@@ -592,6 +607,7 @@ export type ApprovalProposal = {
 export type ApprovalLine = {
   index: number;
   vehicle_owner: string | null;
+  owner_email: string | null;
   vehicle_model: string | null;
   plate_text: string | null;
   duplicate_plate: boolean;
@@ -634,6 +650,8 @@ export type EmailVehicle = {
   index: number;
   vehicle_type: "car" | "scooter" | null;
   vehicle_owner: string | null;
+  owner_email: string | null;
+  owner_is_sender: boolean;
   vehicle_model: string | null;
   plate_text: string | null;
   approved: boolean;

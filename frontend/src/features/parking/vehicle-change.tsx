@@ -5,6 +5,8 @@ import { Alert, App, Button, Card, Input, Modal, Radio, Select, Space, Spin, Tab
 import { useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import type { VehicleListItem } from "@/features/directory/types";
+import type { Extracted, MessageRead } from "@/features/requests/types";
+import { matchVehicle } from "@/features/requests/vehicle-match";
 import { ApiError, errorMessage } from "@/lib/api";
 import { DraftTabs } from "./card-replacement";
 import {
@@ -146,7 +148,7 @@ export function ChangeVehicleModal({
       footer={null}
       onCancel={onClose}
       destroyOnHidden
-      maskClosable={false}
+      mask={{ closable: false }}
     >
       {row && (
         <div className="replace-main">
@@ -321,7 +323,6 @@ function ChangeForm({
         <Typography.Text type="secondary">New vehicle (owner&apos;s vehicles in Directory)</Typography.Text>
         <Select
           aria-label="New vehicle"
-          showSearch={{ optionFilterProp: "label" }}
           placeholder="Choose the new vehicle"
           loading={vehicles === null}
           value={newVehicleId}
@@ -603,8 +604,21 @@ const STEP_TYPES: Record<string, "error" | "warning" | "info"> = {
   effective_date_ambiguous: "warning",
 };
 
+const NO_MESSAGES: MessageRead[] = [];
+
 /** The request detail's "Vehicle change" card: what the email proposes, built by code. */
-export function VehicleChangeCard({ tenantId, requestId }: { tenantId: string; requestId: string }) {
+export function VehicleChangeCard({
+  tenantId,
+  requestId,
+  messages = NO_MESSAGES,
+  extracted = null,
+}: {
+  tenantId: string;
+  requestId: string;
+  /** The request's emails and checked details: the space is found from a plate or owner in them. */
+  messages?: MessageRead[];
+  extracted?: Extracted | null;
+}) {
   const [allocationId, setAllocationId] = useState<string | undefined>();
   const [proposal, setProposal] = useState<VehicleChangeProposal | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -617,6 +631,14 @@ export function VehicleChangeCard({ tenantId, requestId }: { tenantId: string; r
     tenantRequest<VehicleChangeProposal>(tenantId, `/v1/requests/${requestId}/vehicle-change${query}`)
       .then((shown) => {
         if (!current) return;
+        // Several spaces and none chosen yet: take the one the emails name, when code finds it.
+        if (!allocationId && !shown.allocation_id && shown.allocations.length > 1) {
+          const found = matchVehicle(shown.allocations, messages, extracted, true).row;
+          if (found) {
+            setAllocationId(found.allocation_id);
+            return;
+          }
+        }
         setProposal(shown);
         setError(null);
       })
@@ -624,7 +646,7 @@ export function VehicleChangeCard({ tenantId, requestId }: { tenantId: string; r
     return () => {
       current = false;
     };
-  }, [tenantId, requestId, allocationId, refresh]);
+  }, [tenantId, requestId, allocationId, refresh, messages, extracted]);
 
   const chosen = proposal?.allocations.find((a) => a.allocation_id === proposal.allocation_id) ?? null;
 
