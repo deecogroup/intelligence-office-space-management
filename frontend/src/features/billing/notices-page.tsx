@@ -180,6 +180,16 @@ function thisMonth() {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).slice(0, 7);
 }
 
+/** "YYYY-MM" with a real month 01-12. */
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** The month in the ?month= query, if it is a valid "YYYY-MM"; otherwise null. */
+function monthFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const m = new URLSearchParams(window.location.search).get("month");
+  return m && MONTH_RE.test(m) ? m : null;
+}
+
 function monthName(year: number, month: number) {
   return new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString("en-GB", {
     month: "long",
@@ -212,7 +222,17 @@ export function PaymentNoticesPage() {
   // BeBee's sample tenant until sign-in gives the tenant (the tenant box left in #64).
   const [tenantId] = useDevTenant();
   const { company } = useOpsCompany();
-  const [month, setMonth] = useState(thisMonth);
+  // Start from the ?month= in the URL (if valid), else this month. setMonth writes the
+  // choice back to the URL, so a reload keeps the month and the link is shareable.
+  const [month, setMonthState] = useState(() => monthFromUrl() ?? thisMonth());
+  const setMonth = useCallback((next: string) => {
+    setMonthState(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("month", next);
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, []);
   const [rows, setRows] = useState<Notice[]>([]);
   const [rates, setRates] = useState<RateCard[] | null>(null);
   const [quota, setQuota] = useState<SendQuota | null>(null);
