@@ -224,6 +224,9 @@ function EditModal<T extends object>({
         form={form}
         layout="vertical"
         preserve={false}
+        // The form instance outlives the modal: without clearing it, the next record opened
+        // (member B after member A) would show the last record's values instead of its own.
+        clearOnDestroy
         initialValues={initial ?? undefined}
         onFinish={async (values) => {
           setSaving(true);
