@@ -14,6 +14,12 @@ The result is a snapshot: approval (US-07) checks again. Availability is decided
 Parking's code only; the AI never states it. `AvailabilityChecked` is raised after commit;
 a count of 0 puts the customer on the waitlist (US-08) in the same transaction, and
 `WaitlistJoined` follows.
+
+The queue holds one vehicle per entry, so a request for several vehicles never joins it. A
+request already queued that now asks for several (a reply adds a vehicle) leaves the queue
+in the same transaction (`withdrawn`, staff decide), unless a space is held for it (US-09):
+then the entry and the space are kept, and `WaitlistSeveral` tells staff to approve the
+vehicle on the held space and leave the others for later.
 """
 
 import logging
@@ -117,6 +123,7 @@ def check_request(
         if single and rows[0].free_count == 0 and not _at_limit(session, request, rows[0])
         else None
     )
+    kept = None if single else _leave_for_several(session, request, wanted, actor)
     session.commit()
     for row in rows:
         logger.info(
@@ -142,6 +149,10 @@ def check_request(
                 entry_id=joined.entry.id,
                 outcome=joined.outcome,
             )
+        )
+    if kept is not None:
+        events.publish(
+            events.WaitlistSeveral(tenant_id=tenant_id, request_id=request_id, entry_id=kept)
         )
     return rows[0]
 
@@ -276,6 +287,55 @@ def _join_waitlist(
         },
     )
     return joined
+
+
+# Why the entry left the queue, shown on the Waitlist page (Vietnamese, as Parking's own).
+SEVERAL_VEHICLES_REASON = "Yêu cầu đã đổi sang nhiều xe: nhân viên xử lý."
+
+
+def _leave_for_several(
+    session: Session, request: Request, wanted: list[tuple[str, int]], actor: str
+) -> uuid.UUID | None:
+    """The request asks for several vehicles now, but its entry is still in the queue (it
+    joined for one). Without a held space the entry is withdrawn: staff handle the request,
+    as any request for several. With a space held for it (US-09) the entry stays, so the
+    customer keeps the space; returns the entry's id for the staff notice."""
+    if request.waitlist_entry_id is None:
+        return None
+    tenant_id = request.tenant_id
+    entry = parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
+    if entry is None or entry.position is None:
+        return None
+    vehicles = sum(count for _, count in wanted)
+    if parking.get_entry_hold(session, tenant_id, entry.id) is not None:
+        logger.info(
+            "waitlist entry kept request=%s entry=%s vehicles=%s reason=space_held",
+            request.id,
+            entry.id,
+            vehicles,
+        )
+        return entry.id
+    parking.leave_waitlist(
+        session,
+        tenant_id,
+        entry.id,
+        status="withdrawn",
+        reason=SEVERAL_VEHICLES_REASON,
+        actor=actor,
+        commit=False,
+    )
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="leave_waitlist",
+        entity="request",
+        entity_id=request.id,
+        changes={"entry_id": entry.id, "reason": "several_vehicles", "vehicles": vehicles},
+    )
+    logger.info(
+        "waitlist entry withdrawn request=%s entry=%s vehicles=%s", request.id, entry.id, vehicles
+    )
+    return None
 
 
 def _at_limit(session: Session, request: Request, row: RequestAvailabilityCheck) -> bool:

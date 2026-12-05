@@ -15,6 +15,10 @@ staff review:
   number, and a link to the request, through the staff notification service
   (`notifications.notify`, US-16 #57) to the tenant's staff recipient list.
 
+When a queued request with a held space (US-09) later asks for several vehicles, the entry
+is kept and staff get one more English notice (`notify_several`, once per entry): approve the
+vehicle on the held space and leave the others for later.
+
 Each email has one idempotency key per request, so a repeat (another check, a retry) never
 sends twice. `run_once` retries emails that failed, until the job queue (#21) does it.
 Nothing is sent once the entry has left the queue.
@@ -34,8 +38,9 @@ from sqlalchemy.orm import Session
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import events, notifications, outbound, replies, service
+from deeco.modules.channels import analysis, events, notifications, outbound, replies, service
 from deeco.modules.channels.adapters import ChannelAdapter
+from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
     ChannelAccount,
     OutboundMessage,
@@ -64,6 +69,10 @@ def customer_key(request_id: uuid.UUID) -> str:
 
 def staff_key(request_id: uuid.UUID) -> str:
     return f"waitlist-staff:{request_id}"
+
+
+def several_key(entry_id: uuid.UUID) -> str:
+    return f"waitlist-several:{entry_id}"
 
 
 @dataclass(frozen=True)
@@ -186,6 +195,78 @@ def _notify_staff(
     ).status
 
 
+def notify_several(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    adapter_for: AdapterFor,
+    *,
+    app_base_url: str | None,
+) -> str | None:
+    """Tell staff that a request on the waitlist now asks for several vehicles while a space
+    is held for its entry: approve that vehicle and leave the others for later. Once per
+    entry (`several_key`). None when that is no longer so (the entry left the queue, the
+    hold ended, or the request is back to one vehicle). Returns the notification's status.
+    Commits."""
+    found = _held_for_several(session, tenant_id, request_id)
+    if found is None:
+        return None
+    request, entry, space, vehicles = found
+    vehicle = replies.VEHICLE_NAMES[entry.vehicle_type.value]["en"]
+    company = (
+        directory.get_company(session, tenant_id, request.company_id)
+        if request.company_id
+        else None
+    )
+    company_name = company.name if company else "Unknown company"
+    number = request.request_number
+    lines = [
+        f"Request #{number} ({company_name}) now asks for {vehicles} vehicles. It was on the "
+        f"waitlist for one {vehicle} space (number {entry.position}), and space {space} is "
+        "held for it, so it stays on the waitlist and the space stays held.",
+        "",
+        "On the approve screen, approve the vehicle on the held space and leave the others "
+        "for later, or talk to the customer first.",
+    ]
+    if app_base_url:
+        lines += ["", f"Open the request: {app_base_url.rstrip('/')}/requests?request={request.id}"]
+    status = notifications.notify(
+        session,
+        tenant_id,
+        adapter_for,
+        event_type=notifications.WAITLIST_SEVERAL,
+        request_id=request_id,
+        key=several_key(entry.id),
+        subject=f"Waitlist: request #{number} now asks for {vehicles} vehicles",
+        body="\n".join(lines),
+    ).status
+    logger.info("waitlist several notice request=%s status=%s", request_id, status)
+    return status
+
+
+def _held_for_several(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
+) -> tuple[Request, WaitlistEntryRead, str, int] | None:
+    """The request, its queued entry, the held space's number and how many vehicles it asks
+    for, when it asks for several and a space is held for the entry."""
+    request = session.scalar(
+        select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
+    )
+    if request is None or request.waitlist_entry_id is None or not request.extracted:
+        return None
+    wanted = analysis.requested_vehicles(Extracted.model_validate(request.extracted))
+    vehicles = sum(count for _, count in wanted)
+    if vehicles < 2:
+        return None
+    entry = parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
+    if entry is None or entry.position is None:
+        return None
+    hold = parking.get_entry_hold(session, tenant_id, entry.id)
+    if hold is None:
+        return None
+    return request, entry, hold.space_number, vehicles
+
+
 def _staff_email(
     session: Session,
     request: Request,
@@ -282,8 +363,26 @@ def register(engine: Engine, adapter_for: AdapterFor, settings: Settings) -> Cal
                 auto_send_ai_replies=settings.auto_send_ai_replies,
             )
 
+    def on_several(event: events.Event) -> None:
+        assert isinstance(event, events.WaitlistSeveral)
+        with Session(engine) as session:
+            set_tenant(session, event.tenant_id)
+            notify_several(
+                session,
+                event.tenant_id,
+                event.request_id,
+                adapter_for,
+                app_base_url=settings.app_base_url,
+            )
+
     events.subscribe(events.WaitlistJoined, on_joined)
-    return lambda: events.unsubscribe(events.WaitlistJoined, on_joined)
+    events.subscribe(events.WaitlistSeveral, on_several)
+
+    def unsubscribe() -> None:
+        events.unsubscribe(events.WaitlistJoined, on_joined)
+        events.unsubscribe(events.WaitlistSeveral, on_several)
+
+    return unsubscribe
 
 
 def run_once(
@@ -317,6 +416,11 @@ def run_once(
                 )
                 if notice is not None:
                     done.append(notice)
+            # A notice the event did not send (a staff check in the API, or a failed send).
+            for request_id in _several_unsent(session, account.tenant_id, now):
+                notify_several(
+                    session, account.tenant_id, request_id, adapter_for, app_base_url=app_base_url
+                )
     return done
 
 
@@ -375,3 +479,36 @@ def _unsent(
         for rid in request_ids
         if rid not in given_up and not {customer_key(rid), staff_key(rid)} <= sent
     ]
+
+
+def _several_unsent(session: Session, tenant_id: uuid.UUID, now: datetime) -> list[uuid.UUID]:
+    """Recent requests on the waitlist with a held space that now ask for several vehicles,
+    whose staff notice is not sent and not given up."""
+    request_ids = list(
+        session.scalars(
+            select(Request.id).where(
+                Request.tenant_id == tenant_id,
+                Request.waitlist_entry_id.is_not(None),
+                Request.updated_at >= now - RETRY_WITHIN,
+            )
+        )
+    )
+    due: dict[str, uuid.UUID] = {}
+    for request_id in request_ids:
+        found = _held_for_several(session, tenant_id, request_id)
+        if found is not None:
+            due[several_key(found[1].id)] = request_id
+    if not due:
+        session.rollback()
+        return []
+    rows = session.execute(
+        select(
+            OutboundMessage.idempotency_key, OutboundMessage.status, OutboundMessage.attempts
+        ).where(
+            OutboundMessage.tenant_id == tenant_id,
+            OutboundMessage.idempotency_key.in_(list(due)),
+        )
+    ).all()
+    done = {key for key, status, attempts in rows if status == "sent" or attempts >= MAX_ATTEMPTS}
+    session.rollback()
+    return [request_id for key, request_id in due.items() if key not in done]

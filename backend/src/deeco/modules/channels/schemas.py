@@ -657,6 +657,9 @@ class ApprovalAllChoices(BaseModel):
     lines: list[ApprovalAllLineChoice] = Field(default_factory=list, max_length=20)
     # Vehicles staff took off: the email named no plate for them (`ApprovalLine.removable`).
     removed: list[int] = Field(default_factory=list, max_length=20)
+    # Vehicles staff leave for later (`ApprovalLine.can_wait`): not approved now, and the
+    # request stays open for them.
+    later: list[int] = Field(default_factory=list, max_length=20)
 
 
 class ApprovalLine(BaseModel):
@@ -675,6 +678,9 @@ class ApprovalLine(BaseModel):
     # The email gave no plate for it (the customer named more vehicles than they
     # described), so staff may take it off this approval.
     removable: bool = False
+    # No space it could take now (no vehicle type yet, or every free space of its type is
+    # on another line), so staff may leave it for later and approve the others.
+    can_wait: bool = False
 
 
 class ApprovalAll(BaseModel):
@@ -700,6 +706,8 @@ class ApprovalAll(BaseModel):
     approved: list[ParkedVehicle]
     # The vehicles staff took off, as the email gives them (no plate).
     removed: list[EmailVehicle] = Field(default_factory=list)
+    # The vehicles staff left for later: not on this approval, still waiting for a space.
+    later: list[EmailVehicle] = Field(default_factory=list)
 
 
 class ApproveAllLine(BaseModel):

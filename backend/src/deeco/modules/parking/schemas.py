@@ -72,6 +72,8 @@ class ParkedVehicle(BaseModel):
     # Fee basis of the first and (when an end date is set) the last month.
     first_month: MonthBasis | None = None
     last_month: MonthBasis | None = None
+    # When it was approved (UTC); set only by `list_request_allocations`.
+    approved_at: datetime | None = None
 
 
 class CompanyVehicles(BaseModel):

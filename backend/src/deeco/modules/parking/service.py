@@ -948,9 +948,10 @@ def create_allocation(
 def list_request_allocations(
     session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
 ) -> list[ParkedVehicle]:
-    """Allocations approved from one service request (US-07), voided ones left out."""
-    ids = session.scalars(
-        select(Allocation.id)
+    """Allocations approved from one service request (US-07), voided ones left out, each
+    with the time it was approved."""
+    rows = session.execute(
+        select(Allocation.id, Allocation.created_at)
         .where(
             Allocation.tenant_id == tenant_id,
             Allocation.source_request_id == request_id,
@@ -958,7 +959,10 @@ def list_request_allocations(
         )
         .order_by(Allocation.created_at)
     ).all()
-    return [_view(session, tenant_id, allocation_id) for allocation_id in ids]
+    return [
+        _view(session, tenant_id, allocation_id).model_copy(update={"approved_at": created_at})
+        for allocation_id, created_at in rows
+    ]
 
 
 def update_allocation(
@@ -3781,8 +3785,13 @@ def join_waitlist(
     plate: str | None,
     request_id: uuid.UUID | None,
     actor: str,
+    keep_place_from: datetime | None = None,
 ) -> WaitlistJoin:
     """Put a customer in the queue for a vehicle type, or find them already there.
+
+    `keep_place_from`: the time an earlier entry of the same request joined, so the new
+    entry keeps that place instead of going to the back (a vehicle of a request for several
+    left for later after the others were approved, DC-80).
 
     The same customer is never queued twice: an active entry of the same company, type and
     plate (or of the same member and type while either plate is unknown) is returned as
@@ -3821,7 +3830,7 @@ def join_waitlist(
             request_id=request_id,
             # The clock, not the transaction start, so two joins in one transaction keep
             # their order.
-            queued_at=datetime.now(UTC),
+            queued_at=keep_place_from or datetime.now(UTC),
             created_by=actor,
         )
         if plate:

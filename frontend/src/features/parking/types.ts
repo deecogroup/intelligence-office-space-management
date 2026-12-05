@@ -21,6 +21,8 @@ export type ParkedVehicle = {
   /** Fee basis of the first month, and of the last one when an end date is set. */
   first_month: "full" | "half" | null;
   last_month: "full" | "half" | null;
+  /** When it was approved; only on a request's allocations. */
+  approved_at?: string | null;
 };
 
 

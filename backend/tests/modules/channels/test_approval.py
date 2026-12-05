@@ -869,3 +869,194 @@ def test_a_vehicle_the_email_did_not_describe_can_be_taken_off(
     # Nothing is left waiting: the request is done.
     assert result["request"]["status"] == statuses.SENT
     assert len(allocations(client, request_id)) == 2
+
+
+def _hold_a_scooter_for(client: TestClient, request_id: str, *, behind: bool = False):
+    """The request (two scooters) joined the scooter queue for one vehicle, first in it, and
+    the one scooter space freed since is held for it (US-09). `behind`: another customer
+    (Acme, plate 59X1-999.99, no request) joined the queue after it."""
+    from deeco.modules.parking.schemas import SpaceCreate
+    from deeco.modules.parking.service import add_space, leave_waitlist, list_waitlist
+
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        for entry in list_waitlist(session, BEBEE, VehicleType.SCOOTER):
+            leave_waitlist(session, BEBEE, entry.id, status="removed", reason="Test", actor="t")
+        request = session.get(Request, uuid.UUID(request_id))
+        joined = join_waitlist(
+            session,
+            BEBEE,
+            member_id=request.member_id,
+            vehicle_type=VehicleType.SCOOTER,
+            plate="59X1-111.11",
+            request_id=request.id,
+            actor="test",
+        )
+        request.waitlist_entry_id = joined.entry.id
+        session.commit()
+        if behind:
+            join_waitlist(
+                session,
+                BEBEE,
+                member_id=request.member_id,
+                vehicle_type=VehicleType.SCOOTER,
+                plate="59X1-999.99",
+                request_id=None,
+                actor="test",
+            )
+            session.commit()
+        space = add_space(
+            session,
+            BEBEE,
+            SpaceCreate(zone_id=parking_seed.seed_id(BEBEE, "zone:S1"), number="S1-99"),
+            "staff",
+        )
+        assert space.hold is not None
+        return space
+
+
+def _scooter_limit(client: TestClient, limit: int | None) -> None:
+    """Acme's scooter lease limit (3 in the seed, where Acme holds 2; None removes it)."""
+    from deeco.modules.directory import service as directory
+    from deeco.modules.directory.schemas import CompanyUpdate
+
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        directory.update_company(
+            session,
+            BEBEE,
+            parking_seed.seed_id(BEBEE, "company:acme"),
+            CompanyUpdate(scooter_space_limit=limit),
+            "test",
+        )
+
+
+def test_a_vehicle_with_no_space_is_left_for_later(client, make_request, mailbox) -> None:
+    """A request that joined the waitlist for one scooter and then asked for two: approve
+    the vehicle on the held space now, and leave the other for later. The other then joins
+    the waitlist itself, so a freed space is offered to it."""
+    request_id = make_request(extracted=_two_scooters())
+    _scooter_limit(client, None)
+    space = _hold_a_scooter_for(client, request_id, behind=True)
+
+    body = proposal_all(client, request_id)
+    first, second = body["lines"]
+    assert first["proposal"]["space_id"] == str(space.id)
+    assert second["proposal"]["space_id"] is None
+    assert [line["can_wait"] for line in body["lines"]] == [False, True]
+    assert body["reply"] is None  # the second vehicle has no space
+
+    later = proposal_all(client, request_id, {"later": [1]})
+    assert [line["index"] for line in later["lines"]] == [0]
+    assert [v["index"] for v in later["later"]] == [1]
+    reply = later["reply"]["body"]
+    assert "59X1-111.11" in reply and "59X1-222.22" not in reply
+    assert "The other vehicle in your request is not confirmed yet." in reply
+
+    response = client.post(
+        f"/api/v1/requests/{request_id}/approve-all",
+        json=_approve_all_body(later),
+        headers=HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["sent"] is True
+    # The second vehicle keeps the request open with staff, and is queued on its own, in
+    # the request's place: ahead of the customer who joined after it.
+    assert result["request"]["status"] == statuses.NEEDS_REVIEW
+    queued = result["request"]["waitlist"]
+    assert (queued["status"], queued["position"], queued["plate"]) == ("waiting", 1, "59X122222")
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        from deeco.modules.parking.service import list_waitlist
+
+        order = [e.plate for e in list_waitlist(session, BEBEE, VehicleType.SCOOTER)]
+    assert order == ["59X122222", "59X199999"]
+    [allocation] = allocations(client, request_id)
+    assert allocation.space_id == space.id
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        assert get_hold(session, BEBEE, space.hold.id).status == "converted"
+    assert len(mailbox.sent) == 1
+
+
+def test_a_vehicle_with_a_free_space_is_not_left_for_later(client, make_request) -> None:
+    request_id = make_request(extracted=_two_scooters())
+    _free_scooters(client)
+    body = proposal_all(client, request_id, {"later": [1]})
+    # A space is free for it, so it goes back on the approval.
+    assert [line["index"] for line in body["lines"]] == [0, 1]
+    assert body["later"] == []
+    assert [line["can_wait"] for line in body["lines"]] == [False, False]
+    assert "not confirmed yet" not in body["reply"]["body"]
+
+
+def test_the_waiting_paragraph_in_both_languages() -> None:
+    from deeco.modules.channels import templates
+
+    assert templates.waiting_text("en", 0) == ""
+    assert templates.waiting_text("en", 2).startswith("The other 2 vehicles in your request")
+    assert templates.waiting_text("vi", 1).startswith("Xe còn lại trong yêu cầu")
+    assert templates.waiting_text("vi", 3).startswith("3 xe còn lại trong yêu cầu")
+
+
+def test_after_a_failed_send_the_reply_goes_out_with_the_rest_left_for_later(
+    client, make_request, mailbox
+) -> None:
+    """Vehicle 1 approved, the reply failed: vehicle 2 (still no space) can wait, so only
+    the reply is sent, once; the request page sees when the vehicle was approved."""
+    request_id = make_request(extracted=_two_scooters())
+    _hold_a_scooter_for(client, request_id)
+    mailbox.fail_next = SendError("refused")
+    first = client.post(
+        f"/api/v1/requests/{request_id}/approve-all",
+        json=_approve_all_body(proposal_all(client, request_id, {"later": [1]})),
+        headers=HEADERS,
+    ).json()
+    assert first["sent"] is False
+    assert first["request"]["allocations"][0]["approved_at"]
+
+    body = proposal_all(client, request_id)
+    assert body["lines"][0]["already_approved"] is not None
+    assert [line["can_wait"] for line in body["lines"]] == [False, True]
+    later = proposal_all(client, request_id, {"later": [1]})
+    assert "The other vehicle in your request is not confirmed yet." in later["reply"]["body"]
+    done = later["lines"][0]["already_approved"]
+    payload = {
+        "start_date": later["start_date"],
+        "lines": [
+            {
+                "index": 0,
+                "vehicle_id": done["vehicle_id"],
+                "space_id": done["space_id"],
+                "card_code": done["card_code"],
+            }
+        ],
+        "reply_body": later["reply"]["body"],
+        "idempotency_key": "approve-all-key-2",
+    }
+    result = client.post(
+        f"/api/v1/requests/{request_id}/approve-all", json=payload, headers=HEADERS
+    ).json()
+    assert result["sent"] is True
+    assert result["request"]["status"] == statuses.NEEDS_REVIEW
+    assert len(allocations(client, request_id)) == 1
+    assert len(mailbox.sent) == 1
+
+
+def test_a_vehicle_left_for_later_is_not_queued_when_the_lease_is_full(
+    client, make_request, mailbox
+) -> None:
+    """Acme may hold 3 scooter spaces and holds 2: after vehicle 1 it is full, so a freed
+    space could not go to vehicle 2. It stays with staff, off the queue."""
+    request_id = make_request(extracted=_two_scooters())
+    _hold_a_scooter_for(client, request_id)
+    later = proposal_all(client, request_id, {"later": [1]})
+    result = client.post(
+        f"/api/v1/requests/{request_id}/approve-all",
+        json=_approve_all_body(later),
+        headers=HEADERS,
+    ).json()
+    assert result["sent"] is True
+    assert result["request"]["status"] == statuses.NEEDS_REVIEW
+    assert result["request"]["waitlist"]["status"] == "allocated"

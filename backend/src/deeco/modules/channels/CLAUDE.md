@@ -162,7 +162,18 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   plate for (`ApprovalLine.removable`: "3 cars", plates for two) can be taken off
   (`removed` on both calls, one line kept at least): no space or card, left out of the lease
   check and the confirmation, not waiting, so the request closes as Sent; audit
-  `remove_vehicle_lines`.
+  `remove_vehicle_lines`. A line with no space it could take now (`ApprovalLine.can_wait`:
+  no type yet, or every free space of its type is on another line; only with another open
+  line) can be left for later (`later` on the read call; the approve call simply leaves
+  it out). The others are approved, the confirmation adds `templates.waiting_text` (vi/en:
+  the rest is not confirmed yet), and the request stays Needs review. A line left for
+  later that has a space again is put back. This is how a request that joined the waitlist
+  for one vehicle and then asked for more is approved on its held space. After a part
+  approval the first vehicle still waiting (with a type) joins the waitlist as the
+  request's new entry (`approval_all._queue_next`, audit `join_waitlist` reason
+  `left_for_later`), keeping the earlier entry's place when it was for the same type
+  (`parking.join_waitlist(keep_place_from=)`); one active entry per request, so the next
+  follows with the next approval. Not queued when the lease is full after the approval.
 - A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
   (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
   `period`; the draft asks the customer to confirm it until an exact date comes.
@@ -206,7 +217,12 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   request each (`waitlist-joined:`, `waitlist-staff:`), so a repeat never sends twice;
   the status is left as it is. `waitlist.run_worker` retries failed sends for two days
   (until #21). `RequestRead.waitlist` is the entry with its position. Approval (US-07)
-  takes a waiting request's entry off the queue (`allocated`).
+  takes a waiting request's entry off the queue (`allocated`). A queued request that later
+  asks for several vehicles (a reply adds one) leaves the queue with the next check
+  (`availability._leave_for_several`, `withdrawn`, `SEVERAL_VEHICLES_REASON`, no email);
+  if a space is held for its entry (US-09) the entry and space are kept and
+  `WaitlistSeveral` sends staff one notice (`waitlist.notify_several`, event type
+  `waitlist_several`, key `waitlist-several:<entry>`, retried by `run_once`).
 - Change vehicle (US-10 #51): `vehicle_change.propose` (`GET /requests/{id}/vehicle-change`)
   builds the proposal from the request's checked details, on request and never stored: new
   plate looked up in Directory (or the vehicle to create), the holder's space (staff choose

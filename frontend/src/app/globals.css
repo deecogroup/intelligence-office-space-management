@@ -530,6 +530,7 @@ td .ap-checks { margin-top: 12px; }
 .ap-all tr.ap-line-more .ap-checks { margin-top: 0; }
 /* Remove sits in the line's bottom-right corner. */
 .ap-all td.ap-remove-cell { text-align: right; vertical-align: bottom; white-space: nowrap; }
+.ap-all td.ap-remove-cell .ant-btn + .ant-btn { margin-left: 8px; }
 .ap-card-code { width: 120px; }
 .ops-alert-warn { padding: 12px 14px; background: #fff0d1; color: #6b4200; }
 .registration-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
