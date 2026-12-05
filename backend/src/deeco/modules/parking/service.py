@@ -3785,8 +3785,13 @@ def join_waitlist(
     plate: str | None,
     request_id: uuid.UUID | None,
     actor: str,
+    keep_place_from: datetime | None = None,
 ) -> WaitlistJoin:
     """Put a customer in the queue for a vehicle type, or find them already there.
+
+    `keep_place_from`: the time an earlier entry of the same request joined, so the new
+    entry keeps that place instead of going to the back (a vehicle of a request for several
+    left for later after the others were approved, DC-80).
 
     The same customer is never queued twice: an active entry of the same company, type and
     plate (or of the same member and type while either plate is unknown) is returned as
@@ -3825,7 +3830,7 @@ def join_waitlist(
             request_id=request_id,
             # The clock, not the transaction start, so two joins in one transaction keep
             # their order.
-            queued_at=datetime.now(UTC),
+            queued_at=keep_place_from or datetime.now(UTC),
             created_by=actor,
         )
         if plate:

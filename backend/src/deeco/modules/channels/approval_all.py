@@ -18,9 +18,11 @@ with staff. This is how a request that joined the waitlist for one vehicle and t
 for more is approved on the space held for it (US-09).
 
 After such an approval the first vehicle still waiting joins the waitlist (US-08) as the
-request's own entry, so a freed space is offered to it like to anyone in the queue. A request
-has one active entry, so the others follow one at a time, with each later approval. Not for
-a vehicle with no type yet, or when the lease is full (staff talk to the company).
+request's own entry, so a freed space is offered to it like to anyone in the queue. It keeps
+the place of the request's earlier entry of the same type (the customer asked then), not the
+back of the queue. A request has one active entry, so the others follow one at a time, with
+each later approval. Not for a vehicle with no type yet, or when the lease is full (staff
+talk to the company).
 """
 
 import logging
@@ -360,8 +362,8 @@ def _queue_next(
     actor: str,
 ) -> None:
     """Put the first vehicle still waiting on the waitlist as the request's entry (after its
-    earlier entry left as `allocated`). Skipped without a type, when the lease is full, or
-    when the request is still queued. Flushes; the caller commits."""
+    earlier entry left as `allocated`), in that entry's place when it was for the same type.
+    Skipped without a type, or when the lease is full. Flushes; the caller commits."""
     if request.member_id is None or request.company_id is None:
         return
     vehicle = next((v for v in waiting if v.vehicle_type), None)
@@ -373,6 +375,12 @@ def _queue_next(
     if use is not None and use.room == 0:
         logger.info("waiting vehicle not queued request=%s reason=lease_full", request.id)
         return
+    earlier = request.waitlist
+    place = (
+        earlier.queued_at
+        if earlier is not None and earlier.vehicle_type.value == vehicle.vehicle_type
+        else None
+    )
     try:
         with session.begin_nested():
             joined = parking.join_waitlist(
@@ -383,6 +391,7 @@ def _queue_next(
                 plate=vehicle.plate_text,
                 request_id=request.id,
                 actor=actor,
+                keep_place_from=place,
             )
     except (BusinessRuleError, NotFoundError) as exc:
         logger.warning("waiting vehicle not queued request=%s reason=%s", request.id, exc)
@@ -404,6 +413,7 @@ def _queue_next(
             "position": joined.entry.position,
             "vehicle": vehicle.index + 1,
             "reason": "left_for_later",
+            "kept_place": place is not None,
         },
     )
     logger.info(

@@ -871,9 +871,10 @@ def test_a_vehicle_the_email_did_not_describe_can_be_taken_off(
     assert len(allocations(client, request_id)) == 2
 
 
-def _hold_a_scooter_for(client: TestClient, request_id: str):
-    """The request (two scooters) joined the scooter queue for one vehicle, alone in it, and
-    the one scooter space freed since is held for it (US-09)."""
+def _hold_a_scooter_for(client: TestClient, request_id: str, *, behind: bool = False):
+    """The request (two scooters) joined the scooter queue for one vehicle, first in it, and
+    the one scooter space freed since is held for it (US-09). `behind`: another customer
+    (Acme, plate 59X1-999.99, no request) joined the queue after it."""
     from deeco.modules.parking.schemas import SpaceCreate
     from deeco.modules.parking.service import add_space, leave_waitlist, list_waitlist
 
@@ -893,6 +894,17 @@ def _hold_a_scooter_for(client: TestClient, request_id: str):
         )
         request.waitlist_entry_id = joined.entry.id
         session.commit()
+        if behind:
+            join_waitlist(
+                session,
+                BEBEE,
+                member_id=request.member_id,
+                vehicle_type=VehicleType.SCOOTER,
+                plate="59X1-999.99",
+                request_id=None,
+                actor="test",
+            )
+            session.commit()
         space = add_space(
             session,
             BEBEE,
@@ -925,7 +937,7 @@ def test_a_vehicle_with_no_space_is_left_for_later(client, make_request, mailbox
     the waitlist itself, so a freed space is offered to it."""
     request_id = make_request(extracted=_two_scooters())
     _scooter_limit(client, None)
-    space = _hold_a_scooter_for(client, request_id)
+    space = _hold_a_scooter_for(client, request_id, behind=True)
 
     body = proposal_all(client, request_id)
     first, second = body["lines"]
@@ -949,10 +961,17 @@ def test_a_vehicle_with_no_space_is_left_for_later(client, make_request, mailbox
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["sent"] is True
-    # The second vehicle keeps the request open with staff, and is queued on its own.
+    # The second vehicle keeps the request open with staff, and is queued on its own, in
+    # the request's place: ahead of the customer who joined after it.
     assert result["request"]["status"] == statuses.NEEDS_REVIEW
     queued = result["request"]["waitlist"]
     assert (queued["status"], queued["position"], queued["plate"]) == ("waiting", 1, "59X122222")
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        from deeco.modules.parking.service import list_waitlist
+
+        order = [e.plate for e in list_waitlist(session, BEBEE, VehicleType.SCOOTER)]
+    assert order == ["59X122222", "59X199999"]
     [allocation] = allocations(client, request_id)
     assert allocation.space_id == space.id
     with Session(client.app.state.engine) as session:

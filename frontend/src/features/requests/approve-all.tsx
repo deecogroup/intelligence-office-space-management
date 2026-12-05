@@ -467,8 +467,8 @@ export function ApproveAll({
                     here, the reply says it is not confirmed yet, and the
                     request stays open.
                     {v.index === p.later[0].index
-                      ? " When you approve, it joins the waitlist (unless the company's lease is full)."
-                      : " It joins the waitlist after the one before it is approved."}{" "}
+                      ? " When you approve, it goes on the waitlist in this request's place (unless the company's lease is full)."
+                      : " It goes on the waitlist after the one before it is approved."}{" "}
                     {!allApproved && (
                       <button
                         type="button"

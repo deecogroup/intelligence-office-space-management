@@ -171,8 +171,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   for one vehicle and then asked for more is approved on its held space. After a part
   approval the first vehicle still waiting (with a type) joins the waitlist as the
   request's new entry (`approval_all._queue_next`, audit `join_waitlist` reason
-  `left_for_later`); one active entry per request, so the next follows with the next
-  approval. Not queued when the lease is full after the approval.
+  `left_for_later`), keeping the earlier entry's place when it was for the same type
+  (`parking.join_waitlist(keep_place_from=)`); one active entry per request, so the next
+  follows with the next approval. Not queued when the lease is full after the approval.
 - A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
   (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
   `period`; the draft asks the customer to confirm it until an exact date comes.

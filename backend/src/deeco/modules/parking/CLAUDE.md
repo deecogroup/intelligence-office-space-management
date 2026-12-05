@@ -101,7 +101,9 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   from Directory and, for a swap entry, the space kept while waiting; `POST
   /parking/waitlist/{id}/remove` is `leave_waitlist(status="removed")` with the staff's
   reason. The page reads the request number from channels itself, since parking never
-  imports channels. Staff reordering (open with BeBee) would change `queued_at` with an
+  imports channels. `join_waitlist(keep_place_from=)` gives a new entry the `queued_at` of
+  the same request's earlier entry (a vehicle left for later, DC-80), so it keeps that
+  place. Staff reordering (open with BeBee) would change `queued_at` with an
   audit entry.
 - Offer a freed space (US-09 #50, Vy): `offer_space_to_queue(space_id, held_from)` holds a
   space for the first `waiting` entry of its type (flushes; the caller commits). The entry
