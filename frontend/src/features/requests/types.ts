@@ -376,6 +376,12 @@ export type RequestDetail = {
   deactivated_sender: DeactivatedSender | null;
   /** US-07: allocations approved from this request. */
   allocations: ParkedVehicle[];
+  /** US-08: the request's waitlist entry; `position` is null once it left the queue. */
+  waitlist?: {
+    status: string;
+    position: number | null;
+    plate: string | null;
+  } | null;
   /** US-24: spaces held for this request until the customer confirms. */
   hold: RequestHold | null;
 };
@@ -615,6 +621,8 @@ export type ApprovalLine = {
   proposal: ApprovalProposal;
   /** The email gave no plate for it: staff may take it off this approval. */
   removable: boolean;
+  /** No space it could take now: staff may leave it for later and approve the others. */
+  can_wait: boolean;
 };
 
 /** Approve every vehicle of a request at once, with one confirmation. */
@@ -637,6 +645,8 @@ export type ApprovalAll = {
   approved: ParkedVehicle[];
   /** The vehicles staff took off, as the email gives them. */
   removed: EmailVehicle[];
+  /** The vehicles staff left for later: not approved now, the request stays open. */
+  later: EmailVehicle[];
 };
 
 export type ApprovalAllResult = {

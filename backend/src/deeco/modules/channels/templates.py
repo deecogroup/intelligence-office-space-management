@@ -131,11 +131,13 @@ def allocation_confirmation(
     first_month: str,
     card_code: str,
     owner: str | None = None,
+    waiting: int = 0,
 ) -> RenderedEmail:
     """US-07: the confirmation staff send when they approve an allocation. Every value comes
     from the approval: space, start date, card code, the first month's fee basis and the
     vehicle's owner (`owner_text`, as Directory registers the vehicle). Staff may edit it
-    before sending. No amount: the payment notice (US-20) carries the fee."""
+    before sending. No amount: the payment notice (US-20) carries the fee. `waiting`: the
+    request's other vehicles staff left for later (`waiting_text`)."""
     lang = _language(language)
     vehicle = _vehicle(vehicle_type, lang)
     start = format_date(start_date)
@@ -152,6 +154,7 @@ def allocation_confirmation(
             f"- Tháng đầu: {basis}\n\n"
             "Chỗ đậu được gia hạn hằng tháng cho đến khi Quý khách báo ngưng. Quý khách nhận "
             "thẻ tại quầy lễ tân từ ngày bắt đầu. Thông báo phí sẽ được gửi riêng.\n\n"
+            f"{waiting_text(lang, waiting)}"
             "Nếu có thông tin nào chưa đúng, vui lòng trả lời email này."
         )
     else:
@@ -166,6 +169,7 @@ def allocation_confirmation(
             f"- First month: {basis}\n\n"
             "The space runs month by month until you ask to cancel it. Please collect the card "
             "at the front desk from the start date. The payment notice is sent separately.\n\n"
+            f"{waiting_text(lang, waiting)}"
             "If anything is wrong, please reply to this email."
         )
     return RenderedEmail(lang, reply_subject(subject, lang), _wrap(lang, text))
@@ -199,9 +203,11 @@ def allocations_confirmation(
     spaces: list[ConfirmedSpace],
     start_date: date,
     first_month: str,
+    waiting: int = 0,
 ) -> RenderedEmail:
     """DC-41: one confirmation for every vehicle approved together, so the customer gets a
-    single email. Every value comes from the approval. One vehicle: `allocation_confirmation`."""
+    single email. Every value comes from the approval. One vehicle: `allocation_confirmation`.
+    `waiting`: the request's other vehicles staff left for later (`waiting_text`)."""
     if len(spaces) == 1:
         one = spaces[0]
         return allocation_confirmation(
@@ -216,6 +222,7 @@ def allocations_confirmation(
             first_month=first_month,
             card_code=one.card_code,
             owner=one.owner,
+            waiting=waiting,
         )
     lang = _language(language)
     start = format_date(start_date)
@@ -233,6 +240,7 @@ def allocations_confirmation(
             f"- Tháng đầu: {basis}\n\n"
             "Các chỗ đậu được gia hạn hằng tháng cho đến khi Quý khách báo ngưng. Quý khách "
             "nhận thẻ tại quầy lễ tân từ ngày bắt đầu. Thông báo phí sẽ được gửi riêng.\n\n"
+            f"{waiting_text(lang, waiting)}"
             "Nếu có thông tin nào chưa đúng, vui lòng trả lời email này."
         )
     else:
@@ -250,9 +258,37 @@ def allocations_confirmation(
             "The spaces run month by month until you ask to cancel them. Please collect the "
             "cards at the front desk from the start date. The payment notice is sent "
             "separately.\n\n"
+            f"{waiting_text(lang, waiting)}"
             "If anything is wrong, please reply to this email."
         )
     return RenderedEmail(lang, reply_subject(subject, lang), _wrap(lang, text))
+
+
+def waiting_text(language: ReplyLanguage, waiting: int) -> str:
+    """The paragraph for the request's vehicles staff left for later (no space for them
+    yet, or their details still missing): not confirmed, and a separate email follows. Empty
+    when none."""
+    if waiting <= 0:
+        return ""
+    if language == "vi":
+        if waiting == 1:
+            return (
+                "Xe còn lại trong yêu cầu chưa được xác nhận. Chúng tôi sẽ liên hệ lại với "
+                "Quý khách về xe này.\n\n"
+            )
+        return (
+            f"{waiting} xe còn lại trong yêu cầu chưa được xác nhận. Chúng tôi sẽ liên hệ lại "
+            "với Quý khách về các xe này.\n\n"
+        )
+    if waiting == 1:
+        return (
+            "The other vehicle in your request is not confirmed yet. We will write to you about "
+            "it separately.\n\n"
+        )
+    return (
+        f"The other {waiting} vehicles in your request are not confirmed yet. We will write "
+        "to you about them separately.\n\n"
+    )
 
 
 def _wrap(language: ReplyLanguage, text: str) -> str:

@@ -33,6 +33,10 @@ import {
  * Code proposes each line like the one-vehicle screen; staff may change any of them.
  * A vehicle the email gave no plate for (the customer named more than they described)
  * can be taken off: it gets no space or card and is left out of the reply.
+ * A vehicle with no space it could take now (no type yet, or every free space is on another
+ * line) can be left for later: the others are approved, the reply says it is not confirmed
+ * yet, and the request stays open. A request that joined the waitlist for one vehicle and
+ * then asked for more is approved this way on the space held for it.
  */
 
 type LineChoice = {
@@ -64,6 +68,7 @@ export function ApproveAll({
   const [cardText, setCardText] = useState<Record<number, string>>({});
   const [models, setModels] = useState<Record<number, string>>({});
   const [removed, setRemoved] = useState<number[]>([]);
+  const [later, setLater] = useState<number[]>([]);
   const [proposal, setProposal] = useState<ApprovalAll | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [edit, setEdit] = useState<{ text: string; from: string } | null>(null);
@@ -87,6 +92,7 @@ export function ApproveAll({
         card_code: c.card_code ?? null,
       })),
       removed,
+      later,
     };
     return tenantRequest<ApprovalAll>(
       tenantId,
@@ -98,12 +104,17 @@ export function ApproveAll({
         if (call !== latestCall.current) return;
         setProposal(next);
         setLoadError(null);
+        // A vehicle left for later that has a space now is put back by the server.
+        const kept = next.later.map((v) => v.index);
+        setLater((current) =>
+          current.length === kept.length ? current : kept,
+        );
       })
       .catch((error) => {
         if (call === latestCall.current)
           setLoadError(errorMessage(error, "Could not load the approval."));
       });
-  }, [tenantId, requestId, startDate, choices, removed]);
+  }, [tenantId, requestId, startDate, choices, removed, later]);
 
   useEffect(() => {
     void load();
@@ -177,19 +188,27 @@ export function ApproveAll({
   const setLine = (index: number, patch: LineChoice) =>
     setChoices((c) => ({ ...c, [index]: { ...c[index], ...patch } }));
 
-  const asked = p.lines.length + p.removed.length;
+  const asked = p.lines.length + p.removed.length + p.later.length;
   const vehicles = `${p.lines.length} vehicle${p.lines.length === 1 ? "" : "s"}`;
-  const removeLine = (index: number) => {
-    const drop = <T,>(r: Record<number, T>) => {
-      const next = { ...r };
-      delete next[index];
-      return next;
+  // Take a line off this approval: its picks are dropped, and it goes on `list`.
+  const takeOff =
+    (list: (update: (r: number[]) => number[]) => void) => (index: number) => {
+      const drop = <T,>(r: Record<number, T>) => {
+        const next = { ...r };
+        delete next[index];
+        return next;
+      };
+      setChoices(drop);
+      setCardText(drop);
+      setModels(drop);
+      list((r) => [...r, index]);
     };
-    setChoices(drop);
-    setCardText(drop);
-    setModels(drop);
-    setRemoved((r) => [...r, index]);
-  };
+  const removeLine = takeOff(setRemoved);
+  const leaveLine = takeOff(setLater);
+  const waitingNote =
+    p.later.length === 0
+      ? ""
+      : ` ${p.later.length === 1 ? "Vehicle" : "Vehicles"} ${p.later.map((v) => v.index + 1).join(", ")} ${p.later.length === 1 ? "is" : "are"} left for later: the reply says ${p.later.length === 1 ? "it is" : "they are"} not confirmed yet, and the request stays open.`;
 
   // What each line holds, so the other lines cannot pick it too (greyed out).
   const vehicleLine = new Map<string, number>();
@@ -253,8 +272,9 @@ export function ApproveAll({
     )
       .then((result) => {
         if (result.sent) {
+          const n = result.allocations.length;
           message.success(
-            `Approved ${result.allocations.length} vehicles. One confirmation was sent.`,
+            `Approved ${n} vehicle${n === 1 ? "" : "s"}. One confirmation was sent.`,
           );
           router.push(backHref);
           return;
@@ -277,9 +297,13 @@ export function ApproveAll({
         ? `Send the confirmation to ${p.reply?.to ?? p.sender}?`
         : `Approve ${vehicles}?`,
       content: allApproved
-        ? "Every vehicle is already approved. Only the reply is sent."
-        : `Each vehicle gets its space and card from ${formatDate(p.start_date)}, and one reply listing them all goes to ${p.reply?.to ?? p.sender}. All are approved together, or none. A sent email cannot be taken back.`,
-      okText: allApproved ? "Send reply" : "Approve all and send",
+        ? `${p.later.length > 0 ? "The approved vehicles stay as they are." : "Every vehicle is already approved."} Only the reply is sent.${waitingNote}`
+        : `Each vehicle gets its space and card from ${formatDate(p.start_date)}, and one reply listing them all goes to ${p.reply?.to ?? p.sender}. All are approved together, or none.${waitingNote} A sent email cannot be taken back.`,
+      okText: allApproved
+        ? "Send reply"
+        : p.later.length > 0
+          ? `Approve ${vehicles} and send`
+          : "Approve all and send",
       onOk: submit,
     });
 
@@ -312,7 +336,9 @@ export function ApproveAll({
           title="Every vehicle is approved and the confirmation was sent."
         />
       )}
-      {p.approved.length > 0 && !closed && (sendError || allApproved) && (
+      {p.approved.length > 0 &&
+        !closed &&
+        (sendError || (allApproved && p.later.length === 0)) && (
         <div role="alert" className="ap-banner ap-red">
           <strong>Approved, but the reply was not sent.</strong>{" "}
           {sendError ?? "The last send did not go through."} The spaces are
@@ -389,6 +415,11 @@ export function ApproveAll({
                           ? () => removeLine(l.index)
                           : undefined
                       }
+                      onLater={
+                        l.can_wait && !allApproved
+                          ? () => leaveLine(l.index)
+                          : undefined
+                      }
                       vehicleLine={vehicleLine}
                       spaceLine={spaceLine}
                       onChoose={(patch) => setLine(l.index, patch)}
@@ -415,6 +446,35 @@ export function ApproveAll({
                         className="sr-link"
                         onClick={() =>
                           setRemoved((r) => r.filter((i) => i !== v.index))
+                        }
+                      >
+                        Put it back
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {p.later.length > 0 && (
+              <ul className="ap-removed sr-mt" aria-label="Vehicles left for later">
+                {p.later.map((v) => (
+                  <li key={v.index}>
+                    Vehicle {v.index + 1}
+                    {v.plate_text
+                      ? ` (${formatPlate(normalizePlate(v.plate_text))})`
+                      : ""}{" "}
+                    left for later: no space for it now. It is not approved
+                    here, the reply says it is not confirmed yet, and the
+                    request stays open.
+                    {v.index === p.later[0].index
+                      ? " When you approve, it joins the waitlist (unless the company's lease is full)."
+                      : " It joins the waitlist after the one before it is approved."}{" "}
+                    {!allApproved && (
+                      <button
+                        type="button"
+                        className="sr-link"
+                        onClick={() =>
+                          setLater((r) => r.filter((i) => i !== v.index))
                         }
                       >
                         Put it back
@@ -530,7 +590,7 @@ export function ApproveAll({
                 </Link>
                 <p className="sr-note">
                   {allApproved
-                    ? "Already approved. Only the reply is left to send."
+                    ? `Already approved. Only the reply is left to send.${waitingNote}`
                     : (blockedReason ??
                       "Approving holds every space, issues the cards and sends the reply above.")}
                 </p>
@@ -549,6 +609,7 @@ function LineRow({
   cardText,
   model,
   onRemove,
+  onLater,
   vehicleLine,
   spaceLine,
   onChoose,
@@ -561,6 +622,8 @@ function LineRow({
   model: string | undefined;
   // Take this line off (only for a vehicle the email gave no plate for).
   onRemove?: () => void;
+  // Leave this line for later (only for a vehicle with no space it could take now).
+  onLater?: () => void;
   // Vehicle and space ids picked on a line, with that line's index.
   vehicleLine: Map<string, number>;
   spaceLine: Map<string, number>;
@@ -702,24 +765,35 @@ function LineRow({
           </td>
         </tr>
       )}
-      {(showChecks || onRemove) && (
-        // The line's checks under it: across the whole row, or beside the Remove button
-        // (bottom-right) on a line that can be taken off.
+      {(showChecks || onRemove || onLater) && (
+        // The line's checks under it: across the whole row, or beside the Remove and
+        // Leave for later buttons (bottom-right) on a line that can be taken off.
         <tr className="ap-line-more">
           <td />
-          <td colSpan={onRemove ? 2 : 3}>
+          <td colSpan={onRemove || onLater ? 2 : 3}>
             {showChecks && <CheckList checks={checks} />}
           </td>
-          {onRemove && (
+          {(onRemove || onLater) && (
             <td className="ap-remove-cell">
-              <Button
-                size="small"
-                danger
-                title="The email gave no plate for this vehicle"
-                onClick={onRemove}
-              >
-                Remove this vehicle
-              </Button>
+              {onLater && (
+                <Button
+                  size="small"
+                  title="No space for this vehicle now: approve the others first"
+                  onClick={onLater}
+                >
+                  Leave for later
+                </Button>
+              )}
+              {onRemove && (
+                <Button
+                  size="small"
+                  danger
+                  title="The email gave no plate for this vehicle"
+                  onClick={onRemove}
+                >
+                  Remove this vehicle
+                </Button>
+              )}
             </td>
           )}
         </tr>

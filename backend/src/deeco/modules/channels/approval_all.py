@@ -10,17 +10,30 @@ transaction (all or none), then sends the one reply and closes the request as Se
 When the customer names more vehicles than they describe ("3 cars", plates for two), the
 lines with no plate in the email can be taken off (`removed`): they get no space or card,
 are left out of the lease check and the confirmation, and do not keep the request open.
+
+A vehicle with no space it could take now (no type yet, or every free space of its type is
+on another line, `ApprovalLine.can_wait`) can be left for later (`later`): the others are
+approved, the confirmation says the rest are not confirmed yet, and the request stays open
+with staff. This is how a request that joined the waitlist for one vehicle and then asked
+for more is approved on the space held for it (US-09).
+
+After such an approval the first vehicle still waiting joins the waitlist (US-08) as the
+request's own entry, so a freed space is offered to it like to anyone in the queue. A request
+has one active entry, so the others follow one at a time, with each later approval. Not for
+a vehicle with no type yet, or when the lease is full (staff talk to the company).
 """
 
+import logging
 import uuid
 from collections import Counter
 from collections.abc import Callable
 from datetime import date
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from deeco.core import audit
-from deeco.core.exceptions import BusinessRuleError, ConflictError
+from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
 from deeco.modules.channels import (
     approval,
     greeting,
@@ -31,6 +44,7 @@ from deeco.modules.channels import (
     templates,
 )
 from deeco.modules.channels.adapters import ChannelAdapter
+from deeco.modules.channels.models import Request
 from deeco.modules.channels.schemas import (
     ApprovalAll,
     ApprovalAllChoices,
@@ -46,6 +60,8 @@ from deeco.modules.channels.schemas import (
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import VehicleType
+
+logger = logging.getLogger("deeco.channels.approval_all")
 
 # Checks about the whole approval, shown once above the lines.
 _SHARED = ("sender", "start_date", "start_date_ambiguous", "details")
@@ -64,65 +80,26 @@ def proposal_all(
         raise BusinessRuleError("This request is for one vehicle. Use Review and approve.")
     latest = approval._latest_customer_message(request)
     earliest = parking.earliest_start_date(parking.tenant_today())
-    by_index = {c.index: c for c in choices.lines}
-    if any(i >= len(listed) for i in by_index):
+    if any(c.index >= len(listed) for c in choices.lines):
         raise BusinessRuleError("A line names a vehicle the request does not have.")
     removed = _removed(listed, choices.removed)
+    later = _later(listed, choices.later, removed)
 
-    # Staff's own picks are kept out of every other line's defaults.
-    picked_spaces = {c.index: c.space_id for c in choices.lines if c.space_id}
-    picked_cards = {
-        c.index: c.card_code.strip().upper()
-        for c in choices.lines
-        if c.card_code and c.card_code.strip()
-    }
-    taken_spaces: set[uuid.UUID] = set()
-    taken_cards: set[str] = set()
-    lines: list[ApprovalLine] = []
-    for vehicle in listed:
-        if vehicle.index in removed:
-            continue
-        choice = by_index.get(vehicle.index)
-        line = approval.proposal(
-            session,
-            tenant_id,
-            request_id,
-            vehicle_index=vehicle.index,
-            vehicle_id=choice.vehicle_id if choice else None,
-            space_id=choice.space_id if choice else None,
-            start_date=choices.start_date,
-            card_code=choice.card_code if choice else None,
-            new_vehicle_type=VehicleType(choice.new_vehicle_type)
-            if choice and choice.new_vehicle_type
-            else None,
-            taken_spaces=frozenset(
-                taken_spaces | {s for i, s in picked_spaces.items() if i != vehicle.index}
-            ),
-            taken_cards=frozenset(
-                taken_cards | {c for i, c in picked_cards.items() if i != vehicle.index}
-            ),
-        )
-        done = approval._allocation_for(request, vehicle)
-        if done is None:
-            if line.space_id:
-                taken_spaces.add(line.space_id)
-            if line.card_code:
-                taken_cards.add(line.card_code)
-        lines.append(
-            ApprovalLine(
-                index=vehicle.index,
-                vehicle_owner=vehicle.vehicle_owner,
-                owner_email=vehicle.owner_email,
-                vehicle_model=vehicle.vehicle_model,
-                plate_text=vehicle.plate_text,
-                duplicate_plate=vehicle.duplicate_plate,
-                already_approved=done,
-                proposal=line,
-                removable=_removable(vehicle),
-            )
-        )
-
+    lines, waiting = _lines(session, tenant_id, request, listed, choices, removed, later)
+    # A vehicle left for later that has a space now (one was freed) goes back on.
+    back = {line.index for line in waiting if not _can_wait(line, lines)}
+    if back:
+        later -= back
+        lines, waiting = _lines(session, tenant_id, request, listed, choices, removed, later)
     open_lines = [line for line in lines if line.already_approved is None]
+    if later and not lines:
+        raise BusinessRuleError("Approve one vehicle at least, or put a vehicle back.")
+    # A line may wait while another one is approved now or already (then only the reply is
+    # left to send, as after a failed send).
+    others = len(lines) > 1
+    for line in open_lines:
+        line.can_wait = others and _can_wait(line, lines)
+
     first = (open_lines or lines)[0].proposal
     start, start_source = first.start_date, first.start_date_source
     checks = [c for c in first.checks if c.key in _SHARED]
@@ -142,6 +119,7 @@ def proposal_all(
             spaces=spaces,
             start_date=start,
             first_month=parking.first_month_basis(start),
+            waiting=len(waiting),
         )
         reply = ApprovalReply(
             language=email.language,
@@ -167,7 +145,94 @@ def proposal_all(
         ai_draft=approval._ai_draft(request),
         approved=request.allocations,
         removed=[v for v in listed if v.index in removed],
+        later=[v for v in listed if v.index in later],
     )
+
+
+def _lines(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: RequestRead,
+    listed: list[EmailVehicle],
+    choices: ApprovalAllChoices,
+    removed: set[int],
+    later: set[int],
+) -> tuple[list[ApprovalLine], list[ApprovalLine]]:
+    """Each vehicle's line, worked out like the one-vehicle screen: the lines on this
+    approval, and the lines left for later. A line left for later takes no space or card,
+    and staff's picks on it are ignored."""
+    by_index = {c.index: c for c in choices.lines if c.index not in later}
+    # Staff's own picks are kept out of every other line's defaults.
+    picked_spaces = {i: c.space_id for i, c in by_index.items() if c.space_id}
+    picked_cards = {
+        i: c.card_code.strip().upper()
+        for i, c in by_index.items()
+        if c.card_code and c.card_code.strip()
+    }
+    taken_spaces: set[uuid.UUID] = set()
+    taken_cards: set[str] = set()
+    lines: list[ApprovalLine] = []
+    waiting: list[ApprovalLine] = []
+    for vehicle in listed:
+        if vehicle.index in removed:
+            continue
+        choice = by_index.get(vehicle.index)
+        line = approval.proposal(
+            session,
+            tenant_id,
+            request.id,
+            vehicle_index=vehicle.index,
+            vehicle_id=choice.vehicle_id if choice else None,
+            space_id=choice.space_id if choice else None,
+            start_date=choices.start_date,
+            card_code=choice.card_code if choice else None,
+            new_vehicle_type=VehicleType(choice.new_vehicle_type)
+            if choice and choice.new_vehicle_type
+            else None,
+            taken_spaces=frozenset(
+                taken_spaces | {s for i, s in picked_spaces.items() if i != vehicle.index}
+            ),
+            taken_cards=frozenset(
+                taken_cards | {c for i, c in picked_cards.items() if i != vehicle.index}
+            ),
+        )
+        done = approval._allocation_for(request, vehicle)
+        if done is None and vehicle.index not in later:
+            if line.space_id:
+                taken_spaces.add(line.space_id)
+            if line.card_code:
+                taken_cards.add(line.card_code)
+        (waiting if vehicle.index in later else lines).append(
+            ApprovalLine(
+                index=vehicle.index,
+                vehicle_owner=vehicle.vehicle_owner,
+                owner_email=vehicle.owner_email,
+                vehicle_model=vehicle.vehicle_model,
+                plate_text=vehicle.plate_text,
+                duplicate_plate=vehicle.duplicate_plate,
+                already_approved=done,
+                proposal=line,
+                removable=_removable(vehicle),
+            )
+        )
+    return lines, waiting
+
+
+def _can_wait(line: ApprovalLine, lines: list[ApprovalLine]) -> bool:
+    """No space this vehicle could take now: no type yet, or every free space of its type
+    is on another line of this approval."""
+    q = line.proposal
+    if q.vehicle_type is None:
+        return True
+    others = {
+        other.proposal.space_id
+        for other in lines
+        if other.index != line.index
+        and other.already_approved is None
+        and other.proposal.space_id is not None
+        and other.proposal.vehicle_type == q.vehicle_type
+    }
+    return q.free_count - len(others) <= 0
 
 
 def approve_all(
@@ -256,7 +321,9 @@ def approve_all(
                 changes={"removed_by": actor_name, "vehicles": sorted(i + 1 for i in removed)},
             )
         approval._leave_waitlist(session, tenant_id, request, actor)
-        if not waiting:
+        if waiting:
+            _queue_next(session, tenant_id, request, waiting, data.start_date, actor)
+        else:
             approval.release_unused_holds(session, tenant_id, request, actor)
         service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
@@ -284,6 +351,69 @@ def approve_all(
     return ApprovalAllResult(request=read, allocations=allocations, sent=True)
 
 
+def _queue_next(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: RequestRead,
+    waiting: list[EmailVehicle],
+    start: date,
+    actor: str,
+) -> None:
+    """Put the first vehicle still waiting on the waitlist as the request's entry (after its
+    earlier entry left as `allocated`). Skipped without a type, when the lease is full, or
+    when the request is still queued. Flushes; the caller commits."""
+    if request.member_id is None or request.company_id is None:
+        return
+    vehicle = next((v for v in waiting if v.vehicle_type), None)
+    if vehicle is None or vehicle.vehicle_type is None:
+        return
+    use = parking.company_space_use(
+        session, tenant_id, request.company_id, vehicle.vehicle_type, start
+    )
+    if use is not None and use.room == 0:
+        logger.info("waiting vehicle not queued request=%s reason=lease_full", request.id)
+        return
+    try:
+        with session.begin_nested():
+            joined = parking.join_waitlist(
+                session,
+                tenant_id,
+                member_id=request.member_id,
+                vehicle_type=VehicleType(vehicle.vehicle_type),
+                plate=vehicle.plate_text,
+                request_id=request.id,
+                actor=actor,
+            )
+    except (BusinessRuleError, NotFoundError) as exc:
+        logger.warning("waiting vehicle not queued request=%s reason=%s", request.id, exc)
+        return
+    row = session.scalar(
+        select(Request).where(Request.tenant_id == tenant_id, Request.id == request.id)
+    )
+    assert row is not None
+    row.waitlist_entry_id = joined.entry.id
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="join_waitlist",
+        entity="request",
+        entity_id=request.id,
+        changes={
+            "entry_id": joined.entry.id,
+            "outcome": joined.outcome,
+            "position": joined.entry.position,
+            "vehicle": vehicle.index + 1,
+            "reason": "left_for_later",
+        },
+    )
+    logger.info(
+        "waiting vehicle queued request=%s vehicle=%s position=%s",
+        request.id,
+        vehicle.index + 1,
+        joined.entry.position,
+    )
+
+
 def _removable(vehicle: EmailVehicle) -> bool:
     """A line the email gave no plate for, not approved: staff may take it off."""
     return vehicle.plate_text is None and not vehicle.approved
@@ -302,6 +432,19 @@ def _removed(listed: list[EmailVehicle], wanted: list[int]) -> set[int]:
     if len(removed) >= len(listed):
         raise BusinessRuleError("Keep one vehicle at least.")
     return removed
+
+
+def _later(listed: list[EmailVehicle], wanted: list[int], removed: set[int]) -> set[int]:
+    """The lines staff leave for later, checked: on the request, not approved yet, and not
+    taken off. Whether each may still wait is checked against the other lines."""
+    later = set(wanted)
+    if any(i >= len(listed) for i in later):
+        raise BusinessRuleError("A line names a vehicle the request does not have.")
+    if later & removed:
+        raise BusinessRuleError("A vehicle taken off is not left for later.")
+    if any(listed[i].approved for i in later):
+        raise BusinessRuleError("An approved vehicle is not left for later.")
+    return later
 
 
 def _lease_checks(

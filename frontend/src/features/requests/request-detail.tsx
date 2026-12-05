@@ -1,6 +1,6 @@
 "use client";
 
-import { formatPlate } from "@/lib/plate";
+import { formatPlate, normalizePlate } from "@/lib/plate";
 import {
   Alert,
   App,
@@ -1697,10 +1697,50 @@ function HoldPanel({
   );
 }
 
-/** US-07: what was approved from this request, and whether the confirmation went out. */
+/** The vehicles of a request for several that no allocation from it holds yet (left for
+ * later on the approve screen): by plate, as the approve screen marks them approved. */
+function vehiclesWaiting(detail: RequestDetail) {
+  const held = new Set(detail.allocations.map((a) => normalizePlate(a.plate)));
+  return (detail.extracted?.vehicles ?? [])
+    .map((v, index) => ({ ...v, index }))
+    .filter((v) => !v.plate || !held.has(normalizePlate(v.plate.text)));
+}
+
+/** The request's queued waitlist entry is for this plate (a vehicle left for later). */
+function queued(detail: RequestDetail, plate: string | undefined) {
+  const entry = detail.waitlist;
+  return (
+    !!plate &&
+    entry?.position != null &&
+    entry.plate === normalizePlate(plate)
+  );
+}
+
+/** US-07: what was approved from this request, and whether the confirmation went out. A
+ * request for several vehicles may have some left for later: they are listed, with the
+ * way back to the approve screen. */
 function ApprovedPanel({ detail }: { detail: RequestDetail }) {
   if (detail.allocations.length === 0) return null;
-  const sent = detail.status_group === "closed";
+  const waiting = vehiclesWaiting(detail);
+  // The confirmation went out when the request closed, or a reply was sent after the last
+  // approval (a part approval keeps the request open).
+  const approvedAt = detail.allocations
+    .map((a) => a.approved_at ?? "")
+    .sort()
+    .at(-1);
+  const replied =
+    !!approvedAt &&
+    detail.messages.some(
+      (m) =>
+        m.direction === "out" &&
+        new Date(m.received_at) >= new Date(approvedAt),
+    );
+  const sent = detail.status_group === "closed" || replied;
+  const total = detail.allocations.length + waiting.length;
+  const approved =
+    waiting.length > 0
+      ? `${detail.allocations.length} of ${total} vehicles approved`
+      : "Allocation approved";
   return (
     <section
       className={`sr-panel ${sent ? "" : "sr-stop"}`}
@@ -1708,11 +1748,7 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
       role={sent ? undefined : "alert"}
     >
       <div className="sr-panel-head">
-        <h3>
-          {sent
-            ? "Allocation approved"
-            : "Allocation approved, but the reply was not sent"}
-        </h3>
+        <h3>{sent ? approved : `${approved}, but the reply was not sent`}</h3>
       </div>
       <ul className="sr-checklist">
         {detail.allocations.map((a) => (
@@ -1722,6 +1758,37 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
           </li>
         ))}
       </ul>
+      {waiting.length > 0 && (
+        <>
+          <p className="sr-note sr-mt">
+            Left for later, not approved yet
+            {sent ? " (the confirmation told the customer)" : ""}:
+          </p>
+          <ul className="sr-checklist" aria-label="Vehicles left for later">
+            {waiting.map((v) => (
+              <li key={v.index}>
+                Vehicle {v.index + 1} ·{" "}
+                {v.plate ? formatPlate(normalizePlate(v.plate.text)) : "no plate"}
+                {v.vehicle_owner ? ` · ${v.vehicle_owner}` : ""}
+                {queued(detail, v.plate?.text)
+                  ? ` · on the waitlist, number ${detail.waitlist?.position}`
+                  : ""}
+              </li>
+            ))}
+          </ul>
+          {sent && (
+            <div className="sr-acts">
+              <Link href={`/requests/approve?request=${detail.id}`}>
+                Approve the rest
+              </Link>
+              <span className="sr-note">
+                When a space is offered from the waitlist, or the customer sends
+                what is missing.
+              </span>
+            </div>
+          )}
+        </>
+      )}
       {!sent && (
         <div className="sr-acts">
           <Link href={`/requests/approve?request=${detail.id}`}>

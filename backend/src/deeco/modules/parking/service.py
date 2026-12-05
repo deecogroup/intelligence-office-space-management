@@ -930,9 +930,10 @@ def create_allocation(
 def list_request_allocations(
     session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
 ) -> list[ParkedVehicle]:
-    """Allocations approved from one service request (US-07), voided ones left out."""
-    ids = session.scalars(
-        select(Allocation.id)
+    """Allocations approved from one service request (US-07), voided ones left out, each
+    with the time it was approved."""
+    rows = session.execute(
+        select(Allocation.id, Allocation.created_at)
         .where(
             Allocation.tenant_id == tenant_id,
             Allocation.source_request_id == request_id,
@@ -940,7 +941,10 @@ def list_request_allocations(
         )
         .order_by(Allocation.created_at)
     ).all()
-    return [_view(session, tenant_id, allocation_id) for allocation_id in ids]
+    return [
+        _view(session, tenant_id, allocation_id).model_copy(update={"approved_at": created_at})
+        for allocation_id, created_at in rows
+    ]
 
 
 def update_allocation(
