@@ -615,15 +615,18 @@ def test_approving_with_the_ai_draft_marks_it_sent(client, make_request, mailbox
         assert session.get(ReplyDraft, uuid.UUID(draft_id)).status == "sent"
 
 
-def test_sender_check_is_in_english(client, make_request) -> None:
-    # Binh is an Acme member, not an administrator: only administrators ask for a space.
+def test_any_member_of_the_company_may_ask_for_a_space(client, make_request, mailbox) -> None:
+    # Binh is an Acme member, not an administrator: a matched member may ask too.
     request_id = make_request(sender="binh@acme.example")
-    [check] = [c for c in proposal(client, request_id)["checks"] if c["key"] == "sender"]
+    body = proposal(client, request_id)
+    [check] = [c for c in body["checks"] if c["key"] == "sender"]
     assert check == {
         "key": "sender",
-        "level": "block",
-        "text": "Only a company administrator may ask for this.",
+        "level": "ok",
+        "text": "Sender is allowed to request for Công ty TNHH Acme",
     }
+    response = approve(client, request_id, body)
+    assert response.status_code == 200, response.text
 
 
 def test_the_lease_limit_is_checked_before_approving(client, make_request, mailbox) -> None:

@@ -4,27 +4,32 @@ import { formatPlate } from "@/lib/plate";
 import { Alert, App, Button, Segmented, Steps, Table, Upload } from "antd";
 import type { TableColumnsType, UploadFile } from "antd";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, createContext, useContext, useState } from "react";
 import { Chip, SectionHeader, StatTile } from "@/components/ops";
 import { useDevTenant } from "@/features/dev-tenant";
+import { downloadCheckedFile } from "@/features/imports/checked-file";
+import { type CellEdit, type EditField, EditButton, RowEditor, editKey } from "@/features/imports/row-editor";
 import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { apiRequest, errorMessage } from "@/lib/api";
 import type { ImportCompany, ImportReport, ImportRow } from "./types";
 
 /**
  * Import BeBee's monthly parking list (#26), following the "Import parking list" boards of the
- * UI/UX mock: upload, check (a dry run that saves nothing), then load the companies that have
- * no errors. The server reads, checks and loads; this page only shows what it reports.
+ * UI/UX mock: upload, check (a dry run that saves nothing), then load every row without an error
+ * (#79: a row with an error no longer holds back its company). The server reads, checks and
+ * loads; this page only shows what it reports.
  */
 
 const MAX_BYTES = 5 * 1024 * 1024;
+const TEMPLATE_HREF = "/templates/monthly-parking-list-template.xlsx";
 const VND = new Intl.NumberFormat("en-US");
 
 type Filter = "all" | "errors" | "warnings";
 
 const hasErrors = (row: ImportRow) => row.errors.length > 0;
 const hasWarnings = (row: ImportRow) => row.warnings.length > 0;
-const blocked = (company: ImportCompany) => company.rows.some(hasErrors);
+/** The company has at least one row without an error, so loading saves something for it. */
+const loadable = (company: ImportCompany) => company.rows.some((r) => !hasErrors(r));
 const plural = (n: number, word: string) =>
   `${n} ${n === 1 ? word : word.endsWith("y") ? `${word.slice(0, -1)}ies` : `${word}s`}`;
 /** "a, b and c". */
@@ -68,9 +73,10 @@ function monthName(iso: string | null) {
   return new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
 }
 
-function sendList(tenantId: string, file: File, dryRun: boolean) {
+function sendList(tenantId: string, file: File, dryRun: boolean, edits: CellEdit[]) {
   const body = new FormData();
   body.append("file", file);
+  if (edits.length) body.append("edits", JSON.stringify(edits));
   return apiRequest<ImportReport>(`/v1/directory/import/parking-list?dry_run=${dryRun}`, {
     method: "POST",
     headers: { "X-Tenant-Id": tenantId },
@@ -78,15 +84,7 @@ function sendList(tenantId: string, file: File, dryRun: boolean) {
   });
 }
 
-export const IMPORT_HREF = "/admin/import";
-
-/** "Import from spreadsheet" on the Companies, Members and Vehicles lists. */
-export function ImportButton() {
-  const router = useRouter();
-  return <Button onClick={() => router.push(IMPORT_HREF)}>Import from spreadsheet</Button>;
-}
-
-/** Admin > Customers > Import parking list. */
+/** Data import > Monthly parking list. */
 export function ImportParkingListPage() {
   const router = useRouter();
   const [tenantId] = useDevTenant();
@@ -99,6 +97,39 @@ export function ImportParkingListPage() {
       />
     </>
   );
+}
+
+/** Rows corrected on the check screen (#79), and how to open a row's editor. */
+const Editing = createContext<{ edited: Set<number>; onEdit: (row: ImportRow) => void } | null>(null);
+
+/** The row's values that can be corrected: those read from a column the sheet has. */
+function editFields(report: ImportReport, row: ImportRow): EditField[] {
+  const has = (field: string) => field in report.columns;
+  const fields: EditField[] = [];
+  const text = (key: string, label: string, value: string | null, placeholder?: string) => {
+    if (has(key)) fields.push({ key, label, value, placeholder });
+  };
+  text("company", "Company (Tên CTY)", row.company);
+  text("card_code", "Card code (Mã thẻ)", row.card_code);
+  text("owner", "Owner (Chủ xe)", row.owner);
+  text("plate", "Plate (Số xe)", row.plate, "59-F5 678.12");
+  text("brand_model", "Brand and model", row.brand_model);
+  if (has("car") && has("scooter")) {
+    fields.push({
+      key: "vehicle_type",
+      label: "Vehicle type",
+      value: row.vehicle_type,
+      options: [
+        { value: "car", label: "Car (Xe 04 bánh)" },
+        { value: "scooter", label: "Scooter (Xe 02 bánh)" },
+      ],
+    });
+  }
+  text("start_date", "Start date", row.start_date ? dayMonthYear(row.start_date) : null, "dd/mm/yyyy");
+  const end = row.end_date ? dayMonthYear(row.end_date) : null;
+  text("end_date", "End date (empty while the card stays on)", end, "dd/mm/yyyy");
+  text("note", "Note", row.note);
+  return fields;
 }
 
 function ImportParkingList({
@@ -120,6 +151,48 @@ function ImportParkingList({
     setFileErrors([]);
     setChecked(null);
     setLoaded(null);
+    setEdits({});
+  }
+
+  // Cells corrected on the check screen, by sheet, row and column.
+  const [edits, setEdits] = useState<Record<string, CellEdit>>({});
+  const [editing, setEditing] = useState<ImportRow | null>(null);
+  const editList = Object.values(edits);
+
+  /** Check the list again with these corrections; keeps them only when the check works. */
+  async function recheck(next: Record<string, CellEdit>) {
+    if (!file) return;
+    try {
+      const report = await sendList(tenantId, file, true, Object.values(next));
+      if (report.errors.length) {
+        message.error(report.errors.join(" "));
+        return;
+      }
+      setEdits(next);
+      setChecked(report);
+    } catch (error) {
+      message.error(errorMessage(error, "Could not check the file again."));
+    }
+  }
+
+  async function saveRow(report: ImportReport, row: ImportRow, changed: Record<string, string | null>) {
+    const sheet = report.sheet ?? "";
+    const next = { ...edits };
+    const put = (field: string, value: string | null) => {
+      const column = report.columns[field];
+      if (!column) return;
+      const edit = { sheet, row: row.row, column, value };
+      next[editKey(edit)] = edit;
+    };
+    for (const [field, value] of Object.entries(changed)) {
+      if (field === "vehicle_type") {
+        put("car", value === "car" ? "1" : null);
+        put("scooter", value === "scooter" ? "1" : null);
+      } else {
+        put(field, value);
+      }
+    }
+    await recheck(next);
   }
 
   function pick(picked: File) {
@@ -136,7 +209,7 @@ function ImportParkingList({
     if (!file) return;
     setBusy(true);
     try {
-      const report = await sendList(tenantId, file, true);
+      const report = await sendList(tenantId, file, true, editList);
       if (report.errors.length) setFileErrors(report.errors);
       else setChecked(report);
     } catch (error) {
@@ -146,11 +219,21 @@ function ImportParkingList({
     }
   }
 
+  async function download() {
+    if (!file) return;
+    try {
+      await downloadCheckedFile(tenantId, file, null, editList);
+    } catch (error) {
+      message.error(errorMessage(error, "Could not make the checked file."));
+    }
+  }
+
   function confirmLoad(report: ImportReport) {
-    const ready = report.companies.filter((c) => !blocked(c));
+    const ready = report.companies.filter(loadable);
+    const rows = allRows(report).filter((r) => !hasErrors(r)).length;
     const skipped = skippedText(report);
     modal.confirm({
-      title: `Load ${plural(ready.length, "company")} into Directory?`,
+      title: `Load ${plural(rows, "row")} into Directory?`,
       content: (
         <>
           <p>
@@ -160,14 +243,14 @@ function ImportParkingList({
           {skipped && <p>{skipped}</p>}
         </>
       ),
-      okText: `Load ${plural(ready.length, "company")}`,
+      okText: `Load ${plural(rows, "row")}`,
       cancelText: "Cancel",
       onOk: async () => {
         if (!file) return;
         try {
-          setLoaded(await sendList(tenantId, file, false));
+          setLoaded(await sendList(tenantId, file, false, editList));
         } catch (error) {
-          message.error(errorMessage(error, "Could not load the list. Nothing was saved."));
+          message.error(errorMessage(error, "Could not load the list. Companies saved before the problem stay saved."));
         }
       },
     });
@@ -180,9 +263,9 @@ function ImportParkingList({
         title="Import parking list"
         lead={
           loaded
-            ? "The companies without errors are now in Directory."
+            ? "The rows without errors are now in Directory."
             : checked
-              ? "Check the rows before loading. Errors stop a company from loading; warnings are for you to check and do not stop it."
+              ? "Check the rows before loading. A row with an error is skipped; the other rows load. Warnings are for you to check and do not stop a row."
               : "Add the companies, members and vehicles from BeBee's monthly parking list. The file is checked first; nothing is saved until you load it."
         }
       />
@@ -195,9 +278,33 @@ function ImportParkingList({
       {loaded ? (
         <LoadedView report={loaded} onAgain={reset} onOpenSection={onOpenSection} />
       ) : checked && file ? (
-        <CheckView report={checked} fileName={file.name} onAgain={reset} onLoad={() => confirmLoad(checked)} />
+        <Editing.Provider
+          value={{
+            edited: new Set(editList.map((e) => e.row)),
+            onEdit: (row) => setEditing(row),
+          }}
+        >
+          <CheckView
+            report={checked}
+            editCount={editList.length}
+            onUndoEdits={() => recheck({})}
+            fileName={file.name}
+            onAgain={reset}
+            onDownload={download}
+            onLoad={() => confirmLoad(checked)}
+          />
+        </Editing.Provider>
       ) : (
         <UploadView file={file} errors={fileErrors} busy={busy} onPick={pick} onRemove={reset} onCheck={check} />
+      )}
+      {editing && checked && (
+        <RowEditor
+          title={`Edit row ${editing.row}${editing.stt ? ` (STT ${editing.stt})` : ""}`}
+          problems={editing}
+          fields={editFields(checked, editing)}
+          onSave={(changed) => saveRow(checked, editing, changed)}
+          onClose={() => setEditing(null)}
+        />
       )}
     </>
   );
@@ -233,7 +340,12 @@ function UploadView({
       <div className="panel import-upload">
         <div className="import-panel-head">
           <h2>Monthly parking list</h2>
-          <Chip tone="info">Nothing is saved at this step</Chip>
+          <span className="import-actions-row">
+            <a href={TEMPLATE_HREF} download>
+              Download the template
+            </a>
+            <Chip tone="info">Nothing is saved at this step</Chip>
+          </span>
         </div>
         <Upload.Dragger
           accept=".xlsx"
@@ -267,7 +379,12 @@ function UploadView({
           <dt>Dates</dt>
           <dd>dd/mm/yyyy. All rows must be in one month, taken from the title of the list.</dd>
           <dt>Matching</dt>
-          <dd>Company by name, member by name inside the company, vehicle by plate. Upper and lower case are ignored.</dd>
+          <dd>
+            Company by name, member by name inside the company (ignoring upper and lower case and accents), vehicle by
+            plate.
+          </dd>
+          <dt>Rows</dt>
+          <dd>Every row without an error loads. A row with an error is skipped on its own, with the reason.</dd>
         </dl>
       </div>
       <div className="import-actions-row">
@@ -311,17 +428,24 @@ function Problems({ row }: { row: ImportRow }) {
 
 const money = (value: number | null) => (value === null ? "" : VND.format(value));
 
+function RowCell({ row }: { row: ImportRow }) {
+  const editing = useContext(Editing);
+  const edited = editing?.edited.has(row.row);
+  return (
+    <>
+      {row.row}
+      {row.stt && <small className="import-sub">STT {row.stt}</small>}
+      {edited && <small className="import-sub import-edited">Edited</small>}
+    </>
+  );
+}
+
 const ROW_COLUMNS: TableColumnsType<ImportRow> = [
   {
     title: "Row",
     key: "row",
-    width: 70,
-    render: (_, r) => (
-      <>
-        {r.row}
-        {r.stt && <small className="import-sub">STT {r.stt}</small>}
-      </>
-    ),
+    width: 80,
+    render: (_, r) => <RowCell row={r} />,
   },
   {
     title: "Owner",
@@ -360,14 +484,30 @@ const ROW_COLUMNS: TableColumnsType<ImportRow> = [
 ];
 
 function RowsTable({ rows }: { rows: ImportRow[] }) {
+  const editing = useContext(Editing);
+  // Any row can be edited on the check screen, not only one with a problem: the Edit button
+  // ends each row, pinned on the right.
+  const columns: TableColumnsType<ImportRow> = editing
+    ? [
+        ...ROW_COLUMNS,
+        {
+          title: "",
+          key: "edit",
+          width: 76,
+          fixed: "right",
+          align: "center",
+          render: (_, r) => <EditButton label={`Edit row ${r.row}`} onClick={() => editing.onEdit(r)} />,
+        },
+      ]
+    : ROW_COLUMNS;
   return (
     <Table<ImportRow>
       rowKey="row"
       size="small"
-      columns={ROW_COLUMNS}
+      columns={columns}
       dataSource={rows}
       pagination={false}
-      scroll={{ x: 1000 }}
+      scroll={{ x: editing ? 1076 : 1000 }}
       rowClassName={(r) => (hasErrors(r) ? "import-row-error" : "")}
     />
   );
@@ -403,30 +543,34 @@ function CompanyCard({
 }
 
 function skippedText(report: ImportReport) {
-  const names = report.companies.filter(blocked).map((c) => c.name);
-  const loose = report.unassigned_rows.length;
-  const parts = [...names, loose ? `${plural(loose, "row")} without a company` : null];
-  const listed = parts.filter((p): p is string => p !== null);
-  if (!listed.length) return "";
-  return `${joinAnd(listed)} ${listed.length === 1 ? "is" : "are"} skipped.`;
+  const errors = allRows(report).filter(hasErrors).length;
+  if (!errors) return "";
+  return `${plural(errors, "row")} with errors ${errors === 1 ? "is" : "are"} skipped.`;
 }
 
 function CheckView({
   report,
   fileName,
+  editCount,
+  onUndoEdits,
   onAgain,
+  onDownload,
   onLoad,
 }: {
   report: ImportReport;
   fileName: string;
+  editCount: number;
+  onUndoEdits: () => void;
   onAgain: () => void;
+  onDownload: () => void;
   onLoad: () => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const rows = allRows(report);
   const errorRows = rows.filter(hasErrors).length;
   const warningRows = rows.filter(hasWarnings).length;
-  const ready = report.companies.filter((c) => !blocked(c));
+  const readyRows = rows.length - errorRows;
+  const ready = report.companies.filter(loadable);
   const visible = (list: ImportRow[]) =>
     list.filter((r) => filter === "all" || (filter === "errors" ? hasErrors(r) : hasWarnings(r)));
   const skipped = skippedText(report);
@@ -442,6 +586,9 @@ function CheckView({
             Month: {monthName(report.month)}
           </small>
         </span>
+        <Button size="small" onClick={onDownload} title="The file with a Status and a Messages column on each row">
+          Download the checked file
+        </Button>
         <Button size="small" onClick={onAgain}>
           Upload a different file
         </Button>
@@ -463,13 +610,26 @@ function CheckView({
           label="Ready to load"
           value={
             <>
-              {ready.length} <small className="import-tile-note">of {report.companies.length}</small>
+              {readyRows} <small className="import-tile-note">of {plural(rows.length, "row")}</small>
             </>
           }
         />
         <StatTile label="Rows with errors" value={<b className="import-tile-value import-tile-error">{errorRows}</b>} />
         <StatTile label="Rows to check" value={<b className="import-tile-value import-tile-warning">{warningRows}</b>} />
       </div>
+      {editCount > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          title={`${plural(editCount, "cell")} corrected here.`}
+          description="The corrections are used when you load, and are in the checked file you download. Your own Excel file is not changed."
+          action={
+            <Button size="small" onClick={onUndoEdits}>
+              Undo all corrections
+            </Button>
+          }
+        />
+      )}
       <div className="import-actions-row" style={{ justifyContent: "space-between" }}>
         <Segmented<Filter>
           value={filter}
@@ -498,17 +658,14 @@ function CheckView({
                 <Chip tone={company.action === "new" ? "new" : "inactive"}>
                   {company.action === "new" ? "New company" : "Existing company"}
                 </Chip>
-                {errors ? (
-                  <Chip tone="danger">{`${plural(errors, "row")} with errors: will not be loaded`}</Chip>
-                ) : (
-                  <Chip tone="active">Ready to load</Chip>
-                )}
+                {errors > 0 && <Chip tone="danger">{`${plural(errors, "row")} with errors: skipped`}</Chip>}
+                {loadable(company) && <Chip tone="active">Ready to load</Chip>}
                 {warnings > 0 && <Chip tone="warn">{`${warnings} to check`}</Chip>}
               </>
             }
             summary={`${plural(company.rows.length, "row")} · ${
-              errors
-                ? "Nothing from this company is loaded until the errors are fixed."
+              !loadable(company)
+                ? "Nothing from this company loads until the errors are fixed."
                 : addedText(additions([company]))
                   ? `Loading adds ${addedText(additions([company]))}.`
                   : "Everything is already in Directory."
@@ -532,10 +689,10 @@ function CheckView({
               <strong>
                 {addedText(additions(ready)) ? `Loading adds ${addedText(additions(ready))}` : "Nothing new to add"}
               </strong>{" "}
-              to {joinAnd(ready.map((c) => c.name))}.
+              for {joinAnd(ready.map((c) => c.name))}.
             </>
           ) : (
-            <strong>No company can be loaded yet.</strong>
+            <strong>No row can be loaded yet.</strong>
           )}
           {skipped && (
             <>
@@ -546,8 +703,8 @@ function CheckView({
         </span>
         <span className="import-actions-row">
           <Button onClick={onAgain}>Upload a corrected file</Button>
-          <Button type="primary" disabled={!ready.length} onClick={onLoad}>
-            Load {plural(ready.length, "company")}
+          <Button type="primary" disabled={!readyRows} onClick={onLoad}>
+            Load {plural(readyRows, "row")}
           </Button>
         </span>
       </div>
@@ -566,14 +723,16 @@ function LoadedView({
 }) {
   const loaded = report.companies.filter((c) => c.loaded);
   const added = additions(loaded);
+  const rows = allRows(report);
+  const loadedRows = rows.filter((r) => r.loaded).length;
   return (
     <>
       <Alert
-        type={loaded.length ? "success" : "warning"}
+        type={loadedRows === rows.length ? "success" : "warning"}
         showIcon
-        title={`${loaded.length} of ${plural(report.companies.length, "company")} loaded.`}
+        title={`${loadedRows} of ${plural(rows.length, "row")} loaded.`}
         description={
-          loaded.length
+          loadedRows
             ? `${addedText(added) ? `Added ${addedText(added)}.` : "Nothing new was added."} Every change is recorded in the history.`
             : undefined
         }
@@ -626,18 +785,24 @@ function CompanyResult({ company }: { company: ImportCompany }) {
   const errorRows = company.rows.filter(hasErrors).map((r) => r.row);
   let chip: ReactNode;
   let text: string;
+  const fix = `Fix ${errorRows.length === 1 ? "row" : "rows"} ${joinAnd(errorRows.map(String))} and upload the file again.`;
   if (company.loaded) {
     const added = additions([company]);
     const what = addedText({ ...added, companies: 0 });
-    chip = <Chip tone="active">Loaded</Chip>;
+    chip = errorRows.length ? (
+      <Chip tone="warn">{`Loaded, ${plural(errorRows.length, "row")} skipped`}</Chip>
+    ) : (
+      <Chip tone="active">Loaded</Chip>
+    );
     text = added.companies
       ? `Added the company${what ? ` with ${what}` : ""}.`
       : what
         ? `Added ${what}.`
         : "Everything was already in Directory.";
+    if (errorRows.length) text += ` ${fix}`;
   } else if (errorRows.length) {
     chip = <Chip tone="danger">{`Skipped: ${plural(errorRows.length, "row")} with errors`}</Chip>;
-    text = `Nothing was saved for this company. Fix ${errorRows.length === 1 ? "row" : "rows"} ${joinAnd(errorRows.map(String))} and upload the file again.`;
+    text = `Nothing was saved for this company. ${fix}`;
   } else {
     chip = <Chip tone="danger">Not saved</Chip>;
     text = `Nothing was saved for this company. ${company.errors.join(" ")}`;
