@@ -13,7 +13,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
   `outbound_messages` (0016); `request_reminder_settings` and
-  `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023);
+  `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023,
+  replaced by `request_waitlist_entries` in 0032);
   `staff_notification_recipients` and `staff_notifications` (0025);
   `requests.assigned_group`, `assigned_at`, `handback_note` (0026);
   `reply_drafts.waitlist_position` (0031).
@@ -167,13 +168,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   line) can be left for later (`later` on the read call; the approve call simply leaves
   it out). The others are approved, the confirmation adds `templates.waiting_text` (vi/en:
   the rest is not confirmed yet), and the request stays Needs review. A line left for
-  later that has a space again is put back. This is how a request that joined the waitlist
-  for one vehicle and then asked for more is approved on its held space. After a part
-  approval the first vehicle still waiting (with a type) joins the waitlist as the
-  request's new entry (`approval_all._queue_next`, audit `join_waitlist` reason
-  `left_for_later`), keeping the earlier entry's place when it was for the same type
-  (`parking.join_waitlist(keep_place_from=)`); one active entry per request, so the next
-  follows with the next approval. Not queued when the lease is full after the approval.
+  later that has a space again is put back. Each line uses the space held for its own
+  waitlist entry (`request_waitlist.entry_for_vehicle`, DC-81), and approving takes only the
+  approved vehicles' entries off the queue (`approval.leave_waitlist`). After a part
+  approval the vehicles left for later keep their entries, or join their type's queue at
+  the request's time (`approval_all._queue_waiting` → `request_waitlist.sync`, audit
+  `join_waitlist` reason `left_for_later`); lines taken off do not. Not queued when the
+  lease is full after the approval.
 - A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
   (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
   `period`; the draft asks the customer to confirm it until an exact date comes.
@@ -201,11 +202,22 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   The model only places it (`replies.task_for`): right after confirming what was asked,
   before any question; validation refuses it after `{{missing_details}}` or twice. The AI
   never states it.
-- Waitlist (US-08 #49): with free count 0 the check calls `parking.service.join_waitlist`
-  in the same transaction and sets `requests.waitlist_entry_id` (also when the customer
-  was already waiting from another request). Skipped without a member, once a space was
-  approved, or when the entry has left the queue. `WaitlistJoined` then runs
-  `waitlist.notify`: the fixed "you are #N" email (`service.waitlist_email`) as a reply
+- Waitlist (US-08 #49, one entry per vehicle DC-81): the check runs
+  `request_waitlist.sync` in the same transaction. Per type, the vehicles still without a
+  space (`waiting_vehicles`: the email's vehicles less those an allocation from the request
+  holds) beyond the free count join its queue (`parking.join_waitlist` with
+  `request_vehicle`, the entry's number in the request), at the request's time (its first
+  entry's `queued_at`, a microsecond per number), within the lease room; each entry is
+  linked in `request_waitlist_entries` (also an entry the customer was already on from
+  another request). Entries pair with vehicles by plate, then in order (`pair`). An entry
+  with no vehicle left (a reply drops one, or changes its type) is withdrawn
+  (`VEHICLE_DROPPED_REASON`, `TYPE_CHANGED_REASON`), a held space last; a freed space never
+  takes an entry out. Not for a type whose entry staff removed, the customer declined or
+  let expire, or that another request's approval took (staff decide); DC-80's
+  `SEVERAL_VEHICLES_REASON` withdrawals join again. Skipped without a member.
+  `WaitlistJoined` (raised whenever the request has an entry in the queue) then runs
+  `waitlist.notify`: the fixed "you are #N" email (`service.waitlist_email`; with several
+  vehicles waiting `templates.waitlist_positions`, each one's place) as a reply
   in the request's thread, and an English staff notice (to the staff
   recipient list through `notifications.notify`, US-16). One email to the customer, not
   two: an automatic draft joins the queue itself (`availability.waitlist_for_draft`,
@@ -213,16 +225,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`replies.availability_sentence(waitlist_position=)`, stored on
   `reply_drafts.waitlist_position`, 0031); the fixed email is then skipped (customer
   status `in_reply`) when that draft was sent, or is current with `AUTO_SEND_AI_REPLIES`
-  on. With it off the fixed email still goes out at once. One key per
-  request each (`waitlist-joined:`, `waitlist-staff:`), so a repeat never sends twice;
+  on (one vehicle only). With it off the fixed email still goes out at once. One key per
+  request and newest queued entry (`waitlist-joined:<request>[:<entry>]`,
+  `waitlist-staff:`; no entry part while the newest is the request's first link), so a
+  repeat never sends twice and a vehicle joining later sends both again with every place;
   the status is left as it is. `waitlist.run_worker` retries failed sends for two days
-  (until #21). `RequestRead.waitlist` is the entry with its position. Approval (US-07)
-  takes a waiting request's entry off the queue (`allocated`). A queued request that later
-  asks for several vehicles (a reply adds one) leaves the queue with the next check
-  (`availability._leave_for_several`, `withdrawn`, `SEVERAL_VEHICLES_REASON`, no email);
-  if a space is held for its entry (US-09) the entry and space are kept and
-  `WaitlistSeveral` sends staff one notice (`waitlist.notify_several`, event type
-  `waitlist_several`, key `waitlist-several:<entry>`, retried by `run_once`).
+  (until #21). `RequestRead.waitlist` is the list of linked entries with their positions.
+  Approval (US-07) takes the approved vehicle's own entry off the queue (`allocated`). The
+  DC-80 staff notice (`waitlist_several`) is no longer sent; the event type stays for old
+  rows.
 - Change vehicle (US-10 #51): `vehicle_change.propose` (`GET /requests/{id}/vehicle-change`)
   builds the proposal from the request's checked details, on request and never stored: new
   plate looked up in Directory (or the vehicle to create), the holder's space (staff choose

@@ -31,7 +31,7 @@ from deeco.modules.channels import (
 from deeco.modules.channels.adapters import SendError
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.mock_llm import FixedTransport
-from deeco.modules.channels.models import Request
+from deeco.modules.channels.models import RequestWaitlistEntry
 from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import VehicleType
@@ -134,9 +134,9 @@ def test_no_space_tells_the_customer_their_place_in_the_one_ai_reply(
 
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.availability is not None and read.availability.free_count == 0
-    assert read.waitlist is not None
-    assert (read.waitlist.position, read.waitlist.vehicle_type) == (1, VehicleType.SCOOTER)
-    assert read.waitlist.plate == "59A11111"
+    [entry] = read.waitlist
+    assert (entry.position, entry.vehicle_type) == (1, VehicleType.SCOOTER)
+    assert entry.plate == "59A11111"
 
     # One email to the customer: the AI reply, with no space and the place in the queue.
     [(key, reply)] = sent(mailbox, "reply")
@@ -179,7 +179,7 @@ def test_third_in_line_is_told_number_three_in_vietnamese(
     [(_, reply)] = sent(mailbox, "reply")
     assert "vị trí số 3 trong danh sách chờ chỗ xe máy" in reply.body
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.waitlist is not None and read.waitlist.position == 3
+    assert [e.position for e in read.waitlist] == [3]
 
 
 def test_the_same_customer_writing_again_is_one_entry_but_gets_an_answer(
@@ -191,8 +191,8 @@ def test_the_same_customer_writing_again_is_one_entry_but_gets_an_answer(
     second = ingest(session, account, second_message)
 
     reads = [service.get_request(session, account.tenant_id, r) for r in (first, second)]
-    assert reads[0].waitlist is not None and reads[1].waitlist is not None
-    assert reads[0].waitlist.id == reads[1].waitlist.id
+    assert [e.id for e in reads[0].waitlist] == [e.id for e in reads[1].waitlist]
+    assert len(reads[0].waitlist) == 1
     assert len(parking.list_waitlist(session, account.tenant_id, VehicleType.SCOOTER)) == 1
     # The second thread gets its own answer, with the current place.
     answers = sent(mailbox, "reply")
@@ -274,7 +274,7 @@ def test_a_free_space_joins_no_queue(session: Session, account, wired, mailbox, 
     fake_parking(monkeypatch, free=2)
     wired.items += [scooter(), {"body": ACK}]
     request_id = ingest(session, account, email())
-    assert service.get_request(session, account.tenant_id, request_id).waitlist is None
+    assert service.get_request(session, account.tenant_id, request_id).waitlist == []
     [(_, reply)] = sent(mailbox, "reply")
     assert "waitlist" not in reply.body
     assert sent(mailbox, "new") == []
@@ -285,7 +285,9 @@ def test_nothing_is_sent_once_the_entry_has_left_the_queue(
 ) -> None:
     wired.items += [scooter(), {"body": ACK}]
     request_id = ingest(session, account, email())
-    entry_id = session.scalar(select(Request.waitlist_entry_id).where(Request.id == request_id))
+    entry_id = session.scalar(
+        select(RequestWaitlistEntry.entry_id).where(RequestWaitlistEntry.request_id == request_id)
+    )
     assert entry_id is not None
     parking.leave_waitlist(
         session, account.tenant_id, entry_id, status="removed", reason="Duplicate", actor="staff"
@@ -319,7 +321,7 @@ def test_a_company_at_its_lease_limit_is_not_queued(
 
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.availability is not None and read.availability.free_count == 0
-    assert read.waitlist is None
+    assert read.waitlist == []
     [(_, reply)] = sent(mailbox, "reply")
     assert "waitlist" not in reply.body
     assert sent(mailbox, "new") == []

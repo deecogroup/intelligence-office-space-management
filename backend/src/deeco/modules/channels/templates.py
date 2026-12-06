@@ -81,6 +81,57 @@ def waitlist_position(language: str, *, position: int, vehicle_type: str) -> Ren
     return RenderedEmail(lang, subject, _wrap(lang, text))
 
 
+@dataclass(frozen=True)
+class QueuePlace:
+    """One vehicle's place in its type's queue (DC-81)."""
+
+    vehicle_type: str
+    # As the customer wrote it; None until they give it.
+    plate: str | None
+    position: int
+
+
+def waitlist_positions(language: str, places: list[QueuePlace]) -> RenderedEmail:
+    """US-08 for a request with several vehicles on the waitlist (DC-81): each vehicle's
+    place in the queue of its type. One vehicle reads as `waitlist_position`. Says only the
+    places, never a date."""
+    if not places:
+        raise ValueError("No vehicle on the waitlist.")
+    if len(places) == 1:
+        return waitlist_position(
+            language, position=places[0].position, vehicle_type=places[0].vehicle_type
+        )
+    if any(p.position < 1 for p in places):
+        raise ValueError("A queue position starts at 1.")
+    lang = _language(language)
+    lines = []
+    for place in places:
+        vehicle = _vehicle(place.vehicle_type, lang)
+        named = f"{vehicle} {place.plate}" if place.plate else vehicle
+        if lang == "vi":
+            lines.append(f"- {named}: vị trí số {place.position} trong danh sách chờ chỗ {vehicle}")
+        else:
+            lines.append(f"- {named}: number {place.position} in the queue for {vehicle} spaces")
+    listed = "\n".join(lines)
+    if lang == "vi":
+        subject = "Danh sách chờ chỗ đậu xe: vị trí các xe của Quý khách"
+        text = (
+            "Cảm ơn Quý khách đã gửi yêu cầu. Hiện tại bãi xe chưa có đủ chỗ trống cho các xe "
+            "trong yêu cầu, nên chúng tôi đã đưa các xe sau vào danh sách chờ:\n\n"
+            f"{listed}\n\n"
+            "Chúng tôi sẽ gửi email cho Quý khách ngay khi có chỗ trống."
+        )
+    else:
+        subject = "Parking waitlist: your vehicles' places in the queue"
+        text = (
+            "Thank you for your request. There are not enough free spaces for the vehicles in "
+            "your request at the moment, so we have added these to the waitlist:\n\n"
+            f"{listed}\n\n"
+            "We will email you as soon as a space is free."
+        )
+    return RenderedEmail(lang, subject, _wrap(lang, text))
+
+
 def space_held(language: str, *, vehicle_type: str, hold_until: date) -> RenderedEmail:
     """US-09: a space is free and held for the first in the queue. The space type and the
     deadline only: no space number, price or promise of allocation."""

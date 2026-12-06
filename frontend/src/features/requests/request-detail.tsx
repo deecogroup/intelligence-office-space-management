@@ -241,6 +241,7 @@ export function RequestDetailPanel({
         </div>
       )}
       <ApprovedPanel detail={detail} />
+      <WaitlistPanel detail={detail} />
       <HoldPanel tenantId={tenantId} detail={detail} onChanged={changed} />
       <AttachmentsBanner detail={detail} />
 
@@ -1706,13 +1707,48 @@ function vehiclesWaiting(detail: RequestDetail) {
     .filter((v) => !v.plate || !held.has(normalizePlate(v.plate.text)));
 }
 
-/** The request's queued waitlist entry is for this plate (a vehicle left for later). */
+/** The place in the queue of the request's entry for this plate (a vehicle left for
+ * later), or null. */
 function queued(detail: RequestDetail, plate: string | undefined) {
-  const entry = detail.waitlist;
+  if (!plate) return null;
+  const entry = detail.waitlist.find(
+    (e) => e.position != null && e.plate === normalizePlate(plate),
+  );
+  return entry?.position ?? null;
+}
+
+const QUEUE_NAMES = { car: "car", scooter: "scooter" } as const;
+
+/** US-08 (DC-81): each of the request's vehicles still on the waitlist, with its place in
+ * the queue of its type. */
+function WaitlistPanel({ detail }: { detail: RequestDetail }) {
+  const waiting = detail.waitlist.filter((e) => e.position != null);
+  if (waiting.length === 0) return null;
   return (
-    !!plate &&
-    entry?.position != null &&
-    entry.plate === normalizePlate(plate)
+    <section className="sr-panel" aria-label="On the waitlist">
+      <div className="sr-panel-head">
+        <h3>
+          {waiting.length === 1
+            ? "On the waitlist"
+            : `${waiting.length} vehicles on the waitlist`}
+        </h3>
+      </div>
+      <ul className="sr-checklist">
+        {waiting.map((e) => (
+          <li key={e.id}>
+            {QUEUE_NAMES[e.vehicle_type]}{" "}
+            {e.plate ? formatPlate(e.plate) : "(plate not given yet)"} · number{" "}
+            {e.position} in the {QUEUE_NAMES[e.vehicle_type]} queue
+            {e.request_id && e.request_id !== detail.id
+              ? " · already waiting from another request"
+              : ""}
+          </li>
+        ))}
+      </ul>
+      <p className="sr-note">
+        A freed space is held for the first in each queue, and the customer is emailed.
+      </p>
+    </section>
   );
 }
 
@@ -1770,8 +1806,8 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
                 Vehicle {v.index + 1} ·{" "}
                 {v.plate ? formatPlate(normalizePlate(v.plate.text)) : "no plate"}
                 {v.vehicle_owner ? ` · ${v.vehicle_owner}` : ""}
-                {queued(detail, v.plate?.text)
-                  ? ` · on the waitlist, number ${detail.waitlist?.position}`
+                {queued(detail, v.plate?.text) != null
+                  ? ` · on the waitlist, number ${queued(detail, v.plate?.text)}`
                   : ""}
               </li>
             ))}

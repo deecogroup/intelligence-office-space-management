@@ -376,14 +376,22 @@ export type RequestDetail = {
   deactivated_sender: DeactivatedSender | null;
   /** US-07: allocations approved from this request. */
   allocations: ParkedVehicle[];
-  /** US-08: the request's waitlist entry; `position` is null once it left the queue. */
-  waitlist?: {
-    status: string;
-    position: number | null;
-    plate: string | null;
-  } | null;
+  /** US-08: the request's waitlist entries, one per vehicle still without a space (DC-81),
+   * oldest first; `position` is null once an entry left the queue. */
+  waitlist: RequestWaitlistEntry[];
   /** US-24: spaces held for this request until the customer confirms. */
   hold: RequestHold | null;
+};
+
+/** One waitlist entry of a request (US-08, DC-81). `plate` is normalised. */
+export type RequestWaitlistEntry = {
+  id: string;
+  vehicle_type: "car" | "scooter";
+  status: string;
+  position: number | null;
+  plate: string | null;
+  request_id: string | null;
+  request_vehicle: number;
 };
 
 /**

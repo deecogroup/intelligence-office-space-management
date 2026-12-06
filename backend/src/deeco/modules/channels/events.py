@@ -138,18 +138,6 @@ class WaitlistJoined:
 
 
 @dataclass(frozen=True)
-class WaitlistSeveral:
-    """A request on the waitlist now asks for several vehicles while a space is held for its
-    entry (US-09), so the entry is kept. Staff get a notice (`waitlist.py`): approve the
-    vehicle on the held space and leave the others for later. Raised with the check; an
-    entry with no held space is withdrawn instead, with no notice."""
-
-    tenant_id: uuid.UUID
-    request_id: uuid.UUID
-    entry_id: uuid.UUID
-
-
-@dataclass(frozen=True)
 class DraftWritten:
     """An automatic draft (trigger `auto` or `reply`) is the request's current draft. The
     worker sends it to the customer (`auto_reply.py`, DC-41)."""

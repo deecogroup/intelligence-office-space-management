@@ -11,15 +11,10 @@ ambiguous like 03/04, or not in the email) the check uses the first date a card 
 ready (`parking.service.earliest_start_date`), and says so.
 
 The result is a snapshot: approval (US-07) checks again. Availability is decided in
-Parking's code only; the AI never states it. `AvailabilityChecked` is raised after commit;
-a count of 0 puts the customer on the waitlist (US-08) in the same transaction, and
-`WaitlistJoined` follows.
-
-The queue holds one vehicle per entry, so a request for several vehicles never joins it. A
-request already queued that now asks for several (a reply adds a vehicle) leaves the queue
-in the same transaction (`withdrawn`, staff decide), unless a space is held for it (US-09):
-then the entry and the space are kept, and `WaitlistSeveral` tells staff to approve the
-vehicle on the held space and leave the others for later.
+Parking's code only; the AI never states it. `AvailabilityChecked` is raised after commit.
+Vehicles beyond the free spaces of their type join its waitlist (US-08) in the same
+transaction, one entry per vehicle (`request_waitlist.sync`, DC-81), and `WaitlistJoined`
+follows; an entry whose vehicle the request no longer asks for leaves the queue.
 """
 
 import logging
@@ -34,12 +29,12 @@ from sqlalchemy.orm import Session
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import analysis, events, service, statuses
+from deeco.modules.channels import analysis, events, request_waitlist, service, statuses
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import Request, RequestAvailabilityCheck
 from deeco.modules.channels.schemas import RequestRead
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import SpaceUse, VehicleType, WaitlistJoin
+from deeco.modules.parking.schemas import SpaceUse, VehicleType
 
 logger = logging.getLogger("deeco.channels.availability")
 
@@ -115,15 +110,11 @@ def check_request(
             },
         )
         rows.append(row)
-    # US-08: no space, so the customer joins the queue in the same transaction. The queue
-    # holds one vehicle per entry: a request for several vehicles is left to staff.
-    single = len(wanted) == 1 and wanted[0][1] == 1
-    joined = (
-        _join_waitlist(session, request, extracted, actor)
-        if single and rows[0].free_count == 0 and not _at_limit(session, request, rows[0])
-        else None
+    # US-08: vehicles with no space join the queue of their type in the same transaction,
+    # one entry each (DC-81).
+    synced = _sync_waitlist(
+        session, request, extracted, {r.vehicle_type: r.free_count for r in rows}, start_date, actor
     )
-    kept = None if single else _leave_for_several(session, request, wanted, actor)
     session.commit()
     for row in rows:
         logger.info(
@@ -141,19 +132,23 @@ def check_request(
                 free_count=row.free_count,
             )
         )
-    if joined is not None:
+    # Also with no new entry (the automatic reply joined first, or another check): the
+    # waitlist emails are keyed, so a repeat sends nothing twice.
+    queued = (
+        request_waitlist.active(request_waitlist.entries(session, tenant_id, request_id))
+        if synced is not None
+        else []
+    )
+    if queued:
         events.publish(
             events.WaitlistJoined(
                 tenant_id=tenant_id,
                 request_id=request_id,
-                entry_id=joined.entry.id,
-                outcome=joined.outcome,
+                entry_id=(synced.joined[0].entry if synced and synced.joined else queued[-1]).id,
+                outcome=synced.joined[0].outcome if synced and synced.joined else "same_request",
             )
         )
-    if kept is not None:
-        events.publish(
-            events.WaitlistSeveral(tenant_id=tenant_id, request_id=request_id, entry_id=kept)
-        )
+    session.rollback()
     return rows[0]
 
 
@@ -207,33 +202,31 @@ def waitlist_for_draft(
     """US-08 in the reply: the customer's place in the queue, for the draft's free-space
     paragraph, so the customer gets one email instead of the reply and the fixed waitlist
     email. `found` is `free_spaces`' answer. Only when the request asks for one vehicle,
-    none is free and the lease has room (as `check_request` joins). With `join` (an
-    automatic draft) the customer joins the queue now, as `check_request` would right after
-    the draft, and that is committed before the AI call; `WaitlistJoined` still comes from
-    the check (staff notice). None when there is no place to tell."""
+    none is free and the lease has room (as `check_request` joins); a request for several
+    gets the fixed email with each vehicle's place. With `join` (an automatic draft) the
+    customer joins the queue now, as `check_request` would right after the draft, and that
+    is committed before the AI call; `WaitlistJoined` still comes from the check (staff
+    notice). None when there is no place to tell."""
     if len(found) != 1:
         return None
     vehicle_type, count, free, use = found[0]
     if count != 1 or free != 0 or (use is not None and use.room == 0):
         return None
     tenant_id = request.tenant_id
-    entry = (
-        parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
-        if request.waitlist_entry_id is not None
-        else None
-    )
-    if (
-        entry is not None
-        and entry.position is not None
-        and entry.vehicle_type.value == vehicle_type
-    ):
-        return entry.position
+    queued = [
+        e
+        for e in request_waitlist.active(request_waitlist.entries(session, tenant_id, request.id))
+        if e.vehicle_type.value == vehicle_type
+    ]
+    if queued:
+        return queued[0].position
     if not join:
         return None
-    joined = _join_waitlist(session, request, extracted, SYSTEM_ACTOR)
-    if joined is None or joined.entry.position is None:
+    start, _ = _start_date(extracted, parking.tenant_today())
+    synced = _sync_waitlist(session, request, extracted, {vehicle_type: 0}, start, SYSTEM_ACTOR)
+    if synced is None or not synced.joined or synced.joined[0].entry.position is None:
         return None
-    position = joined.entry.position
+    position = synced.joined[0].entry.position
     session.commit()
     return position
 
@@ -241,117 +234,31 @@ def waitlist_for_draft(
 # Helpers
 
 
-def _join_waitlist(
-    session: Session, request: Request, extracted: Extracted, actor: str
-) -> WaitlistJoin | None:
-    """Queue the customer for the vehicle type (US-08), or find them already queued, and
-    link the entry to the request. Skipped without a member, once a space was approved for
-    the request, and when the request's entry has left the queue (staff removed it, or it
-    was allocated): staff decide from there."""
-    tenant_id = request.tenant_id
+def _sync_waitlist(
+    session: Session,
+    request: Request,
+    extracted: Extracted,
+    free: dict[str, int],
+    start: date,
+    actor: str,
+) -> request_waitlist.Synced | None:
+    """Queue the request's vehicles with no space, one entry each, and take out entries
+    whose vehicle it no longer asks for (`request_waitlist.sync`). Skipped without a member:
+    staff match the sender first. Flushes; the caller commits."""
     if request.member_id is None:
         return None
-    if request.waitlist_entry_id is not None:
-        current = parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
-        if current is not None and current.position is None:
-            return None
-    if parking.list_request_allocations(session, tenant_id, request.id):
-        return None
-    [(vehicle_type, _)] = analysis.requested_vehicles(extracted)
-    try:
-        with session.begin_nested():
-            joined = parking.join_waitlist(
-                session,
-                tenant_id,
-                member_id=request.member_id,
-                vehicle_type=VehicleType(vehicle_type),
-                plate=extracted.plate.normalized if extracted.plate else None,
-                request_id=request.id,
-                actor=actor,
-            )
-    except (BusinessRuleError, NotFoundError) as exc:
-        # A member or company deactivated since the sender was matched.
-        logger.warning("waitlist not joined request=%s reason=%s", request.id, exc)
-        return None
-    request.waitlist_entry_id = joined.entry.id
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="join_waitlist",
-        entity="request",
-        entity_id=request.id,
-        changes={
-            "entry_id": joined.entry.id,
-            "outcome": joined.outcome,
-            "position": joined.entry.position,
-        },
-    )
-    return joined
-
-
-# Why the entry left the queue, shown on the Waitlist page (Vietnamese, as Parking's own).
-SEVERAL_VEHICLES_REASON = "Yêu cầu đã đổi sang nhiều xe: nhân viên xử lý."
-
-
-def _leave_for_several(
-    session: Session, request: Request, wanted: list[tuple[str, int]], actor: str
-) -> uuid.UUID | None:
-    """The request asks for several vehicles now, but its entry is still in the queue (it
-    joined for one). Without a held space the entry is withdrawn: staff handle the request,
-    as any request for several. With a space held for it (US-09) the entry stays, so the
-    customer keeps the space; returns the entry's id for the staff notice."""
-    if request.waitlist_entry_id is None:
-        return None
-    tenant_id = request.tenant_id
-    entry = parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
-    if entry is None or entry.position is None:
-        return None
-    vehicles = sum(count for _, count in wanted)
-    if parking.get_entry_hold(session, tenant_id, entry.id) is not None:
-        logger.info(
-            "waitlist entry kept request=%s entry=%s vehicles=%s reason=space_held",
-            request.id,
-            entry.id,
-            vehicles,
-        )
-        return entry.id
-    parking.leave_waitlist(
-        session,
-        tenant_id,
-        entry.id,
-        status="withdrawn",
-        reason=SEVERAL_VEHICLES_REASON,
-        actor=actor,
-        commit=False,
-    )
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="leave_waitlist",
-        entity="request",
-        entity_id=request.id,
-        changes={"entry_id": entry.id, "reason": "several_vehicles", "vehicles": vehicles},
-    )
-    logger.info(
-        "waitlist entry withdrawn request=%s entry=%s vehicles=%s", request.id, entry.id, vehicles
-    )
-    return None
-
-
-def _at_limit(session: Session, request: Request, row: RequestAvailabilityCheck) -> bool:
-    """The company already uses every space of this type its lease allows: a free space
-    would not help, so the customer is not queued for one (staff talk to the company)."""
-    if request.company_id is None:
-        return False
-    use = parking.company_space_use(
+    return request_waitlist.sync(
         session,
         request.tenant_id,
-        request.company_id,
-        row.vehicle_type,
-        row.start_date,
-        ignore_request_id=request.id,
+        request_id=request.id,
+        member_id=request.member_id,
+        company_id=request.company_id,
+        extracted=extracted,
+        free=free,
+        start=start,
+        actor=actor,
+        reason="check",
     )
-    return use is not None and use.room == 0
 
 
 def _cannot_check(request: Request, extracted: Extracted | None) -> str | None:

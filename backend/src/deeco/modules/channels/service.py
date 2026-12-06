@@ -21,6 +21,7 @@ from deeco.modules.channels import (
     events,
     quoting,
     replies,
+    request_waitlist,
     stall_guide,
     statuses,
     templates,
@@ -1192,9 +1193,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         stall=stall_guide.get_stall_guide(request.status, status_reason),
         deactivated_sender=deactivated_sender,
         allocations=parking.list_request_allocations(session, tenant_id, request.id),
-        waitlist=parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
-        if request.waitlist_entry_id
-        else None,
+        waitlist=request_waitlist.entries(session, tenant_id, request.id),
         hold=request_hold(session, request),
         overdue=is_overdue(request),
         reminder_count=request.reminder_count,

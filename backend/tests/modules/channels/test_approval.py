@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import service, statuses
+from deeco.modules.channels import request_waitlist, service, statuses
 from deeco.modules.channels.adapters import SendError
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.models import ReplyDraft, Request, RequestMessage
@@ -272,13 +272,13 @@ def test_approving_a_waiting_customer_takes_them_off_the_queue(
             request_id=request.id,
             actor="test",
         )
-        request.waitlist_entry_id = joined.entry.id
+        request_waitlist.link(session, BEBEE, request.id, joined.entry.id, "test")
         session.commit()
     assert proposal(client, request_id)  # the screen still opens for a waiting request
 
     result = approve(client, request_id, proposal(client, request_id)).json()
     assert result["sent"] is True
-    waiting = result["request"]["waitlist"]
+    [waiting] = result["request"]["waitlist"]
     assert (waiting["status"], waiting["position"]) == ("allocated", None)
 
 
@@ -301,7 +301,7 @@ def test_a_space_held_for_the_customer_is_proposed_and_converted(
             request_id=request.id,
             actor="test",
         )
-        request.waitlist_entry_id = joined.entry.id
+        request_waitlist.link(session, BEBEE, request.id, joined.entry.id, "test")
         session.commit()
         hold = offer_free_space(session, BEBEE, VehicleType.CAR, "staff")
     assert hold.space_id == uuid.UUID(C1_05)
@@ -319,7 +319,7 @@ def test_a_space_held_for_the_customer_is_proposed_and_converted(
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
         assert get_hold(session, BEBEE, hold.id).status == "converted"
-    assert result["request"]["waitlist"]["status"] == "allocated"
+    assert [e["status"] for e in result["request"]["waitlist"]] == ["allocated"]
 
 
 def test_short_notice_needs_confirmation(client, make_request, mailbox) -> None:
@@ -892,7 +892,7 @@ def _hold_a_scooter_for(client: TestClient, request_id: str, *, behind: bool = F
             request_id=request.id,
             actor="test",
         )
-        request.waitlist_entry_id = joined.entry.id
+        request_waitlist.link(session, BEBEE, request.id, joined.entry.id, "test")
         session.commit()
         if behind:
             join_waitlist(
@@ -964,8 +964,10 @@ def test_a_vehicle_with_no_space_is_left_for_later(client, make_request, mailbox
     # The second vehicle keeps the request open with staff, and is queued on its own, in
     # the request's place: ahead of the customer who joined after it.
     assert result["request"]["status"] == statuses.NEEDS_REVIEW
-    queued = result["request"]["waitlist"]
-    assert (queued["status"], queued["position"], queued["plate"]) == ("waiting", 1, "59X122222")
+    assert [(e["status"], e["position"], e["plate"]) for e in result["request"]["waitlist"]] == [
+        ("allocated", None, "59X111111"),
+        ("waiting", 1, "59X122222"),
+    ]
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
         from deeco.modules.parking.service import list_waitlist
@@ -1059,4 +1061,4 @@ def test_a_vehicle_left_for_later_is_not_queued_when_the_lease_is_full(
     ).json()
     assert result["sent"] is True
     assert result["request"]["status"] == statuses.NEEDS_REVIEW
-    assert result["request"]["waitlist"]["status"] == "allocated"
+    assert [e["status"] for e in result["request"]["waitlist"]] == ["allocated"]

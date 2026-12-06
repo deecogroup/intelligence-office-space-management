@@ -330,9 +330,10 @@ class RequestRead(BaseModel):
     deactivated_sender: "DeactivatedSender | None" = None
     # US-07: allocations staff approved from this request (Approve allocation screen).
     allocations: list[ParkedVehicle] = Field(default_factory=list)
-    # US-08: the waitlist entry the request joined (or found the customer on), with the
-    # current place in the queue; `position` is empty once it has left the queue.
-    waitlist: WaitlistEntryRead | None = None
+    # US-08: the waitlist entries the request joined (or found the customer on), one per
+    # vehicle still without a space (DC-81), oldest first, each with its current place in
+    # the queue; `position` is empty once the entry has left the queue.
+    waitlist: list[WaitlistEntryRead] = Field(default_factory=list)
     # US-24: the spaces held for this request until the customer confirms, if any.
     hold: "RequestHoldRead | None" = None
     # US-18: reminders sent in the current wait on staff; Overdue after the last one.

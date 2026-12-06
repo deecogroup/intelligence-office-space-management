@@ -90,20 +90,23 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   stored (`_waitlist_read`): rank among `waiting` and `offered` entries by
   `(queued_at, id)`, so others move up when one leaves. `join_waitlist` (US-08; flushes,
   caller commits) never queues a new-space customer twice: one active `new` entry per
-  company + type + normalised plate, per member + type while the plate is unknown, and per
-  request (partial unique indexes on `kind = 'new'` back this). The plate column goes
+  company + type + normalised plate, per member + type + `request_vehicle` while the plate
+  is unknown, and per request + type + `request_vehicle` (partial unique indexes on
+  `kind = 'new'` back this; 0032). `request_vehicle` numbers a request's entries of one
+  type, so a request for several vehicles has one entry per vehicle (DC-81). The plate column goes
   beyond `parking-data-model.md`, which matched on the Directory vehicle only. It returns
-  `joined`, `already_waiting` or `same_request`; a later plate is filled in, and a request
-  that changes vehicle type withdraws its old entry. `get_waitlist_entry`,
+  `joined`, `already_waiting` or `same_request`; a later plate is filled in (unless another
+  active entry of the company has it). Leaving the queue when a request drops a vehicle or
+  changes type is channels' (`leave_waitlist`). `get_waitlist_entry`,
+  `get_waitlist_entries`,
   `get_waitlist_position`, `list_waitlist` (US-21), `leave_waitlist` (`allocated`,
   `withdrawn`, `removed`; a reason for the last two). Staff Waitlist page (US-21 #62):
   `list_waitlist_rows` (`GET /parking/waitlist?vehicle_type=`) adds company and member names
   from Directory and, for a swap entry, the space kept while waiting; `POST
   /parking/waitlist/{id}/remove` is `leave_waitlist(status="removed")` with the staff's
   reason. The page reads the request number from channels itself, since parking never
-  imports channels. `join_waitlist(keep_place_from=)` gives a new entry the `queued_at` of
-  the same request's earlier entry (a vehicle left for later, DC-80), so it keeps that
-  place. Staff reordering (open with BeBee) would change `queued_at` with an
+  imports channels. `join_waitlist(keep_place_from=)` gives a new entry the request's time
+  (a vehicle added later or left for later), so it keeps the request's place. Staff reordering (open with BeBee) would change `queued_at` with an
   audit entry.
 - Offer a freed space (US-09 #50, Vy): `offer_space_to_queue(space_id, held_from)` holds a
   space for the first `waiting` entry of its type (flushes; the caller commits). The entry

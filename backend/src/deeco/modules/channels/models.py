@@ -120,9 +120,6 @@ class Request(TenantRow, Base):
     last_reminder_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     handled_note: Mapped[str | None] = mapped_column(Text)
-    # US-08: the Parking waitlist entry this request joined, or found when the customer
-    # was already waiting. A plain uuid; Parking owns the entry.
-    waitlist_entry_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     # US-24: the customer's answer to the spaces held for them (`confirm`, `decline`,
     # `unclear`), who gave it (`ai`: read from their email; otherwise the staff member who
     # marked it), when, and the email it was read from. Cleared when a new hold starts.
@@ -448,6 +445,35 @@ AVAILABILITY_VEHICLE_TYPES = ("car", "scooter")
 # `requested`: the start date in the email; `earliest`: none could be read, so the first
 # date a card can be ready (Parking's `earliest_start_date`).
 AVAILABILITY_START_SOURCES = ("requested", "earliest")
+
+
+class RequestWaitlistEntry(TenantRow, Base):
+    """A Parking waitlist entry a request joined, or found when the customer was already
+    waiting (US-08; one per vehicle still without a space, DC-81). Kept after the entry
+    leaves the queue: Parking's entry says whether it still waits. A plain entry id; Parking
+    owns the entry."""
+
+    __tablename__ = "request_waitlist_entries"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_request_waitlist_entries_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id",
+            "request_id",
+            "entry_id",
+            name="uq_request_waitlist_entries_tenant_id_request_id_entry_id",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            name="fk_request_waitlist_entries_tenant_id_requests",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_request_waitlist_entries_request_id", "request_id"),
+        Index("ix_request_waitlist_entries_entry_id", "entry_id"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    entry_id: Mapped[uuid.UUID] = mapped_column(Uuid)
 
 
 class RequestAvailabilityCheck(TenantRow, Base):

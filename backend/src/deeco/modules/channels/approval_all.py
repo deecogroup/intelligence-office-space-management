@@ -17,12 +17,11 @@ approved, the confirmation says the rest are not confirmed yet, and the request 
 with staff. This is how a request that joined the waitlist for one vehicle and then asked
 for more is approved on the space held for it (US-09).
 
-After such an approval the first vehicle still waiting joins the waitlist (US-08) as the
-request's own entry, so a freed space is offered to it like to anyone in the queue. It keeps
-the place of the request's earlier entry of the same type (the customer asked then), not the
-back of the queue. A request has one active entry, so the others follow one at a time, with
-each later approval. Not for a vehicle with no type yet, or when the lease is full (staff
-talk to the company).
+Each approved vehicle's own waitlist entry leaves the queue (US-08, one entry per
+vehicle, DC-81); a vehicle left for later keeps its entry, or joins its type's queue at the
+request's time when it had none (a space was free when the request was checked), so a freed
+space is offered to it like to anyone in the queue (`request_waitlist.sync`). Not for a
+vehicle with no type yet, or when the lease is full (staff talk to the company).
 """
 
 import logging
@@ -31,22 +30,21 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import date
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from deeco.core import audit
-from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.core.exceptions import BusinessRuleError, ConflictError
 from deeco.modules.channels import (
     approval,
     greeting,
     replies,
     replying,
+    request_waitlist,
     service,
     statuses,
     templates,
 )
 from deeco.modules.channels.adapters import ChannelAdapter
-from deeco.modules.channels.models import Request
 from deeco.modules.channels.schemas import (
     ApprovalAll,
     ApprovalAllChoices,
@@ -322,9 +320,9 @@ def approve_all(
                 entity_id=request.id,
                 changes={"removed_by": actor_name, "vehicles": sorted(i + 1 for i in removed)},
             )
-        approval._leave_waitlist(session, tenant_id, request, actor)
+        approval.leave_waitlist(session, tenant_id, request, indexes, actor)
         if waiting:
-            _queue_next(session, tenant_id, request, waiting, data.start_date, actor)
+            _queue_waiting(session, tenant_id, request, waiting, removed, data.start_date, actor)
         else:
             approval.release_unused_holds(session, tenant_id, request, actor)
         service.mark_staff_action(session, tenant_id, request.id)
@@ -353,74 +351,47 @@ def approve_all(
     return ApprovalAllResult(request=read, allocations=allocations, sent=True)
 
 
-def _queue_next(
+def _queue_waiting(
     session: Session,
     tenant_id: uuid.UUID,
     request: RequestRead,
     waiting: list[EmailVehicle],
+    removed: set[int],
     start: date,
     actor: str,
 ) -> None:
-    """Put the first vehicle still waiting on the waitlist as the request's entry (after its
-    earlier entry left as `allocated`), in that entry's place when it was for the same type.
-    Skipped without a type, or when the lease is full. Flushes; the caller commits."""
-    if request.member_id is None or request.company_id is None:
+    """The vehicles left for later wait in the queue of their type: an entry each, at the
+    request's time (`request_waitlist.sync`); those taken off do not. Flushes; the caller
+    commits."""
+    types = {v.vehicle_type for v in waiting if v.vehicle_type}
+    if not types:
         return
-    vehicle = next((v for v in waiting if v.vehicle_type), None)
-    if vehicle is None or vehicle.vehicle_type is None:
-        return
-    use = parking.company_space_use(
-        session, tenant_id, request.company_id, vehicle.vehicle_type, start
-    )
-    if use is not None and use.room == 0:
-        logger.info("waiting vehicle not queued request=%s reason=lease_full", request.id)
-        return
-    earlier = request.waitlist
-    place = (
-        earlier.queued_at
-        if earlier is not None and earlier.vehicle_type.value == vehicle.vehicle_type
-        else None
-    )
-    try:
-        with session.begin_nested():
-            joined = parking.join_waitlist(
-                session,
-                tenant_id,
-                member_id=request.member_id,
-                vehicle_type=VehicleType(vehicle.vehicle_type),
-                plate=vehicle.plate_text,
-                request_id=request.id,
-                actor=actor,
-                keep_place_from=place,
-            )
-    except (BusinessRuleError, NotFoundError) as exc:
-        logger.warning("waiting vehicle not queued request=%s reason=%s", request.id, exc)
-        return
-    row = session.scalar(
-        select(Request).where(Request.tenant_id == tenant_id, Request.id == request.id)
-    )
-    assert row is not None
-    row.waitlist_entry_id = joined.entry.id
-    audit.record(
-        tenant_id=tenant_id,
+    session.flush()
+    for_request_id = request.id if request.hold else None
+    free = {
+        t: parking.check_availability(
+            session, tenant_id, VehicleType(t), start, for_request_id=for_request_id
+        ).free_count
+        for t in types
+    }
+    synced = request_waitlist.sync(
+        session,
+        tenant_id,
+        request_id=request.id,
+        member_id=request.member_id,
+        company_id=request.company_id,
+        extracted=request.extracted,
+        free=free,
+        start=start,
         actor=actor,
-        action="join_waitlist",
-        entity="request",
-        entity_id=request.id,
-        changes={
-            "entry_id": joined.entry.id,
-            "outcome": joined.outcome,
-            "position": joined.entry.position,
-            "vehicle": vehicle.index + 1,
-            "reason": "left_for_later",
-            "kept_place": place is not None,
-        },
+        reason="left_for_later",
+        leave_out=frozenset(removed),
     )
     logger.info(
-        "waiting vehicle queued request=%s vehicle=%s position=%s",
+        "vehicles left for later request=%s waiting=%s joined=%s",
         request.id,
-        vehicle.index + 1,
-        joined.entry.position,
+        len(waiting),
+        len(synced.joined),
     )
 
 

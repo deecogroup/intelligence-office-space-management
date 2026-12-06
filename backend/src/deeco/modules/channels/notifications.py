@@ -66,7 +66,7 @@ NEW_REQUEST = "new_request"
 # No longer sent (DC-57); kept for the rows and threads of emails sent before.
 FOLLOW_UP = "follow_up"
 WAITLIST_JOINED = "waitlist_joined"
-# A queued request with a held space now asks for several vehicles (`events.WaitlistSeveral`).
+# No longer sent (DC-81: each vehicle has its own entry); kept for the emails sent before.
 WAITLIST_SEVERAL = "waitlist_several"
 # US-09 (#50): a freed space is held for a customer; an offer was declined or ran out.
 OFFER_READY = "offer_ready"
