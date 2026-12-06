@@ -81,7 +81,7 @@ def waiting_vehicles(
     vehicles: list[Waiting] = []
     if extracted is not None and extracted.vehicles:
         vehicles = [
-            Waiting(v.vehicle_type, v.plate.normalized if v.plate else None, i)
+            Waiting(v.vehicle_type, _plate(v.plate.normalized) if v.plate else None, i)
             for i, v in enumerate(listed)
             if v.vehicle_type
         ]
@@ -89,7 +89,9 @@ def waiting_vehicles(
         counts = analysis.requested_vehicles(extracted)
         # One vehicle: its plate is the request's. Counts alone name no plate.
         single = len(counts) == 1 and counts[0][1] == 1
-        plate = extracted.plate.normalized if single and extracted and extracted.plate else None
+        plate = (
+            _plate(extracted.plate.normalized) if single and extracted and extracted.plate else None
+        )
         for vehicle_type, count in counts:
             vehicles += [Waiting(vehicle_type, plate, None) for _ in range(count)]
     out: dict[str, list[Waiting]] = {}
@@ -340,6 +342,11 @@ def leave_approved(
 
 
 # Helpers
+
+
+def _plate(value: str) -> str:
+    """Normalised as Parking stores an entry's plate (Directory's rule), so they compare."""
+    return directory.normalize_plate(value)
 
 
 def _request_time(found: list[WaitlistEntryRead], request_id: uuid.UUID) -> datetime | None:

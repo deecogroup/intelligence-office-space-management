@@ -134,6 +134,16 @@ def test_a_scooter_and_a_car_wait_in_both_queues(session: Session, account, wire
     assert "number 1 in the queue for car spaces" in email.body
 
 
+def test_a_changed_vehicle_type_moves_queue(session: Session, account, wired) -> None:
+    request_id, _ = waiting_customer(session, account, wired)
+    ask_for(session, request_id, car=1)
+    check(session, account, request_id)
+
+    scooter, car = entries(session, account, request_id)
+    assert (scooter.status, scooter.status_reason) == ("withdrawn", parking.TYPE_CHANGED_REASON)
+    assert (car.vehicle_type, car.position) == (VehicleType.CAR, 1)
+
+
 def test_a_dropped_vehicle_leaves_the_queue(session: Session, account, wired, mailbox) -> None:
     request_id, _ = waiting_customer(session, account, wired)
     ask_for(session, request_id, scooter=2)
