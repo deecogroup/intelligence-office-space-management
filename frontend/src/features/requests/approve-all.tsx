@@ -35,8 +35,8 @@ import {
  * can be taken off: it gets no space or card and is left out of the reply.
  * A vehicle with no space it could take now (no type yet, or every free space is on another
  * line) can be left for later: the others are approved, the reply says it is not confirmed
- * yet, and the request stays open. A request that joined the waitlist for one vehicle and
- * then asked for more is approved this way on the space held for it.
+ * yet, and the request stays open. Each vehicle waits on its own waitlist entry (DC-81):
+ * a vehicle on a space held from the waitlist is approved here, the others keep their places.
  */
 
 type LineChoice = {
@@ -466,9 +466,7 @@ export function ApproveAll({
                     left for later: no space for it now. It is not approved
                     here, the reply says it is not confirmed yet, and the
                     request stays open.
-                    {v.index === p.later[0].index
-                      ? " When you approve, it goes on the waitlist in this request's place (unless the company's lease is full)."
-                      : " It goes on the waitlist after the one before it is approved."}{" "}
+                    {" It keeps its place on the waitlist, or joins it in this request's place (unless the company's lease is full)."}{" "}
                     {!allApproved && (
                       <button
                         type="button"

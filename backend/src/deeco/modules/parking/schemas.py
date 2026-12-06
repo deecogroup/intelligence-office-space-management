@@ -700,6 +700,8 @@ class WaitlistEntryRead(BaseModel):
     plate: str | None = None
     company_id: uuid.UUID
     request_id: uuid.UUID | None
+    # DC-81: the entry's number among its request's entries of this type (1, 2, ...).
+    request_vehicle: int = 1
     kind: Literal["new", "swap"]
     swap_from_allocation_id: uuid.UUID | None
     queued_at: datetime

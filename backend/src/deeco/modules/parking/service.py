@@ -3,7 +3,7 @@
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
@@ -3785,20 +3785,23 @@ def join_waitlist(
     plate: str | None,
     request_id: uuid.UUID | None,
     actor: str,
+    request_vehicle: int = 1,
     keep_place_from: datetime | None = None,
 ) -> WaitlistJoin:
-    """Put a customer in the queue for a vehicle type, or find them already there.
+    """Put a customer's vehicle in the queue for its type, or find it already there.
 
-    `keep_place_from`: the time an earlier entry of the same request joined, so the new
-    entry keeps that place instead of going to the back (a vehicle of a request for several
-    left for later after the others were approved, DC-80).
+    `request_vehicle`: which of the request's waiting vehicles of this type this is (1, 2,
+    ...): a request for several has one entry per vehicle still without a space (DC-81).
+    `keep_place_from`: the time the request first joined, so a vehicle that joins later
+    takes the request's place instead of the back of the queue.
 
-    The same customer is never queued twice: an active entry of the same company, type and
-    plate (or of the same member and type while either plate is unknown) is returned as
-    `already_waiting`, and a plate that arrives later is filled in. The request's own entry
-    comes back as `same_request`; if the request changed its vehicle type, that entry is
-    withdrawn and the request joins the other queue. Flushes; the caller commits (the
-    free-space check joins in the same transaction as its result).
+    The same vehicle is never queued twice: an active entry of the same company, type and
+    plate (or of the same member, type and `request_vehicle` while either plate is unknown)
+    is returned as `already_waiting`, and a plate that arrives later is filled in. The
+    request's own entry for this type and number comes back as `same_request`. Leaving the
+    queue (a vehicle dropped, the type changed) is the caller's, with `leave_waitlist`.
+    Flushes; the caller commits (the free-space check joins in the same transaction as its
+    result).
     """
     vehicle_type = VehicleType(vehicle_type)
     plate = directory.normalize_plate(plate) if plate and plate.strip() else None
@@ -3808,19 +3811,25 @@ def join_waitlist(
     if member.deactivated_at or member.company.deactivated_at:
         raise BusinessRuleError("Chủ xe hoặc công ty đã ngưng dùng.")
 
+    if request_vehicle < 1:
+        raise BusinessRuleError("Số thứ tự xe không hợp lệ.")
     if request_id is not None:
-        own = _active_entry(session, tenant_id, WaitlistEntry.request_id == request_id)
-        if own is not None and own.vehicle_type == vehicle_type.value:
-            if plate and own.plate is None:
-                _fill_plate(session, tenant_id, own, plate)
-                session.flush()
+        own = _active_entry(
+            session,
+            tenant_id,
+            WaitlistEntry.request_id == request_id,
+            WaitlistEntry.vehicle_type == vehicle_type.value,
+            WaitlistEntry.request_vehicle == request_vehicle,
+        )
+        if own is not None:
+            _add_plate(session, tenant_id, own, plate)
             return WaitlistJoin(
                 entry=_waitlist_read(session, tenant_id, own), outcome="same_request"
             )
-        if own is not None:
-            _leave(session, tenant_id, own, "withdrawn", TYPE_CHANGED_REASON, actor)
 
-    existing = _find_waiting(session, tenant_id, member.company_id, member_id, vehicle_type, plate)
+    existing = _find_waiting(
+        session, tenant_id, member.company_id, member_id, vehicle_type, plate, request_vehicle
+    )
     if existing is None:
         entry = WaitlistEntry(
             tenant_id=tenant_id,
@@ -3828,6 +3837,7 @@ def join_waitlist(
             company_id=member.company_id,
             vehicle_type=vehicle_type.value,
             request_id=request_id,
+            request_vehicle=request_vehicle,
             # The clock, not the transaction start, so two joins in one transaction keep
             # their order.
             queued_at=keep_place_from or datetime.now(UTC),
@@ -3842,7 +3852,13 @@ def join_waitlist(
         except IntegrityError:
             # The same customer joined from another request at the same moment.
             existing = _find_waiting(
-                session, tenant_id, member.company_id, member_id, vehicle_type, plate
+                session,
+                tenant_id,
+                member.company_id,
+                member_id,
+                vehicle_type,
+                plate,
+                request_vehicle,
             )
             if existing is None:
                 raise
@@ -3857,12 +3873,11 @@ def join_waitlist(
                     "vehicle_type": entry.vehicle_type,
                     "vehicle_id": entry.vehicle_id,
                     "request_id": request_id,
+                    "request_vehicle": request_vehicle,
                 },
             )
             return WaitlistJoin(entry=_waitlist_read(session, tenant_id, entry), outcome="joined")
-    if plate and existing.plate is None:
-        _fill_plate(session, tenant_id, existing, plate)
-        session.flush()
+    _add_plate(session, tenant_id, existing, plate)
     return WaitlistJoin(
         entry=_waitlist_read(session, tenant_id, existing), outcome="already_waiting"
     )
@@ -3878,6 +3893,24 @@ def get_waitlist_entry(
         )
     )
     return _waitlist_read(session, tenant_id, entry) if entry else None
+
+
+def get_waitlist_entries(
+    session: Session, tenant_id: uuid.UUID, entry_ids: Sequence[uuid.UUID]
+) -> list[WaitlistEntryRead]:
+    """The entries with their places in the queue, in the order of `entry_ids` (an id that
+    is no entry is left out)."""
+    if not entry_ids:
+        return []
+    rows = {
+        row.id: row
+        for row in session.scalars(
+            select(WaitlistEntry).where(
+                WaitlistEntry.tenant_id == tenant_id, WaitlistEntry.id.in_(list(entry_ids))
+            )
+        )
+    }
+    return [_waitlist_read(session, tenant_id, rows[i]) for i in entry_ids if i in rows]
 
 
 def get_waitlist_position(
@@ -4009,10 +4042,13 @@ def _find_waiting(
     member_id: uuid.UUID,
     vehicle_type: VehicleType,
     plate: str | None,
+    request_vehicle: int = 1,
 ) -> WaitlistEntry | None:
-    """The customer's active entry for this type: same company and plate; or, when a plate
-    is unknown on either side, the same member."""
+    """The customer's active entry for this vehicle: same company, type and plate; or, when a
+    plate is unknown on either side, the same member, type and `request_vehicle` (a
+    request's second scooter is not another request's first)."""
     same_type = WaitlistEntry.vehicle_type == vehicle_type.value
+    same_number = and_(same_type, WaitlistEntry.request_vehicle == request_vehicle)
     if plate:
         found = _active_entry(
             session,
@@ -4026,11 +4062,31 @@ def _find_waiting(
         return _active_entry(
             session,
             tenant_id,
-            same_type,
+            same_number,
             WaitlistEntry.member_id == member_id,
             WaitlistEntry.plate.is_(None),
         )
-    return _active_entry(session, tenant_id, same_type, WaitlistEntry.member_id == member_id)
+    return _active_entry(session, tenant_id, same_number, WaitlistEntry.member_id == member_id)
+
+
+def _add_plate(
+    session: Session, tenant_id: uuid.UUID, entry: WaitlistEntry, plate: str | None
+) -> None:
+    """A plate that arrived later, on an entry that has none, unless another active entry of
+    the company already waits with it (the email names one plate for two vehicles)."""
+    if not plate or entry.plate is not None:
+        return
+    taken = _active_entry(
+        session,
+        tenant_id,
+        WaitlistEntry.company_id == entry.company_id,
+        WaitlistEntry.vehicle_type == entry.vehicle_type,
+        WaitlistEntry.plate == plate,
+    )
+    if taken is not None:
+        return
+    _fill_plate(session, tenant_id, entry, plate)
+    session.flush()
 
 
 def _fill_plate(session: Session, tenant_id: uuid.UUID, entry: WaitlistEntry, plate: str) -> None:

@@ -1,27 +1,26 @@
 """US-08 (#49): no space free, so tell the customer their place in the queue, and tell staff.
 
-The free-space check (`availability.py`) puts the customer on Parking's waitlist in the
-same transaction as its result and raises `WaitlistJoined`. This module then sends, without
-staff review:
+The free-space check (`availability.py`) puts the request's vehicles with no space on
+Parking's waitlist in the same transaction as its result, one entry each (DC-81), and raises
+`WaitlistJoined`. This module then sends, without staff review:
 
-- **the customer**: the fixed "no space, you are #N" email (`templates.waitlist_position`)
-  in their language (`vi` or `en`), as a reply in the request's thread. Only the position,
-  never a date. A customer already waiting who writes in a new thread gets it on that
-  thread too, with their current place (no second entry). Not sent when the AI reply tells
-  them instead (its free-space paragraph carries the place, `reply_drafts.
+- **the customer**: the fixed "no space, you are #N" email (`templates.waitlist_position`;
+  with several vehicles waiting, each one's place, `templates.waitlist_positions`) in their
+  language (`vi` or `en`), as a reply in the request's thread. Only the places, never a
+  date. A customer already waiting who writes in a new thread gets it on that thread too,
+  with their current place (no second entry). Not sent when the AI reply tells them instead
+  (its free-space paragraph carries the place of a request for one vehicle, `reply_drafts.
   waitlist_position`), so the customer gets one email, not two: a reply already sent, or
   one the automatic reply (DC-41) is about to send;
-- **staff**: an English notice with the request number, company, vehicle type and queue
-  number, and a link to the request, through the staff notification service
+- **staff**: an English notice with the request number, company, and each vehicle's type
+  and queue number, and a link to the request, through the staff notification service
   (`notifications.notify`, US-16 #57) to the tenant's staff recipient list.
 
-When a queued request with a held space (US-09) later asks for several vehicles, the entry
-is kept and staff get one more English notice (`notify_several`, once per entry): approve the
-vehicle on the held space and leave the others for later.
-
-Each email has one idempotency key per request, so a repeat (another check, a retry) never
-sends twice. `run_once` retries emails that failed, until the job queue (#21) does it.
-Nothing is sent once the entry has left the queue.
+Each email has one idempotency key per request and newest entry (`customer_key`,
+`staff_key`): a repeat (another check, a retry) never sends twice, and a vehicle that joins
+later (a reply adds it) sends both again with every place. `run_once` retries emails that
+failed, until the job queue (#21) does it. Nothing is sent once no entry of the request is
+in the queue.
 """
 
 import logging
@@ -38,7 +37,16 @@ from sqlalchemy.orm import Session
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import analysis, events, notifications, outbound, replies, service
+from deeco.modules.channels import (
+    analysis,
+    events,
+    notifications,
+    outbound,
+    replies,
+    request_waitlist,
+    service,
+    templates,
+)
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
@@ -47,6 +55,7 @@ from deeco.modules.channels.models import (
     ReplyDraft,
     Request,
     RequestMessage,
+    RequestWaitlistEntry,
 )
 from deeco.modules.channels.schemas import ChannelAccountRead
 from deeco.modules.directory import service as directory
@@ -63,26 +72,40 @@ MAX_ATTEMPTS = 5
 AdapterFor = Callable[[ChannelAccountRead], ChannelAdapter | None]
 
 
-def customer_key(request_id: uuid.UUID) -> str:
-    return f"waitlist-joined:{request_id}"
+def customer_key(request_id: uuid.UUID, entry_id: uuid.UUID | None = None) -> str:
+    """The customer's email for the request's places; with `entry_id`, for the places after
+    that entry joined (a vehicle added later). None: the request's first entry."""
+    return f"waitlist-joined:{request_id}" + (f":{entry_id}" if entry_id else "")
 
 
-def staff_key(request_id: uuid.UUID) -> str:
-    return f"waitlist-staff:{request_id}"
+def staff_key(request_id: uuid.UUID, entry_id: uuid.UUID | None = None) -> str:
+    return f"waitlist-staff:{request_id}" + (f":{entry_id}" if entry_id else "")
 
 
-def several_key(entry_id: uuid.UUID) -> str:
-    return f"waitlist-several:{entry_id}"
+def queued_entries(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
+) -> tuple[list[WaitlistEntryRead], uuid.UUID | None]:
+    """The request's entries still in the queue, oldest link first, and the entry the emails'
+    keys name: the newest of them, or None when that is the request's first link (one email
+    per request, as before several vehicles could wait)."""
+    ids = request_waitlist.entry_ids(session, tenant_id, request_id)
+    queued = request_waitlist.active(parking.get_waitlist_entries(session, tenant_id, ids))
+    if not queued:
+        return [], None
+    newest = queued[-1].id
+    return queued, None if newest == ids[0] else newest
 
 
 @dataclass(frozen=True)
 class WaitlistNotice:
     request_id: uuid.UUID
+    # The first entry's place; `positions` has every waiting vehicle's.
     position: int
     # `outbound.SendResult.status` of each email; the customer's is `in_reply` when the AI
     # reply tells them their place instead.
     customer: str
     staff: str
+    positions: tuple[int, ...] = ()
 
 
 def notify(
@@ -94,18 +117,19 @@ def notify(
     app_base_url: str | None,
     auto_send_ai_replies: bool = False,
 ) -> WaitlistNotice | None:
-    """Send the customer's and staff's waitlist emails for a request, each at most once.
-    The customer's is skipped when the AI reply tells them their place (`_told_in_reply`).
-    None when there is nothing to send: no entry, the entry left the queue, no customer
-    email to answer, or no client for the mailbox. Commits."""
+    """Send the customer's and staff's waitlist emails for a request, each at most once per
+    newest entry (`queued_entries`). The customer's is skipped when the AI reply tells them
+    their place (`_told_in_reply`). None when there is nothing to send: no entry in the
+    queue, no customer email to answer, or no client for the mailbox. Commits."""
     request = session.scalar(
         select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
     )
-    if request is None or request.waitlist_entry_id is None:
+    if request is None:
         return None
-    entry = parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
-    if entry is None or entry.position is None:
+    queued, key_entry = queued_entries(session, tenant_id, request_id)
+    if not queued:
         return None
+    entry = queued[0]
     latest = session.scalar(
         select(RequestMessage)
         .where(
@@ -126,13 +150,35 @@ def notify(
     if adapter is None:
         logger.info("waitlist emails not sent request=%s reason=no_mailbox_client", request_id)
         return None
-    email = service.waitlist_email(
-        service.reply_language(request.language),
-        position=entry.position,
-        vehicle_type=entry.vehicle_type.value,
+    language = service.reply_language(request.language)
+    positions = tuple(e.position or 0 for e in queued)
+    if len(queued) == 1:
+        email = service.waitlist_email(
+            language, position=entry.position or 1, vehicle_type=entry.vehicle_type.value
+        )
+    else:
+        plates = _plate_texts(request)
+        email = templates.waitlist_positions(
+            language,
+            [
+                templates.QueuePlace(
+                    e.vehicle_type.value,
+                    plates.get(e.plate, e.plate) if e.plate else None,
+                    e.position or 1,
+                )
+                for e in queued
+            ],
+        )
+    # The AI reply carries the place of a request for one vehicle only.
+    in_reply = (
+        len(queued) == 1
+        and key_entry is None
+        and _told_in_reply(session, tenant_id, request_id, auto_send_ai_replies)
     )
-    in_reply = _told_in_reply(session, tenant_id, request_id, auto_send_ai_replies)
-    subject, body = _staff_email(session, request, entry, app_base_url, in_reply=in_reply)
+    if len(queued) == 1:
+        subject, body = _staff_email(session, request, entry, app_base_url, in_reply=in_reply)
+    else:
+        subject, body = _staff_email_several(session, request, queued, app_base_url)
     message_id = latest.id
     session.rollback()  # the send path manages its own transactions
 
@@ -147,7 +193,7 @@ def notify(
                 request_id=request_id,
                 reply_to_message_id=message_id,
                 body=email.body,
-                idempotency_key=customer_key(request_id),
+                idempotency_key=customer_key(request_id, key_entry),
                 actor=SYSTEM_ACTOR,
             ).status
         )
@@ -155,16 +201,23 @@ def notify(
         logger.warning("waitlist email not sent request=%s reason=%s", request_id, exc)
         customer = "failed"
     staff = _notify_staff(
-        session, account.tenant_id, adapter_for, request_id, subject, body, customer
+        session,
+        account.tenant_id,
+        adapter_for,
+        request_id,
+        subject,
+        body,
+        customer,
+        key=staff_key(request_id, key_entry),
     )
     logger.info(
-        "waitlist emails request=%s position=%s customer=%s staff=%s",
+        "waitlist emails request=%s positions=%s customer=%s staff=%s",
         request_id,
-        entry.position,
+        list(positions),
         customer,
         staff,
     )
-    return WaitlistNotice(request_id, entry.position, customer, staff)
+    return WaitlistNotice(request_id, positions[0], customer, staff, positions)
 
 
 def _notify_staff(
@@ -175,9 +228,11 @@ def _notify_staff(
     subject: str,
     body: str,
     customer_status: str,
+    *,
+    key: str,
 ) -> str:
     """The staff notice through the staff notification service (US-16 #57), to the staff
-    recipient list, once per request (`staff_key`). Returns the notification's status."""
+    recipient list, once per `key` (`staff_key`). Returns the notification's status."""
     if customer_status not in ("sent", "in_reply"):
         body += (
             "\n\nThe automatic email to the customer has not gone out yet; it is tried again "
@@ -189,82 +244,52 @@ def _notify_staff(
         adapter_for,
         event_type=notifications.WAITLIST_JOINED,
         request_id=request_id,
-        key=staff_key(request_id),
+        key=key,
         subject=subject,
         body=body,
     ).status
 
 
-def notify_several(
+def _plate_texts(request: Request) -> dict[str, str]:
+    """The request's plates as the customer wrote them, by normalised plate."""
+    extracted = Extracted.model_validate(request.extracted) if request.extracted else None
+    return {v.plate.normalized: v.plate.text for v in analysis.vehicle_list(extracted) if v.plate}
+
+
+def _staff_email_several(
     session: Session,
-    tenant_id: uuid.UUID,
-    request_id: uuid.UUID,
-    adapter_for: AdapterFor,
-    *,
+    request: Request,
+    queued: list[WaitlistEntryRead],
     app_base_url: str | None,
-) -> str | None:
-    """Tell staff that a request on the waitlist now asks for several vehicles while a space
-    is held for its entry: approve that vehicle and leave the others for later. Once per
-    entry (`several_key`). None when that is no longer so (the entry left the queue, the
-    hold ended, or the request is back to one vehicle). Returns the notification's status.
-    Commits."""
-    found = _held_for_several(session, tenant_id, request_id)
-    if found is None:
-        return None
-    request, entry, space, vehicles = found
-    vehicle = replies.VEHICLE_NAMES[entry.vehicle_type.value]["en"]
+) -> tuple[str, str]:
+    """English (internal), for several vehicles waiting: each one's type, plate and queue
+    number, and whether the customer was already waiting from another request."""
+    number = request.request_number
     company = (
-        directory.get_company(session, tenant_id, request.company_id)
+        directory.get_company(session, request.tenant_id, request.company_id)
         if request.company_id
         else None
     )
     company_name = company.name if company else "Unknown company"
-    number = request.request_number
+    plates = _plate_texts(request)
     lines = [
-        f"Request #{number} ({company_name}) now asks for {vehicles} vehicles. It was on the "
-        f"waitlist for one {vehicle} space (number {entry.position}), and space {space} is "
-        "held for it, so it stays on the waitlist and the space stays held.",
+        f"Not every vehicle of request #{number} ({company_name}) has a free space, so "
+        f"{len(queued)} of them are on the waitlist:",
         "",
-        "On the approve screen, approve the vehicle on the held space and leave the others "
-        "for later, or talk to the customer first.",
     ]
+    for entry in queued:
+        vehicle = replies.VEHICLE_NAMES[entry.vehicle_type.value]["en"]
+        plate = plates.get(entry.plate, entry.plate) if entry.plate else "plate not given yet"
+        line = f"- {vehicle} ({plate}): number {entry.position}"
+        if entry.request_id != request.id:
+            first = _request_number(session, request.tenant_id, entry.request_id)
+            line += f", already waiting since request #{first}" if first else ", already waiting"
+        lines.append(line)
+    lines += ["", "The customer was emailed each vehicle's place in the queue automatically."]
     if app_base_url:
         lines += ["", f"Open the request: {app_base_url.rstrip('/')}/requests?request={request.id}"]
-    status = notifications.notify(
-        session,
-        tenant_id,
-        adapter_for,
-        event_type=notifications.WAITLIST_SEVERAL,
-        request_id=request_id,
-        key=several_key(entry.id),
-        subject=f"Waitlist: request #{number} now asks for {vehicles} vehicles",
-        body="\n".join(lines),
-    ).status
-    logger.info("waitlist several notice request=%s status=%s", request_id, status)
-    return status
-
-
-def _held_for_several(
-    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
-) -> tuple[Request, WaitlistEntryRead, str, int] | None:
-    """The request, its queued entry, the held space's number and how many vehicles it asks
-    for, when it asks for several and a space is held for the entry."""
-    request = session.scalar(
-        select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
-    )
-    if request is None or request.waitlist_entry_id is None or not request.extracted:
-        return None
-    wanted = analysis.requested_vehicles(Extracted.model_validate(request.extracted))
-    vehicles = sum(count for _, count in wanted)
-    if vehicles < 2:
-        return None
-    entry = parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
-    if entry is None or entry.position is None:
-        return None
-    hold = parking.get_entry_hold(session, tenant_id, entry.id)
-    if hold is None:
-        return None
-    return request, entry, hold.space_number, vehicles
+    subject = f"Waitlist: request #{number} has {len(queued)} vehicles on the waitlist"
+    return subject, "\n".join(lines)
 
 
 def _staff_email(
@@ -363,24 +388,10 @@ def register(engine: Engine, adapter_for: AdapterFor, settings: Settings) -> Cal
                 auto_send_ai_replies=settings.auto_send_ai_replies,
             )
 
-    def on_several(event: events.Event) -> None:
-        assert isinstance(event, events.WaitlistSeveral)
-        with Session(engine) as session:
-            set_tenant(session, event.tenant_id)
-            notify_several(
-                session,
-                event.tenant_id,
-                event.request_id,
-                adapter_for,
-                app_base_url=settings.app_base_url,
-            )
-
     events.subscribe(events.WaitlistJoined, on_joined)
-    events.subscribe(events.WaitlistSeveral, on_several)
 
     def unsubscribe() -> None:
         events.unsubscribe(events.WaitlistJoined, on_joined)
-        events.unsubscribe(events.WaitlistSeveral, on_several)
 
     return unsubscribe
 
@@ -416,11 +427,6 @@ def run_once(
                 )
                 if notice is not None:
                     done.append(notice)
-            # A notice the event did not send (a staff check in the API, or a failed send).
-            for request_id in _several_unsent(session, account.tenant_id, now):
-                notify_several(
-                    session, account.tenant_id, request_id, adapter_for, app_base_url=app_base_url
-                )
     return done
 
 
@@ -444,20 +450,39 @@ def run_worker(
 def _unsent(
     session: Session, tenant_id: uuid.UUID, now: datetime, auto_send_ai_replies: bool
 ) -> list[uuid.UUID]:
-    """Recent requests on the waitlist whose emails are not both sent, and not given up. The
-    customer's counts as sent when the AI reply tells them their place."""
+    """Recent requests with entries in the queue whose emails (for their newest entry) are
+    not both sent, and not given up. The customer's counts as sent when the AI reply tells
+    them their place."""
     request_ids = list(
         session.scalars(
             select(Request.id).where(
                 Request.tenant_id == tenant_id,
-                Request.waitlist_entry_id.is_not(None),
                 Request.updated_at >= now - RETRY_WITHIN,
+                Request.id.in_(
+                    select(RequestWaitlistEntry.request_id).where(
+                        RequestWaitlistEntry.tenant_id == tenant_id
+                    )
+                ),
             )
         )
     )
-    if not request_ids:
+    due: dict[uuid.UUID, tuple[str, str]] = {}
+    for request_id in request_ids:
+        queued, key_entry = queued_entries(session, tenant_id, request_id)
+        if not queued:
+            continue
+        customer = customer_key(request_id, key_entry)
+        if (
+            len(queued) == 1
+            and key_entry is None
+            and _told_in_reply(session, tenant_id, request_id, auto_send_ai_replies)
+        ):
+            customer = ""
+        due[request_id] = (customer, staff_key(request_id, key_entry))
+    if not due:
+        session.rollback()
         return []
-    keys = {key: rid for rid in request_ids for key in (customer_key(rid), staff_key(rid))}
+    keys = {key for pair in due.values() for key in pair if key}
     rows = session.execute(
         select(
             OutboundMessage.idempotency_key, OutboundMessage.status, OutboundMessage.attempts
@@ -466,49 +491,11 @@ def _unsent(
             OutboundMessage.idempotency_key.in_(list(keys)),
         )
     ).all()
-    sent = {key for key, status, _ in rows if status == "sent"}
-    sent |= {
-        customer_key(rid)
-        for rid in request_ids
-        if _told_in_reply(session, tenant_id, rid, auto_send_ai_replies)
-    }
-    given_up = {keys[key] for key, status, attempts in rows if attempts >= MAX_ATTEMPTS}
+    sent = {key for key, status, _ in rows if status == "sent"} | {""}
+    given_up = {key for key, _, attempts in rows if attempts >= MAX_ATTEMPTS}
     session.rollback()
     return [
-        rid
-        for rid in request_ids
-        if rid not in given_up and not {customer_key(rid), staff_key(rid)} <= sent
+        request_id
+        for request_id, pair in due.items()
+        if not set(pair) & given_up and not set(pair) <= sent
     ]
-
-
-def _several_unsent(session: Session, tenant_id: uuid.UUID, now: datetime) -> list[uuid.UUID]:
-    """Recent requests on the waitlist with a held space that now ask for several vehicles,
-    whose staff notice is not sent and not given up."""
-    request_ids = list(
-        session.scalars(
-            select(Request.id).where(
-                Request.tenant_id == tenant_id,
-                Request.waitlist_entry_id.is_not(None),
-                Request.updated_at >= now - RETRY_WITHIN,
-            )
-        )
-    )
-    due: dict[str, uuid.UUID] = {}
-    for request_id in request_ids:
-        found = _held_for_several(session, tenant_id, request_id)
-        if found is not None:
-            due[several_key(found[1].id)] = request_id
-    if not due:
-        session.rollback()
-        return []
-    rows = session.execute(
-        select(
-            OutboundMessage.idempotency_key, OutboundMessage.status, OutboundMessage.attempts
-        ).where(
-            OutboundMessage.tenant_id == tenant_id,
-            OutboundMessage.idempotency_key.in_(list(due)),
-        )
-    ).all()
-    done = {key for key, status, attempts in rows if status == "sent" or attempts >= MAX_ATTEMPTS}
-    session.rollback()
-    return [request_id for key, request_id in due.items() if key not in done]
