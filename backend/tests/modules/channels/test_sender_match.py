@@ -108,7 +108,7 @@ def test_deactivated_member_is_treated_as_unknown(
     assert (sender.member_id, sender.company_name) == (member.id, "Acme")
     assert (sender.member_deactivated, sender.company_deactivated) == (True, False)
     assert request.stall is not None
-    assert [a.key for a in request.stall.actions] == ["reactivate_member"]
+    assert [a.key for a in request.stall.actions] == ["reactivate_member", "block_sender"]
 
 
 def test_unknown_address_is_offered_add_as_member(account, session, make_message) -> None:
@@ -116,7 +116,7 @@ def test_unknown_address_is_offered_add_as_member(account, session, make_message
     request = service.get_request(session, account.tenant_id, result.request_id)
     assert request.deactivated_sender is None
     assert request.stall is not None
-    assert [a.key for a in request.stall.actions] == ["add_member"]
+    assert [a.key for a in request.stall.actions] == ["add_member", "block_sender"]
 
 
 def test_member_of_a_deactivated_company_is_named(
@@ -157,7 +157,7 @@ def test_reason_follows_the_directory_when_read(account, session, make_message, 
     assert request.status == statuses.UNKNOWN_SENDER
     assert request.status_reason == statuses.REASON_MEMBER_DEACTIVATED
     assert request.stall is not None
-    assert [a.key for a in request.stall.actions] == ["reactivate_member"]
+    assert [a.key for a in request.stall.actions] == ["reactivate_member", "block_sender"]
 
 
 def test_forwarded_email_belongs_to_the_forwarder(account, session, make_message) -> None:

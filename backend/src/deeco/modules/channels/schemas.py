@@ -251,6 +251,50 @@ class StaffRecipientsInput(BaseModel):
     recipients: list[StaffRecipientInput] = Field(max_length=20)
 
 
+class BlockedSenderRead(BaseModel):
+    """A blocked address or domain (DC-82). `value` is `name@example.com` for an address
+    and `example.com` for a domain; `created_by` is the staff user who blocked it."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    value: str
+    kind: Literal["address", "domain"]
+    note: str | None
+    created_by: str
+    created_at: datetime
+
+
+class UnblockResult(BaseModel):
+    """DC-82: the requests "Block sender" had closed that are back with staff, in
+    `unknown_sender` (or continuing, when the sender is an active member by now)."""
+
+    reopened_request_ids: list[uuid.UUID]
+
+
+def _blank_note(value: str | None) -> str | None:
+    return value.strip() or None if value is not None else None
+
+
+class BlockedSenderInput(BaseModel):
+    """An address (`name@example.com`) or a domain (`@example.com` or `example.com`)."""
+
+    value: str = Field(min_length=1, max_length=254)
+    note: str | None = Field(default=None, max_length=500)
+
+    _note = field_validator("note")(_blank_note)
+
+
+class BlockSenderInput(BaseModel):
+    """Block an unknown sender from their request (DC-82): the address alone, or every
+    address at its domain."""
+
+    scope: Literal["address", "domain"] = "address"
+    note: str | None = Field(default=None, max_length=500)
+
+    _note = field_validator("note")(_blank_note)
+
+
 class MessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

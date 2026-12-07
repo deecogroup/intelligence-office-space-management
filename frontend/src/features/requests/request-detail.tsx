@@ -558,11 +558,18 @@ function StallPanel({
   const { message, modal } = App.useApp();
   const [busy, setBusy] = useState<string | null>(null);
   const [addMember, setAddMember] = useState<StallAction | null>(null);
+  const [blockSender, setBlockSender] = useState(false);
   const stall = detail.stall!;
   const reason =
     (detail.status_reason && stall.reasons[detail.status_reason]) || null;
+  // The From name of the sender's own email (not someone else replying in the thread).
   const senderName =
-    detail.messages.find((m) => m.direction === "in")?.sender_name ?? undefined;
+    detail.messages.find(
+      (m) =>
+        m.direction === "in" &&
+        m.sender_external_id === detail.sender_external_id &&
+        m.sender_name?.trim(),
+    )?.sender_name?.trim() ?? undefined;
   const deactivated = detail.deactivated_sender;
   // A deactivated company is reactivated in Directory, not from a request.
   const actions = stall.actions.filter(
@@ -574,6 +581,10 @@ function StallPanel({
   const run = (action: StallAction) => {
     if (action.key === "add_member") {
       setAddMember(action);
+      return;
+    }
+    if (action.key === "block_sender") {
+      setBlockSender(true);
       return;
     }
     if (action.key === "reactivate_member" && deactivated) {
@@ -650,6 +661,7 @@ function StallPanel({
             <Button
               key={action.key}
               type={i === 0 ? "primary" : "default"}
+              danger={action.key === "block_sender"}
               loading={busy === action.key}
               onClick={() => run(action)}
             >
@@ -675,7 +687,102 @@ function StallPanel({
           if (addMember) send(addMember);
         }}
       />
+      <BlockSenderModal
+        tenantId={tenantId}
+        detail={detail}
+        open={blockSender}
+        onClose={() => setBlockSender(false)}
+        onChanged={onChanged}
+      />
     </Panel>
+  );
+}
+
+/** "Block sender" on an unknown sender (DC-82): the address or its whole domain goes on
+ * the blocked list and the request closes. Nothing is sent to the sender. */
+function BlockSenderModal({
+  tenantId,
+  detail,
+  open,
+  onClose,
+  onChanged,
+}: {
+  tenantId: string;
+  detail: RequestDetail;
+  open: boolean;
+  onClose: () => void;
+  onChanged: Changed;
+}) {
+  const { message } = App.useApp();
+  const [scope, setScope] = useState<"address" | "domain">("address");
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const address = detail.sender_external_id.trim().toLowerCase();
+  const domain = address.split("@").pop() ?? "";
+
+  const submit = () => {
+    setSaving(true);
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}/block-sender`,
+      "POST",
+      { scope, note: note.trim() || null },
+    )
+      .then((next) => {
+        onChanged(next);
+        message.success(
+          scope === "domain"
+            ? `Blocked @${domain}. The request is closed.`
+            : `Blocked ${address}. The request is closed.`,
+        );
+        onClose();
+      })
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not block the sender.")),
+      )
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <Modal
+      title="Block this sender?"
+      open={open}
+      okText="Block sender"
+      okButtonProps={{ danger: true }}
+      cancelText="Cancel"
+      confirmLoading={saving}
+      onOk={submit}
+      onCancel={onClose}
+      destroyOnHidden
+    >
+      <p>
+        Later emails from the sender are ignored: no request, no AI reply and
+        no staff email. This request is closed as handled manually. Nothing is
+        sent to the sender. Unblocking in{" "}
+        <Link href="/admin/blocked-senders">Settings &gt; Blocked senders</Link>{" "}
+        puts this request back in Unknown sender.
+      </p>
+      <Radio.Group
+        value={scope}
+        onChange={(e) => setScope(e.target.value)}
+        style={{ display: "flex", flexDirection: "column", gap: 8 }}
+      >
+        <Radio value="address">
+          This address only: <strong>{address}</strong>
+        </Radio>
+        <Radio value="domain">
+          The whole domain: <strong>@{domain}</strong>
+        </Radio>
+      </Radio.Group>
+      <Input.TextArea
+        style={{ marginTop: 12 }}
+        rows={2}
+        maxLength={500}
+        placeholder="Note (optional), for example: newsletter"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+    </Modal>
   );
 }
 

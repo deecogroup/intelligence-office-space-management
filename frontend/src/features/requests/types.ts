@@ -421,6 +421,18 @@ export type StallAction = {
   reasons: string[];
 };
 
+/** Backend `BlockedSenderRead` (DC-82): mail from it is ignored at ingest. `value` is
+ * `name@example.com` for an address, `example.com` for a domain. */
+export type BlockedSender = {
+  id: string;
+  value: string;
+  kind: "address" | "domain";
+  note: string | null;
+  /** The staff user who blocked it. */
+  created_by: string;
+  created_at: string;
+};
+
 export type DeactivatedSender = {
   member_id: string;
   full_name: string;

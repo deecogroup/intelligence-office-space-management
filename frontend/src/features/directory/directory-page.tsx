@@ -17,7 +17,7 @@ import {
   Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
-import { Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { Chip, ListCard, SectionHeader } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
@@ -165,6 +165,34 @@ function ActionsCell({
 }
 
 /**
+ * DC-82: before a member gets an email on the blocked senders list, warn staff. True to
+ * go on. The list is not changed: an active member's mail is never ignored, so staff
+ * unblock in Settings > Blocked senders only to tidy up. A failed check never blocks.
+ */
+function useBlockedEmailCheck(tenantId: string) {
+  const { modal } = App.useApp();
+  return async (email: string): Promise<boolean> => {
+    let blocked: { kind: "address" | "domain"; value: string } | null = null;
+    try {
+      blocked = await tenantRequest(
+        tenantId,
+        `/v1/requests/blocked-senders/match?email=${encodeURIComponent(email)}`,
+      );
+    } catch {
+      return true;
+    }
+    if (!blocked) return true;
+    const what = blocked.kind === "domain" ? `the domain @${blocked.value}` : "this address";
+    return modal.confirm({
+      title: "This email address is blocked",
+      content: `Emails from ${what} are on the blocked senders list. Once ${email} belongs to an active member, their emails become requests again. Remove the entry in Settings > Blocked senders if it is no longer needed.`,
+      okText: "Save anyway",
+      cancelText: "Cancel",
+    });
+  };
+}
+
+/**
  * Sends a change and, when the server asks for confirmation (a company's last
  * administrator), asks staff and sends it again. False when staff decline.
  */
@@ -207,7 +235,7 @@ function EditModal<T extends object>({
   children: ReactNode;
 }) {
   const { message } = App.useApp();
-  const [form] = Form.useForm<T>();
+  const formId = useId();
   const [saving, setSaving] = useState(false);
   return (
     <Modal
@@ -216,17 +244,19 @@ function EditModal<T extends object>({
       okText="Save"
       cancelText="Cancel"
       confirmLoading={saving}
-      onOk={() => form.submit()}
+      // Save submits the form below through the HTML `form` attribute.
+      okButtonProps={{ htmlType: "submit", form: formId }}
       onCancel={onClose}
       destroyOnHidden
     >
-      <Form
-        form={form}
+      {/* No shared form instance: each opening mounts a new form that starts from
+          `initial`, so member B never shows member A's values (DC-60). Clearing a shared
+          instance on close (`clearOnDestroy`) also wiped `initial` in the dev server,
+          where React mounts twice: the Add member form from a request came up empty. */}
+      <Form<T>
+        id={formId}
         layout="vertical"
         preserve={false}
-        // The form instance outlives the modal: without clearing it, the next record opened
-        // (member B after member A) would show the last record's values instead of its own.
-        clearOnDestroy
         initialValues={initial ?? undefined}
         onFinish={async (values) => {
           setSaving(true);
@@ -676,6 +706,7 @@ export function MemberModal({
   onSaved: () => void;
 }) {
   const confirmedSend = useConfirmedSend();
+  const blockedOk = useBlockedEmailCheck(tenantId);
   const companies = useCompanyOptions(tenantId);
   return (
     <EditModal<MemberForm>
@@ -685,6 +716,8 @@ export function MemberModal({
       onClose={onClose}
       onSubmit={async (values) => {
         const body = blanksToNull(values);
+        const email = typeof body.email === "string" ? body.email : null;
+        if (email && email !== current?.email && !(await blockedOk(email))) return false;
         const saved = await confirmedSend((confirmed) =>
           current
             ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", {

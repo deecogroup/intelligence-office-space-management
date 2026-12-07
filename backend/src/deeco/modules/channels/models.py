@@ -654,3 +654,25 @@ class StaffNotification(TenantRow, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     outbound_message_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+BLOCKED_SENDER_KINDS = ("address", "domain")
+
+
+class BlockedSender(TenantRow, Base):
+    """An address or a whole domain staff blocked (DC-82): its mail is stored in
+    `inbound_ignored` (`blocked_sender`) at ingest and never becomes a request. `value` is
+    lower case: `name@example.com` for an address, `example.com` for a domain.
+    `created_by` is the staff user who blocked it."""
+
+    __tablename__ = "blocked_senders"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_blocked_senders_tenant_id_id"),
+        UniqueConstraint("tenant_id", "value", name="uq_blocked_senders_tenant_id_value"),
+        CheckConstraint(_in("kind", BLOCKED_SENDER_KINDS), name="kind"),
+        CheckConstraint("value = lower(trim(value)) AND value <> ''", name="value"),
+    )
+
+    value: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)

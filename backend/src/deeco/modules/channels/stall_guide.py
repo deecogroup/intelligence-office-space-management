@@ -33,6 +33,16 @@ _REACTIVATE_MEMBER = StallAction(
     needs_input=True,
     reasons=[statuses.REASON_MEMBER_DEACTIVATED],
 )
+# Not a customer (spam, vendors, newsletters): the staff app asks to confirm, with the
+# address, the choice of the whole domain and an optional note, then calls the endpoint;
+# the request closes and later mail from the sender is ignored at ingest (DC-82).
+_BLOCK_SENDER = StallAction(
+    key="block_sender",
+    label="Block sender",
+    method="POST",
+    path="/block-sender",
+    needs_input=True,
+)
 _RETRY_LABEL = StallAction(
     key="retry_label",
     label="Ask the AI again",
@@ -67,13 +77,15 @@ STALLS: dict[str, StallGuide] = {
             "No active member uses this address, so the AI does not draft a reply. If the "
             "sender works for a customer company, add them as a member, or reactivate them "
             "when they were deactivated: the request then continues. If the sender is not a "
-            "customer, handle the email yourself."
+            "customer (spam, a vendor, a newsletter), block the sender: the request closes and "
+            "later emails from the address, or its whole domain, are ignored. Otherwise "
+            "handle the email yourself."
         ),
         reasons={
             statuses.REASON_NO_MEMBER_MATCH: "No member has this address.",
             statuses.REASON_MEMBER_DEACTIVATED: "The member or their company is deactivated.",
         },
-        actions=[_ADD_MEMBER, _REACTIVATE_MEMBER],
+        actions=[_ADD_MEMBER, _REACTIVATE_MEMBER, _BLOCK_SENDER],
         # Directory events (#23); Channels resumes, Directory never calls Channels.
         resolved_by=[
             "identity_added",
