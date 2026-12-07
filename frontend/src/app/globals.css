@@ -500,7 +500,10 @@ td .ap-checks { margin-top: 12px; }
 
 /* Parking spaces and usage (US-21 #62): the Operations App boards of ui-ux-template.html. */
 .spaces-card { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
-.spaces-foot { margin: 0; padding: 12px 16px; border-top: 1px solid var(--ops-border); }
+.spaces-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 10px 16px; border-bottom: 1px solid var(--ops-border); background: #f7f9fa; font-size: 14px; color: var(--ops-text); }
+.spaces-summary-capacity { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.spaces-summary-label { color: var(--ops-muted); }
+.spaces-summary-pill { padding: 2px 10px; border: 1px solid var(--ops-border); border-radius: 12px; background: #fff; white-space: nowrap; }
 .spaces-drawer-lead { margin: 0 0 16px; }
 .spaces-drawer-footer { display: flex; justify-content: flex-end; gap: 10px; }
 .usage-days { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 16px; }
@@ -541,3 +544,6 @@ td .ap-checks { margin-top: 12px; }
 .sr-summary { border-top: 1px solid #e5e7eb; margin-top: 16px; padding-top: 12px; }
 .sr-summary-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .sr-ready { color: #1f6f43; font-weight: 600; }
+.spaces-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: #e4eef1; border-bottom: 1px solid var(--ops-border); }
+.spaces-refused { margin: 8px 0 0; padding-left: 18px; }
+.spaces-refused li { margin-bottom: 4px; }

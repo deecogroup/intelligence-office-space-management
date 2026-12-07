@@ -24,6 +24,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     text,
 )
@@ -79,6 +80,8 @@ class Zone(TenantRow, Base):
     name: Mapped[str] = mapped_column(Text)
     vehicle_type: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="active")
+    # DC-70: managed by its number of places; the code keeps one numbered space per place.
+    capacity_only: Mapped[bool] = mapped_column(Boolean, server_default=false())
 
 
 class Space(TenantRow, Base):
