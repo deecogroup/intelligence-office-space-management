@@ -3,7 +3,7 @@
 import { Alert, App, Button, Input, InputNumber, Modal, Space, Spin, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
@@ -137,43 +137,58 @@ function paymentStatus(n: Notice) {
   return n.status === "sent" ? "Unpaid" : "—";
 }
 
-const COLUMNS: TableColumnsType<Notice> = [
-  { title: "Notice", dataIndex: "notice_number", width: 170 },
-  {
-    title: "Company",
-    dataIndex: "company_name",
-    render: (name: string | null) => <strong style={{ fontWeight: 600 }}>{name ?? "Unknown company"}</strong>,
-  },
-  {
-    title: "Issue date",
-    dataIndex: "issue_date",
-    width: 130,
-    render: (value: string | null) => formatDate(value),
-  },
-  {
-    title: "Due date",
-    dataIndex: "due_date",
-    width: 130,
-    render: (value: string | null) => formatDate(value),
-  },
-  {
-    title: "Total with VAT",
-    dataIndex: "total",
-    width: 150,
-    align: "right",
-    render: (total: string) => formatVnd(total),
-  },
-  {
-    title: "Payment status",
-    width: 150,
-    render: (_: unknown, n: Notice) => paymentStatus(n),
-  },
-  {
-    title: "Status",
-    width: 220,
-    render: (_: unknown, n: Notice) => <Chip tone={chip(n).tone}>{chip(n).label}</Chip>,
-  },
-];
+/** Columns, built with the set of "out of sync" notice ids so the Status cell can flag them. */
+function buildColumns(outOfSync: Set<string>): TableColumnsType<Notice> {
+  return [
+    { title: "Notice", dataIndex: "notice_number", width: 170 },
+    {
+      title: "Company",
+      dataIndex: "company_name",
+      render: (name: string | null) => <strong style={{ fontWeight: 600 }}>{name ?? "Unknown company"}</strong>,
+    },
+    {
+      title: "Issue date",
+      dataIndex: "issue_date",
+      width: 130,
+      render: (value: string | null) => formatDate(value),
+    },
+    {
+      title: "Due date",
+      dataIndex: "due_date",
+      width: 130,
+      render: (value: string | null) => formatDate(value),
+    },
+    {
+      title: "Total with VAT",
+      dataIndex: "total",
+      width: 150,
+      align: "right",
+      render: (total: string) => formatVnd(total),
+    },
+    {
+      title: "Payment status",
+      width: 150,
+      render: (_: unknown, n: Notice) => paymentStatus(n),
+    },
+    {
+      title: "Status",
+      width: 240,
+      render: (_: unknown, n: Notice) => (
+        <Space size={4} wrap>
+          <Chip tone={chip(n).tone}>{chip(n).label}</Chip>
+          {outOfSync.has(n.id) && (
+            <Chip
+              tone="warn"
+              title="This notice no longer matches current parking, rates or VAT. Use Sync from parking to raise a correction."
+            >
+              Out of sync
+            </Chip>
+          )}
+        </Space>
+      ),
+    },
+  ];
+}
 
 /** "2026-11" for the month containing today, in the building's time zone. */
 function thisMonth() {
@@ -201,20 +216,23 @@ function monthName(year: number, month: number) {
 /** Fetch notices, rates and quota independently so one failure does not block the others. */
 async function fetchNotices(tenantId: string, year: number, month: number) {
   const query = new URLSearchParams({ year: String(year), month: String(month) });
-  const [noticesResult, ratesResult, quotaResult] = await Promise.allSettled([
+  const [noticesResult, ratesResult, quotaResult, driftResult] = await Promise.allSettled([
     tenantRequest<Notice[]>(tenantId, `/v1/billing/notices?${query}`),
     tenantRequest<RateCard[]>(tenantId, "/v1/billing/rate-cards"),
     tenantRequest<SendQuota>(tenantId, "/v1/billing/notices/send-quota"),
+    tenantRequest<{ out_of_sync: string[] }>(tenantId, `/v1/billing/notices/out-of-sync?${query}`),
   ]);
   const notices = noticesResult.status === "fulfilled" ? noticesResult.value : null;
   const rates = ratesResult.status === "fulfilled" ? ratesResult.value : null;
   const quota = quotaResult.status === "fulfilled" ? quotaResult.value : null;
+  // Drift is a non-critical hint; if it fails, just show no "out of sync" flags.
+  const outOfSync = driftResult.status === "fulfilled" ? driftResult.value.out_of_sync : [];
   const rows = notices ? [...notices].sort((a, b) => (a.company_name ?? "").localeCompare(b.company_name ?? "")) : null;
   const errors: string[] = [];
   if (!notices) errors.push("notices");
   if (!rates) errors.push("rate cards");
   if (!quota) errors.push("send quota");
-  return { rows, rates, quota, errors };
+  return { rows, rates, quota, errors, outOfSync };
 }
 
 /** Result of POST /notices/sync-from-parking. */
@@ -250,8 +268,10 @@ export function PaymentNoticesPage() {
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [outOfSync, setOutOfSync] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [year, monthNumber] = month.split("-").map(Number);
+  const columns = useMemo(() => buildColumns(outOfSync), [outOfSync]);
 
   const fetchData = useCallback(
     () =>
@@ -260,6 +280,7 @@ export function PaymentNoticesPage() {
           setRows(data.rows ?? []);
           setRates(data.rates);
           setQuota(data.quota);
+          setOutOfSync(new Set(data.outOfSync ?? []));
           if (data.errors.length > 0) {
             const msg = `Could not load: ${data.errors.join(", ")}. Other data loaded OK.`;
             setLoadError(msg);
@@ -524,6 +545,20 @@ export function PaymentNoticesPage() {
           description="Notices with car lines are held until it is set. Set the car rate under the rate cards, then reload the page to complete them."
         />
       )}
+      {outOfSync.size > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`${outOfSync.size} sent/approved notice(s) no longer match current data (parking, rates or VAT).`}
+          description="Sync from parking raises a proposed correction for each; review and approve it to replace the sent notice."
+          action={
+            <Button size="small" loading={syncing} onClick={confirmSyncFromParking}>
+              Sync from parking
+            </Button>
+          }
+        />
+      )}
       {batch && <BatchResult result={batch} onClose={() => setBatch(null)} />}
 
       <ListCard title="Notices" toolbar={<span className="ops-note">{shown.length} shown</span>}>
@@ -532,7 +567,7 @@ export function PaymentNoticesPage() {
           rowKey="id"
           loading={loading}
           dataSource={shown}
-          columns={COLUMNS}
+          columns={columns}
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           scroll={{ x: 980 }}
           locale={{ emptyText: `No notices for ${monthName(year, monthNumber)} yet.` }}

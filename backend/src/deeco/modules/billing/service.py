@@ -592,23 +592,27 @@ def _line_keys(lines) -> list[tuple]:
     )
 
 
-def _add_lines(
-    session: Session,
+def _computed_line_rows(
     tenant_id: uuid.UUID,
-    notice: Notice,
+    notice_id: uuid.UUID,
     billing_month: date,
     rates: dict[tuple[str, str], Decimal],
     vehicles: list,
     card_fees: list,
     *,
     billing_vat: Decimal,
-) -> list[str]:
-    """Add a notice's allocation and card fee lines; return the rate cards that were
-    missing ("car_full_month"), whose lines were not made.
+    notice_number: str | None = None,
+) -> tuple[list[NoticeLine], list[str]]:
+    """The NoticeLine rows a notice would have for this data, plus the missing rate keys.
+
+    Returns transient NoticeLine objects (NOT added to a session). _add_lines persists them;
+    the drift check (notices_out_of_sync) compares their keys without writing. Keeping this one
+    computation shared means a stored notice and the drift check can never disagree.
 
     billing_vat: the configured VAT fraction for parking allocation fees (e.g. Decimal('0.10')).
     Card-replacement fees use Parking's own VAT rate (from the card-replacement record).
     """
+    rows: list[NoticeLine] = []
     missing: set[str] = set()
     for v in vehicles:
         basis = fee_basis(billing_month, v.start_date, v.end_date)
@@ -622,7 +626,7 @@ def _add_lines(
                 "No rate card for %s / %s: notice %s is held.",
                 v.vehicle_type,
                 billing_unit,
-                notice.notice_number,
+                notice_number,
             )
             missing.add(f"{v.vehicle_type}_{billing_unit}")
             continue
@@ -632,10 +636,10 @@ def _add_lines(
         desc = f"{v.plate} ({v.member_name})"
         if getattr(v, "space_number", None):
             desc += f" · {v.space_number}"
-        session.add(
+        rows.append(
             NoticeLine(
                 tenant_id=tenant_id,
-                notice_id=notice.id,
+                notice_id=notice_id,
                 line_type="allocation",
                 vehicle_type=v.vehicle_type,
                 billing_unit=billing_unit,
@@ -653,10 +657,10 @@ def _add_lines(
         # carries VAT at Parking's rate (CARD_FEE_VAT_PERCENT); changing it in Parking changes
         # the notice line with it. Card fees are intentionally not subject to billing_vat.
         desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
-        session.add(
+        rows.append(
             NoticeLine(
                 tenant_id=tenant_id,
-                notice_id=notice.id,
+                notice_id=notice_id,
                 line_type="card_fee",
                 description=desc,
                 amount=int(cf.fee_amount),
@@ -665,7 +669,39 @@ def _add_lines(
                 total=int(cf.total_amount),
             )
         )
-    return sorted(missing)
+    return rows, sorted(missing)
+
+
+def _add_lines(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice: Notice,
+    billing_month: date,
+    rates: dict[tuple[str, str], Decimal],
+    vehicles: list,
+    card_fees: list,
+    *,
+    billing_vat: Decimal,
+) -> list[str]:
+    """Add a notice's allocation and card fee lines; return the rate cards that were
+    missing ("car_full_month"), whose lines were not made.
+
+    billing_vat: the configured VAT fraction for parking allocation fees (e.g. Decimal('0.10')).
+    Card-replacement fees use Parking's own VAT rate (from the card-replacement record).
+    """
+    rows, missing = _computed_line_rows(
+        tenant_id,
+        notice.id,
+        billing_month,
+        rates,
+        vehicles,
+        card_fees,
+        billing_vat=billing_vat,
+        notice_number=notice.notice_number,
+    )
+    for row in rows:
+        session.add(row)
+    return missing
 
 
 # ---------------------------------------------------------------------------
@@ -2798,6 +2834,74 @@ def sync_month_from_parking(
         corrections_updated=corrections_updated,
         unchanged=unchanged,
     )
+
+
+def notices_out_of_sync(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+) -> list[uuid.UUID]:
+    """Read-only: ids of sent/approved notices whose stored lines no longer match a fresh
+    recompute from current data — parking allocations, rate cards AND the billing VAT.
+
+    Writes nothing: it builds the expected lines in memory (transient, never added to the
+    session) and compares their keys to the stored lines. The notices list uses this to flag
+    "out of sync" rows, so staff see when to Sync from parking without having to guess. Drafts
+    are excluded: they are rebuilt from current data on every load, so they are never stale.
+    """
+    import deeco.modules.parking.service as parking
+
+    billing_month = date(year, month, 1)
+    last_day = date(year, month, monthrange(year, month)[1])
+
+    rates: dict[tuple[str, str], Decimal] = {
+        (rc.vehicle_type, rc.billing_unit): rc.amount
+        for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
+    }
+    billing_vat = _billing_vat_rate(session, tenant_id)
+    vehicles = parking.list_vehicles(
+        session, tenant_id, on_date=billing_month, to_date=last_day, limit=10_000
+    )
+    card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
+    vehicles_by_company: dict[uuid.UUID, list] = defaultdict(list)
+    for v in vehicles:
+        vehicles_by_company[v.company_id].append(v)
+    fees_by_company: dict[uuid.UUID, list] = defaultdict(list)
+    for cf in card_fees:
+        fees_by_company[cf.company_id].append(cf)
+
+    locked = session.scalars(
+        select(Notice).where(
+            Notice.tenant_id == tenant_id,
+            Notice.period_year == year,
+            Notice.period_month == month,
+            Notice.status.in_(("sent", "approved")),
+        )
+    ).all()
+
+    out: list[uuid.UUID] = []
+    for notice in locked:
+        stored = _line_keys(
+            session.scalars(
+                select(NoticeLine).where(
+                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice.id
+                )
+            ).all()
+        )
+        fresh_rows, _missing = _computed_line_rows(
+            tenant_id,
+            notice.id,
+            billing_month,
+            rates,
+            vehicles_by_company.get(notice.company_id, []),
+            fees_by_company.get(notice.company_id, []),
+            billing_vat=billing_vat,
+            notice_number=notice.notice_number,
+        )
+        if _line_keys(fresh_rows) != stored:
+            out.append(notice.id)
+    return out
 
 
 # ---------------------------------------------------------------------------

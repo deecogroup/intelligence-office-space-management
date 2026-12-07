@@ -364,6 +364,17 @@ class SyncFromParkingResult(BaseModel):
     unchanged: int
 
 
+class NoticeDriftResult(BaseModel):
+    """Which sent/approved notices of a month no longer match current data (DC-61).
+
+    "Out of sync" means a stored notice's lines differ from a fresh recompute (parking, rate
+    cards or the billing VAT changed since it was sent). The notices list flags these so staff
+    know when to Sync from parking. Drafts are never listed: they rebuild on every load.
+    """
+
+    out_of_sync: list[uuid.UUID]
+
+
 # ---------------------------------------------------------------------------
 # Billing settings (VAT percent, editable per tenant)
 # ---------------------------------------------------------------------------

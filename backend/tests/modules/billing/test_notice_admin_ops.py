@@ -800,3 +800,43 @@ def test_invoice_splits_vat_rows_by_actual_rate() -> None:
     assert totals["vat8"] == 80000
     assert totals["vat10"] == 12000
     assert totals["total"] == 1000000 + 120000 + 80000 + 12000
+
+
+# ---------------------------------------------------------------------------
+# Drift indicator: which sent/approved notices no longer match current data (DC-61)
+# ---------------------------------------------------------------------------
+
+
+def out_of_sync(client: TestClient) -> set:
+    r = client.get(
+        f"{API}/notices/out-of-sync", params={"year": 2026, "month": 11}, headers=HEADERS
+    )
+    assert r.status_code == 200, r.text
+    return set(r.json()["out_of_sync"])
+
+
+def test_out_of_sync_empty_when_sent_notice_matches(
+    priced: TestClient, mailbox: FakeMailbox
+) -> None:
+    """A freshly sent notice matches current data, so it is not flagged."""
+    lotus = _sent_lotus(priced)
+    assert lotus["id"] not in out_of_sync(priced)
+
+
+def test_out_of_sync_flags_sent_notice_after_rate_change(
+    priced: TestClient, mailbox: FakeMailbox
+) -> None:
+    """Changing a rate after sending makes the sent notice differ from current data, so it is
+    flagged (drift is not limited to parking changes)."""
+    lotus = _sent_lotus(priced)
+    set_rates(priced, BUMPED_RATES)
+    assert lotus["id"] in out_of_sync(priced)
+
+
+def test_out_of_sync_excludes_drafts(priced: TestClient) -> None:
+    """Drafts are rebuilt from current data on every load, so they are never 'out of sync',
+    even after a rate change."""
+    generate(priced)
+    assert all(n["status"] == "draft" for n in all_notices(priced).values())
+    set_rates(priced, BUMPED_RATES)
+    assert out_of_sync(priced) == set()

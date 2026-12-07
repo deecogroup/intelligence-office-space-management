@@ -29,6 +29,7 @@ from deeco.modules.billing.schemas import (
     GenerateNoticesRequest,
     HoldingReplyRead,
     NoticeDetail,
+    NoticeDriftResult,
     NoticeRead,
     NoticeSendRecord,
     PaidRequest,
@@ -167,6 +168,20 @@ def sync_from_parking(
     )
     session.commit()
     return result
+
+
+@router.get("/notices/out-of-sync", response_model=NoticeDriftResult)
+def notices_out_of_sync(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    year: Annotated[int, Query(ge=2000, le=9999)],
+    month: Annotated[int, Query(ge=1, le=12)],
+):
+    """Read-only: ids of sent/approved notices in the month that no longer match current data
+    (parking, rates or VAT changed). The notices list uses this to flag "out of sync" rows."""
+    ids = service.notices_out_of_sync(session, tenant_id, year, month)
+    return NoticeDriftResult(out_of_sync=ids)
 
 
 @router.get("/notices/export")
