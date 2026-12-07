@@ -251,14 +251,23 @@ def test_an_empty_zone_can_be_deleted(seeded: TestClient, caplog) -> None:
     new_zone(seeded)
 
 
-def test_a_zone_with_spaces_cannot_be_deleted(seeded: TestClient) -> None:
+def test_a_zone_whose_spaces_are_all_free_is_deleted_with_them(seeded: TestClient) -> None:
     zone = new_zone(seeded)
-    assert post(seeded, "spaces", {"zone_id": zone["id"], "number": "R1-01"}).status_code == 201
-    for zone_id in (zone["id"], C1):
-        response = seeded.delete(f"{API}/zones/{zone_id}", headers=HEADERS)
-        assert response.status_code == 422
-        assert "không xoá được" in response.json()["detail"]
-    assert {"Roof R1", "C1"} <= set(zones_by_name(seeded))
+    for number in ("R1-01", "R1-02"):
+        assert post(seeded, "spaces", {"zone_id": zone["id"], "number": number}).status_code == 201
+    response = seeded.delete(f"{API}/zones/{zone['id']}", headers=HEADERS)
+    assert response.status_code == 204, response.text
+    assert "Roof R1" not in zones_by_name(seeded)
+    numbers = {s["number"] for s in seeded.get(f"{API}/spaces", headers=HEADERS).json()}
+    assert not {"R1-01", "R1-02"} & numbers
+
+
+def test_a_zone_with_a_space_in_use_cannot_be_deleted(seeded: TestClient) -> None:
+    # C1 has registrations running today and one starting later.
+    response = seeded.delete(f"{API}/zones/{C1}", headers=HEADERS)
+    assert response.status_code == 422
+    assert "còn chỗ đang dùng nên chưa xoá được" in response.json()["detail"]
+    assert "C1" in zones_by_name(seeded)
 
 
 def test_adding_a_space_makes_it_free(seeded: TestClient, caplog) -> None:
