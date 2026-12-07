@@ -1,9 +1,8 @@
 """The greeting of a customer email: "Dear <name> - <company>," instead of "Dear Customer,".
 
-The AI and the fixed templates write the generic greeting; code puts the sender's name (the
-From display name, else the member's name) and the member's company in its place, so the
-name never goes into a prompt (PDPL). A sender who is not a known member keeps the generic
-greeting.
+The AI and the fixed templates write the generic greeting; code puts the member's name and
+company in its place, so the name never goes into a prompt (PDPL). A sender who is not a
+known member keeps the generic greeting.
 """
 
 import uuid
@@ -11,7 +10,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from deeco.modules.channels.models import Request, RequestMessage
+from deeco.modules.channels.models import Request
 from deeco.modules.directory import service as directory_service
 
 # The generic greeting in each language, and the words the personal one starts with.
@@ -34,38 +33,14 @@ def personal(body: str, name: str | None, company: str | None) -> str:
 
 
 def customer(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> tuple[str, str]:
-    """Who the reply greets: the name the sender signs their email with (the From display
-    name), and the company of the request's member. Several people may write from one
-    address (a shared or reused mailbox), so the member's own name is only the fallback,
-    for an email without a display name. Both empty when the sender is not a member."""
+    """The request's member name and company name; empty when the sender is not a member."""
     member_id = session.scalar(
         select(Request.member_id).where(Request.tenant_id == tenant_id, Request.id == request_id)
     )
     member = directory_service.get_member(session, tenant_id, member_id) if member_id else None
     if member is None:
         return "", ""
-    return sender_name(session, tenant_id, request_id) or member.full_name, member.company.name
-
-
-def sender_name(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> str:
-    """The display name of the request's latest inbound email ("Quoc Bao" from `Quoc Bao
-    <bao@example.com>`); empty when no email has one. A name that is only an address is
-    not a name."""
-    names = session.scalars(
-        select(RequestMessage.sender_name)
-        .where(
-            RequestMessage.tenant_id == tenant_id,
-            RequestMessage.request_id == request_id,
-            RequestMessage.direction == "in",
-            RequestMessage.sender_name.is_not(None),
-        )
-        .order_by(RequestMessage.received_at.desc())
-    )
-    for name in names:
-        name = " ".join(name.strip().strip("\"'").split())
-        if name and "@" not in name:
-            return name
-    return ""
+    return member.full_name, member.company.name
 
 
 def for_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, body: str) -> str:
