@@ -872,9 +872,10 @@ class Owner(NamedTuple):
 
 def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Owner:
     """The vehicle's owner, from what the request says (one vehicle's details): the active
-    member of the requesting company with the owner's email written in the request, or the
-    sender when the email says the vehicle is theirs ("for me") and names no other owner's
-    email. Without either, approval waits for the owner's email (the draft asks for it)."""
+    member of the requesting company with the owner's email written in the request, else the
+    one active member of that company with the owner's name the request gives, else the
+    sender when the email says the vehicle is theirs ("for me") and names no other owner.
+    Without any, approval waits for the owner's email (the draft asks for it)."""
     extracted = request.extracted
     company = request.company_name or "the company"
     email = extracted.owner_email if extracted else None
@@ -904,6 +905,17 @@ def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Ow
                 f"{member.company.name}, not {company}. Check the owner with the customer.",
             )
         return owner("ok", f"Owner: {member.full_name} ({email}), a member of {company}", member)
+    if named and request.company_id is not None:
+        # The owner the email names, without their email: the one active member of the
+        # company with that full name (a member staff added after the email was read too).
+        member = directory.find_member_by_name(session, tenant_id, request.company_id, named)
+        if member is not None:
+            return owner(
+                "ok",
+                f"Owner: {member.full_name} ({member.email or 'no email'}), a member of "
+                f"{company}, found by the name the email gives",
+                member,
+            )
     if extracted is not None and extracted.owner_is_sender and request.member_id is not None:
         member = directory.get_member(session, tenant_id, request.member_id)
         if member is not None:

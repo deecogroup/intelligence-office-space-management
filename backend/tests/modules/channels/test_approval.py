@@ -454,25 +454,48 @@ def test_the_sender_is_the_owner_only_when_the_email_says_it_is_theirs(
     assert _vehicle_owner(client, NEW_PLATE) == SENDER
 
 
+def test_an_owner_named_without_an_email_is_found_by_name(client, make_request, mailbox) -> None:
+    # "vo thi em", no email: the one Acme member with that name, accents or not.
+    extracted = _extracted(plate=NEW_PLATE) | {"vehicle_owner": "vo thi em", "owner_email": None}
+    request_id = make_request(extracted=extracted)
+    body = proposal(client, request_id)
+    suggested = body["vehicle_to_create"]
+    assert (suggested["owner_name"], suggested["owner_email"]) == ("Võ Thị Em", "em@acme.example")
+    assert (body["owner_name"], body["owner_email"]) == ("Võ Thị Em", "em@acme.example")
+    owner = next(c for c in body["checks"] if c["key"] == "owner")
+    assert owner["level"] == "ok" and "found by the name" in owner["text"]
+    assert approve(client, request_id, body, **new_vehicle(body)).json()["sent"] is True
+    assert _vehicle_owner(client, NEW_PLATE) == "em@acme.example"
+
+
 @pytest.mark.parametrize(
-    ("owner_email", "words"),
+    ("named", "owner_email", "words"),
     [
-        (None, "Owner: Võ Thị Em, but the owner's email is missing."),
-        ("nobody@acme.example", "Owner: Võ Thị Em (nobody@acme.example), but no active member"),
-        ("chi@lotus.example", "Lotus"),
+        # No member of Acme has the name (Chi is Lotus's): the email is still asked for.
+        ("Phan Văn Tý", None, "Owner: Phan Văn Tý, but the owner's email is missing."),
+        ("Lê Minh Chi", None, "Owner: Lê Minh Chi, but the owner's email is missing."),
+        # An email the request gives wins over the name.
+        (
+            "Võ Thị Em",
+            "nobody@acme.example",
+            "Owner: Võ Thị Em (nobody@acme.example), but no active member",
+        ),
+        ("Võ Thị Em", "chi@lotus.example", "Lotus"),
     ],
 )
 def test_approval_waits_for_an_owner_of_the_company(
-    client, make_request, mailbox, owner_email, words
+    client, make_request, mailbox, named, owner_email, words
 ) -> None:
     # No owner's email (and not the sender's own), an unknown one, or another company's.
-    request_id = make_request(extracted=_extracted(plate=NEW_PLATE) | {"owner_email": owner_email})
+    request_id = make_request(
+        extracted=_extracted(plate=NEW_PLATE) | {"vehicle_owner": named, "owner_email": owner_email}
+    )
     body = proposal(client, request_id)
     assert body["vehicle_to_create"]["member_id"] is None
     # No owner shown on the Owner line until the owner is a member of the company.
     assert (body["owner_name"], body["owner_email"]) == (None, None)
     # The confirmation names the owner the email gives, without an email no member has.
-    assert "- Vehicle owner: Võ Thị Em\n" in body["reply"]["body"]
+    assert f"- Vehicle owner: {named}\n" in body["reply"]["body"]
     owner = next(c for c in body["checks"] if c["key"] == "owner")
     assert owner["level"] == "block" and words in owner["text"]
     response = approve(client, request_id, body, **new_vehicle(body))

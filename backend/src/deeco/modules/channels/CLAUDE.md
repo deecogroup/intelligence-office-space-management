@@ -318,11 +318,17 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`owner_email`, grounded, lower case) and `owner_is_sender` (the email says the vehicle is
   the sender's own: "for me", "my car", "xe của tôi"), per vehicle too. New space needs the
   owner's name and email unless `owner_is_sender`; the draft asks for them (a named owner:
-  "the email address of Minh Tran", written by code, `replies._owner_email_line`). The
+  "the email address of Minh Tran", written by code, `replies._owner_email_line`). A named
+  owner without an email is looked up by full name (DC-82, `owners.fill_from_directory`,
+  after labelling and each reply merge, `directory.service.find_member_by_name`): when
+  exactly one active member of the requesting company has the name (case, spacing and
+  accents aside; the accented name wins), code fills in their email, so the draft does
+  not ask for it; none or two such members leave it asked for. The
   owner check's text starts with "Owner:" and names who is meant. On approval
   `approval.owner_of` finds the owner: the active member of the requesting company with
-  that email (an email wins over "for me"), else the sender when it is their own vehicle,
-  else none. A new vehicle is added for that member, never for the sender by default; the
+  that email (an email wins over "for me" and over the name), else the one member with
+  the owner's name (a member staff added after the email was read too), else the sender
+  when it is their own vehicle, else none. A new vehicle is added for that member, never for the sender by default; the
   `owner` check blocks approving when the owner is unknown, not a member, or in another
   company, and notes a registered vehicle whose Directory owner differs. `_allocate` works
   the owner out again from the request, never from the screen. Change vehicle keeps the

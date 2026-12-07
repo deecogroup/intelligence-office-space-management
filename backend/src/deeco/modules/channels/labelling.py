@@ -31,7 +31,7 @@ from deeco.core import audit
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import analysis, events, llm, service, statuses
+from deeco.modules.channels import analysis, events, llm, owners, service, statuses
 from deeco.modules.channels.analysis import Extracted, RequestAnalysis
 from deeco.modules.channels.models import (
     LabelCorrection,
@@ -116,7 +116,7 @@ def label_request(
         return "not_labelled"
 
     assert result is not None
-    _apply(request, result, type_source="ai")
+    _apply(session, request, result, type_source="ai")
     if request.status == statuses.NOT_LABELLED:
         service.set_request_status(
             session,
@@ -293,13 +293,14 @@ def reread_reply(
     from_language = request.language
     before = dict(request.extracted or {})
     previous = Extracted.model_validate(request.extracted) if request.extracted else None
-    _apply(request, result, type_source="keep")
+    _apply(session, request, result, type_source="keep")
     if previous is not None:
         # US-06: the reply fills details; what earlier emails gave stays unless the reply
         # gives it again.
         request.extracted = analysis.merge(
             previous, result.extracted, request_type, _today(message)
         ).model_dump(mode="json")
+        _fill_owners(session, request)
     after = request.extracted or {}
     # US-16: which details the reply changed, worked out by code for the staff email.
     changed = tuple(f for f in analysis.FIELDS if before.get(f) != after.get(f))
@@ -354,7 +355,7 @@ def _reextract(
     # Only if no other relabel happened meanwhile.
     updated = result is not None and request.type == to_type
     if updated:
-        _apply(request, result, type_source="staff")
+        _apply(session, request, result, type_source="staff")
     session.commit()
     if updated:
         events.publish(
@@ -589,7 +590,9 @@ def _store_result(
     return row
 
 
-def _apply(request: Request, result: RequestAnalysis, *, type_source: str) -> None:
+def _apply(
+    session: Session, request: Request, result: RequestAnalysis, *, type_source: str
+) -> None:
     if type_source == "ai":
         request.type = result.type
         request.type_source = "ai"
@@ -597,3 +600,18 @@ def _apply(request: Request, result: RequestAnalysis, *, type_source: str) -> No
     request.summary = result.summary
     request.summary_en = result.summary_en
     request.extracted = result.extracted.model_dump(mode="json")
+    _fill_owners(session, request)
+
+
+def _fill_owners(session: Session, request: Request) -> None:
+    """A named owner who is a member of the company: their email from Directory, so the
+    draft does not ask for it (`owners.fill_from_directory`)."""
+    if not request.extracted:
+        return
+    request.extracted = owners.fill_from_directory(
+        session,
+        request.tenant_id,
+        request.company_id,
+        Extracted.model_validate(request.extracted),
+        request.type,
+    ).model_dump(mode="json")

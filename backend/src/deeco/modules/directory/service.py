@@ -6,6 +6,7 @@ them. #20 and #23 say the tenant comes only from the request context.
 
 import logging
 import re
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -226,6 +227,41 @@ def find_member_by_identity(
     if member.deactivated_at or company.deactivated_at:
         return None
     return _member_detail(member, company)
+
+
+def find_member_by_name(
+    session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, full_name: str
+) -> MemberDetail | None:
+    """The one active member of this active company with this full name, as a customer
+    writes it: case, spacing and Unicode form do not matter, and a name written without
+    Vietnamese accents ("Vo Thi Em") matches when no member has it with them. None when no
+    member has the name, or when two do (the name alone does not say which)."""
+    wanted = _name_key(full_name)
+    if not wanted:
+        return None
+    rows = session.execute(
+        _members_with_company(tenant_id).where(
+            Member.company_id == company_id,
+            Member.deactivated_at.is_(None),
+            Company.deactivated_at.is_(None),
+        )
+    ).all()
+    found = [row for row in rows if _name_key(row[0].full_name) == wanted]
+    if not found:
+        plain = _without_accents(wanted)
+        found = [row for row in rows if _without_accents(_name_key(row[0].full_name)) == plain]
+    return _member_detail(*found[0]) if len(found) == 1 else None
+
+
+def _name_key(name: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", name).casefold().split())
+
+
+def _without_accents(name: str) -> str:
+    """Accents taken off: "võ thị em" is "vo thi em". Unicode has no mark on đ, so it is
+    mapped to d by hand."""
+    decomposed = unicodedata.normalize("NFD", name.replace("đ", "d"))
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
 def count_active_members_on_email_domain(
