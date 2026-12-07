@@ -17,7 +17,7 @@ import {
   Typography,
 } from "antd";
 import type { TableColumnsType } from "antd";
-import { Fragment, type ReactNode, useCallback, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useId, useState } from "react";
 import { Chip, ListCard, SectionHeader } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
@@ -235,7 +235,7 @@ function EditModal<T extends object>({
   children: ReactNode;
 }) {
   const { message } = App.useApp();
-  const [form] = Form.useForm<T>();
+  const formId = useId();
   const [saving, setSaving] = useState(false);
   return (
     <Modal
@@ -244,17 +244,19 @@ function EditModal<T extends object>({
       okText="Save"
       cancelText="Cancel"
       confirmLoading={saving}
-      onOk={() => form.submit()}
+      // Save submits the form below through the HTML `form` attribute.
+      okButtonProps={{ htmlType: "submit", form: formId }}
       onCancel={onClose}
       destroyOnHidden
     >
-      <Form
-        form={form}
+      {/* No shared form instance: each opening mounts a new form that starts from
+          `initial`, so member B never shows member A's values (DC-60). Clearing a shared
+          instance on close (`clearOnDestroy`) also wiped `initial` in the dev server,
+          where React mounts twice: the Add member form from a request came up empty. */}
+      <Form<T>
+        id={formId}
         layout="vertical"
         preserve={false}
-        // The form instance outlives the modal: without clearing it, the next record opened
-        // (member B after member A) would show the last record's values instead of its own.
-        clearOnDestroy
         initialValues={initial ?? undefined}
         onFinish={async (values) => {
           setSaving(true);

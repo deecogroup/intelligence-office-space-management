@@ -562,8 +562,14 @@ function StallPanel({
   const stall = detail.stall!;
   const reason =
     (detail.status_reason && stall.reasons[detail.status_reason]) || null;
+  // The From name of the sender's own email (not someone else replying in the thread).
   const senderName =
-    detail.messages.find((m) => m.direction === "in")?.sender_name ?? undefined;
+    detail.messages.find(
+      (m) =>
+        m.direction === "in" &&
+        m.sender_external_id === detail.sender_external_id &&
+        m.sender_name?.trim(),
+    )?.sender_name?.trim() ?? undefined;
   const deactivated = detail.deactivated_sender;
   // A deactivated company is reactivated in Directory, not from a request.
   const actions = stall.actions.filter(
