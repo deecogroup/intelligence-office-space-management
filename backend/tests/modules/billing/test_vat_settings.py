@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
 from deeco.modules.billing import service
-from deeco.modules.billing.schemas import BillingSettingsUpsert
 from deeco.modules.parking import seed as parking_seed
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
