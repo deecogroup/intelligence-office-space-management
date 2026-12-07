@@ -1,6 +1,6 @@
 "use client";
 
-import { formatPlate } from "@/lib/plate";
+import { formatPlate, normalizePlate } from "@/lib/plate";
 import {
   Alert,
   App,
@@ -241,6 +241,7 @@ export function RequestDetailPanel({
         </div>
       )}
       <ApprovedPanel detail={detail} />
+      <WaitlistPanel detail={detail} />
       <HoldPanel tenantId={tenantId} detail={detail} onChanged={changed} />
       <AttachmentsBanner detail={detail} />
 
@@ -557,11 +558,18 @@ function StallPanel({
   const { message, modal } = App.useApp();
   const [busy, setBusy] = useState<string | null>(null);
   const [addMember, setAddMember] = useState<StallAction | null>(null);
+  const [blockSender, setBlockSender] = useState(false);
   const stall = detail.stall!;
   const reason =
     (detail.status_reason && stall.reasons[detail.status_reason]) || null;
+  // The From name of the sender's own email (not someone else replying in the thread).
   const senderName =
-    detail.messages.find((m) => m.direction === "in")?.sender_name ?? undefined;
+    detail.messages.find(
+      (m) =>
+        m.direction === "in" &&
+        m.sender_external_id === detail.sender_external_id &&
+        m.sender_name?.trim(),
+    )?.sender_name?.trim() ?? undefined;
   const deactivated = detail.deactivated_sender;
   // A deactivated company is reactivated in Directory, not from a request.
   const actions = stall.actions.filter(
@@ -573,6 +581,10 @@ function StallPanel({
   const run = (action: StallAction) => {
     if (action.key === "add_member") {
       setAddMember(action);
+      return;
+    }
+    if (action.key === "block_sender") {
+      setBlockSender(true);
       return;
     }
     if (action.key === "reactivate_member" && deactivated) {
@@ -649,6 +661,7 @@ function StallPanel({
             <Button
               key={action.key}
               type={i === 0 ? "primary" : "default"}
+              danger={action.key === "block_sender"}
               loading={busy === action.key}
               onClick={() => run(action)}
             >
@@ -674,7 +687,102 @@ function StallPanel({
           if (addMember) send(addMember);
         }}
       />
+      <BlockSenderModal
+        tenantId={tenantId}
+        detail={detail}
+        open={blockSender}
+        onClose={() => setBlockSender(false)}
+        onChanged={onChanged}
+      />
     </Panel>
+  );
+}
+
+/** "Block sender" on an unknown sender (DC-82): the address or its whole domain goes on
+ * the blocked list and the request closes. Nothing is sent to the sender. */
+function BlockSenderModal({
+  tenantId,
+  detail,
+  open,
+  onClose,
+  onChanged,
+}: {
+  tenantId: string;
+  detail: RequestDetail;
+  open: boolean;
+  onClose: () => void;
+  onChanged: Changed;
+}) {
+  const { message } = App.useApp();
+  const [scope, setScope] = useState<"address" | "domain">("address");
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const address = detail.sender_external_id.trim().toLowerCase();
+  const domain = address.split("@").pop() ?? "";
+
+  const submit = () => {
+    setSaving(true);
+    tenantRequest<RequestDetail>(
+      tenantId,
+      `/v1/requests/${detail.id}/block-sender`,
+      "POST",
+      { scope, note: note.trim() || null },
+    )
+      .then((next) => {
+        onChanged(next);
+        message.success(
+          scope === "domain"
+            ? `Blocked @${domain}. The request is closed.`
+            : `Blocked ${address}. The request is closed.`,
+        );
+        onClose();
+      })
+      .catch((error) =>
+        message.error(errorMessage(error, "Could not block the sender.")),
+      )
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <Modal
+      title="Block this sender?"
+      open={open}
+      okText="Block sender"
+      okButtonProps={{ danger: true }}
+      cancelText="Cancel"
+      confirmLoading={saving}
+      onOk={submit}
+      onCancel={onClose}
+      destroyOnHidden
+    >
+      <p>
+        Later emails from the sender are ignored: no request, no AI reply and
+        no staff email. This request is closed as handled manually. Nothing is
+        sent to the sender. Unblocking in{" "}
+        <Link href="/admin/blocked-senders">Settings &gt; Blocked senders</Link>{" "}
+        puts this request back in Unknown sender.
+      </p>
+      <Radio.Group
+        value={scope}
+        onChange={(e) => setScope(e.target.value)}
+        style={{ display: "flex", flexDirection: "column", gap: 8 }}
+      >
+        <Radio value="address">
+          This address only: <strong>{address}</strong>
+        </Radio>
+        <Radio value="domain">
+          The whole domain: <strong>@{domain}</strong>
+        </Radio>
+      </Radio.Group>
+      <Input.TextArea
+        style={{ marginTop: 12 }}
+        rows={2}
+        maxLength={500}
+        placeholder="Note (optional), for example: newsletter"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+    </Modal>
   );
 }
 
@@ -1697,10 +1805,85 @@ function HoldPanel({
   );
 }
 
-/** US-07: what was approved from this request, and whether the confirmation went out. */
+/** The vehicles of a request for several that no allocation from it holds yet (left for
+ * later on the approve screen): by plate, as the approve screen marks them approved. */
+function vehiclesWaiting(detail: RequestDetail) {
+  const held = new Set(detail.allocations.map((a) => normalizePlate(a.plate)));
+  return (detail.extracted?.vehicles ?? [])
+    .map((v, index) => ({ ...v, index }))
+    .filter((v) => !v.plate || !held.has(normalizePlate(v.plate.text)));
+}
+
+/** The place in the queue of the request's entry for this plate (a vehicle left for
+ * later), or null. */
+function queued(detail: RequestDetail, plate: string | undefined) {
+  if (!plate) return null;
+  const entry = detail.waitlist.find(
+    (e) => e.position != null && e.plate === normalizePlate(plate),
+  );
+  return entry?.position ?? null;
+}
+
+const QUEUE_NAMES = { car: "car", scooter: "scooter" } as const;
+
+/** US-08 (DC-81): each of the request's vehicles still on the waitlist, with its place in
+ * the queue of its type. */
+function WaitlistPanel({ detail }: { detail: RequestDetail }) {
+  const waiting = detail.waitlist.filter((e) => e.position != null);
+  if (waiting.length === 0) return null;
+  return (
+    <section className="sr-panel" aria-label="On the waitlist">
+      <div className="sr-panel-head">
+        <h3>
+          {waiting.length === 1
+            ? "On the waitlist"
+            : `${waiting.length} vehicles on the waitlist`}
+        </h3>
+      </div>
+      <ul className="sr-checklist">
+        {waiting.map((e) => (
+          <li key={e.id}>
+            {QUEUE_NAMES[e.vehicle_type]}{" "}
+            {e.plate ? formatPlate(e.plate) : "(plate not given yet)"} · number{" "}
+            {e.position} in the {QUEUE_NAMES[e.vehicle_type]} queue
+            {e.request_id && e.request_id !== detail.id
+              ? " · already waiting from another request"
+              : ""}
+          </li>
+        ))}
+      </ul>
+      <p className="sr-note">
+        A freed space is held for the first in each queue, and the customer is emailed.
+      </p>
+    </section>
+  );
+}
+
+/** US-07: what was approved from this request, and whether the confirmation went out. A
+ * request for several vehicles may have some left for later: they are listed, with the
+ * way back to the approve screen. */
 function ApprovedPanel({ detail }: { detail: RequestDetail }) {
   if (detail.allocations.length === 0) return null;
-  const sent = detail.status_group === "closed";
+  const waiting = vehiclesWaiting(detail);
+  // The confirmation went out when the request closed, or a reply was sent after the last
+  // approval (a part approval keeps the request open).
+  const approvedAt = detail.allocations
+    .map((a) => a.approved_at ?? "")
+    .sort()
+    .at(-1);
+  const replied =
+    !!approvedAt &&
+    detail.messages.some(
+      (m) =>
+        m.direction === "out" &&
+        new Date(m.received_at) >= new Date(approvedAt),
+    );
+  const sent = detail.status_group === "closed" || replied;
+  const total = detail.allocations.length + waiting.length;
+  const approved =
+    waiting.length > 0
+      ? `${detail.allocations.length} of ${total} vehicles approved`
+      : "Allocation approved";
   return (
     <section
       className={`sr-panel ${sent ? "" : "sr-stop"}`}
@@ -1708,11 +1891,7 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
       role={sent ? undefined : "alert"}
     >
       <div className="sr-panel-head">
-        <h3>
-          {sent
-            ? "Allocation approved"
-            : "Allocation approved, but the reply was not sent"}
-        </h3>
+        <h3>{sent ? approved : `${approved}, but the reply was not sent`}</h3>
       </div>
       <ul className="sr-checklist">
         {detail.allocations.map((a) => (
@@ -1722,6 +1901,37 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
           </li>
         ))}
       </ul>
+      {waiting.length > 0 && (
+        <>
+          <p className="sr-note sr-mt">
+            Left for later, not approved yet
+            {sent ? " (the confirmation told the customer)" : ""}:
+          </p>
+          <ul className="sr-checklist" aria-label="Vehicles left for later">
+            {waiting.map((v) => (
+              <li key={v.index}>
+                Vehicle {v.index + 1} ·{" "}
+                {v.plate ? formatPlate(normalizePlate(v.plate.text)) : "no plate"}
+                {v.vehicle_owner ? ` · ${v.vehicle_owner}` : ""}
+                {queued(detail, v.plate?.text) != null
+                  ? ` · on the waitlist, number ${queued(detail, v.plate?.text)}`
+                  : ""}
+              </li>
+            ))}
+          </ul>
+          {sent && (
+            <div className="sr-acts">
+              <Link href={`/requests/approve?request=${detail.id}`}>
+                Approve the rest
+              </Link>
+              <span className="sr-note">
+                When a space is offered from the waitlist, or the customer sends
+                what is missing.
+              </span>
+            </div>
+          )}
+        </>
+      )}
       {!sent && (
         <div className="sr-acts">
           <Link href={`/requests/approve?request=${detail.id}`}>

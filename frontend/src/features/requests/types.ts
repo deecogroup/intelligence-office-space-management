@@ -376,8 +376,22 @@ export type RequestDetail = {
   deactivated_sender: DeactivatedSender | null;
   /** US-07: allocations approved from this request. */
   allocations: ParkedVehicle[];
+  /** US-08: the request's waitlist entries, one per vehicle still without a space (DC-81),
+   * oldest first; `position` is null once an entry left the queue. */
+  waitlist: RequestWaitlistEntry[];
   /** US-24: spaces held for this request until the customer confirms. */
   hold: RequestHold | null;
+};
+
+/** One waitlist entry of a request (US-08, DC-81). `plate` is normalised. */
+export type RequestWaitlistEntry = {
+  id: string;
+  vehicle_type: "car" | "scooter";
+  status: string;
+  position: number | null;
+  plate: string | null;
+  request_id: string | null;
+  request_vehicle: number;
 };
 
 /**
@@ -405,6 +419,18 @@ export type StallAction = {
   needs_input: boolean;
   /** The `status_reason` values it is for; empty: every reason. */
   reasons: string[];
+};
+
+/** Backend `BlockedSenderRead` (DC-82): mail from it is ignored at ingest. `value` is
+ * `name@example.com` for an address, `example.com` for a domain. */
+export type BlockedSender = {
+  id: string;
+  value: string;
+  kind: "address" | "domain";
+  note: string | null;
+  /** The staff user who blocked it. */
+  created_by: string;
+  created_at: string;
 };
 
 export type DeactivatedSender = {
@@ -615,6 +641,8 @@ export type ApprovalLine = {
   proposal: ApprovalProposal;
   /** The email gave no plate for it: staff may take it off this approval. */
   removable: boolean;
+  /** No space it could take now: staff may leave it for later and approve the others. */
+  can_wait: boolean;
 };
 
 /** Approve every vehicle of a request at once, with one confirmation. */
@@ -637,6 +665,8 @@ export type ApprovalAll = {
   approved: ParkedVehicle[];
   /** The vehicles staff took off, as the email gives them. */
   removed: EmailVehicle[];
+  /** The vehicles staff left for later: not approved now, the request stays open. */
+  later: EmailVehicle[];
 };
 
 export type ApprovalAllResult = {

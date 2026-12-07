@@ -22,13 +22,33 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   adds an empty, active zone for one vehicle type and refuses a name the tenant already has
   (case-insensitive; the name is trimmed, inner spaces collapsed). `update_zone` (`PATCH`)
   renames a zone any time but changes its vehicle type only while it has no spaces;
-  `delete_zone` (`DELETE`, 204) removes only an empty zone (for one added by mistake). Both
+  `delete_zone` (`DELETE`, 204) deletes a zone while every space is free (no registration
+  runs or starts later, no waitlist hold). Without history (no registration ever, voided
+  included, nor hold) the zone and spaces go; with history the spaces are blocked and the zone
+  turns `inactive`, renamed "<name> (deleted dd/mm/yyyy)": hidden from `list_zones`,
+  `list_spaces` and every zone lookup, kept for registrations and billing. Both
   lock the zone row so a space added at the same moment waits. `add_space` refuses a number the zone already
   has (case-insensitive). `disable_space` needs a reason and is refused while a registration
   runs on the space or starts later; it locks the space row like `create_allocation`, and
   `update_allocation` refuses to stretch a registration onto a disabled space.
   `get_usage_by_day` reads one day (the spec's `from, to, zone_id` is not needed by the
   page); its plates are each registration's current vehicle.
+- Many spaces at once (DC-70, `feature/DC-70.bulk-spaces`): `add_space_range`
+  (`POST /parking/spaces/range`, `zone_id`, `first`, `last`; `space_range_numbers` uses the
+  card-range rule, at most 500) skips numbers the zone has and offers each new space to the
+  queue. `disable_spaces`, `enable_spaces`, `delete_spaces` (`POST /parking/spaces/bulk-*`)
+  share `_disable`, `_enable`, `_delete_space` with the single actions through
+  `_bulk_spaces`: one transaction, rows locked in id order, each refused space left as it
+  was and listed with the reason. `_delete_space` removes only a space that never had a
+  registration (voided included) or a hold; one with history is blocked instead.
+  `create_allocation` without `space_id` takes `_first_free_space` (the `check_availability`
+  order, within `zone_id` when given); `update_allocation` takes `zone_id` the same way.
+  Capacity-only zones (0033 `parking_zones.capacity_only`): staff give a number of places
+  (`ZoneCreate`/`ZoneUpdate.capacity`); `_set_capacity` keeps one numbered space per place
+  (001, 002...): growing re-enables spaces blocked with `CAPACITY_REASON` first, then adds;
+  shrinking removes free spaces from the top (deleted without history, else blocked) and is
+  refused when fewer are free, so no registration, booking or hold moves. Everything else
+  (overlap, holds, waitlist, billing) still works per space.
 - Correct a registration (DC-70, Admin > Registration "Edit"; staff also add one by hand
   with `POST /parking/allocations`): `update_allocation` (`PATCH`) takes `vehicle_id`,
   `space_id` and `card_code` besides the dates. Owner and company always follow the vehicle
@@ -90,18 +110,23 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   stored (`_waitlist_read`): rank among `waiting` and `offered` entries by
   `(queued_at, id)`, so others move up when one leaves. `join_waitlist` (US-08; flushes,
   caller commits) never queues a new-space customer twice: one active `new` entry per
-  company + type + normalised plate, per member + type while the plate is unknown, and per
-  request (partial unique indexes on `kind = 'new'` back this). The plate column goes
+  company + type + normalised plate, per member + type + `request_vehicle` while the plate
+  is unknown, and per request + type + `request_vehicle` (partial unique indexes on
+  `kind = 'new'` back this; 0032). `request_vehicle` numbers a request's entries of one
+  type, so a request for several vehicles has one entry per vehicle (DC-81). The plate column goes
   beyond `parking-data-model.md`, which matched on the Directory vehicle only. It returns
-  `joined`, `already_waiting` or `same_request`; a later plate is filled in, and a request
-  that changes vehicle type withdraws its old entry. `get_waitlist_entry`,
+  `joined`, `already_waiting` or `same_request`; a later plate is filled in (unless another
+  active entry of the company has it). Leaving the queue when a request drops a vehicle or
+  changes type is channels' (`leave_waitlist`). `get_waitlist_entry`,
+  `get_waitlist_entries`,
   `get_waitlist_position`, `list_waitlist` (US-21), `leave_waitlist` (`allocated`,
   `withdrawn`, `removed`; a reason for the last two). Staff Waitlist page (US-21 #62):
   `list_waitlist_rows` (`GET /parking/waitlist?vehicle_type=`) adds company and member names
   from Directory and, for a swap entry, the space kept while waiting; `POST
   /parking/waitlist/{id}/remove` is `leave_waitlist(status="removed")` with the staff's
   reason. The page reads the request number from channels itself, since parking never
-  imports channels. Staff reordering (open with BeBee) would change `queued_at` with an
+  imports channels. `join_waitlist(keep_place_from=)` gives a new entry the request's time
+  (a vehicle added later or left for later), so it keeps the request's place. Staff reordering (open with BeBee) would change `queued_at` with an
   audit entry.
 - Offer a freed space (US-09 #50, Vy): `offer_space_to_queue(space_id, held_from)` holds a
   space for the first `waiting` entry of its type (flushes; the caller commits). The entry

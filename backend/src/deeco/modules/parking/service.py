@@ -3,7 +3,7 @@
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
@@ -40,6 +40,7 @@ from deeco.modules.parking.models import (
 )
 from deeco.modules.parking.schemas import (
     MAX_BULK_CARDS,
+    MAX_BULK_SPACES,
     AllocationCancel,
     AllocationCreate,
     AllocationEnd,
@@ -71,11 +72,17 @@ from deeco.modules.parking.schemas import (
     PastReplacement,
     ReplacementPreview,
     ReplacementReason,
+    SpaceBulkActionResult,
+    SpaceBulkDisable,
+    SpaceBulkResult,
     SpaceCandidate,
     SpaceCreate,
     SpaceHolder,
     SpaceHoldRead,
+    SpaceRangeCreate,
     SpaceRead,
+    SpaceRefused,
+    SpaceSelection,
     SpaceUse,
     StockCard,
     SwapPreview,
@@ -320,14 +327,17 @@ def list_zones(
     """Zones by vehicle type and name, with their spaces counted on `on_date` (default
     today): held, free (the `check_availability` rule), booked from a later day, disabled."""
     day = on_date or tenant_today()
+    # A deleted zone (inactive, kept for its history) is not listed.
     zones = session.scalars(
         select(Zone)
-        .where(Zone.tenant_id == tenant_id)
+        .where(Zone.tenant_id == tenant_id, Zone.status == "active")
         .order_by(Zone.vehicle_type, func.lower(Zone.name))
     ).all()
     counts = {zone.id: dict.fromkeys(_SPACE_STATES, 0) for zone in zones}
     offered = set(_active_holds_by_space(session, tenant_id))
-    for space, zone, held, booked_from in _space_rows(session, tenant_id, day):
+    for space, zone, held, booked_from in _space_rows(
+        session, tenant_id, day, Zone.status == "active"
+    ):
         count = counts[zone.id]
         count["space"] += 1
         state = _space_state(space, zone, held, booked_from, space.id in offered)
@@ -345,6 +355,7 @@ def list_zones(
             booked_count=counts[zone.id]["booked"],
             offered_count=counts[zone.id]["offered"],
             disabled_count=counts[zone.id]["disabled"],
+            capacity_only=zone.capacity_only,
         )
         for zone in zones
     ]
@@ -354,6 +365,9 @@ def add_zone(session: Session, tenant_id: uuid.UUID, data: ZoneCreate, actor: st
     """DC-70: add an empty, active zone; refused when the tenant already has a zone of that
     name (case-insensitive)."""
     zone = _add_zone(session, tenant_id, data, actor)
+    if data.capacity_only:
+        zone.capacity_only = True
+        _set_capacity(session, tenant_id, zone, data.capacity or 0, actor)
     session.commit()
     return _zone_read(session, tenant_id, zone.id)
 
@@ -397,7 +411,10 @@ def _zone_read(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID) -> Zo
 
 
 def _get_zone(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID, *, lock=False) -> Zone:
-    query = select(Zone).where(Zone.tenant_id == tenant_id, Zone.id == zone_id)
+    """An active zone; a deleted one (kept as inactive for its history) is not found."""
+    query = select(Zone).where(
+        Zone.tenant_id == tenant_id, Zone.id == zone_id, Zone.status == "active"
+    )
     zone = session.scalar(query.with_for_update() if lock else query)
     if zone is None:
         raise NotFoundError("Không tìm thấy khu vực.")
@@ -437,6 +454,13 @@ def update_zone(
             )
         changes["vehicle_type"] = {"from": zone.vehicle_type, "to": data.vehicle_type.value}
         zone.vehicle_type = data.vehicle_type.value
+    if data.capacity_only is not None and data.capacity_only != zone.capacity_only:
+        changes["capacity_only"] = {"from": zone.capacity_only, "to": data.capacity_only}
+        zone.capacity_only = data.capacity_only
+    if data.capacity is not None:
+        if not zone.capacity_only:
+            raise BusinessRuleError("Chỉ khu quản lý theo sức chứa mới đặt được số chỗ.")
+        _set_capacity(session, tenant_id, zone, data.capacity, actor)
     if changes:
         try:
             with session.begin_nested():
@@ -456,16 +480,139 @@ def update_zone(
     return _zone_read(session, tenant_id, zone.id)
 
 
+CAPACITY_REASON = "Giảm sức chứa khu"
+
+
+def _set_capacity(
+    session: Session, tenant_id: uuid.UUID, zone: Zone, capacity: int, actor: str
+) -> None:
+    """DC-70: give a capacity-only zone exactly `capacity` spaces in use. Flushes, never
+    commits; the zone row is locked by the caller.
+
+    Growing first puts back spaces taken away by an earlier reduction, then adds spaces
+    numbered 001, 002... after the zone's highest number. Shrinking takes free spaces away
+    from the highest number down: one that never had a registration or hold is deleted,
+    one with history is blocked (`CAPACITY_REASON`). Refused when fewer spaces are free
+    than must go, so no registration, booking or hold is ever moved or lost."""
+    spaces = session.scalars(
+        select(Space)
+        .where(Space.tenant_id == tenant_id, Space.zone_id == zone.id)
+        .with_for_update()
+    ).all()
+    order = lambda s: (len(s.number), s.number.lower())  # noqa: E731
+    active = sorted((s for s in spaces if s.status == "active"), key=order)
+    if capacity > len(active):
+        missing = capacity - len(active)
+        for space in sorted(
+            (s for s in spaces if s.status == "disabled" and s.disabled_reason == CAPACITY_REASON),
+            key=order,
+        )[:missing]:
+            _enable(session, tenant_id, space, actor)
+            missing -= 1
+        taken = {s.number.lower() for s in spaces}
+        digits = [int(s.number) for s in spaces if s.number.isdigit()]
+        n = max(digits, default=0)
+        new: list[Space] = []
+        while len(new) < missing:
+            n += 1
+            number = f"{n:03d}"
+            if number.lower() not in taken:
+                new.append(
+                    Space(tenant_id=tenant_id, zone_id=zone.id, number=number, created_by=actor)
+                )
+        session.add_all(new)
+        session.flush()
+        for space in new:
+            audit.record(
+                tenant_id=tenant_id,
+                actor=actor,
+                action="create",
+                entity="space",
+                entity_id=space.id,
+                changes={"zone_id": zone.id, "number": space.number},
+            )
+            offer_space_to_queue(session, tenant_id, space.id, tenant_today(), actor)
+    elif capacity < len(active):
+        extra = len(active) - capacity
+        for space in reversed(active):
+            if extra == 0:
+                break
+            try:
+                _delete_space(session, tenant_id, space, actor)
+            except BusinessRuleError:
+                try:
+                    _disable(session, tenant_id, space, CAPACITY_REASON, actor)
+                except BusinessRuleError:
+                    continue  # in use, booked or held: it stays
+            extra -= 1
+        if extra:
+            # Nothing is saved: the request fails and the transaction rolls back.
+            raise BusinessRuleError(
+                f"Khu {zone.name} đang có chỗ được dùng, đặt trước hoặc giữ cho khách, nên "
+                f"sức chứa tối thiểu là {capacity + extra}."
+            )
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="set_capacity",
+        entity="zone",
+        entity_id=zone.id,
+        changes={"capacity": capacity},
+    )
+
+
 def delete_zone(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID, actor: str) -> None:
-    """DC-70: delete a zone made by mistake. Only an empty zone: a zone with spaces keeps
-    its history for parking and billing."""
+    """DC-70: delete a zone whose spaces are all free: no registration runs on them or
+    starts later, and none is held for the waitlist.
+
+    A zone whose spaces never had a registration (voided ones included) nor a hold goes
+    for good, with its spaces. One with history is kept for parking and billing: its spaces
+    are blocked, the zone becomes inactive (no list or picker shows it) and is renamed
+    "<name> (deleted dd/mm/yyyy)", so the name is free for a new zone."""
     # The row lock makes a space added at the same moment wait for this delete (its foreign
     # key takes a key-share lock on the zone), then fail as "zone not found".
     zone = _get_zone(session, tenant_id, zone_id, lock=True)
-    if _zone_space_count(session, tenant_id, zone.id):
-        raise BusinessRuleError(f"Khu {zone.name} đã có chỗ đậu nên không xoá được.")
-    changes = {"name": zone.name, "vehicle_type": zone.vehicle_type}
-    session.delete(zone)
+    spaces = session.scalars(
+        select(Space)
+        .where(Space.tenant_id == tenant_id, Space.zone_id == zone.id)
+        .order_by(Space.id)
+        .with_for_update()
+    ).all()
+    in_use = [r for space in spaces if (r := _in_use_reason(session, tenant_id, space))]
+    if in_use:
+        more = f" (và {len(in_use) - 3} chỗ khác)" if len(in_use) > 3 else ""
+        raise BusinessRuleError(
+            f"Khu {zone.name} còn chỗ đang dùng nên chưa xoá được: " + " ".join(in_use[:3]) + more
+        )
+    space_ids = [space.id for space in spaces]
+    has_history = bool(space_ids) and bool(
+        session.scalar(
+            select(
+                exists().where(
+                    Allocation.tenant_id == tenant_id, Allocation.space_id.in_(space_ids)
+                )
+            )
+        )
+        or session.scalar(
+            select(
+                exists().where(SpaceHold.tenant_id == tenant_id, SpaceHold.space_id.in_(space_ids))
+            )
+        )
+    )
+    changes: dict = {"name": zone.name, "vehicle_type": zone.vehicle_type, "spaces": len(spaces)}
+    if has_history:
+        for space in spaces:
+            if space.status == "active":
+                space.status = "disabled"
+                space.disabled_reason = ZONE_DELETED_REASON
+        zone.status = "inactive"
+        zone.name = _deleted_zone_name(session, tenant_id, zone)
+        changes |= {"kept_for_history": True, "renamed_to": zone.name}
+    else:
+        for space in spaces:
+            session.delete(space)
+        session.flush()
+        session.delete(zone)
     session.flush()
     audit.record(
         tenant_id=tenant_id,
@@ -476,6 +623,26 @@ def delete_zone(session: Session, tenant_id: uuid.UUID, zone_id: uuid.UUID, acto
         changes=changes,
     )
     session.commit()
+
+
+ZONE_DELETED_REASON = "Khu đã xoá"
+
+
+def _deleted_zone_name(session: Session, tenant_id: uuid.UUID, zone: Zone) -> str:
+    """ "C1 (deleted 07/12/2026)", with " #2", " #3"... when that name is taken."""
+    base = f"{zone.name} (deleted {tenant_today():%d/%m/%Y})"
+    taken = set(
+        session.scalars(
+            select(func.lower(Zone.name)).where(
+                Zone.tenant_id == tenant_id, Zone.name.ilike(f"{base}%"), Zone.id != zone.id
+            )
+        )
+    )
+    name, n = base, 1
+    while name.lower() in taken:
+        n += 1
+        name = f"{base} #{n}"
+    return name
 
 
 def list_spaces(
@@ -491,8 +658,8 @@ def list_spaces(
     """Spaces by zone and number, each with who holds it on `on_date` (default today):
     member, company, plate and card. `search` matches the space number, company, member or
     plate; `company_id` keeps the spaces that company holds on the day (Ops Hub's company
-    picker)."""
-    conditions = []
+    picker). Spaces of a deleted zone are not listed."""
+    conditions = [Zone.status == "active"]
     if zone_id is not None:
         conditions.append(Space.zone_id == zone_id)
     if status is not None:
@@ -527,7 +694,11 @@ def add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor: 
 def _add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor: str) -> Space:
     """`add_space` without the offer and the commit. The #79 import places a space's holder
     first and offers the spaces still free after its commit."""
-    zone = session.scalar(select(Zone).where(Zone.tenant_id == tenant_id, Zone.id == data.zone_id))
+    zone = session.scalar(
+        select(Zone).where(
+            Zone.tenant_id == tenant_id, Zone.id == data.zone_id, Zone.status == "active"
+        )
+    )
     if zone is None:
         raise NotFoundError("Không tìm thấy khu vực.")
     taken = ConflictError(f"Khu {zone.name} đã có chỗ {data.number}.")
@@ -560,15 +731,114 @@ def _add_space(session: Session, tenant_id: uuid.UUID, data: SpaceCreate, actor:
     return space
 
 
+def space_range_numbers(first: str, last: str) -> list[str]:
+    """Every space number from `first` to `last`, such as "S2-01" to "S2-50" (DC-70).
+
+    Same rule as card ranges (`card_range_codes`): both end in digits, share what comes
+    before them, and the numbers keep the first one's width. Each number must be a valid
+    space number (`SpaceCreate`)."""
+    first, last = first.strip().upper(), last.strip().upper()
+    start, end = _RANGE_CODE.match(first), _RANGE_CODE.match(last)
+    if not start or not end:
+        raise BusinessRuleError("Số chỗ đầu và cuối phải kết thúc bằng chữ số.")
+    if start.group(1) != end.group(1):
+        raise BusinessRuleError("Số chỗ đầu và cuối phải có cùng phần chữ phía trước số.")
+    prefix, width = start.group(1), len(start.group(2))
+    low, high = int(start.group(2)), int(end.group(2))
+    if low > high:
+        raise BusinessRuleError("Số chỗ đầu phải nhỏ hơn hoặc bằng số chỗ cuối.")
+    if high - low + 1 > MAX_BULK_SPACES:
+        raise BusinessRuleError(f"Mỗi lần chỉ thêm được tối đa {MAX_BULK_SPACES} chỗ.")
+    numbers = [f"{prefix}{n:0{width}d}" for n in range(low, high + 1)]
+    for number in (numbers[0], numbers[-1]):
+        try:
+            SpaceCreate(zone_id=uuid.UUID(int=0), number=number)
+        except ValueError as exc:
+            raise BusinessRuleError(f"Số chỗ {number} không hợp lệ.") from exc
+    return numbers
+
+
+def add_space_range(
+    session: Session, tenant_id: uuid.UUID, data: SpaceRangeCreate, actor: str
+) -> SpaceBulkResult:
+    """Add every space from `first` to `last` to a zone in one transaction (DC-70). A number
+    the zone already has (case-insensitive) is skipped and reported; nothing is changed.
+    Each new space is offered to the waitlist, as `add_space` does."""
+    numbers = space_range_numbers(data.first, data.last)
+    zone = session.scalar(
+        select(Zone)
+        .where(Zone.tenant_id == tenant_id, Zone.id == data.zone_id, Zone.status == "active")
+        .with_for_update()
+    )
+    if zone is None:
+        raise NotFoundError("Không tìm thấy khu vực.")
+    existing = {
+        n.lower()
+        for n in session.scalars(
+            select(Space.number).where(Space.tenant_id == tenant_id, Space.zone_id == zone.id)
+        )
+    }
+    added = [n for n in numbers if n.lower() not in existing]
+    duplicates = [n for n in numbers if n.lower() in existing]
+    spaces = [
+        Space(tenant_id=tenant_id, zone_id=zone.id, number=n, created_by=actor) for n in added
+    ]
+    session.add_all(spaces)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("Một số chỗ vừa được người khác thêm. Thử lại.") from exc
+    for space in spaces:
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="create",
+            entity="space",
+            entity_id=space.id,
+            changes={"zone_id": zone.id, "number": space.number},
+        )
+    # US-09: new spaces go to the queue before anyone else.
+    for space in spaces:
+        offer_space_to_queue(session, tenant_id, space.id, tenant_today(), actor)
+    session.commit()
+    return SpaceBulkResult(added=added, duplicates=duplicates)
+
+
 def disable_space(
     session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID, reason: str, actor: str
 ) -> SpaceRead:
     """Take a space out of use with a reason. Refused while a registration runs on it or
     starts later, until that one is ended or moved; a disabled space is never free (US-05).
     The space row is locked, as `create_allocation` locks it, so the two cannot race."""
-    space = _locked_space(session, tenant_id, space_id)
+    _disable(session, tenant_id, _locked_space(session, tenant_id, space_id), reason, actor)
+    session.commit()
+    return get_space(session, tenant_id, space_id)
+
+
+def _disable(session: Session, tenant_id: uuid.UUID, space: Space, reason: str, actor: str) -> None:
+    """`disable_space` on a locked space, without the commit; refused with a reason."""
     if space.status == "disabled":
         raise BusinessRuleError(f"Chỗ {space.number} đã tạm ngưng sử dụng.")
+    reason_in_use = _in_use_reason(session, tenant_id, space)
+    if reason_in_use:
+        raise BusinessRuleError(reason_in_use)
+    space.status = "disabled"
+    space.disabled_reason = reason
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="disable",
+        entity="space",
+        entity_id=space.id,
+        changes={"status": "disabled", "reason": reason},
+    )
+
+
+def _in_use_reason(session: Session, tenant_id: uuid.UUID, space: Space) -> str | None:
+    """Why a space is not free to take out of use: a registration runs on it or starts
+    later, or it is held for the waitlist. None when it is free."""
     blocking = session.scalar(
         select(Allocation.id)
         .where(
@@ -581,32 +851,26 @@ def disable_space(
         .limit(1)
     )
     if blocking is not None:
-        raise BusinessRuleError(_held_reason(session, tenant_id, space.number, blocking))
+        return _held_reason(session, tenant_id, space.number, blocking)
     if _active_hold(session, tenant_id, SpaceHold.space_id == space.id) is not None:
-        raise BusinessRuleError(
+        return (
             f"Chỗ {space.number} đang được giữ cho khách trong danh sách chờ. Duyệt hoặc chuyển "
             "lời mời cho người tiếp theo trước khi tạm ngưng chỗ."
         )
-    space.status = "disabled"
-    space.disabled_reason = reason
-    session.flush()
-    audit.record(
-        tenant_id=tenant_id,
-        actor=actor,
-        action="disable",
-        entity="space",
-        entity_id=space.id,
-        changes={"status": "disabled", "reason": reason},
-    )
-    session.commit()
-    return get_space(session, tenant_id, space.id)
+    return None
 
 
 def enable_space(
     session: Session, tenant_id: uuid.UUID, space_id: uuid.UUID, actor: str
 ) -> SpaceRead:
     """Put a disabled space back in use; the reason it was disabled is cleared."""
-    space = _locked_space(session, tenant_id, space_id)
+    _enable(session, tenant_id, _locked_space(session, tenant_id, space_id), actor)
+    session.commit()
+    return get_space(session, tenant_id, space_id)
+
+
+def _enable(session: Session, tenant_id: uuid.UUID, space: Space, actor: str) -> None:
+    """`enable_space` on a locked space, without the commit."""
     if space.status == "active":
         raise BusinessRuleError(f"Chỗ {space.number} đang được sử dụng bình thường.")
     space.status = "active"
@@ -621,8 +885,96 @@ def enable_space(
         changes={"status": "active"},
     )
     offer_space_to_queue(session, tenant_id, space.id, tenant_today(), actor)
+
+
+def _delete_space(session: Session, tenant_id: uuid.UUID, space: Space, actor: str) -> None:
+    """Remove a space added by mistake (DC-70). Only a space that never had a registration
+    (voided ones included) nor a hold: one with history is blocked instead, so the history
+    keeps its space."""
+    used = session.scalar(
+        select(exists().where(Allocation.tenant_id == tenant_id, Allocation.space_id == space.id))
+    ) or session.scalar(
+        select(exists().where(SpaceHold.tenant_id == tenant_id, SpaceHold.space_id == space.id))
+    )
+    if used:
+        raise BusinessRuleError(
+            f"Chỗ {space.number} đã có đăng ký hoặc lời mời, nên không xoá được. "
+            "Tạm ngưng chỗ thay vì xoá."
+        )
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="delete",
+        entity="space",
+        entity_id=space.id,
+        changes={"zone_id": space.zone_id, "number": space.number},
+    )
+    session.delete(space)
+    session.flush()
+
+
+def _bulk_spaces(
+    session: Session,
+    tenant_id: uuid.UUID,
+    space_ids: list[uuid.UUID],
+    action: Callable[[Space], None],
+) -> SpaceBulkActionResult:
+    """Apply `action` to each space in one transaction (DC-70). A space it refuses stays as
+    it was and is listed with the reason; the others change. The rows are locked in id
+    order, so two bulk actions never wait on each other in a circle."""
+    spaces = session.scalars(
+        select(Space)
+        .where(Space.tenant_id == tenant_id, Space.id.in_(set(space_ids)))
+        .order_by(Space.id)
+        .with_for_update()
+    ).all()
+    if len(spaces) != len(set(space_ids)):
+        raise NotFoundError("Không tìm thấy một số chỗ đậu.")
+    done: list[str] = []
+    refused: list[SpaceRefused] = []
+    for space in sorted(spaces, key=lambda s: (len(s.number), s.number.lower())):
+        try:
+            # Checks come before any change, so a refused space is left untouched.
+            action(space)
+        except BusinessRuleError as exc:
+            refused.append(SpaceRefused(number=space.number, reason=str(exc)))
+        else:
+            done.append(space.number)
     session.commit()
-    return get_space(session, tenant_id, space.id)
+    return SpaceBulkActionResult(done=done, refused=refused)
+
+
+def disable_spaces(
+    session: Session, tenant_id: uuid.UUID, data: SpaceBulkDisable, actor: str
+) -> SpaceBulkActionResult:
+    """Block several spaces with one reason; each is checked as `disable_space` checks it."""
+    return _bulk_spaces(
+        session,
+        tenant_id,
+        data.space_ids,
+        lambda space: _disable(session, tenant_id, space, data.reason, actor),
+    )
+
+
+def enable_spaces(
+    session: Session, tenant_id: uuid.UUID, data: SpaceSelection, actor: str
+) -> SpaceBulkActionResult:
+    """Put several blocked spaces back in use; each is offered to the waitlist."""
+    return _bulk_spaces(
+        session, tenant_id, data.space_ids, lambda space: _enable(session, tenant_id, space, actor)
+    )
+
+
+def delete_spaces(
+    session: Session, tenant_id: uuid.UUID, data: SpaceSelection, actor: str
+) -> SpaceBulkActionResult:
+    """Remove several spaces added by mistake; a space with history is refused."""
+    return _bulk_spaces(
+        session,
+        tenant_id,
+        data.space_ids,
+        lambda space: _delete_space(session, tenant_id, space, actor),
+    )
 
 
 def get_usage_by_day(session: Session, tenant_id: uuid.UUID, on_date: date) -> UsageDay:
@@ -842,11 +1194,19 @@ def create_allocation(
     company = directory.get_companies(session, tenant_id, [member.company_id])[member.company_id]
     if vehicle.deactivated_at or member.deactivated_at or company.deactivated_at:
         raise BusinessRuleError("Xe, chủ xe hoặc công ty đã ngưng dùng.")
+    space_id = data.space_id or _first_free_space(
+        session,
+        tenant_id,
+        vehicle.vehicle_type,
+        data.start_date,
+        data.zone_id,
+        data.source_request_id,
+    )
 
     row = session.execute(
         select(Space, Zone)
         .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
-        .where(Space.tenant_id == tenant_id, Space.id == data.space_id)
+        .where(Space.tenant_id == tenant_id, Space.id == space_id)
         .with_for_update(of=Space)
     ).first()
     if row is None:
@@ -945,12 +1305,54 @@ def create_allocation(
     return _view(session, tenant_id, allocation.id)
 
 
+def _first_free_space(
+    session: Session,
+    tenant_id: uuid.UUID,
+    vehicle_type: str,
+    start_date: date,
+    zone_id: uuid.UUID | None,
+    request_id: uuid.UUID | None,
+) -> uuid.UUID:
+    """DC-70: the space an allocation takes when staff do not pick one: the first free space
+    of the vehicle's type by `check_availability` (zone name, then number), within `zone_id`
+    when given. The caller locks it and checks it again, as for a space staff picked."""
+    if zone_id is not None:
+        zone = session.scalar(
+            select(Zone).where(
+                Zone.tenant_id == tenant_id, Zone.id == zone_id, Zone.status == "active"
+            )
+        )
+        if zone is None:
+            raise NotFoundError("Không tìm thấy khu vực.")
+        if zone.vehicle_type != vehicle_type:
+            raise BusinessRuleError(
+                f"Khu {zone.name} dành cho {_TYPE_NAMES[zone.vehicle_type]}, "
+                f"nhưng xe là {_TYPE_NAMES[vehicle_type]}."
+            )
+    found = check_availability(
+        session,
+        tenant_id,
+        VehicleType(vehicle_type),
+        start_date,
+        limit=10_000,
+        for_request_id=request_id,
+    )
+    for candidate in found.candidates:
+        if zone_id is None or candidate.zone_id == zone_id:
+            return candidate.space_id
+    where = f" trong khu {zone.name}" if zone_id is not None else ""
+    raise ConflictError(
+        f"Không còn chỗ trống cho {_TYPE_NAMES[vehicle_type]}{where} từ ngày {start_date:%d/%m/%Y}."
+    )
+
+
 def list_request_allocations(
     session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
 ) -> list[ParkedVehicle]:
-    """Allocations approved from one service request (US-07), voided ones left out."""
-    ids = session.scalars(
-        select(Allocation.id)
+    """Allocations approved from one service request (US-07), voided ones left out, each
+    with the time it was approved."""
+    rows = session.execute(
+        select(Allocation.id, Allocation.created_at)
         .where(
             Allocation.tenant_id == tenant_id,
             Allocation.source_request_id == request_id,
@@ -958,7 +1360,10 @@ def list_request_allocations(
         )
         .order_by(Allocation.created_at)
     ).all()
-    return [_view(session, tenant_id, allocation_id) for allocation_id in ids]
+    return [
+        _view(session, tenant_id, allocation_id).model_copy(update={"approved_at": created_at})
+        for allocation_id, created_at in rows
+    ]
 
 
 def update_allocation(
@@ -978,6 +1383,24 @@ def update_allocation(
     allocation = _open_allocation(session, tenant_id, allocation_id)
     fields = data.model_dump(exclude_unset=True)
     card_code = fields.pop("card_code", None) if "card_code" in fields else ...
+    zone_id = fields.pop("zone_id", None)
+    if zone_id is not None:
+        if "space_id" in fields:
+            raise BusinessRuleError("Chọn một chỗ hoặc một khu, không cả hai.")
+        current_zone_id, zone_type = session.execute(
+            select(Space.zone_id, Zone.vehicle_type)
+            .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+            .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
+        ).one()
+        if zone_id != current_zone_id:
+            fields["space_id"] = _first_free_space(
+                session,
+                tenant_id,
+                zone_type,
+                fields.get("start_date") or allocation.start_date,
+                zone_id,
+                None,
+            )
     if fields.get("start_date", allocation.start_date) is None:
         raise BusinessRuleError("Ngày bắt đầu không được để trống.")
     for name in ("vehicle_id", "space_id"):
@@ -3781,15 +4204,23 @@ def join_waitlist(
     plate: str | None,
     request_id: uuid.UUID | None,
     actor: str,
+    request_vehicle: int = 1,
+    keep_place_from: datetime | None = None,
 ) -> WaitlistJoin:
-    """Put a customer in the queue for a vehicle type, or find them already there.
+    """Put a customer's vehicle in the queue for its type, or find it already there.
 
-    The same customer is never queued twice: an active entry of the same company, type and
-    plate (or of the same member and type while either plate is unknown) is returned as
-    `already_waiting`, and a plate that arrives later is filled in. The request's own entry
-    comes back as `same_request`; if the request changed its vehicle type, that entry is
-    withdrawn and the request joins the other queue. Flushes; the caller commits (the
-    free-space check joins in the same transaction as its result).
+    `request_vehicle`: which of the request's waiting vehicles of this type this is (1, 2,
+    ...): a request for several has one entry per vehicle still without a space (DC-81).
+    `keep_place_from`: the time the request first joined, so a vehicle that joins later
+    takes the request's place instead of the back of the queue.
+
+    The same vehicle is never queued twice: an active entry of the same company, type and
+    plate (or of the same member, type and `request_vehicle` while either plate is unknown)
+    is returned as `already_waiting`, and a plate that arrives later is filled in. The
+    request's own entry for this type and number comes back as `same_request`. Leaving the
+    queue (a vehicle dropped, the type changed) is the caller's, with `leave_waitlist`.
+    Flushes; the caller commits (the free-space check joins in the same transaction as its
+    result).
     """
     vehicle_type = VehicleType(vehicle_type)
     plate = directory.normalize_plate(plate) if plate and plate.strip() else None
@@ -3799,19 +4230,25 @@ def join_waitlist(
     if member.deactivated_at or member.company.deactivated_at:
         raise BusinessRuleError("Chủ xe hoặc công ty đã ngưng dùng.")
 
+    if request_vehicle < 1:
+        raise BusinessRuleError("Số thứ tự xe không hợp lệ.")
     if request_id is not None:
-        own = _active_entry(session, tenant_id, WaitlistEntry.request_id == request_id)
-        if own is not None and own.vehicle_type == vehicle_type.value:
-            if plate and own.plate is None:
-                _fill_plate(session, tenant_id, own, plate)
-                session.flush()
+        own = _active_entry(
+            session,
+            tenant_id,
+            WaitlistEntry.request_id == request_id,
+            WaitlistEntry.vehicle_type == vehicle_type.value,
+            WaitlistEntry.request_vehicle == request_vehicle,
+        )
+        if own is not None:
+            _add_plate(session, tenant_id, own, plate)
             return WaitlistJoin(
                 entry=_waitlist_read(session, tenant_id, own), outcome="same_request"
             )
-        if own is not None:
-            _leave(session, tenant_id, own, "withdrawn", TYPE_CHANGED_REASON, actor)
 
-    existing = _find_waiting(session, tenant_id, member.company_id, member_id, vehicle_type, plate)
+    existing = _find_waiting(
+        session, tenant_id, member.company_id, member_id, vehicle_type, plate, request_vehicle
+    )
     if existing is None:
         entry = WaitlistEntry(
             tenant_id=tenant_id,
@@ -3819,9 +4256,10 @@ def join_waitlist(
             company_id=member.company_id,
             vehicle_type=vehicle_type.value,
             request_id=request_id,
+            request_vehicle=request_vehicle,
             # The clock, not the transaction start, so two joins in one transaction keep
             # their order.
-            queued_at=datetime.now(UTC),
+            queued_at=keep_place_from or datetime.now(UTC),
             created_by=actor,
         )
         if plate:
@@ -3833,7 +4271,13 @@ def join_waitlist(
         except IntegrityError:
             # The same customer joined from another request at the same moment.
             existing = _find_waiting(
-                session, tenant_id, member.company_id, member_id, vehicle_type, plate
+                session,
+                tenant_id,
+                member.company_id,
+                member_id,
+                vehicle_type,
+                plate,
+                request_vehicle,
             )
             if existing is None:
                 raise
@@ -3848,12 +4292,11 @@ def join_waitlist(
                     "vehicle_type": entry.vehicle_type,
                     "vehicle_id": entry.vehicle_id,
                     "request_id": request_id,
+                    "request_vehicle": request_vehicle,
                 },
             )
             return WaitlistJoin(entry=_waitlist_read(session, tenant_id, entry), outcome="joined")
-    if plate and existing.plate is None:
-        _fill_plate(session, tenant_id, existing, plate)
-        session.flush()
+    _add_plate(session, tenant_id, existing, plate)
     return WaitlistJoin(
         entry=_waitlist_read(session, tenant_id, existing), outcome="already_waiting"
     )
@@ -3869,6 +4312,24 @@ def get_waitlist_entry(
         )
     )
     return _waitlist_read(session, tenant_id, entry) if entry else None
+
+
+def get_waitlist_entries(
+    session: Session, tenant_id: uuid.UUID, entry_ids: Sequence[uuid.UUID]
+) -> list[WaitlistEntryRead]:
+    """The entries with their places in the queue, in the order of `entry_ids` (an id that
+    is no entry is left out)."""
+    if not entry_ids:
+        return []
+    rows = {
+        row.id: row
+        for row in session.scalars(
+            select(WaitlistEntry).where(
+                WaitlistEntry.tenant_id == tenant_id, WaitlistEntry.id.in_(list(entry_ids))
+            )
+        )
+    }
+    return [_waitlist_read(session, tenant_id, rows[i]) for i in entry_ids if i in rows]
 
 
 def get_waitlist_position(
@@ -4000,10 +4461,13 @@ def _find_waiting(
     member_id: uuid.UUID,
     vehicle_type: VehicleType,
     plate: str | None,
+    request_vehicle: int = 1,
 ) -> WaitlistEntry | None:
-    """The customer's active entry for this type: same company and plate; or, when a plate
-    is unknown on either side, the same member."""
+    """The customer's active entry for this vehicle: same company, type and plate; or, when a
+    plate is unknown on either side, the same member, type and `request_vehicle` (a
+    request's second scooter is not another request's first)."""
     same_type = WaitlistEntry.vehicle_type == vehicle_type.value
+    same_number = and_(same_type, WaitlistEntry.request_vehicle == request_vehicle)
     if plate:
         found = _active_entry(
             session,
@@ -4017,11 +4481,31 @@ def _find_waiting(
         return _active_entry(
             session,
             tenant_id,
-            same_type,
+            same_number,
             WaitlistEntry.member_id == member_id,
             WaitlistEntry.plate.is_(None),
         )
-    return _active_entry(session, tenant_id, same_type, WaitlistEntry.member_id == member_id)
+    return _active_entry(session, tenant_id, same_number, WaitlistEntry.member_id == member_id)
+
+
+def _add_plate(
+    session: Session, tenant_id: uuid.UUID, entry: WaitlistEntry, plate: str | None
+) -> None:
+    """A plate that arrived later, on an entry that has none, unless another active entry of
+    the company already waits with it (the email names one plate for two vehicles)."""
+    if not plate or entry.plate is not None:
+        return
+    taken = _active_entry(
+        session,
+        tenant_id,
+        WaitlistEntry.company_id == entry.company_id,
+        WaitlistEntry.vehicle_type == entry.vehicle_type,
+        WaitlistEntry.plate == plate,
+    )
+    if taken is not None:
+        return
+    _fill_plate(session, tenant_id, entry, plate)
+    session.flush()
 
 
 def _fill_plate(session: Session, tenant_id: uuid.UUID, entry: WaitlistEntry, plate: str) -> None:

@@ -13,10 +13,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `request_ai_results`, `label_corrections` (0011), `reply_drafts` (0012),
   `request_availability_checks` (0013); 0015 allows the `reply` draft trigger;
   `outbound_messages` (0016); `request_reminder_settings` and
-  `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023);
+  `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023,
+  replaced by `request_waitlist_entries` in 0032);
   `staff_notification_recipients` and `staff_notifications` (0025);
   `requests.assigned_group`, `assigned_at`, `handback_note` (0026);
-  `reply_drafts.waitlist_position` (0031).
+  `reply_drafts.waitlist_position` (0031); `blocked_senders` (0034).
 - Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
   reply (US-17, one email per key), sets `assigned_group` (`accounting` only), keeps the
   request with staff (`needs_review`, so the US-18 clock runs) and emails the group
@@ -62,6 +63,27 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `reasons` they are for: "Add as member" (`add_member`, the staff app opens the Add member
   form with the sender's name and email) or "Reactivate member" (`reactivate_member`,
   not shown when the company is deactivated); both then call `match-sender`.
+- Blocked senders (DC-82, `blocked_senders.py`): "Block sender" on an `unknown_sender`
+  request (`block_sender`, every reason; `POST /requests/{id}/block-sender`, `scope`
+  `address` or `domain`, optional note) adds the address or its domain to
+  `blocked_senders` and closes the request as handled manually ("Sender blocked[: note]",
+  `replying.close_manually`, flush-only) in one transaction, with audit `block_sender`.
+  Nothing is sent to the sender. Ingest checks the list before the thread lookup, so a new
+  email and a reply in a request's thread are both stored in `inbound_ignored` (reason
+  `service.BLOCKED_SENDER`): no request, no AI call, no staff email. Lower case; a domain
+  (`example.com`) blocks every address at it, not subdomains. An active member's address,
+  or a domain an active member writes from
+  (`directory.service.count_active_members_on_email_domain`), cannot be blocked, and an
+  active member's mail is never ignored (a member added after the block gets through).
+  The closed request keeps `status_reason` `sender_blocked`. Admin > Settings > Blocked
+  senders: `GET/POST /requests/blocked-senders`, `DELETE /requests/blocked-senders/{id}`.
+  Unblocking lets new mail in (mail ignored meanwhile stays ignored) and puts the requests
+  "Block sender" closed for it back in `unknown_sender`
+  (`service.reopen_blocked_requests`, history reason `sender_unblocked`, note cleared), or
+  continues them when the sender is an active member by now; not while another entry still
+  blocks the sender (the domain after its address is unblocked);
+  `GET /requests/blocked-senders/match?email=` lets the Add member form warn first. Audit
+  entries carry the kind, never the address (PDPL).
 - Stall guide (#38): `stall_guide.STALLS` is the fixed registry for the four stall statuses
   (`no_text`, `unknown_sender`, `not_labelled`, `not_authorised`): staff guide, a line per
   `status_reason`, buttons (existing endpoints) and the events that resolve it. It is
@@ -162,7 +184,18 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   plate for (`ApprovalLine.removable`: "3 cars", plates for two) can be taken off
   (`removed` on both calls, one line kept at least): no space or card, left out of the lease
   check and the confirmation, not waiting, so the request closes as Sent; audit
-  `remove_vehicle_lines`.
+  `remove_vehicle_lines`. A line with no space it could take now (`ApprovalLine.can_wait`:
+  no type yet, or every free space of its type is on another line; only with another open
+  line) can be left for later (`later` on the read call; the approve call simply leaves
+  it out). The others are approved, the confirmation adds `templates.waiting_text` (vi/en:
+  the rest is not confirmed yet), and the request stays Needs review. A line left for
+  later that has a space again is put back. Each line uses the space held for its own
+  waitlist entry (`request_waitlist.entry_for_vehicle`, DC-81), and approving takes only the
+  approved vehicles' entries off the queue (`approval.leave_waitlist`). After a part
+  approval the vehicles left for later keep their entries, or join their type's queue at
+  the request's time (`approval_all._queue_waiting` → `request_waitlist.sync`, audit
+  `join_waitlist` reason `left_for_later`); lines taken off do not. Not queued when the
+  lease is full after the approval.
 - A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
   (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
   `period`; the draft asks the customer to confirm it until an exact date comes.
@@ -177,8 +210,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   first); the draft tells the customer and asks for the date again
   (`analysis.start_problem`), and the past date is not offered as `{{start_date}}`.
 - Greeting (`greeting.py`): the AI and the templates write "Dear Customer," / "Kính gửi
-  Quý khách,"; code makes it "Dear <member full name> - <company>," from Directory, so the
-  name never goes into a prompt. Done when a draft is stored, on the approval screens and
+  Quý khách,"; code makes it "Dear <sender name> - <company>,", so the name never goes into
+  a prompt. The name is the From display name of the request's latest inbound email (one
+  address may be shared by several people), else the member's full name; the company is the
+  matched member's. Done when a draft is stored, on the approval screens and
   offer preview, and in `outbound.send_reply` for every customer reply (templates too). A
   sender who is not a member, or a greeting staff wrote themselves, is left as it is.
 - Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
@@ -190,11 +225,22 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   The model only places it (`replies.task_for`): right after confirming what was asked,
   before any question; validation refuses it after `{{missing_details}}` or twice. The AI
   never states it.
-- Waitlist (US-08 #49): with free count 0 the check calls `parking.service.join_waitlist`
-  in the same transaction and sets `requests.waitlist_entry_id` (also when the customer
-  was already waiting from another request). Skipped without a member, once a space was
-  approved, or when the entry has left the queue. `WaitlistJoined` then runs
-  `waitlist.notify`: the fixed "you are #N" email (`service.waitlist_email`) as a reply
+- Waitlist (US-08 #49, one entry per vehicle DC-81): the check runs
+  `request_waitlist.sync` in the same transaction. Per type, the vehicles still without a
+  space (`waiting_vehicles`: the email's vehicles less those an allocation from the request
+  holds) beyond the free count join its queue (`parking.join_waitlist` with
+  `request_vehicle`, the entry's number in the request), at the request's time (its first
+  entry's `queued_at`, a microsecond per number), within the lease room; each entry is
+  linked in `request_waitlist_entries` (also an entry the customer was already on from
+  another request). Entries pair with vehicles by plate, then in order (`pair`). An entry
+  with no vehicle left (a reply drops one, or changes its type) is withdrawn
+  (`VEHICLE_DROPPED_REASON`, `TYPE_CHANGED_REASON`), a held space last; a freed space never
+  takes an entry out. Not for a type whose entry staff removed, the customer declined or
+  let expire, or that another request's approval took (staff decide); DC-80's
+  `SEVERAL_VEHICLES_REASON` withdrawals join again. Skipped without a member.
+  `WaitlistJoined` (raised whenever the request has an entry in the queue) then runs
+  `waitlist.notify`: the fixed "you are #N" email (`service.waitlist_email`; with several
+  vehicles waiting `templates.waitlist_positions`, each one's place) as a reply
   in the request's thread, and an English staff notice (to the staff
   recipient list through `notifications.notify`, US-16). One email to the customer, not
   two: an automatic draft joins the queue itself (`availability.waitlist_for_draft`,
@@ -202,11 +248,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`replies.availability_sentence(waitlist_position=)`, stored on
   `reply_drafts.waitlist_position`, 0031); the fixed email is then skipped (customer
   status `in_reply`) when that draft was sent, or is current with `AUTO_SEND_AI_REPLIES`
-  on. With it off the fixed email still goes out at once. One key per
-  request each (`waitlist-joined:`, `waitlist-staff:`), so a repeat never sends twice;
+  on (one vehicle only). With it off the fixed email still goes out at once. One key per
+  request and newest queued entry (`waitlist-joined:<request>[:<entry>]`,
+  `waitlist-staff:`; no entry part while the newest is the request's first link), so a
+  repeat never sends twice and a vehicle joining later sends both again with every place;
   the status is left as it is. `waitlist.run_worker` retries failed sends for two days
-  (until #21). `RequestRead.waitlist` is the entry with its position. Approval (US-07)
-  takes a waiting request's entry off the queue (`allocated`).
+  (until #21). `RequestRead.waitlist` is the list of linked entries with their positions.
+  Approval (US-07) takes the approved vehicle's own entry off the queue (`allocated`). The
+  DC-80 staff notice (`waitlist_several`) is no longer sent; the event type stays for old
+  rows.
 - Change vehicle (US-10 #51): `vehicle_change.propose` (`GET /requests/{id}/vehicle-change`)
   builds the proposal from the request's checked details, on request and never stored: new
   plate looked up in Directory (or the vehicle to create), the holder's space (staff choose
@@ -268,11 +318,17 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`owner_email`, grounded, lower case) and `owner_is_sender` (the email says the vehicle is
   the sender's own: "for me", "my car", "xe của tôi"), per vehicle too. New space needs the
   owner's name and email unless `owner_is_sender`; the draft asks for them (a named owner:
-  "the email address of Minh Tran", written by code, `replies._owner_email_line`). The
+  "the email address of Minh Tran", written by code, `replies._owner_email_line`). A named
+  owner without an email is looked up by full name (DC-82, `owners.fill_from_directory`,
+  after labelling and each reply merge, `directory.service.find_member_by_name`): when
+  exactly one active member of the requesting company has the name (case, spacing and
+  accents aside; the accented name wins), code fills in their email, so the draft does
+  not ask for it; none or two such members leave it asked for. The
   owner check's text starts with "Owner:" and names who is meant. On approval
   `approval.owner_of` finds the owner: the active member of the requesting company with
-  that email (an email wins over "for me"), else the sender when it is their own vehicle,
-  else none. A new vehicle is added for that member, never for the sender by default; the
+  that email (an email wins over "for me" and over the name), else the one member with
+  the owner's name (a member staff added after the email was read too), else the sender
+  when it is their own vehicle, else none. A new vehicle is added for that member, never for the sender by default; the
   `owner` check blocks approving when the owner is unknown, not a member, or in another
   company, and notes a registered vehicle whose Directory owner differs. `_allocate` works
   the owner out again from the request, never from the screen. Change vehicle keeps the

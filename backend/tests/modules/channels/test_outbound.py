@@ -284,7 +284,7 @@ def test_gmail_reply_keeps_thread_headers_diacritics_and_the_key(account, sessio
     # SMTP line endings on the wire; the text and its accents are intact.
     plain = message.get_body(preferencelist=("plain",))
     # "Kính gửi Quý khách," becomes the member and company; the rest is as written.
-    sent = BODY.replace("Kính gửi Quý khách,", "Kính gửi Member of Tenant Co - Tenant Co,")
+    sent = BODY.replace("Kính gửi Quý khách,", "Kính gửi Customer - Tenant Co,")
     assert plain.get_content().splitlines() == sent.splitlines()
 
 
