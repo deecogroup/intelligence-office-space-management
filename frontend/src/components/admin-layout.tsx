@@ -25,7 +25,7 @@ export const OPERATION_ITEMS: Item[] = [
     count: "spaces",
   },
   { href: "/admin/cards", label: "Parking cards", count: "cards" },
-  { href: "/admin/settings", label: "Rates and settings", also: ["/admin/staff-notifications"] },
+  { href: "/admin/settings", label: "Rates and settings", also: ["/admin/staff-notifications", "/admin/blocked-senders"] },
   { href: "/admin/import", label: "Data import", also: ["/admin/member-import"] },
 ];
 

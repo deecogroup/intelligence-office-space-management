@@ -165,6 +165,34 @@ function ActionsCell({
 }
 
 /**
+ * DC-82: before a member gets an email on the blocked senders list, warn staff. True to
+ * go on. The list is not changed: an active member's mail is never ignored, so staff
+ * unblock in Settings > Blocked senders only to tidy up. A failed check never blocks.
+ */
+function useBlockedEmailCheck(tenantId: string) {
+  const { modal } = App.useApp();
+  return async (email: string): Promise<boolean> => {
+    let blocked: { kind: "address" | "domain"; value: string } | null = null;
+    try {
+      blocked = await tenantRequest(
+        tenantId,
+        `/v1/requests/blocked-senders/match?email=${encodeURIComponent(email)}`,
+      );
+    } catch {
+      return true;
+    }
+    if (!blocked) return true;
+    const what = blocked.kind === "domain" ? `the domain @${blocked.value}` : "this address";
+    return modal.confirm({
+      title: "This email address is blocked",
+      content: `Emails from ${what} are on the blocked senders list. Once ${email} belongs to an active member, their emails become requests again. Remove the entry in Settings > Blocked senders if it is no longer needed.`,
+      okText: "Save anyway",
+      cancelText: "Cancel",
+    });
+  };
+}
+
+/**
  * Sends a change and, when the server asks for confirmation (a company's last
  * administrator), asks staff and sends it again. False when staff decline.
  */
@@ -676,6 +704,7 @@ export function MemberModal({
   onSaved: () => void;
 }) {
   const confirmedSend = useConfirmedSend();
+  const blockedOk = useBlockedEmailCheck(tenantId);
   const companies = useCompanyOptions(tenantId);
   return (
     <EditModal<MemberForm>
@@ -685,6 +714,8 @@ export function MemberModal({
       onClose={onClose}
       onSubmit={async (values) => {
         const body = blanksToNull(values);
+        const email = typeof body.email === "string" ? body.email : null;
+        if (email && email !== current?.email && !(await blockedOk(email))) return false;
         const saved = await confirmedSend((confirmed) =>
           current
             ? tenantRequest(tenantId, `/v1/directory/members/${current.id}`, "PATCH", {

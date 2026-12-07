@@ -228,6 +228,37 @@ def find_member_by_identity(
     return _member_detail(member, company)
 
 
+def count_active_members_on_email_domain(
+    session: Session, tenant_id: uuid.UUID, domain: str
+) -> int:
+    """How many active members (in an active company) have an email address, primary or
+    an active alias, at this domain (`example.com`, lower case). Channels refuses to block
+    a domain its customers write from (DC-82)."""
+    suffix = "@" + domain.strip().lower().lstrip("@")
+    alias = (
+        select(MemberIdentity.member_id)
+        .where(
+            MemberIdentity.tenant_id == tenant_id,
+            MemberIdentity.channel == "email",
+            MemberIdentity.status == "active",
+            func.lower(MemberIdentity.external_id).endswith(suffix),
+        )
+        .scalar_subquery()
+    )
+    query = (
+        select(func.count(func.distinct(Member.id)))
+        .select_from(Member)
+        .join(Company, and_(Company.tenant_id == Member.tenant_id, Company.id == Member.company_id))
+        .where(
+            Member.tenant_id == tenant_id,
+            Member.deactivated_at.is_(None),
+            Company.deactivated_at.is_(None),
+            or_(func.lower(Member.email).endswith(suffix), Member.id.in_(alias)),
+        )
+    )
+    return session.scalar(query) or 0
+
+
 def find_deactivated_member_by_identity(
     session: Session, tenant_id: uuid.UUID, channel: str, external_id: str
 ) -> MemberDetail | None:

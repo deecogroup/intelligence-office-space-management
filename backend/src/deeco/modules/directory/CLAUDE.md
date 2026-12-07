@@ -34,6 +34,8 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
   Channels subscribes in the API (`channels.service.match_senders_on_directory_changes`) and
   continues the requests waiting on that sender. A new path that makes a sender known: call
   `_sender_may_be_known` before the commit.
+- Blocked senders (DC-82): `count_active_members_on_email_domain` (read only) tells Channels
+  whether active members write from a domain, so it refuses to block it.
 
 ## Rules
 

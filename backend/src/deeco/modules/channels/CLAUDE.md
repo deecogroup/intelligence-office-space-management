@@ -17,7 +17,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   replaced by `request_waitlist_entries` in 0032);
   `staff_notification_recipients` and `staff_notifications` (0025);
   `requests.assigned_group`, `assigned_at`, `handback_note` (0026);
-  `reply_drafts.waitlist_position` (0031).
+  `reply_drafts.waitlist_position` (0031); `blocked_senders` (0033).
 - Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
   reply (US-17, one email per key), sets `assigned_group` (`accounting` only), keeps the
   request with staff (`needs_review`, so the US-18 clock runs) and emails the group
@@ -63,6 +63,27 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `reasons` they are for: "Add as member" (`add_member`, the staff app opens the Add member
   form with the sender's name and email) or "Reactivate member" (`reactivate_member`,
   not shown when the company is deactivated); both then call `match-sender`.
+- Blocked senders (DC-82, `blocked_senders.py`): "Block sender" on an `unknown_sender`
+  request (`block_sender`, every reason; `POST /requests/{id}/block-sender`, `scope`
+  `address` or `domain`, optional note) adds the address or its domain to
+  `blocked_senders` and closes the request as handled manually ("Sender blocked[: note]",
+  `replying.close_manually`, flush-only) in one transaction, with audit `block_sender`.
+  Nothing is sent to the sender. Ingest checks the list before the thread lookup, so a new
+  email and a reply in a request's thread are both stored in `inbound_ignored` (reason
+  `service.BLOCKED_SENDER`): no request, no AI call, no staff email. Lower case; a domain
+  (`example.com`) blocks every address at it, not subdomains. An active member's address,
+  or a domain an active member writes from
+  (`directory.service.count_active_members_on_email_domain`), cannot be blocked, and an
+  active member's mail is never ignored (a member added after the block gets through).
+  The closed request keeps `status_reason` `sender_blocked`. Admin > Settings > Blocked
+  senders: `GET/POST /requests/blocked-senders`, `DELETE /requests/blocked-senders/{id}`.
+  Unblocking lets new mail in (mail ignored meanwhile stays ignored) and puts the requests
+  "Block sender" closed for it back in `unknown_sender`
+  (`service.reopen_blocked_requests`, history reason `sender_unblocked`, note cleared), or
+  continues them when the sender is an active member by now; not while another entry still
+  blocks the sender (the domain after its address is unblocked);
+  `GET /requests/blocked-senders/match?email=` lets the Add member form warn first. Audit
+  entries carry the kind, never the address (PDPL).
 - Stall guide (#38): `stall_guide.STALLS` is the fixed registry for the four stall statuses
   (`no_text`, `unknown_sender`, `not_labelled`, `not_authorised`): staff guide, a line per
   `status_reason`, buttons (existing endpoints) and the events that resolve it. It is
@@ -189,8 +210,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   first); the draft tells the customer and asks for the date again
   (`analysis.start_problem`), and the past date is not offered as `{{start_date}}`.
 - Greeting (`greeting.py`): the AI and the templates write "Dear Customer," / "Kính gửi
-  Quý khách,"; code makes it "Dear <member full name> - <company>," from Directory, so the
-  name never goes into a prompt. Done when a draft is stored, on the approval screens and
+  Quý khách,"; code makes it "Dear <sender name> - <company>,", so the name never goes into
+  a prompt. The name is the From display name of the request's latest inbound email (one
+  address may be shared by several people), else the member's full name; the company is the
+  matched member's. Done when a draft is stored, on the approval screens and
   offer preview, and in `outbound.send_reply` for every customer reply (templates too). A
   sender who is not a member, or a greeting staff wrote themselves, is left as it is.
 - Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
