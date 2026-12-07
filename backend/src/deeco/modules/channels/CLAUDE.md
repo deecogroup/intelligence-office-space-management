@@ -17,7 +17,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   replaced by `request_waitlist_entries` in 0032);
   `staff_notification_recipients` and `staff_notifications` (0025);
   `requests.assigned_group`, `assigned_at`, `handback_note` (0026);
-  `reply_drafts.waitlist_position` (0031); `blocked_senders` (0033).
+  `reply_drafts.waitlist_position` (0031); `blocked_senders` (0034).
 - Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
   reply (US-17, one email per key), sets `assigned_group` (`accounting` only), keeps the
   request with staff (`needs_review`, so the US-18 clock runs) and emails the group
