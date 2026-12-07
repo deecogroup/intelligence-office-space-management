@@ -1344,7 +1344,10 @@ def _checked_plate(raw: str, confirmed: bool) -> tuple[str, bool]:
         raise BusinessRuleError("The plate is not valid.")
     valid = check_plate_format(plate)
     if not valid and not confirmed:
-        raise BusinessRuleError(
+        # Confirmable, not a hard refusal: staff may keep an unusual-but-correct plate. Raising
+        # ConfirmationRequiredError sends `code: confirmation_required`, so the add/edit-vehicle
+        # UI shows its "Save as unverified" dialog instead of a dead-end error toast (DC-51/E4).
+        raise ConfirmationRequiredError(
             "The plate is not in the Vietnamese format (for example 51A-123.45). "
             "If it is correct as typed, confirm to save it."
         )
