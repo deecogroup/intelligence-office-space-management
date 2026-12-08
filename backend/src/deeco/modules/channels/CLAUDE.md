@@ -263,6 +263,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   with `allocation_id` when there are several), `check_permission`, and Parking's
   `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
   `change_vehicle`; the request status is not changed there (sending, US-17, does it).
+  A new plate not in Directory is for the owner the email names (`owner_email`, else the
+  full name), when that is an active member of the sender's company: their space, and the
+  vehicle to create under them (#85). The permission is checked on the vehicle now on that
+  space (CONFIRM #44): an administrator may, a member may not. A named owner who is not
+  such a member is an `owner_unknown` step (ask the customer), never the sender's space.
   An administrator naming a colleague's vehicle when that colleague has no space gets a
   `blocked` step saying it would be a transfer (DC-84). Approving does not mark the request:
   the staff app shows the change as done when the new plate is the latest vehicle on a space

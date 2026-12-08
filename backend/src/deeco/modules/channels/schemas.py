@@ -861,6 +861,8 @@ ProposalStepCode = Literal[
     "confirm",
     # DC-84: the "new" plate is the vehicle on the space now (just approved, or misread).
     "same_vehicle",
+    # #85: the email names an owner who is not an active member of the sender's company.
+    "owner_unknown",
 ]
 
 

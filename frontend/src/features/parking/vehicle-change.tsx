@@ -653,6 +653,7 @@ const STEP_TYPES: Record<string, "error" | "warning" | "info"> = {
   not_authorised: "error",
   blocked: "error",
   no_allocation: "error",
+  owner_unknown: "error",
   plate_unverified: "warning",
   same_vehicle: "warning",
   confirm: "warning",
