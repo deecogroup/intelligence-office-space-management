@@ -200,6 +200,10 @@ class AllocationVehicle(TenantRow, Base):
         CheckConstraint("changed_by = trim(changed_by) AND changed_by <> ''", name="changed_by"),
         Index("ix_parking_allocation_vehicles_allocation_id", "allocation_id", "valid_from"),
         Index("ix_parking_allocation_vehicles_vehicle_id", "vehicle_id"),
+        CheckConstraint(
+            "card_action IS NULL OR card_action IN ('keep', 'replace')", name="card_action"
+        ),
+        Index("ix_parking_allocation_vehicles_source_request_id", "tenant_id", "source_request_id"),
     )
 
     allocation_id: Mapped[uuid.UUID] = mapped_column(Uuid)
@@ -209,6 +213,10 @@ class AllocationVehicle(TenantRow, Base):
     # Staff user (or "system" for imported and seed rows) who approved this period.
     changed_by: Mapped[str] = mapped_column(Text)
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # DC-88: set by `change_vehicle` only. The request staff approved the change from (NULL
+    # from the admin portal) and what it did with the card (`keep` or `replace`).
+    source_request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    card_action: Mapped[str | None] = mapped_column(Text)
 
 
 class Card(TenantRow, Base):

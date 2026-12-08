@@ -76,6 +76,7 @@ def propose(
             "allocations": [],
             "allocation_id": None,
             "review": None,
+            "done_changes": parking.list_request_vehicle_changes(session, tenant_id, request.id),
             **fields,
         }
         return VehicleChangeProposal(**values, steps=steps, ready=not steps)

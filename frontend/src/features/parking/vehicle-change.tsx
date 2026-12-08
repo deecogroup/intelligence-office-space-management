@@ -50,48 +50,28 @@ export type VehiclePeriod = {
   changed_at: string;
 };
 
-/** A vehicle change already saved for a request: the space now has the new plate. */
-export type DoneChange = { row: ParkedVehicle; from: string; previousPlate: string };
-
 /**
- * DC-84: the changes a request already led to, by normalised new plate. Approving does not
- * mark the request, so this is read from Parking: the new plate is the latest vehicle on a
- * space, it replaced an earlier one, and it was saved after the request came in (so a plate
- * the AI read wrongly, the vehicle parked there all along, is not taken for a done change).
+ * DC-88: a vehicle change saved from a request, as Parking recorded it (the request's id is
+ * on the vehicle history row). A change made in the admin portal is never one of these.
  */
-export async function findDoneChanges(
-  tenantId: string,
-  rows: ParkedVehicle[],
-  newPlates: string[],
-  since: string,
-): Promise<Record<string, DoneChange>> {
-  const done: Record<string, DoneChange> = {};
-  for (const plate of newPlates) {
-    const row = rows.find((r) => normalizePlate(r.plate) === plate);
-    if (!row) continue;
-    const history = await tenantRequest<VehiclePeriod[]>(
-      tenantId,
-      `/v1/parking/allocations/${row.allocation_id}/vehicles`,
-    );
-    const last = history.at(-1);
-    const previous = history.at(-2);
-    if (
-      last &&
-      previous &&
-      normalizePlate(last.plate) === plate &&
-      new Date(last.changed_at).getTime() >= new Date(since).getTime()
-    ) {
-      done[plate] = { row, from: last.valid_from, previousPlate: previous.plate };
-    }
-  }
-  return done;
-}
+export type DoneChange = {
+  allocation_id: string;
+  zone_name: string;
+  space_number: string;
+  old_vehicle: VehicleSummary;
+  new_vehicle: VehicleSummary;
+  card_action: CardAction;
+  effective_date: string;
+  changed_by: string;
+  changed_at: string;
+};
 
-/** "Done: space VY-01 (B01) has 59X1-777.09 instead of 59X1-234.56 from 08/12/2026." */
+/** "Done: space VY-01 (B01) has 59X1-777.09 instead of 59X1-234.56 from 08/12/2026, new card." */
 export function doneText(d: DoneChange): string {
   return (
-    `Done: space ${d.row.space_number} (${d.row.zone_name}) has ${formatPlate(d.row.plate)} ` +
-    `instead of ${formatPlate(d.previousPlate)} from ${formatDate(d.from)}.`
+    `Done: space ${d.space_number} (${d.zone_name}) has ${formatPlate(d.new_vehicle.plate)} ` +
+    `instead of ${formatPlate(d.old_vehicle.plate)} from ${formatDate(d.effective_date)}` +
+    `${d.card_action === "replace" ? ", new card" : ", same card"}.`
   );
 }
 
@@ -151,6 +131,8 @@ type VehicleChangeProposal = {
   review: VehicleChangePreview | null;
   steps: ProposalStep[];
   ready: boolean;
+  /** DC-88: the changes staff already approved from this request. */
+  done_changes: DoneChange[];
 };
 
 /** What a request already knows, to fill the modal in. */
@@ -668,7 +650,6 @@ export function VehicleChangeCard({
   requestId,
   messages = NO_MESSAGES,
   extracted = null,
-  since = null,
   language = null,
 }: {
   tenantId: string;
@@ -676,16 +657,11 @@ export function VehicleChangeCard({
   /** The request's emails and checked details: the space is found from a plate or owner in them. */
   messages?: MessageRead[];
   extracted?: Extracted | null;
-  /** When the request came in: a change saved after it, to the new plate, is shown as done. */
-  since?: string | null;
   /** The language the customer wrote in: the confirmation draft in it comes first. */
   language?: string | null;
 }) {
   const [allocationId, setAllocationId] = useState<string | undefined>();
   const [proposal, setProposal] = useState<VehicleChangeProposal | null>(null);
-  const [doneFound, setDoneFound] = useState<{ for: VehicleChangeProposal; done: DoneChange | null } | null>(
-    null,
-  );
   const [error, setError] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -713,20 +689,12 @@ export function VehicleChangeCard({
     };
   }, [tenantId, requestId, allocationId, refresh, messages, extracted]);
 
-  // DC-84: after approving, the new plate is on the space; say so instead of the steps.
-  useEffect(() => {
-    const plate = proposal?.plate?.normalized;
-    if (!proposal || !plate || !since) return;
-    let current = true;
-    findDoneChanges(tenantId, proposal.allocations, [plate], since)
-      .then((found) => current && setDoneFound({ for: proposal, done: found[plate] ?? null }))
-      .catch(() => current && setDoneFound({ for: proposal, done: null }));
-    return () => {
-      current = false;
-    };
-  }, [tenantId, proposal, since]);
-  // Worked out for the proposal shown now; a newer proposal waits for its own answer.
-  const done = doneFound && doneFound.for === proposal ? doneFound.done : null;
+  // DC-88: the changes Parking recorded for this request. The one to the plate the emails
+  // give now replaces the steps; any other (a plate corrected later) is still listed.
+  const doneChanges = proposal?.done_changes ?? [];
+  const done =
+    doneChanges.find((d) => !!proposal?.plate && normalizePlate(d.new_vehicle.plate) === proposal.plate.normalized) ??
+    null;
 
   const chosen = proposal?.allocations.find((a) => a.allocation_id === proposal.allocation_id) ?? null;
 
@@ -795,9 +763,10 @@ export function VehicleChangeCard({
               )}
             </dd>
           </dl>
-          {done ? (
-            <Alert type="success" showIcon title={doneText(done)} />
-          ) : proposal.steps.length === 0 ? (
+          {doneChanges.map((d) => (
+            <Alert key={d.allocation_id + d.changed_at} type="success" showIcon title={doneText(d)} />
+          ))}
+          {done ? null : proposal.steps.length === 0 ? (
             <Alert type="success" showIcon title="Ready: staff can approve as proposed." />
           ) : (
             proposal.steps.map((s) => (

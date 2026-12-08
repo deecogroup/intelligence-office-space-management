@@ -264,9 +264,12 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
   `change_vehicle`; the request status is not changed there (sending, US-17, does it).
   An administrator naming a colleague's vehicle when that colleague has no space gets a
-  `blocked` step saying it would be a transfer (DC-84). Approving does not mark the request:
-  the staff app shows the change as done when the new plate is the latest vehicle on a space
-  and was saved after the request came in (`findDoneChanges` in `vehicle-change.tsx`).
+  `blocked` step saying it would be a transfer (DC-84). Approving does not change the
+  request's status; the change records the request instead (DC-88): `change_vehicle` saves
+  `source_request_id` on the vehicle history row, and the proposal's `done_changes`
+  (`parking.list_request_vehicle_changes`) lists what was approved from this request (space,
+  old and new vehicle, card action, date, who, when). The staff app shows those as done; a
+  change made in the admin portal or from another request is never listed.
 - Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now in
   the emails, else an owner's name, else, for a sender who is a member (not an
   administrator) with exactly one space, that space, but only when the emails name no one
