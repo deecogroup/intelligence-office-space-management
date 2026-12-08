@@ -1204,3 +1204,36 @@ class TestInvoiceDates:
             set_tenant(session, BEBEE)
             billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
         assert captured.get("invoice_number") == notice_number
+
+
+class TestVehicleChangeShownOnLine:
+    def test_a_mid_month_vehicle_change_shows_old_to_new_on_the_line(
+        self, priced: TestClient, monkeypatch
+    ):
+        """US-10 vehicle change inside the billed month: the allocation line names both plates
+        as 'old -> new' (one month's fee either way), so staff and the customer see the change."""
+        _generate(priced)
+        lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
+        company_id = uuid.UUID(_detail(priced, lotus["id"])["company_id"])
+
+        row = SimpleNamespace(
+            company_id=company_id,
+            vehicle_type="scooter",
+            plate="59-Z2 999.99",
+            member_name="Người giữ chỗ",
+            space_number="S1-09",
+            start_date=date(2026, 11, 1),
+            end_date=None,
+            period_plates=["59-Z1 111.11", "59-Z2 999.99"],
+        )
+        monkeypatch.setattr(parking_service, "list_vehicles", lambda *a, **k: [row])
+        monkeypatch.setattr(parking_service, "list_card_fee_lines", lambda *a, **k: [])
+
+        _generate(priced)  # rebuild the draft from the (patched) source data
+        allocation_lines = [
+            ln for ln in _detail(priced, lotus["id"])["lines"] if ln["line_type"] == "allocation"
+        ]
+        assert len(allocation_lines) == 1
+        line = allocation_lines[0]
+        assert "59-Z1 111.11 → 59-Z2 999.99" in line["description"]
+        assert line["billing_unit"] == "full_month"  # a mid-month change is still one month

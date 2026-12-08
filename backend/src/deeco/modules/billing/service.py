@@ -430,7 +430,12 @@ def generate_notices(
 
     # Collect all active allocations in the billing period (pagination-safe limit).
     vehicles = parking.list_vehicles(
-        session, tenant_id, on_date=billing_month, to_date=last_day, limit=10_000
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        limit=10_000,
+        with_period_plates=True,
     )
     # Card replacement fees for this billing month.
     card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
@@ -633,7 +638,10 @@ def _computed_line_rows(
 
         # Use the configured billing VAT rate for allocation lines (not the hardcoded 10%).
         amt, vat_amt, total = calculate_line(rates[rate_key], billing_vat)
-        desc = f"{v.plate} ({v.member_name})"
+        # Show a US-10 vehicle change made during the billed month as "old plate -> new plate"
+        # (the fee is one month either way); a space with no change keeps its single plate.
+        plates = getattr(v, "period_plates", None) or [v.plate]
+        desc = f"{' → '.join(plates)} ({v.member_name})"
         if getattr(v, "space_number", None):
             desc += f" · {v.space_number}"
         rows.append(
@@ -1846,6 +1854,7 @@ def _priced_monthly_vehicles(
         tenant_id,
         on_date=billing_month,
         to_date=last_day,
+        with_period_plates=True,
         company_id=company_id,
         limit=10_000,
     )
@@ -2703,7 +2712,12 @@ def sync_month_from_parking(
     billing_vat = _billing_vat_rate(session, tenant_id)
 
     vehicles = parking.list_vehicles(
-        session, tenant_id, on_date=billing_month, to_date=last_day, limit=10_000
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        limit=10_000,
+        with_period_plates=True,
     )
     card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
     vehicles_by_company: dict[uuid.UUID, list] = defaultdict(list)
@@ -2861,7 +2875,12 @@ def notices_out_of_sync(
     }
     billing_vat = _billing_vat_rate(session, tenant_id)
     vehicles = parking.list_vehicles(
-        session, tenant_id, on_date=billing_month, to_date=last_day, limit=10_000
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        limit=10_000,
+        with_period_plates=True,
     )
     card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
     vehicles_by_company: dict[uuid.UUID, list] = defaultdict(list)
