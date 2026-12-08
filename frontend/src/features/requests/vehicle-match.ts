@@ -3,8 +3,8 @@ import type { Extracted, MessageRead } from "./types";
 
 /**
  * Which of the customer's current vehicles a change is about (US-10 to US-12), worked out by
- * code from the customer's emails: the plates parked now written in the newest email that
- * writes any, else the owners' names (the ones the AI read, or, when it read none, holders'
+ * code from the customer's emails: the plates parked now and the space numbers (#87) written
+ * in the newest email that writes any, plates first, else the owners' names (the ones the AI read, or, when it read none, holders'
  * names written in an email), counted only for an owner with one vehicle; else the sender's
  * own space when the sender is a member (not an administrator) with exactly one (DC-84). An
  * email may name several vehicles (cancel two spaces); the company's only vehicle needs no
@@ -13,9 +13,15 @@ import type { Extracted, MessageRead } from "./types";
  * keep the two in step.
  */
 
-type Row = { allocation_id: string; plate: string; member_name?: string | null; member_id?: string };
+type Row = {
+  allocation_id: string;
+  plate: string;
+  member_name?: string | null;
+  member_id?: string;
+  space_number?: string | null;
+};
 
-type FoundBy = "plate" | "owner" | "sender" | "only";
+type FoundBy = "plate" | "space" | "owner" | "sender" | "only";
 
 export type VehicleMatch<T extends Row> = { rows: T[]; by: FoundBy | null };
 
@@ -45,6 +51,20 @@ export function readPlates(extracted: Extracted | null): Set<string> {
   );
 }
 
+/**
+ * A space number as a customer writes it: case, spaces, dots and dashes aside ("C1-02",
+ * "c1 02", "C102"), never inside a longer word or plate. Null for a number too plain to look
+ * for (it needs a letter and a digit, three characters at least).
+ */
+function spacePattern(number: string | null | undefined): RegExp | null {
+  const parts = (number ?? "").match(/[A-Za-z0-9]+/g) ?? [];
+  const joined = parts.join("");
+  if (joined.length < 3 || !/[A-Za-z]/.test(joined) || !/\d/.test(joined)) return null;
+  // The parts are letters and digits only, so nothing in them needs escaping.
+  const body = parts.join(String.raw`[\s._/-]*`);
+  return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "i");
+}
+
 export function matchVehicles<T extends Row>(
   rows: T[],
   messages: MessageRead[],
@@ -70,7 +90,14 @@ export function matchVehicles<T extends Row>(
       .filter(({ plate }) => !newPlates.has(plate) && plate.length >= 6 && flat.includes(plate))
       .sort((a, b) => flat.indexOf(a.plate) - flat.indexOf(b.plate))
       .map(({ r }) => r);
-    if (hits.length > 0) return { rows: hits, by: "plate" };
+    const spaces = rows
+      .filter((r) => !hits.includes(r))
+      .map((r) => ({ r, at: spacePattern(r.space_number)?.exec(text)?.index ?? -1 }))
+      .filter(({ at }) => at >= 0)
+      .sort((a, b) => a.at - b.at)
+      .map(({ r }) => r);
+    if (hits.length > 0) return { rows: [...hits, ...spaces], by: "plate" };
+    if (spaces.length > 0) return { rows: spaces, by: "space" };
   }
 
   const owners = [extracted?.vehicle_owner, ...(extracted?.vehicles ?? []).map((v) => v.vehicle_owner)]

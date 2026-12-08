@@ -3,8 +3,10 @@
 Worked out by code, never by the AI, from the customer's emails and Parking and Directory:
 
 - Which vehicle: the company has several vehicles with a space and the emails name none of
-  them, neither by a plate parked now nor by the owner's name, and the sender does not hold
-  exactly one space themselves: the reply asks for one. An email may name several (cancel
+  them, neither by a plate parked now, nor by a space number (#87), nor by the owner's name,
+  and the sender does not hold exactly one space themselves: the reply asks for the current
+  plate or the space number, and the owner's name only when no one at the company holds
+  several spaces (then a name does not say which). An email may name several (cancel
   two spaces, change two scooters): each is found, and nothing is asked. A member (not an
   administrator) with one space means that space (DC-84), as the Change vehicle proposal
   already takes it, unless the emails name a plate.
@@ -44,30 +46,19 @@ KINDS: dict[str, str] = {
 }
 
 # Customer-facing, in the reply language; `**` is bold in the sent email (`rich_text.py`).
-WHICH_VEHICLE: dict[str, dict[str, str]] = {
+# What the question is about, per kind of change.
+_WHICH_SUBJECT: dict[str, dict[str, str]] = {
     "vehicle": {
-        "vi": "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
-        "về phương tiện cần thay thế, cụ thể là **biển số xe hiện đang đăng ký** gửi tại bãi "
-        "hoặc **họ và tên chủ phương tiện**.",
-        "en": "Please kindly provide the details of the vehicle to be replaced by specifying "
-        "either its **current license plate number** or the **full name of the registered "
-        "vehicle owner**.",
+        "vi": "về phương tiện cần thay thế",
+        "en": "of the vehicle to be replaced",
     },
     "adjust": {
-        "vi": "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
-        "về phương tiện có chỗ đậu cần điều chỉnh, cụ thể là **biển số xe hiện đang đăng ký** "
-        "gửi tại bãi hoặc **họ và tên chủ phương tiện**.",
-        "en": "Please kindly provide the details of the vehicle whose space is to be adjusted "
-        "by specifying either its **current license plate number** or the **full name of the "
-        "registered vehicle owner**.",
+        "vi": "về phương tiện có chỗ đậu cần điều chỉnh",
+        "en": "of the vehicle whose space is to be adjusted",
     },
     "cancel": {
-        "vi": "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
-        "về phương tiện có chỗ đậu cần hủy, cụ thể là **biển số xe hiện đang đăng ký** gửi "
-        "tại bãi hoặc **họ và tên chủ phương tiện**.",
-        "en": "Please kindly provide the details of the vehicle whose space is to be cancelled "
-        "by specifying either its **current license plate number** or the **full name of the "
-        "registered vehicle owner**.",
+        "vi": "về phương tiện có chỗ đậu cần hủy",
+        "en": "of the vehicle whose space is to be cancelled",
     },
 }
 
@@ -93,6 +84,31 @@ NO_SPACE: dict[str, dict[str, str]] = {
         "the space** to be cancelled.",
     },
 }
+
+
+def which_vehicle(kind: str, language: str, *, with_owner: bool = True) -> str:
+    """The "which vehicle" question (#87): the current plate or the space number, and the
+    owner's full name when that alone says which."""
+    subject = _WHICH_SUBJECT[kind][language]
+    if language == "vi":
+        asked = (
+            "**biển số xe hiện đang đăng ký** gửi tại bãi, **số chỗ đậu** hoặc **họ và tên "
+            "chủ phương tiện**"
+            if with_owner
+            else "**biển số xe hiện đang đăng ký** gửi tại bãi hoặc **số chỗ đậu**"
+        )
+        return (
+            "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
+            f"{subject}, cụ thể là {asked}."
+        )
+    asked = (
+        "its **current license plate number**, its **parking space number**, or the **full "
+        "name of the registered vehicle owner**"
+        if with_owner
+        else "either its **current license plate number** or its **parking space number**"
+    )
+    return f"Please kindly provide the details {subject} by specifying {asked}."
+
 
 NEW_VEHICLE: dict[str, dict[str, str]] = {
     "car": {
@@ -149,7 +165,8 @@ def questions(
         if unparked:
             plates = ", ".join(f"**{plate}**" for plate in unparked)
             return [NO_SPACE[kind][language].format(plates=plates)]
-        return [WHICH_VEHICLE[kind][language]]
+        shared = len({r.member_id for r in rows}) < len(rows)
+        return [which_vehicle(kind, language, with_owner=not shared)]
     if kind == "adjust" and any(
         _needs_new_vehicle(session, request, chosen, extracted, rows) for chosen in found
     ):
@@ -179,8 +196,9 @@ def match_vehicles(
     new_plate_read: bool = False,
     sender_member_id: uuid.UUID | None = None,
 ) -> list[ParkedVehicle]:
-    """The vehicles the emails name, newest email first: the plates parked now written in
-    the newest email that writes any, in the order written; else the owners' names (the
+    """The vehicles the emails name, newest email first: the plates parked now and the space
+    numbers (#87) written in the newest email that writes any, plates first, each in the
+    order written; else the owners' names (the
     ones the AI read, or, when it read none, holders' names in the text), counted only for
     an owner with one vehicle; else the sender's own space when they hold exactly one
     (DC-84). The company's only vehicle when it has one. Empty when none is found.
@@ -203,8 +221,17 @@ def match_vehicles(
             and len(plate) >= _MIN_PLATE
             and plate in flat
         ]
-        if hits:
-            return [r for _, r in sorted(hits, key=lambda hit: hit[0])]
+        found = [r for _, r in sorted(hits, key=lambda hit: hit[0])]
+        spaces = sorted(
+            (match.start(), r)
+            for r in rows
+            if r not in found
+            and (pattern := _space_pattern(getattr(r, "space_number", None))) is not None
+            and (match := pattern.search(text)) is not None
+        )
+        found += [r for _, r in spaces]
+        if found:
+            return found
 
     owners = [extracted.vehicle_owner] if extracted and extracted.vehicle_owner else []
     owners += [
@@ -253,6 +280,18 @@ def named_without_space(
         if hits:
             return list(dict.fromkeys(plate for _, plate in hits))
     return []
+
+
+def _space_pattern(number: str | None) -> re.Pattern[str] | None:
+    """A space number as a customer writes it: case, spaces, dots and dashes aside ("C1-02",
+    "c1 02", "C102"), never inside a longer word or plate. None for a number too plain to
+    look for (it needs a letter and a digit, three characters at least)."""
+    parts = re.findall(r"[A-Za-z0-9]+", number or "")
+    joined = "".join(parts)
+    if len(joined) < 3 or not re.search(r"[A-Za-z]", joined) or not re.search(r"\d", joined):
+        return None
+    body = r"[\s._/-]*".join(re.escape(p) for p in parts)
+    return re.compile(rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])", re.IGNORECASE)
 
 
 def _needs_new_vehicle(

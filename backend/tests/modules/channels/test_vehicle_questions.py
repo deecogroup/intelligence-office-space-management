@@ -36,13 +36,16 @@ from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.channels.vehicle_questions import (
     NEW_VEHICLE,
     NO_SPACE,
-    WHICH_VEHICLE,
     match_vehicle,
     match_vehicles,
+    which_vehicle,
 )
 from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import VehicleCreate
 from deeco.modules.parking import seed as parking_seed
+from deeco.modules.parking import service as parking
+from deeco.modules.parking.models import Space
+from deeco.modules.parking.schemas import AllocationCreate
 
 from .conftest import T0
 
@@ -119,8 +122,8 @@ def test_cancel_naming_a_plate_asks_nothing(bebee: Session) -> None:
 def test_cancel_naming_no_vehicle_asks_which_one(bebee: Session) -> None:
     draft = email(bebee, "Chào BQL, công ty muốn hủy một chỗ gửi xe từ ngày 31/12/2026.")
     assert draft.instruction in replies.ASK_INSTRUCTIONS
-    assert WHICH_VEHICLE["cancel"]["vi"] in draft.body
-    assert draft.body.count(WHICH_VEHICLE["cancel"]["vi"]) == 1
+    assert which_vehicle("cancel", "vi") in draft.body
+    assert draft.body.count(which_vehicle("cancel", "vi")) == 1
 
 
 def test_english_change_naming_no_vehicle_asks_in_english(bebee: Session) -> None:
@@ -130,7 +133,7 @@ def test_english_change_naming_no_vehicle_asks_in_english(bebee: Session) -> Non
         subject="Change vehicle",
     )
     assert draft.instruction in replies.ASK_INSTRUCTIONS
-    assert WHICH_VEHICLE["vehicle"]["en"] in draft.body
+    assert which_vehicle("vehicle", "en") in draft.body
 
 
 def test_change_naming_the_owner_asks_no_vehicle_question(bebee: Session) -> None:
@@ -139,7 +142,7 @@ def test_change_naming_the_owner_asks_no_vehicle_question(bebee: Session) -> Non
         "Chào BQL, đổi xe ô tô sang Toyota Vios biển 51K-222.33 từ ngày 01/12/2026.\n"
         "Chủ xe: Trần Thị Bình",
     )
-    assert WHICH_VEHICLE["vehicle"]["vi"] not in draft.body
+    assert which_vehicle("vehicle", "vi") not in draft.body
     assert draft.instruction == replies.DEFAULT_INSTRUCTION
 
 
@@ -151,7 +154,7 @@ def test_a_member_with_one_space_is_not_asked_which_vehicle(bebee: Session) -> N
         subject="Đổi xe",
         sender="giang@acme.example",
     )
-    assert WHICH_VEHICLE["vehicle"]["vi"] not in draft.body
+    assert which_vehicle("vehicle", "vi") not in draft.body
     assert draft.instruction == replies.DEFAULT_INSTRUCTION
 
 
@@ -195,7 +198,7 @@ def test_adjust_to_another_type_asks_for_the_new_vehicle(bebee: Session) -> None
     )
     assert draft.instruction in replies.ASK_INSTRUCTIONS
     assert NEW_VEHICLE["scooter"]["vi"] in draft.body
-    assert WHICH_VEHICLE["adjust"]["vi"] not in draft.body
+    assert which_vehicle("adjust", "vi") not in draft.body
 
 
 def test_adjust_within_the_same_type_asks_nothing(bebee: Session) -> None:
@@ -211,7 +214,7 @@ def test_cancel_naming_two_plates_asks_nothing(bebee: Session) -> None:
         bebee,
         "Chào BQL, hủy chỗ gửi xe của 2 xe sau từ ngày 31/12/2026:\n- 51A-123.45\n- 59-B1 234.56",
     )
-    assert WHICH_VEHICLE["cancel"]["vi"] not in draft.body
+    assert which_vehicle("cancel", "vi") not in draft.body
     assert draft.instruction == replies.DEFAULT_INSTRUCTION
 
 
@@ -236,7 +239,7 @@ def test_cancel_naming_a_plate_without_a_space_says_so(bebee: Session) -> None:
     _add_unparked_vehicle(bebee)
     draft = email(bebee, "Chào BQL, hủy chỗ gửi xe biển 59G2 129.97 từ ngày 31/12/2026.")
     assert draft.instruction in replies.ASK_INSTRUCTIONS
-    assert WHICH_VEHICLE["cancel"]["vi"] not in draft.body
+    assert which_vehicle("cancel", "vi") not in draft.body
     assert NO_SPACE["cancel"]["vi"].format(plates="**59G2-129.97**") in draft.body
 
 
@@ -257,7 +260,7 @@ def test_a_member_naming_a_plate_without_a_space_is_told_not_given_their_own(
 def test_cancel_naming_another_company_plate_asks_which_one(bebee: Session) -> None:
     """A plate in no Directory vehicle of the company is not told about."""
     draft = email(bebee, "Chào BQL, hủy chỗ gửi xe biển 59G2-999.11 từ ngày 31/12/2026.")
-    assert WHICH_VEHICLE["cancel"]["vi"] in draft.body
+    assert which_vehicle("cancel", "vi") in draft.body
 
 
 def test_change_naming_a_plate_without_a_space_asks_which_one(bebee: Session) -> None:
@@ -268,12 +271,14 @@ def test_change_naming_a_plate_without_a_space_asks_which_one(bebee: Session) ->
         "Chào BQL, đổi xe sang Honda Vision biển 59G2-129.97 từ ngày 01/12/2026.",
         subject="Đổi xe",
     )
-    assert WHICH_VEHICLE["vehicle"]["vi"] in draft.body
+    assert which_vehicle("vehicle", "vi") in draft.body
     assert "59G2-129.97**" not in draft.body
 
 
-def row(plate: str, owner: str) -> SimpleNamespace:
-    return SimpleNamespace(allocation_id=uuid.uuid4(), plate=plate, member_name=owner)
+def row(plate: str, owner: str, space: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        allocation_id=uuid.uuid4(), plate=plate, member_name=owner, space_number=space
+    )
 
 
 ROWS = [
@@ -333,6 +338,67 @@ def test_the_senders_one_space_is_meant_when_none_is_named() -> None:
     assert match_vehicles([*rows, binh_two], naming, None, sender_member_id=giang) == []
 
 
+def test_match_by_space_number_written_any_way() -> None:
+    """#87: the space number, as written ("C1-02", "c1 02", "C102"), finds its vehicle."""
+    rows = [
+        row("51A-123.45", "Nguyễn Văn Anh", "C1-01"),
+        row("51D-444.55", "Nguyễn Văn Anh", "C2-01"),
+        row("59-B1 234.56", "Đặng Hoàng Giang", "B01-S-0001"),
+    ]
+    for text in ("đổi xe ở chỗ C2-01 sang 51K-222.33", "space c2 01 please", "chỗ C201"):
+        assert match_vehicles(rows, [text], None) == [rows[1]], text
+    assert match_vehicles(rows, ["switch my space B01-S-0001"], None) == [rows[2]]
+    # Not inside a longer word or plate; a plate written in the same email comes first.
+    assert match_vehicles(rows, ["xe 51C2-0199"], None) == []
+    assert match_vehicles(rows, ["chỗ C2-01 và xe 59-B1 234.56"], None) == [rows[2], rows[1]]
+
+
+def test_a_plain_space_number_is_not_looked_for() -> None:
+    """A number with no letter ("12") would match dates and amounts."""
+    rows = [row("51A-123.45", "Anh", "12"), row("51G-678.90", "Bình", "13")]
+    assert match_vehicles(rows, ["từ ngày 12/12"], None) == []
+
+
+def test_the_question_leaves_out_the_owner_when_one_person_holds_several(
+    bebee: Session,
+) -> None:
+    """#87: Anh holds C1-01 and a second space, so a name would not say which: the question
+    asks for the plate or the space number only."""
+    anh = directory.find_member_by_email(bebee, BEBEE, "anh@acme.example")
+    assert anh is not None
+    car = directory.create_vehicle(
+        bebee,
+        BEBEE,
+        VehicleCreate(member_id=anh.id, plate="51D-444.55", vehicle_type="car"),
+        "staff",
+    )
+    space = bebee.scalar(select(Space).where(Space.tenant_id == BEBEE, Space.number == "C1-05"))
+    assert space is not None
+    parking.create_allocation(
+        bebee,
+        BEBEE,
+        AllocationCreate(
+            vehicle_id=car.id,
+            space_id=space.id,
+            start_date=parking.tenant_today() - timedelta(days=10),
+            issue_card=False,
+            confirm_short_notice=True,
+        ),
+        "staff",
+    )
+    bebee.commit()
+    draft = email(bebee, "Chào BQL, công ty muốn hủy một chỗ gửi xe từ ngày 31/12/2026.")
+    assert which_vehicle("cancel", "vi", with_owner=False) in draft.body
+    assert "họ và tên chủ phương tiện" not in draft.body
+
+
+def test_the_question_asks_for_the_space_number_too() -> None:
+    for kind in ("vehicle", "adjust", "cancel"):
+        assert "**số chỗ đậu**" in which_vehicle(kind, "vi")
+        assert "**parking space number**" in which_vehicle(kind, "en")
+        assert "owner" not in which_vehicle(kind, "en", with_owner=False)
+
+
 def test_the_only_vehicle_needs_no_naming() -> None:
     assert match_vehicle(ROWS[:1], ["please cancel"], None) is ROWS[0]
 
@@ -356,7 +422,7 @@ def test_the_question_goes_out_and_the_customer_answer_completes_the_request(
         assert first.instruction in replies.ASK_INSTRUCTIONS
         assert len(mailbox.sent) == 1
         asked = mailbox.sent[0][2]
-        assert WHICH_VEHICLE["vehicle"]["vi"].replace("**", "") in _plain_text(asked.body)
+        assert which_vehicle("vehicle", "vi").replace("**", "") in _plain_text(asked.body)
         request = service.get_request(bebee, BEBEE, first.request_id)
         assert request.status == statuses.NEEDS_INFO
 
@@ -390,7 +456,7 @@ def test_the_question_goes_out_and_the_customer_answer_completes_the_request(
     )
     assert second is not None and second.id != first.id
     assert second.instruction == replies.DEFAULT_INSTRUCTION
-    assert WHICH_VEHICLE["vehicle"]["vi"] not in (second.body or "")
+    assert which_vehicle("vehicle", "vi") not in (second.body or "")
     # The acknowledgement went out too: two emails in the thread, the request back with staff.
     assert len(mailbox.sent) == 2
     assert service.get_request(bebee, BEBEE, first.request_id).status == statuses.NEEDS_REVIEW

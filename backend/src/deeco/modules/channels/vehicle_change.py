@@ -7,8 +7,9 @@ a proposal for staff, in code and without writing anything:
 - the new plate is looked up in Directory (`find_vehicle_by_plate`); when it is not there,
   the proposal says which vehicle to create (same owner as the space);
 - the space is the holder's current allocation: the new vehicle's owner; for a plate not in
-  Directory, the owner the email names (#85), else the sender; with several, staff choose
-  (`allocation_id`);
+  Directory, the owner the email names (#85), else the sender; with several, the one the
+  emails name by its plate or space number (#87, `vehicle_questions.match_vehicles`), else
+  staff choose (`allocation_id`);
 - the sender's role is checked (`check_permission`, Change vehicle): against the new vehicle,
   or, for a colleague's plate not in Directory, against the vehicle now on their space;
 - Parking's `preview_vehicle_change` gives the card, the stock and any reason the change
@@ -32,7 +33,12 @@ from deeco.modules.channels.schemas import (
     ProposalStep,
     VehicleChangeProposal,
 )
-from deeco.modules.channels.vehicle_questions import _has_words, _plain
+from deeco.modules.channels.vehicle_questions import (
+    _customer_texts,
+    _has_words,
+    _plain,
+    match_vehicles,
+)
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import CardAction, VehicleSummary
@@ -136,6 +142,12 @@ def propose(
             )
         )
         return proposal(new_vehicle=_summary(new_vehicle), permission=permission)
+    if allocation_id is None and len(allocations) > 1:
+        named = match_vehicles(
+            allocations, _customer_texts(session, request), extracted, new_plate_read=True
+        )
+        if len(named) == 1:
+            allocation_id = named[0].allocation_id
     chosen = _choose(allocations, allocation_id, steps)
     if new_vehicle is None and holder_id != request.member_id and allocations:
         # The vehicle now on the colleague's space decides (CONFIRM #44): an administrator
