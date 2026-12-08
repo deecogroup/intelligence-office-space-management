@@ -335,6 +335,8 @@ class RequestRead(BaseModel):
     status_reason: str | None
     sender_external_id: str
     member_id: uuid.UUID | None
+    # The sender's role in Directory ("administrator" or "member"); None when unknown.
+    member_role: str | None = None
     company_id: uuid.UUID | None
     company_name: str | None = None
     created_at: datetime
@@ -857,6 +859,8 @@ ProposalStepCode = Literal[
     "effective_date_suggested",
     "blocked",
     "confirm",
+    # DC-84: the "new" plate is the vehicle on the space now (just approved, or misread).
+    "same_vehicle",
 ]
 
 

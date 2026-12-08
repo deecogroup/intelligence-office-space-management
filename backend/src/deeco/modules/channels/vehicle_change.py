@@ -113,6 +113,18 @@ def propose(
     if new_vehicle is not None and permission is not None and permission.allowed:
         holder_id = new_vehicle.member_id
     allocations = _held_by(session, tenant_id, holder_id, today)
+    if new_vehicle is not None and holder_id != request.member_id and not allocations:
+        # DC-84: an administrator names a colleague's vehicle and the colleague has no
+        # space, so the sender means their own space: that is a transfer, not a change.
+        steps.append(
+            _step(
+                "blocked",
+                f"Xe {new_vehicle.plate_raw} thuộc {new_vehicle.member.full_name}, người này "
+                "không có chỗ đậu nào đang dùng. Đổi sang xe của người khác là chuyển nhượng "
+                "chỗ, chưa hỗ trợ.",
+            )
+        )
+        return proposal(new_vehicle=_summary(new_vehicle), permission=permission)
     chosen = _choose(allocations, allocation_id, steps)
 
     to_create = None
@@ -132,7 +144,19 @@ def propose(
         )
 
     review = None
-    if chosen is not None and effective is not None:
+    if chosen is not None and new_vehicle is not None and chosen.vehicle_id == new_vehicle.id:
+        # DC-84: the "new" plate is the vehicle on the space now. Either the change was just
+        # approved, or the email gave the plate in use: say which to check, not only that
+        # Parking refuses it.
+        steps.append(
+            _step(
+                "same_vehicle",
+                f"{plate.text} đã là xe đang dùng chỗ {chosen.space_number}. Nếu vừa duyệt đổi "
+                "xe thì không cần làm gì thêm; nếu chưa, có thể email ghi biển số xe đang dùng: "
+                "hỏi lại khách biển số xe mới.",
+            )
+        )
+    elif chosen is not None and effective is not None:
         review = parking.preview_vehicle_change(
             session,
             tenant_id,

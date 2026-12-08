@@ -413,8 +413,17 @@ function ReplacementDone({
 
 const LANGUAGE_NAMES = { vi: "Tiếng Việt", en: "English" } as const;
 
-export function DraftTabs({ drafts }: { drafts: ConfirmationDraft[] }) {
-  const [texts, setTexts] = useState(() => Object.fromEntries(drafts.map((d) => [d.language, d.body])));
+/**
+ * The confirmation drafts, one tab each; the first is the customer's language. Parking puts
+ * the Directory language first; `language` (the request's email, DC-84) wins when given, so
+ * a customer who wrote in English gets the English tab first.
+ */
+export function DraftTabs({ drafts: given, language }: { drafts: ConfirmationDraft[]; language?: string | null }) {
+  const drafts = useMemo(
+    () => (language ? [...given.filter((d) => d.language === language), ...given.filter((d) => d.language !== language)] : given),
+    [given, language],
+  );
+  const [texts, setTexts] = useState(() => Object.fromEntries(given.map((d) => [d.language, d.body])));
   const { message } = App.useApp();
   const items = useMemo(
     () =>

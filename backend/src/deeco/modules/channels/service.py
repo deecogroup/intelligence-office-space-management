@@ -1214,6 +1214,11 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         if request.company_id
         else None
     )
+    member = (
+        directory_service.get_member(session, tenant_id, request.member_id)
+        if request.member_id
+        else None
+    )
     return RequestRead(
         id=request.id,
         request_number=request.request_number,
@@ -1222,6 +1227,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         status_reason=status_reason,
         sender_external_id=request.sender_external_id,
         member_id=request.member_id,
+        member_role=member.role if member else None,
         company_id=request.company_id,
         company_name=company.name if company else None,
         handled_note=request.handled_note,

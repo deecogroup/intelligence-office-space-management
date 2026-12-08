@@ -331,6 +331,8 @@ export type RequestDetail = {
   status_reason: string | null;
   sender_external_id: string;
   member_id: string | null;
+  /** The sender's role in Directory; null when the sender is not a known member. */
+  member_role?: "administrator" | "member" | null;
   company_id: string | null;
   company_name: string | null;
   created_at: string;
