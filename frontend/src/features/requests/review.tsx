@@ -15,7 +15,7 @@ import {
 } from "@/features/parking/missing";
 import { SpaceSwapPanel } from "@/features/parking/space-swap";
 import { type ParkedVehicle, localToday } from "@/features/parking/types";
-import type { CardAction } from "@/features/parking/vehicle-change";
+import { type CardAction, type DoneChange, doneText, findDoneChanges } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { VehicleListItem } from "@/features/directory/types";
 import { StatusChip } from "./chips";
@@ -240,6 +240,31 @@ function ReviewChange(props: ScreenProps) {
     ).then(setAllocations);
   }, [tenantId, detail.company_id, reload]);
 
+  // DC-84: Change vehicle already approved for this request: the new plates now parked,
+  // shown as done instead of "missing" (approving does not mark the request).
+  const newPlateKeys = [e?.plate, ...(e?.vehicles ?? []).map((v) => v.plate)]
+    .map((p) => p?.normalized)
+    .filter((p): p is string => !!p);
+  const plateKey = newPlateKeys.join(",");
+  // The answer, with the vehicle list it was worked out from (stale once that reloads).
+  const [doneFound, setDoneFound] = useState<{ for: Allocation[]; done: Record<string, DoneChange> } | null>(null);
+  useEffect(() => {
+    if (tab !== "vehicle" || !allocations || !plateKey) return;
+    let current = true;
+    findDoneChanges(tenantId, allocations, plateKey.split(","), detail.created_at)
+      .then((done) => current && setDoneFound({ for: allocations, done }))
+      .catch(() => current && setDoneFound({ for: allocations, done: {} }));
+    return () => {
+      current = false;
+    };
+  }, [tab, tenantId, allocations, plateKey, detail.created_at]);
+  const doneChanges = doneFound && doneFound.for === allocations ? doneFound.done : {};
+  // Approved on this page just now: keep its summary and confirmation drafts on screen.
+  const doneEarlier = Object.fromEntries(
+    Object.entries(doneChanges).filter(([, d]) => !approvedBy.vehicle[d.row.allocation_id]),
+  );
+  const allDone = newPlateKeys.length > 0 && newPlateKeys.every((p) => doneEarlier[p]);
+
   // Adjust space: what the company holds per type and what its lease still allows, counted
   // by Parking as the lease-limit check counts them (holds for requests included).
   const [lease, setLease] = useState<Lease | null>(null);
@@ -264,7 +289,11 @@ function ReviewChange(props: ScreenProps) {
 
   // The vehicles the emails name (plates parked now, else owners' names), worked out again
   // when a customer reply comes in. Staff can still choose others, add or remove one.
-  const found = allocations ? matchVehicles(allocations, detail.messages, e, tab === "vehicle") : null;
+  // A member (not an administrator) with one space means that space (DC-84).
+  const memberSender = detail.member_role === "member" ? detail.member_id : null;
+  const found = allocations
+    ? matchVehicles(allocations, detail.messages, e, tab === "vehicle", memberSender)
+    : null;
   const foundIds = found?.rows.map((r) => r.allocation_id) ?? [];
   const picks: (string | null)[] = staffPicks ?? (foundIds.length > 0 ? foundIds : [null]);
   const pickedRows = picks.map((id) => allocations?.find((a) => a.allocation_id === id) ?? null);
@@ -440,7 +469,7 @@ function ReviewChange(props: ScreenProps) {
           .map((item) => (
             <div key={item.key} className="sr-mt">
               <p className="sr-note">Confirmation for {item.label}: check it, then send it in the reply.</p>
-              <DraftTabs drafts={done[item.key].drafts} />
+              <DraftTabs drafts={done[item.key].drafts} language={detail.language} />
             </div>
           ))}
       </section>
@@ -476,7 +505,9 @@ function ReviewChange(props: ScreenProps) {
               : `Found ${n} vehicles from the plates in the email: ${found.rows.map((r) => formatPlate(r.plate)).join(", ")}.`
             : found.by === "owner"
               ? `Found from the owner's name${n === 1 ? "" : "s"} (${found.rows.map((r) => r.member_name).join(", ")}) in the email.`
-              : `${detail.company_name} has one vehicle with a space.`}
+              : found.by === "sender"
+                ? `The email names no vehicle; ${found.rows[0].member_name ?? "the sender"} has one space, so it is that one.`
+                : `${detail.company_name} has one vehicle with a space.`}
         </p>
       ) : (
         <Alert
@@ -567,10 +598,16 @@ function ReviewChange(props: ScreenProps) {
       {tab === "vehicle" && (
         <Section label="Change vehicle" title="Change the vehicle on an allocation">
           <p className="sr-note">The space, card and fee stay the same. Only the plate changes; it is still one allocation.</p>
-          {vehicleIntro}
-          {allocations && allocations.length > 0 &&
+          {Object.values(doneEarlier).map((d) => (
+            <Alert key={d.row.allocation_id} className="sr-mb" type="success" showIcon title={doneText(d)} />
+          ))}
+          {!allDone && vehicleIntro}
+          {!allDone &&
+            allocations &&
+            allocations.length > 0 &&
             pickedRows.map((row, i) => {
               const { plate, model } = newFor(row, i);
+              if (plate && doneEarlier[plate.normalized]) return null;
               const plateIsParked = !!plate && parkedPlates.has(plate.normalized);
               return vehicleBlock(
                 row,
@@ -609,12 +646,14 @@ function ReviewChange(props: ScreenProps) {
               );
             })}
           <p className="sr-note sr-mt">A change of vehicle type (scooter to car) goes through Adjust space, because the space and fee change.</p>
-          {allocations &&
+          {!allDone &&
+            allocations &&
             allocations.length > 0 &&
             summary(
-              pickedRows.map((row, i) => {
+              pickedRows.flatMap((row, i) => {
                 const { plate, model } = newFor(row, i);
-                return { key: row?.allocation_id ?? `none-${i}`, label: itemLabel(row, i), plan: changePlan(row, plate, model) };
+                if (plate && doneEarlier[plate.normalized]) return [];
+                return [{ key: row?.allocation_id ?? `none-${i}`, label: itemLabel(row, i), plan: changePlan(row, plate, model) }];
               }),
               "Approve vehicle change",
             )}

@@ -263,6 +263,16 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   with `allocation_id` when there are several), `check_permission`, and Parking's
   `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
   `change_vehicle`; the request status is not changed there (sending, US-17, does it).
+  An administrator naming a colleague's vehicle when that colleague has no space gets a
+  `blocked` step saying it would be a transfer (DC-84). Approving does not mark the request:
+  the staff app shows the change as done when the new plate is the latest vehicle on a space
+  and was saved after the request came in (`findDoneChanges` in `vehicle-change.tsx`).
+- Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now in
+  the emails, else an owner's name, else, for a sender who is a member (not an
+  administrator) with exactly one space, that space, but only when the emails name no one
+  (DC-84). Otherwise the reply asks.
+  `RequestRead.member_role` gives the staff app the sender's role for the same rule
+  (`vehicle-match.ts`).
 - Staff replies (US-17 #58, `replying.py`): `send_staff_reply` (`POST /requests/{id}/reply`)
   sends the text staff wrote or edited to the sender of the latest customer email, in the same
   thread, through `outbound.send_reply` (one email per idempotency key; the editor makes one
@@ -323,7 +333,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   after labelling and each reply merge, `directory.service.find_member_by_name`): when
   exactly one active member of the requesting company has the name (case, spacing and
   accents aside; the accented name wins), code fills in their email, so the draft does
-  not ask for it; none or two such members leave it asked for. The
+  not ask for it; none or two such members leave it asked for. A plate that is already an
+  active vehicle of the requesting company takes its brand and model from Directory there
+  too (DC-84), so the draft does not ask for them. A reply that corrects the plate and
+  gives no model drops the earlier model (`analysis.merge`), which belonged to the old
+  plate. The
   owner check's text starts with "Owner:" and names who is meant. On approval
   `approval.owner_of` finds the owner: the active member of the requesting company with
   that email (an email wins over "for me" and over the name), else the one member with

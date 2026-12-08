@@ -274,6 +274,25 @@ def test_an_administrator_may_ask_for_a_colleague(seeded: TestClient) -> None:
     assert body["ready"] is True
 
 
+def test_a_colleagues_vehicle_without_a_space_is_a_transfer(seeded: TestClient) -> None:
+    """DC-84: an administrator names a colleague's vehicle that has no space; the proposal
+    says it would be a transfer, not that the holder has no space."""
+    add_vehicle(seeded, member="em", plate="51M-777.00", vehicle_type="car")
+    body = propose(seeded, request_for(seeded, member="anh", new_plate="51M-777.00")).json()
+    assert body["permission"]["allowed"] is True
+    assert codes(body) == ["blocked"]
+    assert "chuyển nhượng" in body["steps"][0]["message"]
+    assert body["allocations"] == [] and body["ready"] is False
+
+
+def test_the_plate_already_on_the_space_says_what_to_check(seeded: TestClient) -> None:
+    """DC-84: the email's "new" plate is Giang's scooter on S1-01 now (59-B1 234.56)."""
+    body = propose(seeded, request_for(seeded, new_plate="59-B1 234.56")).json()
+    assert codes(body) == ["same_vehicle"]
+    assert "hỏi lại khách biển số xe mới" in body["steps"][0]["message"]
+    assert body["ready"] is False
+
+
 def test_an_unknown_sender_or_missing_plate_stops_early(seeded: TestClient) -> None:
     unknown = propose(seeded, request_for(seeded, member=None)).json()
     assert codes(unknown) == ["unknown_sender"]
