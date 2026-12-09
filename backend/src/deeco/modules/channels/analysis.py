@@ -449,6 +449,10 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
     again, against the day of the reply."""
     before, now = _values(previous), _values(latest)
     kept: dict[str, object] = {f: now[f] if _has_value(now[f]) else before[f] for f in FIELDS}
+    if _other_plate(previous.plate, latest.plate) and latest.vehicle_model is None:
+        # A brand and model belong to their plate: a corrected plate does not keep the
+        # earlier one, which may have come from Directory for the old plate (DC-84).
+        kept["vehicle_model"] = None
     reply_start = latest.start_date
     if reply_start is not None and reply_start.ambiguous and _date_was_asked(previous):
         # Every question about the start date asks for day/month/year (dd/mm/yyyy), so the
@@ -710,13 +714,20 @@ def _merge_vehicles(
 def _merge_vehicle(earlier: VehicleDetails | None, latest: VehicleDetails) -> VehicleDetails:
     if earlier is None:
         return latest
+    merged = {
+        f: getattr(latest, f) if getattr(latest, f) is not None else getattr(earlier, f)
+        for f in VEHICLE_FIELDS
+    }
+    if _other_plate(earlier.plate, latest.plate) and latest.vehicle_model is None:
+        merged["vehicle_model"] = None
     return VehicleDetails(
-        **{
-            f: getattr(latest, f) if getattr(latest, f) is not None else getattr(earlier, f)
-            for f in VEHICLE_FIELDS
-        },
-        owner_is_sender=earlier.owner_is_sender or latest.owner_is_sender,
+        **merged, owner_is_sender=earlier.owner_is_sender or latest.owner_is_sender
     )
+
+
+def _other_plate(earlier: PlateValue | None, latest: PlateValue | None) -> bool:
+    """The reply gives a plate that is not the one the earlier emails gave."""
+    return earlier is not None and latest is not None and earlier.normalized != latest.normalized
 
 
 def _duplicate_plates(vehicles: list[VehicleDetails]) -> list[str]:

@@ -21,6 +21,8 @@ export type ParkedVehicle = {
   /** Fee basis of the first month, and of the last one when an end date is set. */
   first_month: "full" | "half" | null;
   last_month: "full" | "half" | null;
+  /** When it was approved; only on a request's allocations. */
+  approved_at?: string | null;
 };
 
 
@@ -274,7 +276,17 @@ export type Zone = {
   /** US-09: free spaces held for the first customer in the queue. */
   offered_count: number;
   disabled_count: number;
+  /** DC-70: managed by its number of places (`space_count - disabled_count`), not one by one. */
+  capacity_only: boolean;
 };
+
+/** The places a capacity-only zone offers: its spaces in use, not blocked. */
+export function zoneCapacity(zone: Zone) {
+  return zone.space_count - zone.disabled_count;
+}
+
+/** What a bulk space action did: the spaces changed, and those left with the reason. */
+export type SpaceBulkActionResult = { done: string[]; refused: { number: string; reason: string }[] };
 
 export type SpaceHolder = {
   allocation_id: string;
@@ -324,11 +336,14 @@ export function formatDay(value: string) {
 }
 
 /**
- * The Registration tab narrowed to the registrations of one space (who holds it and with which
- * vehicle), and to the company holding it when known.
+ * The Registration tab narrowed to one space (who holds it and with which vehicle): its zone in
+ * the Zone filter, its number in the search box, and the company holding it when known.
  */
-export function spaceRegistrationHref(spaceId: string, companyId?: string | null) {
-  const query = new URLSearchParams({ space: spaceId });
+export function spaceRegistrationHref(
+  space: { zone_id: string; number: string },
+  companyId?: string | null,
+) {
+  const query = new URLSearchParams({ zone: space.zone_id, q: space.number });
   if (companyId) query.set("company", companyId);
   return `/admin/registration?${query}`;
 }

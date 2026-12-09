@@ -6,7 +6,7 @@ payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spaces.
 
 ## Owns
 
-- Tables: `offices_floors`, `offices_floor_plans`, `offices_rooms` (migration 0032).
+- Tables: `offices_floors`, `offices_floor_plans`, `offices_rooms` (migration 0038).
 - Floors: unique name per tenant (case-insensitive, trimmed, inner spaces collapsed), listed
   by `sort_order` then name. `delete_floor` only for a floor with no rooms; its plan goes with it.
 - Plan images: one per floor, the bytes in `offices_floor_plans.data`. `read_plan_image`

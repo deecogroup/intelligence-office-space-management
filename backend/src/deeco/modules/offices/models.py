@@ -1,6 +1,6 @@
 """Office spaces tables (DC-75): floors, their plan images and the rooms marked on them.
 
-Every table carries `tenant_id` with row-level security (migration 0032), a unique
+Every table carries `tenant_id` with row-level security (migration 0038), a unique
 `(tenant_id, id)` and composite foreign keys that include `tenant_id`, so a row can never
 point at another tenant's row. Room leases come with DC-77.
 """

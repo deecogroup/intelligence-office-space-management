@@ -38,10 +38,15 @@ from deeco.modules.parking.schemas import (
     ParkingSettingsUpdate,
     ReplacementPreview,
     ReplacementReason,
+    SpaceBulkActionResult,
+    SpaceBulkDisable,
+    SpaceBulkResult,
     SpaceCreate,
     SpaceDisable,
     SpaceHoldRead,
+    SpaceRangeCreate,
     SpaceRead,
+    SpaceSelection,
     SpaceStatus,
     SwapPreview,
     SwapRequest,
@@ -164,7 +169,8 @@ def update_zone(
 
 @router.delete("/zones/{zone_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_zone(zone_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> Response:
-    """Delete a zone made by mistake; 422 when it already has spaces."""
+    """Delete a zone whose spaces are all free (422 otherwise). One with history is kept
+    as inactive and renamed, hidden from every list."""
     service.delete_zone(session, tenant_id, zone_id, STAFF_ACTOR)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -196,6 +202,39 @@ def list_spaces(
 def add_space(data: SpaceCreate, tenant_id: TenantIdDep, session: SessionDep) -> SpaceRead:
     """Add a numbered space to a zone; 409 when the zone already has that number."""
     return service.add_space(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.post("/spaces/range")
+def add_space_range(
+    data: SpaceRangeCreate, tenant_id: TenantIdDep, session: SessionDep
+) -> SpaceBulkResult:
+    """Add every space from `first` to `last` (e.g. S2-01 to S2-50) to a zone; numbers the
+    zone already has are skipped and listed."""
+    return service.add_space_range(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.post("/spaces/bulk-disable")
+def disable_spaces(
+    data: SpaceBulkDisable, tenant_id: TenantIdDep, session: SessionDep
+) -> SpaceBulkActionResult:
+    """Block several spaces with one reason; those that cannot be blocked are listed."""
+    return service.disable_spaces(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.post("/spaces/bulk-enable")
+def enable_spaces(
+    data: SpaceSelection, tenant_id: TenantIdDep, session: SessionDep
+) -> SpaceBulkActionResult:
+    """Put several blocked spaces back in use."""
+    return service.enable_spaces(session, tenant_id, data, STAFF_ACTOR)
+
+
+@router.post("/spaces/bulk-delete")
+def delete_spaces(
+    data: SpaceSelection, tenant_id: TenantIdDep, session: SessionDep
+) -> SpaceBulkActionResult:
+    """Remove spaces added by mistake; a space with registrations or holds is refused."""
+    return service.delete_spaces(session, tenant_id, data, STAFF_ACTOR)
 
 
 @router.get("/spaces/{space_id}")
