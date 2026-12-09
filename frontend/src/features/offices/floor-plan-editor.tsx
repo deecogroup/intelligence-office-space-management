@@ -3,6 +3,9 @@
 import { type KeyboardEvent, type MouseEvent, type PointerEvent, useRef, useState } from "react";
 import type { Outline, PlanInfo, Point, Room } from "./types";
 
+/** An AI suggestion shown on the plan (DC-76): dashed, until staff keep or discard it. */
+export type PlanSuggestion = { key: string; label: string; outline: Outline };
+
 export type DrawMode = "view" | "rect" | "polygon";
 
 /** A drag shorter than this (fraction of the plan) is a click, not a rectangle. */
@@ -29,7 +32,10 @@ export function FloorPlanEditor({
   rooms,
   selectedId,
   mode,
+  suggestions = [],
+  selectedSuggestion = null,
   onSelect,
+  onSelectSuggestion,
   onShape,
   onCancel,
 }: {
@@ -38,7 +44,10 @@ export function FloorPlanEditor({
   rooms: Room[];
   selectedId: string | null;
   mode: DrawMode;
+  suggestions?: PlanSuggestion[];
+  selectedSuggestion?: string | null;
   onSelect: (room: Room) => void;
+  onSelectSuggestion?: (key: string) => void;
   onShape: (outline: Outline) => void;
   onCancel: () => void;
 }) {
@@ -175,6 +184,30 @@ export function FloorPlanEditor({
               </g>
             );
           })}
+        {suggestions.map((suggestion) => {
+          const [cx, cy] = centre(suggestion.outline);
+          return (
+            <g
+              key={suggestion.key}
+              className={`plan-suggestion${suggestion.key === selectedSuggestion ? " selected" : ""}`}
+              onClick={(event) => {
+                if (mode !== "view") return;
+                event.stopPropagation();
+                onSelectSuggestion?.(suggestion.key);
+              }}
+            >
+              <title>{`AI suggestion: ${suggestion.label}`}</title>
+              <polygon
+                points={toSvg(suggestion.outline)}
+                strokeWidth={2 * unit}
+                strokeDasharray={`${8 * unit} ${5 * unit}`}
+              />
+              <text x={cx} y={cy} fontSize={13 * unit} textAnchor="middle" dominantBaseline="middle">
+                {`AI: ${suggestion.label}`}
+              </text>
+            </g>
+          );
+        })}
         {drag && (
           <rect
             className="plan-draft"

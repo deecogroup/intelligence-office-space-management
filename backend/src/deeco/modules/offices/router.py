@@ -7,18 +7,20 @@ security) and the acting staff user from `StaffUserDep`.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, File, Response, UploadFile, status
+from fastapi import APIRouter, File, Request, Response, UploadFile, status
 
 from deeco.core.database import SessionDep
 from deeco.core.tenancy import TenantIdDep
-from deeco.modules.offices import service
+from deeco.modules.offices import detection, service
 from deeco.modules.offices.schemas import (
+    DetectRoomsResult,
     FloorCreate,
     FloorRead,
     FloorUpdate,
     RoomCreate,
     RoomRead,
     RoomUpdate,
+    SeatRule,
 )
 from deeco.modules.platform.auth import StaffUserDep
 
@@ -99,6 +101,26 @@ def get_plan(
         media_type=content_type,
         headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.get("/seat-rule")
+def seat_rule(request: Request, user: StaffUserDep) -> SeatRule:
+    """The m² per seat the page uses to suggest a room's max seats from its area."""
+    return SeatRule(m2_per_seat=request.app.state.settings.offices_m2_per_seat)
+
+
+@router.post("/floors/{floor_id}/detect-rooms")
+def detect_rooms(
+    floor_id: uuid.UUID,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> DetectRoomsResult:
+    """DC-76: the AI's suggested rooms on the floor's plan. Nothing is saved: staff keep a
+    suggestion by adding the room (or setting a room's outline). 422 with a message when the
+    AI gives no usable answer, so staff draw the rooms themselves; 404 without a plan."""
+    return detection.detect_rooms(session, tenant_id, floor_id, user.id, request.app.state.settings)
 
 
 # Rooms

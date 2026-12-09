@@ -43,17 +43,43 @@
 
 ### 2. Rooms are found by the AI first, then corrected or drawn by staff
 
-- "Detect rooms" sends the plan image to Claude through the shared `call_structured`
-  (one forced tool, timeout, retries, one `llm_calls` row). The tool returns a list of
-  `{label, polygon}` suggestions. Nothing is saved: the page shows them as dashed outlines,
-  and a room exists only when staff press Save. This keeps the rule "the AI never writes data".
+- "Detect rooms (AI)" sends the plan image to Claude (`offices/detection.py`, built in DC-76)
+  and asks for a JSON answer that must match a schema (structured outputs): for each room its
+  label, kind (private office, cowork, meeting room or unknown), the area printed on the plan
+  if any, and its outline. Code then checks every suggestion and drops the ones that cannot be
+  a room (fewer than 3 or more than 50 points, off the plan, a speck). Nothing is saved: the
+  page shows them dashed, and a room exists only when staff add it and fill in its seats and
+  fees. A suggestion with the name of a room staff already added can set that room's outline
+  instead. This keeps the rule "the AI never writes data"; the AI never sets seats, parking or
+  money, and never estimates an area.
 - The plan holds no personal data, so sending it to the AI is within PDPL. Logs keep the floor
   id and the number of rooms found, never the image or the labels.
 - If the AI times out or finds nothing, the page says so and staff draw instead. Drawing is
   always available, also next to AI suggestions.
-- Model: a per-task setting `LLM_MODEL_DETECT_ROOMS`, default `claude-sonnet-5-5` (image
-  reading needs more than the Haiku default used for emails). `MOCK_LLM=1` returns two fixed
-  rectangles so local runs and tests do not call Claude.
+- Model: a per-task setting `LLM_MODEL_DETECT_ROOMS`, default `claude-opus-5-5` (reading wall
+  lines on a plan needs more than the Haiku default used for emails, and a floor is detected a
+  handful of times, so cost is small). Effort `medium`, timeout `LLM_TIMEOUT_DETECT_ROOMS_SECONDS`
+  (120 s), the SDK's two retries. A refused request is passed on to another model by the
+  API's server-side fallback (beta `server-side-fallback-2026-07-01`, `fallbacks: "default"`).
+  The plan is shrunk to 1568 pixels on the long side before it is sent. `MOCK_LLM=1` returns
+  two fixed rectangles so local runs work without a key; tests use a fake transport.
+- Each call writes one `offices_llm_calls` row (migration 0033): model, prompt version, tokens,
+  time, status (`ok`, `error`, `invalid`, `refused`), error code, rooms found and dropped.
+
+### 2a. Max seats are suggested, never set: desks counted, else area ÷ m² per seat
+
+- Decided by Di, 3 Dec 2026, during DC-76. The AI counts the desks drawn inside each room
+  (`desks`, null when none are drawn, never estimated from size). When there are none, code
+  works out `area ÷ OFFICES_M2_PER_SEAT`, rounded down (part of a seat is no seat), from the
+  area printed on the plan. The suggestion says which it was ("desks counted" or "from area").
+- `OFFICES_M2_PER_SEAT` is config, default **2 m² per seat**, BeBee's figure (confirmed through
+  Di, 3 Dec 2026). A 30 m² office suggests 15 seats; staff always confirm or change the number
+  before saving.
+- Changing it needs no code change (Di): locally `OFFICES_M2_PER_SEAT=…` in `backend/.env`;
+  on staging `offices_m2_per_seat` in `infra/envs/staging/terraform.tfvars`, then
+  `terraform apply` (the model is `llm_model_detect_rooms` there). Unset keeps the app default.
+- The room form also shows the area rule as staff type an area ("At 2 m² per seat, 24 m² fits
+  12 seats. Use 12"), from `GET /offices/seat-rule`, with or without the AI.
 
 ### 3. Outlines are stored as fractions of the image size
 
@@ -111,6 +137,8 @@
 
 ### 7. Private offices carry a monthly service charge per m²
 
+- Confirmed by BeBee through Di, 3 Dec 2026: they charge it, as its own notice line.
+
 - Offices in Vietnam usually charge a management fee (phí quản lý: cleaning, security, common
   areas) per m² per month on top of rent. A private office lease copies
   `service_fee = service_fee_per_m2 × area_m2` (whole đồng, half up). Left empty, no line.
@@ -122,6 +150,9 @@
   separate feature if BeBee wants it.
 
 ### 8. The deposit is recorded on the lease, never on the notice
+
+- Confirmed by BeBee through Di, 3 Dec 2026: 2 months of fees, recorded on the lease, not billed
+  on the notice.
 
 - `deposit` is proposed as `monthly_fee × deposit_months` (plus the service charge for a
   private office) and staff can change it before saving. Staff tick the day it was received and
@@ -148,22 +179,24 @@
 
 ## Questions still open
 
-None. Changes to a money field (7, 8) need BeBee's agreement before PR 4.
+None. BeBee confirmed the service charge (7), the deposit (8) and 2 m² per seat (2a) on
+3 Dec 2026, so PR 4 has no open question left.
 
 ## Delivery: four PRs, each usable on its own
 
 | # | PR | Backend | Staff app |
 |---|---|---|---|
 | 1 | Floors, plans, rooms | `offices` module, migration, upload/serve image, room CRUD with outline | Admin > Office spaces: floors list, floor page with the plan, drawing rectangles and polygons, room panel |
-| 2 | AI room detection | `detect_rooms` task via `call_structured`, mock answer, `LLM_MODEL_DETECT_ROOMS` | "Detect rooms" button, suggestions shown dashed, keep / edit / discard each |
+| 2 | AI room detection | `offices/detection.py` with structured outputs, mock answer, `LLM_MODEL_DETECT_ROOMS`, `offices_llm_calls` | "Detect rooms" button, suggestions shown dashed, keep / edit / discard each |
 | 3 | Room leases | leases (private + cowork), locks, seat, parking and overlap checks, deposit dates, space limit from leases, daily pass | Leases on the room panel and on the company page; limit shown as "from room leases" |
 | 4 | Rent on the notice | `list_rent_lines`, `office_rent` and `office_service` line types, recheck and correction support, EN/VI text | Rent and service lines on the notice detail |
 
 ## Shared code
 
-`call_structured` lives in `channels/llm.py` with the `llm_calls` table. Room detection needs it
-too. Proposed: move the domain-neutral core (`call_structured`, transport, usage, `LlmError`) to
-`deeco/shared/llm.py` in PR 2, keep `analyze_request` and `draft_reply` in channels. Since
-`shared/` may not import a module's models, the core takes a `record_call` callback: channels
-passes one that writes `llm_calls` as today, and `offices` passes one that writes its own
-`offices_llm_calls` row (ids, counts and error codes only). No behaviour change for channels.
+Not shared, decided while building DC-76 (3 Dec 2026). The first plan was to move the core of
+`channels/llm.py` (`call_structured`) to `shared/`. It does not fit room detection: it forces a
+tool call, which current models such as Claude Opus 5.5 refuse (400), caps answers at 1,024
+tokens, and sends text only. Room detection is one plain Messages call with an image and a JSON
+schema, so `offices/detection.py` makes it itself with the SDK's own retries and logs to its
+own `offices_llm_calls` table. Channels is unchanged. If a third module needs Claude, that is
+the time to extract what the two have in common.

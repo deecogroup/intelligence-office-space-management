@@ -12,6 +12,8 @@ import {
   type Room,
   type RoomFeature,
   type RoomKind,
+  type RoomSuggestion,
+  seatsForArea,
 } from "./types";
 
 type RoomValues = {
@@ -49,6 +51,8 @@ export function RoomDrawer({
   open,
   room,
   outline,
+  suggestion = null,
+  m2PerSeat = null,
   onClose,
   onSaved,
 }: {
@@ -59,6 +63,10 @@ export function RoomDrawer({
   room: Room | null;
   /** The outline just drawn for a new room. */
   outline: Outline | null;
+  /** DC-76: the AI suggestion a new room starts from (its outline, label, type and area). */
+  suggestion?: RoomSuggestion | null;
+  /** `OFFICES_M2_PER_SEAT`, to suggest max seats from the area; null until it is loaded. */
+  m2PerSeat?: number | null;
   onClose: () => void;
   onSaved: (room: Room) => void;
 }) {
@@ -70,6 +78,24 @@ export function RoomDrawer({
   const fee = Form.useWatch("monthly_fee", form);
   const servicePerM2 = Form.useWatch("service_fee_per_m2", form);
   const seats = Form.useWatch("max_seats", form);
+  // Seats the area fits at the configured m² per seat, worked out the same way as the API.
+  const areaSeats = seatsForArea(area == null ? null : Number(area), m2PerSeat);
+  const seatHint =
+    suggestion?.seats_source === "desks" && seats === suggestion.seats ? (
+      `The AI counted ${suggestion.desks} desks in this room on the plan.`
+    ) : areaSeats != null && m2PerSeat ? (
+      <span>
+        {`At ${m2PerSeat} m² per seat, ${Number(area)} m² fits ${areaSeats} ${areaSeats === 1 ? "seat" : "seats"}.`}
+        {seats !== areaSeats && (
+          <>
+            {" "}
+            <Button type="link" size="small" className="link-button" onClick={() => form.setFieldValue("max_seats", areaSeats)}>
+              Use {areaSeats}
+            </Button>
+          </>
+        )}
+      </span>
+    ) : undefined;
 
   const initial: Partial<RoomValues> = room
     ? {
@@ -86,7 +112,17 @@ export function RoomDrawer({
         notes: room.notes ?? "",
         active: room.status === "active",
       }
-    : { kind: "private_office", car_parking: 0, scooter_parking: 0, deposit_months: 2, features: [], active: true };
+    : {
+        kind: suggestion?.kind ?? "private_office",
+        car_parking: 0,
+        scooter_parking: 0,
+        deposit_months: 2,
+        features: [],
+        active: true,
+        ...(suggestion ? { name: suggestion.label } : {}),
+        ...(suggestion?.area_m2 ? { area_m2: Number(suggestion.area_m2) } : {}),
+        ...(suggestion?.seats ? { max_seats: suggestion.seats } : {}),
+      };
 
   async function save(values: RoomValues) {
     setSaving(true);
@@ -111,7 +147,11 @@ export function RoomDrawer({
           })
         : await tenantRequest<Room>(tenantId, `/v1/offices/floors/${floorId}/rooms`, "POST", {
             ...body,
-            ...(outline ? { outline } : {}),
+            ...(suggestion
+              ? { outline: suggestion.outline, outline_source: "ai" }
+              : outline
+                ? { outline }
+                : {}),
           });
       message.success(room ? `Room ${saved.name} saved.` : `Room ${saved.name} added.`);
       form.resetFields();
@@ -144,7 +184,9 @@ export function RoomDrawer({
     >
       {!room && (
         <p className="ops-note spaces-drawer-lead">
-          {outline
+          {suggestion
+            ? `Suggested by the AI from the plan${suggestion.kind_hint === "meeting_room" ? " (a meeting room: choose its type)" : ""}. Check the name, type and area, then add the seats and fees.`
+            : outline
             ? "The outline you drew is kept with the room. You can draw it again later."
             : "This room has no outline on the plan. You can draw one later."}
         </p>
@@ -165,7 +207,12 @@ export function RoomDrawer({
             : "Leased whole to one company. The fee is for the room."}
         </p>
         <div className="room-form-grid">
-          <Form.Item name="max_seats" label="Max seats" rules={[{ required: true, message: "Enter the seats" }]}>
+          <Form.Item
+            name="max_seats"
+            label="Max seats"
+            rules={[{ required: true, message: "Enter the seats" }]}
+            extra={seatHint}
+          >
             <InputNumber min={1} max={1000} precision={0} style={{ width: "100%" }} />
           </Form.Item>
           <Form.Item name="area_m2" label="Area (m²)" rules={[{ required: true, message: "Enter the area" }]}>
