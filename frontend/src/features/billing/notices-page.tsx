@@ -681,7 +681,8 @@ function BatchResult({ result, onClose }: { result: SendReadyResult; onClose: ()
 type EditLine = {
   _key: string;
   id?: string;
-  line_type: "allocation" | "card_fee";
+  /** Office rent and service lines (DC-78) pass through the editor with their type kept. */
+  line_type: NoticeLine["line_type"];
   vehicle_type: "car" | "scooter" | null;
   billing_unit: "full_month" | "half_month" | null;
   description: string | null;
