@@ -18,6 +18,7 @@ import { type ParkedVehicle, localToday } from "@/features/parking/types";
 import { type CardAction, type DoneChange, doneText, findDoneChanges } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { VehicleListItem } from "@/features/directory/types";
+import { HowToFix } from "@/features/help/help-panel";
 import { StatusChip } from "./chips";
 import { AiReadPanel, ReplyPanel } from "./request-detail";
 import { RichText } from "./rich-text";
@@ -515,7 +516,12 @@ function ReviewChange(props: ScreenProps) {
           type="warning"
           showIcon
           title="The email does not say which vehicle"
-          description="It names neither the plate parked now nor the vehicle owner, so the reply asks the customer. Choose the vehicle if you already know it."
+          description={
+            <>
+              It names neither the plate parked now nor the vehicle owner, so the reply asks the customer. Choose the vehicle if you already know it.{" "}
+              <HowToFix guideId="warn:no_vehicle" />
+            </>
+          }
         />
       )
     ) : null;

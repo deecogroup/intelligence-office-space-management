@@ -9,6 +9,7 @@ const ITEMS = [
   { href: "/requests", label: "Service requests" },
   { href: "/waitlist", label: "Waitlist" },
   { href: "/admin", label: "Ops Hub" },
+  { href: "/help", label: "Help" },
 ];
 
 export function AppNav() {

@@ -547,3 +547,41 @@ td .ap-checks { margin-top: 12px; }
 .spaces-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: #e4eef1; border-bottom: 1px solid var(--ops-border); }
 .spaces-refused { margin: 8px 0 0; padding-left: 18px; }
 .spaces-refused li { margin-bottom: 4px; }
+
+/* Help: the visual manual and the "How to fix" panel (DC-85). */
+.hp-fix { padding: 0 4px; height: auto; margin-left: 6px; }
+.hp-body { display: flex; flex-direction: column; gap: 16px; }
+.hp-why { margin: 0; color: var(--ops-muted); }
+.hp-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 18px; }
+.hp-step { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; }
+.hp-step p { margin: 6px 0 0; }
+.hp-num { display: inline-flex; justify-content: center; align-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--ops-accent); color: #fff; font-size: 13px; font-weight: 600; flex: none; }
+.hp-mock { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 6px 12px; border: 1px solid var(--ops-border); background: #fff; font-size: 14px; }
+.hp-mock-input { justify-content: space-between; color: var(--ops-muted); border-color: var(--ops-accent); box-shadow: 0 0 0 3px rgba(60, 132, 155, 0.18); }
+.hp-mock-check .hp-box { width: 14px; height: 14px; border: 1.5px solid var(--ops-muted); border-radius: 2px; }
+.hp-mock-email { background: #e4eef1; }
+.hp-mock-button { justify-content: center; background: var(--ops-accent); border-color: var(--ops-accent); color: #fff; font-weight: 600; width: fit-content; }
+.hp-flash { animation: hp-flash 2.4s ease-out; }
+@keyframes hp-flash { 0%, 60% { outline: 3px solid var(--ops-accent-light); outline-offset: 2px; } 100% { outline: 3px solid transparent; outline-offset: 2px; } }
+@media (prefers-reduced-motion: reduce) { .hp-flash { animation: none; outline: 3px solid var(--ops-accent-light); } }
+.hp-page { max-width: 1000px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 24px; }
+.hp-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.hp-head h1 { margin: 0; font-size: 22px; }
+.hp-flow, .hp-page section[aria-label="Fix guides"] { padding: 16px; background: #fff; border: 1px solid var(--ops-border); }
+.hp-page h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+.hp-flow-row { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 14px; }
+.hp-flow-row li { display: flex; align-items: center; gap: 8px; }
+.hp-guides { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.hp-guides li { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--ops-border); }
+.hp-ask { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid var(--ops-border); }
+.hp-ask h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.hp-note { margin: 0; font-size: 12px; color: var(--ops-muted); }
+.hp-answer { margin: 8px 0; padding: 10px 12px; background: #e4eef1; border-left: 3px solid var(--ops-accent); }
+.hp-ask button[type="button"].ant-btn-primary { align-self: flex-start; }
+.hp-picked { margin-top: 8px; padding: 12px; background: #f7fafb; border-left: 3px solid var(--ops-accent); display: flex; flex-direction: column; gap: 10px; }
+.hp-picked h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.hp-faq { display: flex; flex-wrap: wrap; gap: 6px; }
+.hp-shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.hp-shots figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.hp-shots img { width: 100%; height: auto; border: 1px solid var(--ops-border); }
+.hp-shots figcaption { font-size: 13px; color: var(--ops-muted); }
