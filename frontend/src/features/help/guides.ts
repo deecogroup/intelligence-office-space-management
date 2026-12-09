@@ -139,6 +139,162 @@ export const GUIDES: Record<string, Guide> = {
       },
     ],
   },
+  "missing:vehicle_owner": {
+    id: "missing:vehicle_owner",
+    title: t("Vehicle owner missing", "Thiếu tên chủ xe"),
+    why: t(
+      "The email does not say whose vehicle it is.",
+      "Email không nói xe của ai.",
+    ),
+    steps: [
+      {
+        where: "email",
+        label: t("Send the reply", "Gửi thư trả lời"),
+        text: t(
+          "The draft already asks the customer for the owner's name. Send it.",
+          "Bản nháp đã hỏi khách tên chủ xe. Hãy gửi đi.",
+        ),
+      },
+      {
+        where: "checkbox",
+        label: t("Check before approving", "Kiểm tra trước khi duyệt"),
+        text: t(
+          "When the customer answers, the detail fills in. Read the checks, then approve.",
+          "Khi khách trả lời, thông tin sẽ tự điền. Xem các mục kiểm tra rồi duyệt.",
+        ),
+      },
+    ],
+  },
+  "missing:owner_email": {
+    id: "missing:owner_email",
+    title: t("Owner's email missing", "Thiếu email chủ xe"),
+    why: t(
+      "The vehicle is not the sender's own, and the owner's email is not in the email.",
+      "Xe không phải của người gửi và email không có địa chỉ email của chủ xe.",
+    ),
+    steps: [
+      {
+        where: "email",
+        label: t("Send the reply", "Gửi thư trả lời"),
+        text: t(
+          "The draft already asks the customer for the owner's email address. Send it.",
+          "Bản nháp đã hỏi khách địa chỉ email của chủ xe. Hãy gửi đi.",
+        ),
+      },
+      {
+        where: "checkbox",
+        label: t("Check before approving", "Kiểm tra trước khi duyệt"),
+        text: t(
+          "When the customer answers, the detail fills in. Read the checks, then approve.",
+          "Khi khách trả lời, thông tin sẽ tự điền. Xem các mục kiểm tra rồi duyệt.",
+        ),
+      },
+    ],
+  },
+  "missing:vehicle_type": {
+    id: "missing:vehicle_type",
+    title: t("Car or scooter missing", "Thiếu loại xe (ô tô hay xe máy)"),
+    why: t(
+      "The email does not say whether it is a car or a scooter.",
+      "Email không nói là ô tô hay xe máy.",
+    ),
+    steps: [
+      {
+        where: "email",
+        label: t("Send the reply", "Gửi thư trả lời"),
+        text: t(
+          "The draft already asks the customer whether it is a car or a scooter. Send it.",
+          "Bản nháp đã hỏi khách là ô tô hay xe máy. Hãy gửi đi.",
+        ),
+      },
+      {
+        where: "checkbox",
+        label: t("Check before approving", "Kiểm tra trước khi duyệt"),
+        text: t(
+          "When the customer answers, the detail fills in. Read the checks, then approve.",
+          "Khi khách trả lời, thông tin sẽ tự điền. Xem các mục kiểm tra rồi duyệt.",
+        ),
+      },
+    ],
+  },
+  "missing:end_date": {
+    id: "missing:end_date",
+    title: t("End date missing", "Thiếu ngày kết thúc"),
+    why: t(
+      "The email has no end date. Not needed: the space runs month by month until someone cancels.",
+      "Email không có ngày kết thúc. Không bắt buộc: chỗ đỗ gia hạn theo tháng đến khi có người hủy.",
+    ),
+    steps: [
+      {
+        where: "email",
+        label: t("Send the reply", "Gửi thư trả lời"),
+        text: t(
+          "Nothing is required here. Only ask the customer if the request is meant to end on a date.",
+          "Không cần làm gì. Chỉ hỏi khách nếu yêu cầu có ngày kết thúc.",
+        ),
+      },
+      {
+        where: "checkbox",
+        label: t("Check before approving", "Kiểm tra trước khi duyệt"),
+        text: t(
+          "When the customer answers, the detail fills in. Read the checks, then approve.",
+          "Khi khách trả lời, thông tin sẽ tự điền. Xem các mục kiểm tra rồi duyệt.",
+        ),
+      },
+    ],
+  },
+  "missing:notice_number": {
+    id: "missing:notice_number",
+    title: t("Notice number missing", "Thiếu số thông báo"),
+    why: t(
+      "A fee question needs the payment notice number.",
+      "Câu hỏi về phí cần số thông báo thanh toán.",
+    ),
+    steps: [
+      {
+        where: "email",
+        label: t("Send the reply", "Gửi thư trả lời"),
+        text: t(
+          "The draft already asks the customer for the notice number. Send it.",
+          "Bản nháp đã hỏi khách số thông báo. Hãy gửi đi.",
+        ),
+      },
+      {
+        where: "checkbox",
+        label: t("Check before approving", "Kiểm tra trước khi duyệt"),
+        text: t(
+          "When the customer answers, the detail fills in. Read the checks, then approve.",
+          "Khi khách trả lời, thông tin sẽ tự điền. Xem các mục kiểm tra rồi duyệt.",
+        ),
+      },
+    ],
+  },
+  "missing:vehicle_counts": {
+    id: "missing:vehicle_counts",
+    title: t("Number of vehicles missing", "Thiếu số lượng xe"),
+    why: t(
+      "The email does not say how many vehicles it is for.",
+      "Email không nói số lượng xe.",
+    ),
+    steps: [
+      {
+        where: "email",
+        label: t("Send the reply", "Gửi thư trả lời"),
+        text: t(
+          "The draft already asks the customer how many vehicles. Send it.",
+          "Bản nháp đã hỏi khách số lượng xe. Hãy gửi đi.",
+        ),
+      },
+      {
+        where: "checkbox",
+        label: t("Check before approving", "Kiểm tra trước khi duyệt"),
+        text: t(
+          "When the customer answers, the detail fills in. Read the checks, then approve.",
+          "Khi khách trả lời, thông tin sẽ tự điền. Xem các mục kiểm tra rồi duyệt.",
+        ),
+      },
+    ],
+  },
   "details:note": {
     id: "details:note",
     title: t("Details missing in the email", "Email thiếu thông tin"),
@@ -362,6 +518,9 @@ export const GUIDES: Record<string, Guide> = {
 const KEYWORDS: Record<string, string[]> = {
   "vehicle:block": ["no vehicle", "pick the vehicle", "chua chon phuong tien", "chon xe"],
   "missing:plate": ["plate", "bien so"],
+  "missing:vehicle_owner": ["vehicle owner", "chu xe"],
+  "missing:owner_email": ["owner email", "owner's email", "email chu xe"],
+  "missing:notice_number": ["notice number", "so thong bao"],
   "missing:vehicle_model": ["brand", "model", "hang xe", "dong xe"],
   "missing:start_date": ["no date", "date missing", "thieu ngay"],
   "details:note": ["details missing", "still needed", "thieu thong tin"],
