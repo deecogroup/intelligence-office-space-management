@@ -275,7 +275,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 - Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now in
   the emails, else an owner's name, else, for a sender who is a member (not an
   administrator) with exactly one space, that space, but only when the emails name no one
-  (DC-84). Otherwise the reply asks.
+  (DC-84). Otherwise the reply asks. Cancel and Adjust space: a plate of the company's that
+  is in Directory but holds no space (DC-53, `named_without_space`) is told instead ("no
+  space for 59G2-129.97, send the plate that holds it"), and such an email names a
+  vehicle, so the sender's own space is not assumed.
   `RequestRead.member_role` gives the staff app the sender's role for the same rule
   (`vehicle-match.ts`).
 - Staff replies (US-17 #58, `replying.py`): `send_staff_reply` (`POST /requests/{id}/reply`)

@@ -93,6 +93,31 @@ export function matchVehicles<T extends Row>(
   return own.length === 1 ? { rows: own, by: "sender" } : { rows: [], by: null };
 }
 
+/**
+ * The company's Directory vehicles the newest email that writes any names by plate, that hold
+ * no space now (none of `rows`), in the order written (DC-53). Cancel and Adjust space only:
+ * the reply then says that plate has no space instead of asking which vehicle again. Same
+ * rule as the backend's `vehicle_questions.named_without_space`.
+ */
+export function namedWithoutSpace<V extends { plate: string; plate_raw: string }>(
+  owned: V[],
+  rows: Row[],
+  messages: MessageRead[],
+): V[] {
+  const parked = new Set(rows.map((r) => normalizePlate(r.plate)));
+  const candidates = owned.filter((v) => !parked.has(v.plate) && v.plate.length >= 6);
+  const texts = messages
+    .filter((m) => m.direction === "in" && m.has_text)
+    .reverse()
+    .map((m) => m.body_new ?? m.body_text);
+  for (const text of texts) {
+    const flat = normalizePlate(text).replace(/[^A-Z0-9]/g, "");
+    const hits = candidates.filter((v) => flat.includes(v.plate)).sort((a, b) => flat.indexOf(a.plate) - flat.indexOf(b.plate));
+    if (hits.length > 0) return hits;
+  }
+  return [];
+}
+
 /** The one vehicle the emails name, or none when they name none or several. */
 export function matchVehicle<T extends Row>(
   rows: T[],

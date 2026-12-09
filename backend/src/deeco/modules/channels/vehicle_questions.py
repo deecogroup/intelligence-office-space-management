@@ -7,7 +7,10 @@ Worked out by code, never by the AI, from the customer's emails and Parking and 
   exactly one space themselves: the reply asks for one. An email may name several (cancel
   two spaces, change two scooters): each is found, and nothing is asked. A member (not an
   administrator) with one space means that space (DC-84), as the Change vehicle proposal
-  already takes it.
+  already takes it, unless the emails name a plate.
+- A plate that holds no space (Cancel and Adjust space, DC-53): the emails name a plate of
+  the company's that is in Directory but holds no space; the reply says so and asks for the
+  plate that holds the space, instead of asking "which vehicle" again.
 - The new vehicle (Adjust space): the move is to a space of the other type and its holder
   has no vehicle of that type in Directory, nor do the emails give its plate and brand and
   model: the reply asks for them, since staff cannot approve the move without that vehicle.
@@ -68,6 +71,29 @@ WHICH_VEHICLE: dict[str, dict[str, str]] = {
     },
 }
 
+# The emails name a plate of the company's that is in Directory but holds no space (DC-53):
+# asking "which vehicle" again would only repeat what the customer already gave, so the
+# reply says that plate has no space and asks for the one that does. `{plates}` is filled by
+# code from Directory.
+NO_SPACE: dict[str, dict[str, str]] = {
+    "adjust": {
+        "vi": "Ban quản lý chưa tìm thấy chỗ đậu nào đang đăng ký cho xe {plates}. Kính mong "
+        "Quý khách vui lòng kiểm tra lại và cung cấp **biển số xe hiện đang có chỗ đậu** cần "
+        "điều chỉnh.",
+        "en": "We could not find a parking space currently registered for vehicle {plates}. "
+        "Please kindly check and provide the **license plate number of the vehicle that holds "
+        "the space** to be adjusted.",
+    },
+    "cancel": {
+        "vi": "Ban quản lý chưa tìm thấy chỗ đậu nào đang đăng ký cho xe {plates}. Kính mong "
+        "Quý khách vui lòng kiểm tra lại và cung cấp **biển số xe hiện đang có chỗ đậu** cần "
+        "hủy.",
+        "en": "We could not find a parking space currently registered for vehicle {plates}. "
+        "Please kindly check and provide the **license plate number of the vehicle that holds "
+        "the space** to be cancelled.",
+    },
+}
+
 NEW_VEHICLE: dict[str, dict[str, str]] = {
     "car": {
         "vi": "Để có cơ sở xử lý yêu cầu chuyển sang chỗ đậu ô tô, kính mong Quý khách vui "
@@ -109,14 +135,20 @@ def questions(
     if not rows:
         return []
     texts = _customer_texts(session, request)
+    # Change vehicle: a plate in Directory may be the new vehicle, so it is not told.
+    unparked = named_without_space(session, request, rows, texts) if kind in NO_SPACE else []
     found = match_vehicles(
         rows,
         texts,
         extracted,
         new_plate_read=kind == "vehicle",
-        sender_member_id=_member_sender(session, request),
+        # An email naming a plate names a vehicle: the sender's own space is not assumed.
+        sender_member_id=None if unparked else _member_sender(session, request),
     )
     if not found:
+        if unparked:
+            plates = ", ".join(f"**{plate}**" for plate in unparked)
+            return [NO_SPACE[kind][language].format(plates=plates)]
         return [WHICH_VEHICLE[kind][language]]
     if kind == "adjust" and any(
         _needs_new_vehicle(session, request, chosen, extracted, rows) for chosen in found
@@ -195,6 +227,32 @@ def match_vehicles(
         return found
     own = [r for r in rows if r.member_id == sender_member_id]
     return own if len(own) == 1 else []
+
+
+def named_without_space(
+    session: Session,
+    request: Request,
+    rows: Sequence[ParkedVehicle],
+    texts: Sequence[str],
+) -> list[str]:
+    """The company's Directory plates the newest email that writes any names, that hold no
+    space now (none of `rows`), as Directory writes them, in the order written. Reads only."""
+    if request.company_id is None:
+        return []
+    parked = {directory.normalize_plate(r.plate) for r in rows}
+    owned = [
+        v
+        for v in directory.list_vehicles(
+            session, request.tenant_id, company_id=request.company_id, include_inactive=False
+        )
+        if v.plate not in parked and len(v.plate) >= _MIN_PLATE
+    ]
+    for text in texts:
+        flat = re.sub(r"[^A-Z0-9]", "", directory.normalize_plate(text))
+        hits = sorted((flat.index(v.plate), v.plate_raw) for v in owned if v.plate in flat)
+        if hits:
+            return list(dict.fromkeys(plate for _, plate in hits))
+    return []
 
 
 def _needs_new_vehicle(
