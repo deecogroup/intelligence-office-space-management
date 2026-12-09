@@ -65,6 +65,28 @@ function spacePattern(number: string | null | undefined): RegExp | null {
   return new RegExp(`(?<![A-Za-z0-9])${body}(?![A-Za-z0-9])`, "i");
 }
 
+/**
+ * The rows whose space number the text writes, in the order written. Two numbers that differ
+ * only by a dash ("B01-S0001" and "B01-S-0001") match the same words: the one written exactly
+ * as in the text wins, and with none written exactly, neither is taken.
+ */
+function spacesNamed<T extends Row>(text: string, rows: T[]): T[] {
+  const at = new Map<number, { written: string; r: T }[]>();
+  for (const r of rows) {
+    const match = spacePattern(r.space_number)?.exec(text);
+    if (match) at.set(match.index, [...(at.get(match.index) ?? []), { written: match[0], r }]);
+  }
+  return [...at.keys()]
+    .sort((a, b) => a - b)
+    .flatMap((start) => {
+      let found = at.get(start) ?? [];
+      if (found.length > 1) {
+        found = found.filter(({ written, r }) => written.toLowerCase() === (r.space_number ?? "").toLowerCase());
+      }
+      return found.length === 1 ? [found[0].r] : [];
+    });
+}
+
 export function matchVehicles<T extends Row>(
   rows: T[],
   messages: MessageRead[],
@@ -90,12 +112,10 @@ export function matchVehicles<T extends Row>(
       .filter(({ plate }) => !newPlates.has(plate) && plate.length >= 6 && flat.includes(plate))
       .sort((a, b) => flat.indexOf(a.plate) - flat.indexOf(b.plate))
       .map(({ r }) => r);
-    const spaces = rows
-      .filter((r) => !hits.includes(r))
-      .map((r) => ({ r, at: spacePattern(r.space_number)?.exec(text)?.index ?? -1 }))
-      .filter(({ at }) => at >= 0)
-      .sort((a, b) => a.at - b.at)
-      .map(({ r }) => r);
+    const spaces = spacesNamed(
+      text,
+      rows.filter((r) => !hits.includes(r)),
+    );
     if (hits.length > 0) return { rows: [...hits, ...spaces], by: "plate" };
     if (spaces.length > 0) return { rows: spaces, by: "space" };
   }

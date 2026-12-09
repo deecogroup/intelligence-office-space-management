@@ -353,6 +353,22 @@ def test_match_by_space_number_written_any_way() -> None:
     assert match_vehicles(rows, ["chỗ C2-01 và xe 59-B1 234.56"], None) == [rows[2], rows[1]]
 
 
+def test_space_numbers_that_differ_only_by_a_dash() -> None:
+    """Staging has B01-S0001 and B01-S-0001: the one written exactly wins; "B01S0001" could
+    be either, so neither is taken."""
+    rows = [
+        row("51M-233.95", "Di Truong", "B01-S0001"),
+        row("43F1-169.75", "Vy Phan", "B01-S-0001"),
+        row("59X1-777.09", "Vy Phan", "VY-01"),
+    ]
+    assert match_vehicles(rows, ["đổi xe ở chỗ B01-S-0001"], None) == [rows[1]]
+    assert match_vehicles(rows, ["đổi xe ở chỗ b01-s0001"], None) == [rows[0]]
+    assert match_vehicles(rows, ["đổi xe ở chỗ B01S0001"], None) == []
+    # Spaced like only one of them: that one.
+    assert match_vehicles(rows, ["đổi xe ở chỗ B01 S 0001"], None) == [rows[1]]
+    assert match_vehicles(rows, ["chỗ B01-S-0001 và VY-01"], None) == [rows[1], rows[2]]
+
+
 def test_a_plain_space_number_is_not_looked_for() -> None:
     """A number with no letter ("12") would match dates and amounts."""
     rows = [row("51A-123.45", "Anh", "12"), row("51G-678.90", "Bình", "13")]

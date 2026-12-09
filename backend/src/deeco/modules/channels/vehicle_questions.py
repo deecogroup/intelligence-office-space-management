@@ -222,14 +222,7 @@ def match_vehicles(
             and plate in flat
         ]
         found = [r for _, r in sorted(hits, key=lambda hit: hit[0])]
-        spaces = sorted(
-            (match.start(), r)
-            for r in rows
-            if r not in found
-            and (pattern := _space_pattern(getattr(r, "space_number", None))) is not None
-            and (match := pattern.search(text)) is not None
-        )
-        found += [r for _, r in spaces]
+        found += _spaces_named(text, [r for r in rows if r not in found])
         if found:
             return found
 
@@ -280,6 +273,27 @@ def named_without_space(
         if hits:
             return list(dict.fromkeys(plate for _, plate in hits))
     return []
+
+
+def _spaces_named(text: str, rows: Sequence[ParkedVehicle]) -> list[ParkedVehicle]:
+    """The rows whose space number the text writes, in the order written. Two numbers that
+    differ only by a dash ("B01-S0001" and "B01-S-0001") match the same words: the one
+    written exactly as in the text wins, and with none written exactly, neither is taken."""
+    at: dict[int, list[tuple[str, ParkedVehicle]]] = {}
+    for r in rows:
+        number = getattr(r, "space_number", None)
+        pattern = _space_pattern(number)
+        match = pattern.search(text) if pattern else None
+        if match is not None:
+            at.setdefault(match.start(), []).append((match.group(0), r))
+    named: list[ParkedVehicle] = []
+    for start in sorted(at):
+        found = at[start]
+        if len(found) > 1:
+            found = [(w, r) for w, r in found if w.casefold() == r.space_number.casefold()]
+        if len(found) == 1:
+            named.append(found[0][1])
+    return named
 
 
 def _space_pattern(number: str | None) -> re.Pattern[str] | None:
