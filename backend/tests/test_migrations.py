@@ -34,6 +34,7 @@ TABLES = {
     "offices_floor_plans",
     "offices_rooms",
     "offices_llm_calls",
+    "offices_room_leases",
 }
 
 

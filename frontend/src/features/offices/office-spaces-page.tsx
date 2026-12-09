@@ -10,6 +10,7 @@ import { formatVnd } from "@/features/billing/types";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { type DrawMode, FloorPlanEditor } from "./floor-plan-editor";
+import { LeasesDrawer } from "./leases-drawer";
 import { RoomDrawer } from "./room-drawer";
 import {
   type Floor,
@@ -22,6 +23,7 @@ import {
   ROOM_KIND_NAMES,
   type DetectRoomsResult,
   KIND_HINT_NAMES,
+  occupancyText,
   type Room,
   type RoomSuggestion,
   type SeatRule,
@@ -287,6 +289,8 @@ function FloorPage({ floorId }: { floorId: string }) {
   const [selectedSuggestion, setSelectedSuggestion] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
+  // DC-77: the room whose leases are open.
+  const [leasesOf, setLeasesOf] = useState<Room | null>(null);
   // OFFICES_M2_PER_SEAT, to suggest a room's seats from its area.
   const [m2PerSeat, setM2PerSeat] = useState<number | null>(null);
 
@@ -505,6 +509,19 @@ function FloorPage({ floorId }: { floorId: string }) {
       ),
     },
     {
+      title: "Leased today",
+      key: "occupancy",
+      width: 190,
+      render: (_, r) =>
+        r.occupancy ? (
+          <Button type="link" className="link-button" onClick={() => setLeasesOf(r)}>
+            {occupancyText(r)}
+          </Button>
+        ) : (
+          <span className="ops-note">Free</span>
+        ),
+    },
+    {
       title: "Outline",
       key: "outline",
       width: 130,
@@ -536,6 +553,7 @@ function FloorPage({ floorId }: { floorId: string }) {
           menu={{
             items: [
               { key: "edit", label: "Edit room" },
+              { key: "leases", label: "Leases" },
               {
                 key: "rect",
                 label: r.outline ? "Draw outline again (rectangle)" : "Draw outline (rectangle)",
@@ -550,6 +568,7 @@ function FloorPage({ floorId }: { floorId: string }) {
             ],
             onClick: ({ key }) => {
               if (key === "edit") setRoomForm({ room: r, outline: null });
+              else if (key === "leases") setLeasesOf(r);
               else if (key === "delete") deleteRoom(r);
               else startDrawing(key as Drawing["mode"], r);
             },
@@ -671,6 +690,17 @@ function FloorPage({ floorId }: { floorId: string }) {
           locale={{ emptyText: <Empty description="No rooms yet. Draw the first one on the plan." /> }}
         />
       </div>
+
+      {leasesOf && (
+        <LeasesDrawer
+          key={leasesOf.id}
+          tenantId={tenantId}
+          room={rooms.find((r) => r.id === leasesOf.id) ?? leasesOf}
+          open
+          onClose={() => setLeasesOf(null)}
+          onChanged={() => void load()}
+        />
+      )}
 
       <RoomDrawer
         key={roomForm?.room?.id ?? roomForm?.suggestion?.key ?? "new"}

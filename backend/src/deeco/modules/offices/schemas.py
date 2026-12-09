@@ -1,7 +1,7 @@
 """Office spaces API schemas (DC-75). Other modules read office data only through these."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Annotated, Literal, Self
@@ -185,6 +185,16 @@ class RoomUpdate(_RoomFields):
         return None if value is None else clean_name(value, "room")
 
 
+class RoomOccupancy(BaseModel):
+    """Who uses the room today (DC-77): running leases only."""
+
+    companies: list[str]
+    # Cowork: seats leased today; a private office counts as all its seats.
+    seats_used: int
+    car_parking_used: int
+    scooter_parking_used: int
+
+
 class RoomRead(BaseModel):
     id: uuid.UUID
     floor_id: uuid.UUID
@@ -205,6 +215,8 @@ class RoomRead(BaseModel):
     outline_source: Literal["ai", "staff"] | None
     outline_to_check: bool
     status: Status
+    # DC-77: today's running leases; None when nobody leases the room today.
+    occupancy: RoomOccupancy | None = None
 
 
 # Room detection (DC-76): suggestions only, never saved by the AI.
@@ -241,3 +253,109 @@ class DetectRoomsResult(BaseModel):
     # Rooms in the answer whose outline could not be a room on this plan.
     dropped: int
     model: str
+
+
+# Room leases (DC-77). Money is whole VND a month before VAT, worked out in code.
+
+LeaseStatus = Literal["upcoming", "running", "ended", "voided"]
+
+
+class LeaseCreate(BaseModel):
+    """Lease a room to a company: a private office whole (no seats), or seats in a cowork room.
+    Parking defaults to the room's for a private office and to none for cowork. The deposit
+    defaults to the room's deposit months × the monthly fees."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    company_id: uuid.UUID
+    start_date: date
+    end_date: date | None = None
+    seats: int | None = Field(default=None, ge=1, le=SEATS_MAX)
+    car_parking: int | None = Field(default=None, ge=0, le=PARKING_MAX)
+    scooter_parking: int | None = Field(default=None, ge=0, le=PARKING_MAX)
+    deposit: int | None = Field(default=None, ge=0, le=FEE_MAX)
+    deposit_received_on: date | None = None
+    notes: str | None = Field(default=None, max_length=NOTES_MAX)
+
+    @field_validator("notes")
+    @classmethod
+    def _notes(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
+
+    @model_validator(mode="after")
+    def _dates(self) -> Self:
+        if self.end_date is not None and self.end_date < self.start_date:
+            raise ValueError("The last day is before the first day.")
+        return self
+
+
+class LeaseUpdate(BaseModel):
+    """Only the fields sent change. `end_date: null` leaves the lease without an end."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    end_date: date | None = None
+    deposit: int | None = Field(default=None, ge=0, le=FEE_MAX)
+    deposit_received_on: date | None = None
+    deposit_returned_on: date | None = None
+    notes: str | None = Field(default=None, max_length=NOTES_MAX)
+
+    @field_validator("notes")
+    @classmethod
+    def _notes(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
+
+
+class LeaseVoid(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if not value:
+            raise ValueError("Say why the lease is voided.")
+        return value
+
+
+class LeaseQuote(BaseModel):
+    """What a lease of this room would cost a month, and the deposit proposed."""
+
+    kind: RoomKind
+    seats: int | None
+    seat_fee: int | None
+    monthly_fee: int
+    service_fee: int | None
+    deposit_months: int
+    deposit: int
+    # Free today and in the future, for the form's hints (the server checks on save).
+    free_seats: int | None
+    free_car_parking: int
+    free_scooter_parking: int
+
+
+class LeaseRead(BaseModel):
+    id: uuid.UUID
+    room_id: uuid.UUID
+    room_name: str
+    floor_id: uuid.UUID
+    floor_name: str
+    company_id: uuid.UUID
+    company_name: str
+    kind: RoomKind
+    seats: int | None
+    car_parking: int
+    scooter_parking: int
+    monthly_fee: int
+    seat_fee: int | None
+    service_fee: int | None
+    deposit: int
+    deposit_received_on: date | None
+    deposit_returned_on: date | None
+    start_date: date
+    end_date: date | None
+    status: LeaseStatus
+    voided_reason: str | None
+    notes: str | None

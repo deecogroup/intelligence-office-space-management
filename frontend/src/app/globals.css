@@ -578,6 +578,10 @@ td .ap-checks { margin-top: 12px; }
 .drawing .plan-suggestion { cursor: crosshair; }
 .ai-note { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--ops-border); }
 .suggestion-actions { justify-content: flex-end; }
+/* DC-77: room leases. */
+.lease-form { padding: 16px; border-bottom: 1px solid var(--ops-border); background: #fafbfc; }
+.lease-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+.lease-quote { margin: 0 0 12px; font-size: 14px; }
 .spaces-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: #e4eef1; border-bottom: 1px solid var(--ops-border); }
 .spaces-refused { margin: 8px 0 0; padding-left: 18px; }
 .spaces-refused li { margin-bottom: 4px; }

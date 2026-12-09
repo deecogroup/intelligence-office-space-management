@@ -52,6 +52,15 @@ export type Room = {
   outline_source: "ai" | "staff" | null;
   outline_to_check: boolean;
   status: "active" | "inactive";
+  /** DC-77: today's running leases; null when nobody leases the room today. */
+  occupancy: RoomOccupancy | null;
+};
+
+export type RoomOccupancy = {
+  companies: string[];
+  seats_used: number;
+  car_parking_used: number;
+  scooter_parking_used: number;
 };
 
 /** Room types in English, with the Vietnamese customers see. */
@@ -137,3 +146,60 @@ export const KIND_HINT_NAMES: Record<RoomSuggestion["kind_hint"], string> = {
   meeting_room: "Meeting room",
   unknown: "Type not clear",
 };
+
+// Room leases (DC-77). Money is whole VND a month before VAT, worked out by the API.
+
+export type LeaseStatus = "upcoming" | "running" | "ended" | "voided";
+
+export type Lease = {
+  id: string;
+  room_id: string;
+  room_name: string;
+  floor_id: string;
+  floor_name: string;
+  company_id: string;
+  company_name: string;
+  kind: RoomKind;
+  seats: number | null;
+  car_parking: number;
+  scooter_parking: number;
+  monthly_fee: number;
+  seat_fee: number | null;
+  service_fee: number | null;
+  deposit: number;
+  deposit_received_on: string | null;
+  deposit_returned_on: string | null;
+  start_date: string;
+  end_date: string | null;
+  status: LeaseStatus;
+  voided_reason: string | null;
+  notes: string | null;
+};
+
+export type LeaseQuote = {
+  kind: RoomKind;
+  seats: number | null;
+  seat_fee: number | null;
+  monthly_fee: number;
+  service_fee: number | null;
+  deposit_months: number;
+  deposit: number;
+  free_seats: number | null;
+  free_car_parking: number;
+  free_scooter_parking: number;
+};
+
+export const LEASE_STATUS_NAMES: Record<LeaseStatus, string> = {
+  upcoming: "Upcoming",
+  running: "Running",
+  ended: "Ended",
+  voided: "Voided",
+};
+
+/** "Acme" for a private office; "8 of 20 seats · Acme, Lotus" for cowork; "Free" otherwise. */
+export function occupancyText(room: Room): string {
+  const o = room.occupancy;
+  if (!o) return "Free";
+  if (room.kind === "cowork") return `${o.seats_used} of ${room.max_seats} seats · ${o.companies.join(", ")}`;
+  return o.companies.join(", ");
+}
