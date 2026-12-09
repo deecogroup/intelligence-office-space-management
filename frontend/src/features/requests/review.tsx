@@ -1,7 +1,7 @@
 "use client";
 
 import { formatPlate, normalizePlate } from "@/lib/plate";
-import { Alert, App, Button, Radio, Select, Spin } from "antd";
+import { Alert, App, Button, Input, Radio, Select, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { CancelSpacePanel } from "@/features/parking/space-cancel";
@@ -231,6 +231,13 @@ function ReviewChange(props: ScreenProps) {
   const [busy, setBusy] = useState(false);
   // Change vehicle: the Directory vehicle added for a new plate, so a retry adds it once.
   const addedVehicles = useRef(new Map<string, string>());
+  // #94: once every vehicle is approved, their confirmation goes to the customer (one email
+  // per key, so a retry after a failed send sends once). Text from code, not the AI.
+  const [confirmKey, setConfirmKey] = useState(() => `vehicle-confirm-${crypto.randomUUID()}`);
+  const [confirmation, setConfirmation] = useState<{ body: string; sent: boolean; error: string | null } | null>(
+    null,
+  );
+  const [resending, setResending] = useState(false);
   const e = detail.extracted;
 
   useEffect(() => {
@@ -393,19 +400,46 @@ function ReviewChange(props: ScreenProps) {
     },
   });
 
+  /** #94: send the vehicle-change confirmation in the request's thread; closes the request. */
+  const sendConfirmation = async (body: string) => {
+    try {
+      const next = await tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/reply`, "POST", {
+        body,
+        outcome: "sent",
+        idempotency_key: confirmKey,
+        draft_id: null,
+      });
+      setConfirmKey(`vehicle-confirm-${crypto.randomUUID()}`);
+      setConfirmation({ body, sent: true, error: null });
+      message.success("The confirmation was sent to the customer.");
+      props.onChanged(next);
+    } catch (error) {
+      setConfirmation({ body, sent: false, error: errorMessage(error, "The reply was not sent.") });
+    }
+  };
+
   /** The page's single Approve: saves every vehicle not saved yet, one after another. */
   const approveAll = async (items: SummaryItem[]) => {
     const todo = items.filter((item) => !approvedBy[tab][item.key]);
+    const sends = tab === "vehicle";
     const ok = await modal.confirm({
       title: todo.length === 1 ? "Approve this change?" : `Approve these ${todo.length} changes?`,
       content: (
-        <ul style={{ paddingLeft: 18, margin: 0 }}>
-          {todo.map((item) => (
-            <li key={item.key}>{item.label}</li>
-          ))}
-        </ul>
+        <>
+          <ul style={{ paddingLeft: 18, margin: 0 }}>
+            {todo.map((item) => (
+              <li key={item.key}>{item.label}</li>
+            ))}
+          </ul>
+          {sends && (
+            <p style={{ margin: "8px 0 0" }}>
+              Then the confirmation, written by code in the customer&apos;s language, goes to the customer in this
+              request&apos;s email thread. A sent email cannot be taken back.
+            </p>
+          )}
+        </>
       ),
-      okText: "Approve",
+      okText: sends ? "Approve and send reply" : "Approve",
       cancelText: "Go back",
     });
     if (!ok) return;
@@ -437,6 +471,21 @@ function ReviewChange(props: ScreenProps) {
         setApprovedBy((old) => ({ ...old, [tab]: { ...old[tab], ...saved } }));
         setReload((n) => n + 1);
         message.success(Object.keys(saved).length === 1 ? "Approved." : `${Object.keys(saved).length} changes approved.`);
+      }
+    }
+    // Every vehicle approved: one email with each one's confirmation, the customer's language.
+    if (sends && todo.length > 0 && todo.every((item) => saved[item.key])) {
+      const all = { ...approvedBy.vehicle, ...saved };
+      const body = items
+        .map((item) => all[item.key]?.drafts)
+        .map((drafts) => (drafts ?? []).find((d) => d.language === detail.language) ?? drafts?.[0])
+        .map((d) => d?.body.trim())
+        .filter((b): b is string => !!b)
+        .join("\n\n");
+      if (body) {
+        setBusy(true);
+        await sendConfirmation(body);
+        setBusy(false);
       }
     }
   };
@@ -481,14 +530,51 @@ function ReviewChange(props: ScreenProps) {
             </Button>
           </div>
         )}
-        {items
-          .filter((item) => done[item.key]?.drafts.length)
-          .map((item) => (
-            <div key={item.key} className="sr-mt">
-              <p className="sr-note">Confirmation for {item.label}: check it, then send it in the reply.</p>
-              <DraftTabs drafts={done[item.key].drafts} language={detail.language} />
+        {tab === "vehicle" && confirmation ? (
+          confirmation.sent ? (
+            <Alert
+              className="sr-mt"
+              type="success"
+              showIcon
+              title="The confirmation was sent to the customer. It is in the conversation."
+            />
+          ) : (
+            <div className="sr-mt">
+              <Alert type="error" showIcon title="The changes are saved, but the reply was not sent." description={confirmation.error} />
+              <Input.TextArea
+                className="sr-mt"
+                aria-label="Confirmation"
+                autoSize={{ minRows: 6 }}
+                value={confirmation.body}
+                onChange={(ev) => setConfirmation({ ...confirmation, body: ev.target.value })}
+              />
+              <div className="card-actions sr-mt">
+                <Button
+                  type="primary"
+                  loading={resending}
+                  disabled={!confirmation.body.trim()}
+                  onClick={() => {
+                    setResending(true);
+                    void sendConfirmation(confirmation.body).finally(() => setResending(false));
+                  }}
+                >
+                  Send reply
+                </Button>
+              </div>
             </div>
-          ))}
+          )
+        ) : (
+          items
+            .filter((item) => done[item.key]?.drafts.length)
+            .map((item) => (
+              <div key={item.key} className="sr-mt">
+                <p className="sr-note">
+                  Confirmation for {item.label}: {tab === "vehicle" ? "it is sent once every vehicle is approved." : "check it, then send it in the reply."}
+                </p>
+                <DraftTabs drafts={done[item.key].drafts} language={detail.language} />
+              </div>
+            ))
+        )}
       </section>
     );
   };
@@ -686,7 +772,7 @@ function ReviewChange(props: ScreenProps) {
                 if (plate && doneEarlier[plate.normalized]) return [];
                 return [{ key: row?.allocation_id ?? `none-${i}`, label: itemLabel(row, i), plan: changePlan(row, plate, model) }];
               }),
-              "Approve vehicle change",
+              "Approve and send reply",
             )}
         </Section>
       )}

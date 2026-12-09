@@ -14,28 +14,36 @@ a proposal for staff, in code and without writing anything:
 - Parking's `preview_vehicle_change` gives the card, the stock and any reason the change
   is refused (other owner, other type, vehicle on another space, no card in stock...).
 
-Staff approve with Parking's `change_vehicle`, or make the same change in the admin portal.
-A missing effective date is a question to the customer (US-06 asks for `start_date`).
+Staff approve from the request with `approve_and_send` (#94): Parking's `change_vehicle`
+saves the change, then the confirmation staff checked is sent in the customer's thread, as
+New space does (US-07). The same change in the admin portal sends nothing. A missing
+effective date is a question to the customer (US-06 asks for `start_date`).
 """
 
 import uuid
+from collections.abc import Callable
 from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from deeco.core.exceptions import BusinessRuleError, NotFoundError
+from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.modules.channels import replying, service, statuses
+from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import Request
 from deeco.modules.channels.schemas import (
+    ChannelAccountRead,
     NewVehicleSuggestion,
     ProposalStep,
+    VehicleChangeApproval,
+    VehicleChangeApproveInput,
     VehicleChangeProposal,
 )
 from deeco.modules.channels.vehicle_questions import _has_words, _plain
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import CardAction, VehicleSummary
+from deeco.modules.parking.schemas import CardAction, VehicleChange, VehicleSummary
 
 PROPOSED_TYPE = "change_vehicle"
 
@@ -228,6 +236,67 @@ def _named_owner(
             f"nào như vậy ở {sender.company.name}: hỏi lại khách xe của ai."
         )
     return (None if member.id == sender_id else member.id), None
+
+
+def approve_and_send(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    data: VehicleChangeApproveInput,
+    *,
+    actor: str,
+    adapter_for: Callable[[ChannelAccountRead], ChannelAdapter | None],
+) -> VehicleChangeApproval:
+    """Save the vehicle change and send the confirmation (#94, staff action only). Commits.
+
+    The space must be one this request's proposal offers. Parking checks the change again
+    and refuses it with nothing saved. Approving again after a failed send changes nothing
+    twice (Parking returns the saved change) and sends one email (`idempotency_key`)."""
+    request = service.get_request(session, tenant_id, request_id)
+    if request.type != PROPOSED_TYPE:
+        raise BusinessRuleError("Chỉ yêu cầu Đổi xe mới duyệt đổi xe.")
+    if request.status_group == statuses.GROUP_CLOSED:
+        raise BusinessRuleError("This request is closed. A new customer message reopens it.")
+    # Raises when the space is not the holder's this request is about.
+    propose(session, tenant_id, request_id, allocation_id=data.allocation_id)
+    change = parking.change_vehicle(
+        session,
+        tenant_id,
+        data.allocation_id,
+        VehicleChange(
+            new_vehicle_id=data.new_vehicle_id,
+            effective_date=data.effective_date,
+            card_action=data.card_action,
+            new_card_id=data.new_card_id,
+            confirm_past_date=data.confirm_past_date,
+            confirm_unverified_plate=data.confirm_unverified_plate,
+            source_request_id=request.id,
+        ),
+        actor,
+    )
+    if not change.already_saved:
+        service.mark_staff_action(session, tenant_id, request.id)
+        session.commit()
+    try:
+        read = replying.send_staff_reply(
+            session,
+            tenant_id,
+            request.id,
+            body=data.reply_body,
+            outcome=data.outcome,
+            idempotency_key=data.idempotency_key,
+            actor=actor,
+            adapter_for=adapter_for,
+        )
+    except (BusinessRuleError, ConflictError) as exc:
+        session.rollback()
+        return VehicleChangeApproval(
+            request=service.get_request(session, tenant_id, request.id),
+            change=change,
+            sent=False,
+            send_error=str(exc),
+        )
+    return VehicleChangeApproval(request=read, change=change, sent=True)
 
 
 def _effective_date(extracted: Extracted | None, steps: list[ProposalStep]):

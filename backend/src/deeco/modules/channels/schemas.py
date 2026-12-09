@@ -7,11 +7,13 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 from deeco.modules.channels.analysis import Extracted, PlateValue, RequestType
 from deeco.modules.directory.schemas import PermissionResult
 from deeco.modules.parking.schemas import (
+    CardAction,
     MonthBasis,
     ParkedVehicle,
     SpaceCandidate,
     SpaceHoldRead,
     VehicleChangePreview,
+    VehicleChangeRead,
     VehicleSummary,
     WaitlistEntryRead,
 )
@@ -871,6 +873,37 @@ class ApprovalResult(BaseModel):
 
 
 # Change vehicle (US-10)
+
+
+class VehicleChangeApproveInput(BaseModel):
+    """#94: approve a vehicle change from its request and send the confirmation, as New
+    space does (US-07). `idempotency_key` is made once per screen, so a double click or a
+    retry after a failed send changes nothing twice and sends one email."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allocation_id: uuid.UUID
+    new_vehicle_id: uuid.UUID
+    effective_date: date
+    card_action: CardAction = "keep"
+    new_card_id: uuid.UUID | None = None
+    confirm_past_date: bool = False
+    confirm_unverified_plate: bool = False
+    # The confirmation staff checked (and maybe edited), in the customer's language.
+    reply_body: str = Field(min_length=1, max_length=20000)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+    # "sent" closes the request; "waiting_for_reply" when the reply also asks something.
+    outcome: Literal["sent", "waiting_for_reply"] = "sent"
+
+
+class VehicleChangeApproval(BaseModel):
+    """The change is saved even when the reply could not be sent (`send_error`)."""
+
+    request: RequestRead
+    change: VehicleChangeRead
+    sent: bool
+    send_error: str | None = None
+
 
 ProposalStepCode = Literal[
     "unknown_sender",

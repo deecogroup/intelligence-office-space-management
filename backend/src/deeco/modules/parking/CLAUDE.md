@@ -65,6 +65,10 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   spans the allocation's dates (create, date fixes, end and void keep it in step). Since 0017
   an allocation may hold one active card plus locked ones of earlier vehicles: an active card
   always carries the allocation's current vehicle. Effective date: today or earlier only.
+  `preview_vehicle_change` also returns the confirmation drafts (`drafts`, holder's language
+  first) once the new vehicle is known and nothing blocks the change, naming the card that
+  would be kept, or the one locked and the replacement (`new_card_id`, else the first card in
+  stock), so Channels can show what approving will send (#94).
 - Space type swap (US-11): `swap_allocation` ends the allocation the day before the effective
   date (`end_reason = 'swapped'`) and starts a new one on a space of the new type for the
   holder's vehicle of that type; card replaced by default or kept (moved, with an event);

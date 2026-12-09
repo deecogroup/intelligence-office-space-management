@@ -3245,10 +3245,12 @@ def preview_vehicle_change(
     new_vehicle_id: uuid.UUID | None,
     effective_date: date,
     card_action: CardAction = "keep",
+    new_card_id: uuid.UUID | None = None,
 ) -> VehicleChangePreview:
     """What approving the change would do, for the review screen: both vehicles, the card,
-    the cards in stock, and why it cannot be approved or what staff must confirm. Without a
-    new vehicle (its plate is not in Directory yet) it shows what it can. Saves nothing."""
+    the cards in stock, why it cannot be approved or what staff must confirm, and the
+    confirmation it would send (#94). Without a new vehicle (its plate is not in Directory
+    yet) it shows what it can. Saves nothing."""
     allocation = session.scalar(
         select(Allocation).where(Allocation.tenant_id == tenant_id, Allocation.id == allocation_id)
     )
@@ -3266,8 +3268,32 @@ def preview_vehicle_change(
         session, tenant_id, allocation, new_vehicle_id, effective_date, card_action, tenant_today()
     )
     summaries = _summaries(session, tenant_id, [allocation.vehicle_id, new_vehicle_id])
+    view = _view(session, tenant_id, allocation.id)
+    drafts: list[ConfirmationDraft] = []
+    if new_vehicle_id is not None and new_vehicle_id in summaries and not blocked:
+        # The card codes the change would use: replace takes the picked card, else the
+        # lowest-numbered one in stock, as `change_vehicle` does.
+        picked = next((c for c in stock_cards if c.id == new_card_id), None)
+        new_card = (
+            (picked or (stock_cards[0] if stock_cards else None))
+            if card_action == "replace"
+            else None
+        )
+        code = current_card.code if current_card else None
+        drafts = _change_drafts(
+            session,
+            tenant_id,
+            allocation,
+            view,
+            summaries[allocation.vehicle_id],
+            summaries[new_vehicle_id],
+            effective_date,
+            kept_code=code if card_action == "keep" else None,
+            locked_code=code if card_action == "replace" else None,
+            new_code=new_card.code if new_card else None,
+        )
     return VehicleChangePreview(
-        allocation=_view(session, tenant_id, allocation.id),
+        allocation=view,
         current_vehicle=summaries[allocation.vehicle_id],
         new_vehicle=summaries.get(new_vehicle_id) if new_vehicle_id else None,
         effective_date=effective_date,
@@ -3280,6 +3306,7 @@ def preview_vehicle_change(
         stock_cards=stock_cards,
         blocked_reason=blocked[1] if blocked else None,
         warnings=warnings,
+        drafts=drafts,
     )
 
 
@@ -3618,26 +3645,18 @@ def _change_read(
     else:
         kept, locked, new = None, locked_old, current
     view = _view(session, tenant_id, allocation_id)
-    member = directory.get_members(session, tenant_id, [allocation.member_id])[allocation.member_id]
-    company = directory.get_companies(session, tenant_id, [allocation.company_id])[
-        allocation.company_id
-    ]
-    language: Language = next(
-        (lang for lang in (member.language, company.language) if lang in ("vi", "en")), "vi"
-    )
-    facts = _ChangeFacts(
-        member_name=member.full_name,
-        zone_name=view.zone_name,
-        space_number=view.space_number,
-        old_plate=summaries[old_vehicle_id].plate,
-        new_plate=summaries[allocation.vehicle_id].plate,
-        new_brand_model=summaries[allocation.vehicle_id].brand_model,
-        effective_date=data.effective_date,
+    drafts = _change_drafts(
+        session,
+        tenant_id,
+        allocation,
+        view,
+        summaries[old_vehicle_id],
+        summaries[allocation.vehicle_id],
+        data.effective_date,
         kept_code=kept.code if kept else None,
         locked_code=locked.code if locked else None,
         new_code=new.code if new else None,
     )
-    other = "en" if language == "vi" else "vi"
     return VehicleChangeRead(
         allocation=view,
         old_vehicle=summaries[old_vehicle_id],
@@ -3649,8 +3668,46 @@ def _change_read(
         new_card=new,
         history=history,
         already_saved=already_saved,
-        drafts=[vehicle_change_draft(facts, language), vehicle_change_draft(facts, other)],
+        drafts=drafts,
     )
+
+
+def _change_drafts(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    view: ParkedVehicle,
+    old_vehicle: VehicleSummary,
+    new_vehicle: VehicleSummary,
+    effective_date: date,
+    *,
+    kept_code: str | None,
+    locked_code: str | None,
+    new_code: str | None,
+) -> list[ConfirmationDraft]:
+    """The confirmation of a vehicle change in both languages, the holder's first: from the
+    saved change, or (#94) from the preview, so staff see what is sent before approving."""
+    member = directory.get_members(session, tenant_id, [allocation.member_id])[allocation.member_id]
+    company = directory.get_companies(session, tenant_id, [allocation.company_id])[
+        allocation.company_id
+    ]
+    language: Language = next(
+        (lang for lang in (member.language, company.language) if lang in ("vi", "en")), "vi"
+    )
+    facts = _ChangeFacts(
+        member_name=member.full_name,
+        zone_name=view.zone_name,
+        space_number=view.space_number,
+        old_plate=old_vehicle.plate,
+        new_plate=new_vehicle.plate,
+        new_brand_model=new_vehicle.brand_model,
+        effective_date=effective_date,
+        kept_code=kept_code,
+        locked_code=locked_code,
+        new_code=new_code,
+    )
+    other: Language = "en" if language == "vi" else "vi"
+    return [vehicle_change_draft(facts, language), vehicle_change_draft(facts, other)]
 
 
 class _ChangeFacts(NamedTuple):

@@ -726,6 +726,9 @@ class VehicleChangePreview(BaseModel):
     # Set when the change cannot be approved, with the reason staff see.
     blocked_reason: str | None
     warnings: list[ChangeWarning]
+    # The confirmation approving would send, the holder's language first (#94). Empty
+    # without a new vehicle or when the change is blocked.
+    drafts: list[ConfirmationDraft] = []
 
 
 class VehicleChangeRead(BaseModel):

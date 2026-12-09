@@ -109,6 +109,8 @@ type VehicleChangePreview = {
   stock_cards: StockCard[];
   blocked_reason: string | null;
   warnings: ChangeWarning[];
+  /** The confirmation the change would send (#94): set once the new vehicle is known. */
+  drafts: ConfirmationDraft[];
 };
 
 type VehicleChangeResult = {
@@ -124,6 +126,12 @@ type VehicleChangeResult = {
   already_saved: boolean;
   drafts: ConfirmationDraft[];
 };
+
+/** #94: a change approved from its request, and whether its confirmation went out. */
+type VehicleChangeApproval = { change: VehicleChangeResult; sent: boolean; send_error: string | null };
+
+/** The confirmation's send, after a change approved from a request; `retry` sends it again. */
+type Sending = { sent: boolean; error: string | null; retry: () => Promise<VehicleChangeApproval> };
 
 /** The vehicle to create when the new plate is not in Directory yet (from the request). */
 export type NewVehicleSuggestion = {
@@ -187,6 +195,7 @@ export function ChangeVehicleModal({
   onSaved: () => void;
 }) {
   const [result, setResult] = useState<VehicleChangeResult | null>(null);
+  const [sending, setSending] = useState<Sending | null>(null);
   return (
     <Modal
       title={row ? `Change vehicle · space ${row.space_number}` : ""}
@@ -200,15 +209,25 @@ export function ChangeVehicleModal({
       {row && (
         <div className="replace-main">
           {result ? (
-            <ChangeDone result={result} language={prefill?.language ?? null} onClose={onClose} />
+            <ChangeDone
+              result={result}
+              sending={sending}
+              language={prefill?.language ?? null}
+              onClose={onClose}
+              onSent={() => {
+                setSending((old) => old && { ...old, sent: true, error: null });
+                onSaved();
+              }}
+            />
           ) : (
             <ChangeForm
               tenantId={tenantId}
               row={row}
               prefill={prefill}
               onCancel={onClose}
-              onDone={(done) => {
+              onDone={(done, sent) => {
                 setResult(done);
+                setSending(sent ?? null);
                 onSaved();
               }}
             />
@@ -242,7 +261,7 @@ function ChangeForm({
   row: ParkedVehicle;
   prefill?: Prefill;
   onCancel: () => void;
-  onDone: (result: VehicleChangeResult) => void;
+  onDone: (result: VehicleChangeResult, sending?: Sending) => void;
 }) {
   const { message, modal } = App.useApp();
   const [vehicles, setVehicles] = useState<VehicleListItem[] | null>(null);
@@ -256,6 +275,10 @@ function ChangeForm({
   const [saving, setSaving] = useState(false);
   // Set synchronously, so a double click sends one request (the server also dedupes).
   const submitting = useRef(false);
+  // #94: from a request, approving also sends the confirmation (one email per key).
+  const fromRequest = prefill?.sourceRequestId ?? null;
+  const [reply, setReply] = useState("");
+  const key = useRef(`vehicle-change-${crypto.randomUUID()}`);
   const today = localToday();
 
   const loadVehicles = useCallback(
@@ -278,53 +301,90 @@ function ChangeForm({
     let current = true;
     const query = new URLSearchParams({ effective_date: effectiveDate, card_action: cardAction });
     if (newVehicleId) query.set("new_vehicle_id", newVehicleId);
+    // The confirmation names the replacement card staff picked.
+    if (cardAction === "replace" && newCardId) query.set("new_card_id", newCardId);
     tenantRequest<VehicleChangePreview>(tenantId, `/v1/parking/allocations/${row.allocation_id}/vehicle-change?${query}`)
       .then((shown) => current && setPreview(shown))
       .catch((e) => current && message.error(errorMessage(e, "Could not check the change.")));
     return () => {
       current = false;
     };
-  }, [tenantId, row.allocation_id, newVehicleId, effectiveDate, cardAction, message]);
+  }, [tenantId, row.allocation_id, newVehicleId, effectiveDate, cardAction, newCardId, message]);
 
   // Only the owner's other vehicles can take the space.
   const choices = (vehicles ?? []).filter((v) => v.id !== row.vehicle_id);
   const blocked = preview?.blocked_reason ?? null;
   const pickedCardId = newCardId ?? preview?.suggested_card?.id;
-  const canSave = !!preview && !blocked && !!newVehicleId && !!effectiveDate && !saving;
+  const replyText = preview?.drafts.length ? reply.trim() : "";
+  const canSave =
+    !!preview && !blocked && !!newVehicleId && !!effectiveDate && !saving && (!fromRequest || !!replyText);
 
   async function save() {
     if (!preview || submitting.current) return;
     const warnings = preview.warnings;
-    if (warnings.length > 0) {
+    if (warnings.length > 0 || fromRequest) {
       const confirmed = await modal.confirm({
-        title: "Check before approving",
+        title: warnings.length > 0 ? "Check before approving" : "Approve and send this reply?",
         content: (
-          <ul style={{ paddingLeft: 18, margin: 0 }}>
-            {warnings.map((w) => (
-              <li key={w.code}>{w.message}</li>
-            ))}
-          </ul>
+          <>
+            {warnings.length > 0 && (
+              <ul style={{ paddingLeft: 18, margin: 0 }}>
+                {warnings.map((w) => (
+                  <li key={w.code}>{w.message}</li>
+                ))}
+              </ul>
+            )}
+            {fromRequest && (
+              <p style={{ margin: warnings.length > 0 ? "8px 0 0" : 0 }}>
+                The change is saved and the confirmation goes to the customer in the request&apos;s email thread. A
+                sent email cannot be taken back.
+              </p>
+            )}
+          </>
         ),
-        okText: "Approve anyway",
+        okText: warnings.length > 0 ? "Approve anyway" : "Approve and send reply",
         cancelText: "Go back",
       });
       if (!confirmed) return;
     }
     const codes = new Set(warnings.map((w) => w.code));
-    const send = (confirmAll: boolean) =>
-      tenantRequest<VehicleChangeResult>(tenantId, `/v1/parking/allocations/${row.allocation_id}/vehicle-change`, "POST", {
-        new_vehicle_id: newVehicleId,
-        effective_date: effectiveDate,
-        card_action: cardAction,
-        new_card_id: cardAction === "replace" ? (pickedCardId ?? null) : null,
-        confirm_past_date: confirmAll || codes.has("past_date"),
-        confirm_unverified_plate: confirmAll || codes.has("unverified_plate"),
-        source_request_id: prefill?.sourceRequestId ?? null,
+    const change = (confirmAll: boolean) => ({
+      new_vehicle_id: newVehicleId,
+      effective_date: effectiveDate,
+      card_action: cardAction,
+      new_card_id: cardAction === "replace" ? (pickedCardId ?? null) : null,
+      confirm_past_date: confirmAll || codes.has("past_date"),
+      confirm_unverified_plate: confirmAll || codes.has("unverified_plate"),
+    });
+    const body = replyText;
+    const approve = (confirmAll: boolean) =>
+      tenantRequest<VehicleChangeApproval>(tenantId, `/v1/requests/${fromRequest}/vehicle-change/approve`, "POST", {
+        allocation_id: row.allocation_id,
+        ...change(confirmAll),
+        reply_body: body,
+        idempotency_key: key.current,
       });
+    const send = async (confirmAll: boolean): Promise<{ done: VehicleChangeResult; sending?: Sending }> => {
+      if (!fromRequest) {
+        const done = await tenantRequest<VehicleChangeResult>(
+          tenantId,
+          `/v1/parking/allocations/${row.allocation_id}/vehicle-change`,
+          "POST",
+          change(confirmAll),
+        );
+        return { done };
+      }
+      const approved = await approve(confirmAll);
+      // A retry saves nothing again (Parking returns the saved change) and sends one email.
+      return {
+        done: approved.change,
+        sending: { sent: approved.sent, error: approved.send_error, retry: () => approve(true) },
+      };
+    };
     submitting.current = true;
     setSaving(true);
     try {
-      let done: VehicleChangeResult;
+      let done: { done: VehicleChangeResult; sending?: Sending };
       try {
         done = await send(false);
       } catch (error) {
@@ -339,8 +399,10 @@ function ChangeForm({
         if (!confirmed) return;
         done = await send(true);
       }
-      message.success(`Space ${done.allocation.space_number} now has vehicle ${formatPlate(done.new_vehicle.plate)}.`);
-      onDone(done);
+      const saved = `Space ${done.done.allocation.space_number} now has vehicle ${formatPlate(done.done.new_vehicle.plate)}.`;
+      if (done.sending && !done.sending.sent) message.warning(`${saved} The reply was not sent.`);
+      else message.success(done.sending ? `${saved} The confirmation was sent to the customer.` : saved);
+      onDone(done.done, done.sending);
     } catch (error) {
       message.error(errorMessage(error, "Could not change the vehicle. Please try again."));
     } finally {
@@ -470,6 +532,21 @@ function ChangeForm({
             <Alert key={w.code} type="warning" showIcon className="replace-alert" title={w.message} />
           ))}
           <p className="replace-lead">The monthly fee does not change: it stays one registration.</p>
+          {fromRequest && (
+            <>
+              <h3 className="replace-subhead">Reply to the customer</h3>
+              {preview.drafts.length > 0 ? (
+                <>
+                  <p className="ops-note">
+                    Written by code from the change. Check or edit it: approving sends the open tab&apos;s text.
+                  </p>
+                  <DraftTabs drafts={preview.drafts} language={prefill?.language ?? null} onChange={setReply} />
+                </>
+              ) : (
+                <p className="ops-note">Choose the new vehicle to see the confirmation.</p>
+              )}
+            </>
+          )}
         </>
       )}
 
@@ -483,7 +560,7 @@ function ChangeForm({
           disabled={!canSave || (cardAction === "replace" && !pickedCardId)}
           onClick={() => void save()}
         >
-          Approve vehicle change
+          {fromRequest ? "Approve and send reply" : "Approve vehicle change"}
         </Button>
       </div>
     </>
@@ -597,13 +674,38 @@ function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
 
 function ChangeDone({
   result,
+  sending,
   language,
   onClose,
+  onSent,
 }: {
   result: VehicleChangeResult;
+  /** Set when the change was approved from a request: its confirmation's send (#94). */
+  sending: Sending | null;
   language: string | null;
   onClose: () => void;
+  onSent: () => void;
 }) {
+  const { message } = App.useApp();
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retry = async () => {
+    if (!sending || retrying) return;
+    setRetrying(true);
+    try {
+      const again = await sending.retry();
+      if (again.sent) {
+        message.success("The confirmation was sent to the customer.");
+        onSent();
+      } else {
+        setRetryError(again.send_error);
+      }
+    } catch (error) {
+      setRetryError(errorMessage(error, "The reply was not sent."));
+    } finally {
+      setRetrying(false);
+    }
+  };
   const card = result.kept_card
     ? `${result.kept_card.code} kept, now on ${formatPlate(result.kept_card.plate)}`
     : result.new_card
@@ -636,9 +738,35 @@ function ChangeDone({
         <dd>{card}</dd>
       </dl>
       <VehicleHistory history={result.history} />
-      <h3 className="replace-subhead">Confirmation draft</h3>
-      <p className="ops-note">Check the reply, then send it to the customer from the request.</p>
-      <DraftTabs drafts={result.drafts} language={language} />
+      {sending ? (
+        sending.sent ? (
+          <Alert
+            type="success"
+            showIcon
+            className="replace-alert"
+            title="The confirmation was sent to the customer. It is in the request's conversation."
+          />
+        ) : (
+          <Alert
+            type="error"
+            showIcon
+            className="replace-alert"
+            title="The change is saved, but the reply was not sent."
+            description={retryError ?? sending.error}
+            action={
+              <Button size="small" loading={retrying} onClick={() => void retry()}>
+                Send reply
+              </Button>
+            }
+          />
+        )
+      ) : (
+        <>
+          <h3 className="replace-subhead">Confirmation draft</h3>
+          <p className="ops-note">A change made here is not sent to anyone. Copy the draft if the customer asked.</p>
+          <DraftTabs drafts={result.drafts} language={language} />
+        </>
+      )}
       <div className="card-actions replace-buttons">
         <Button type="primary" onClick={onClose}>
           Done
