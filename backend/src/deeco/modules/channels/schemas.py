@@ -382,6 +382,10 @@ class RequestRead(BaseModel):
     waitlist: list[WaitlistEntryRead] = Field(default_factory=list)
     # US-24: the spaces held for this request until the customer confirms, if any.
     hold: "RequestHoldRead | None" = None
+    # US-31: the latest customer email takes the request back, or declines the spaces held
+    # (the AI's reading, `service.customer_withdrew`). Only on an open request. Staff
+    # confirm with "Close as withdrawn" (`POST /requests/{id}/withdraw`).
+    withdrawn: bool = False
     # US-18: reminders sent in the current wait on staff; Overdue after the last one.
     overdue: bool = False
     reminder_count: int = 0

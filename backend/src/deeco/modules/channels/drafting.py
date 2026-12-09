@@ -109,6 +109,11 @@ def draft_request(
         if automatic:
             return None
         raise BusinessRuleError(problem)
+    if automatic and _withdrawn(session, request):
+        # US-31: the customer no longer wants it. No ordinary reply goes out: staff close
+        # the request, and code sends the closing email then (`withdrawal.py`).
+        _hand_to_staff(session, request)
+        return None
     message = _latest_customer_message(session, tenant_id, request_id)
     if message is None:
         session.rollback()
@@ -429,6 +434,27 @@ def register(
 
 
 # Helpers
+
+
+def _withdrawn(session: Session, request: Request) -> bool:
+    extracted = Extracted.model_validate(request.extracted) if request.extracted else None
+    held = bool(parking.get_request_holds(session, request.tenant_id, request.id))
+    return service.customer_withdrew(request, extracted, held=held)
+
+
+def _hand_to_staff(session: Session, request: Request) -> None:
+    """A withdrawn request waits with staff (`needs_review`). Commits."""
+    if request.status != statuses.NEEDS_REVIEW:
+        service.set_request_status(
+            session,
+            request.tenant_id,
+            request.id,
+            statuses.NEEDS_REVIEW,
+            SYSTEM_ACTOR,
+            reason=statuses.REASON_CUSTOMER_WITHDREW,
+        )
+    session.commit()
+    logger.info("draft skipped request=%s reason=customer_withdrew", request.id)
 
 
 def _request(

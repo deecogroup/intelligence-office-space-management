@@ -97,3 +97,5 @@ REASON_HANDED_BACK = "handed_back"
 # US-24: the automatic reply told the customer spaces are held; the hold ended unconfirmed.
 REASON_SPACE_HELD = "space_held"
 REASON_HOLD_EXPIRED = "hold_expired"
+# US-31: the customer no longer wants the request; staff closed it (`closed`).
+REASON_CUSTOMER_WITHDREW = "customer_withdrew"

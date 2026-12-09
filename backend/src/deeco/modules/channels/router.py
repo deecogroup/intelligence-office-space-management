@@ -25,6 +25,7 @@ from deeco.modules.channels import (
     service,
     stall_guide,
     vehicle_change,
+    withdrawal,
 )
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
@@ -460,6 +461,21 @@ def handle_manually(
 ) -> RequestRead:
     """Close a request dealt with outside the app (US-17); the note is required."""
     return replying.handle_manually(session, tenant_id, request_id, note=data.note, actor=user.id)
+
+
+@router.post("/{request_id}/withdraw")
+def close_withdrawn(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """The customer no longer wants the request (US-31): send the closing email (thank you,
+    write to the mailbox to ask again), release held spaces, leave the waitlist, close."""
+    return withdrawal.close_withdrawn(
+        session, tenant_id, request_id, actor=user.id, adapter_for=_mailboxes(request)
+    )
 
 
 @router.get("/{request_id}/approval")
