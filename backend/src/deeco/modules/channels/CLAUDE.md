@@ -15,7 +15,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `outbound_messages` (0016); `request_reminder_settings` and
   `requests.waiting_on_staff_since` (0018); `requests.waitlist_entry_id` (0023,
   replaced by `request_waitlist_entries` in 0032);
-  `staff_notification_recipients` and `staff_notifications` (0025);
+  `staff_notification_recipients` and `staff_notifications` (0025); `help_questions` (0037);
   `requests.assigned_group`, `assigned_at`, `handback_note` (0026);
   `reply_drafts.waitlist_position` (0031); `blocked_senders` (0034).
 - Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
@@ -63,6 +63,17 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `reasons` they are for: "Add as member" (`add_member`, the staff app opens the Add member
   form with the sender's name and email) or "Reactivate member" (`reactivate_member`,
   not shown when the company is deactivated); both then call `match-sender`.
+- Staff help assistant (DC-85, `help_assistant.py`): the "How to fix" panel's follow-up
+  question, `POST /requests/help-question`. The staff app holds the manual
+  (`frontend/src/features/help/guides.ts`, English and Vietnamese) and sends the guide list
+  `(id, title, why)` with the question; `llm.answer_help` (task `answer_help`, prompt
+  `help_assistant.v2`, model `LLM_MODEL_ANSWER_HELP` or `LLM_MODEL`) picks one id or none and
+  writes no text, so staff only read guides we wrote. The app answers common questions and
+  clear keyword matches itself, without this call. Table `help_questions` (0037) keeps a hash
+  of the cleaned-up question plus the guide ids (never the text) and the guide picked: the
+  next staff member asking the same thing gets the saved answer without an AI call, and
+  `created_by` counts new questions per staff user per day (`HELP_QUESTIONS_PER_DAY`, 30;
+  `limited` in the answer). No AI answer: `ai_available` false and the app shows a fixed line.
 - Blocked senders (DC-82, `blocked_senders.py`): "Block sender" on an `unknown_sender`
   request (`block_sender`, every reason; `POST /requests/{id}/block-sender`, `scope`
   `address` or `domain`, optional note) adds the address or its domain to
@@ -263,6 +274,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   with `allocation_id` when there are several), `check_permission`, and Parking's
   `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
   `change_vehicle`; the request status is not changed there (sending, US-17, does it).
+  A new plate not in Directory is for the owner the email names (`owner_email`, else the
+  full name), when that is an active member of the sender's company: their space, and the
+  vehicle to create under them (#85). The permission is checked on the vehicle now on that
+  space (CONFIRM #44): an administrator may, a member may not. A named owner who is not
+  such a member is an `owner_unknown` step (ask the customer), never the sender's space.
   An administrator naming a colleague's vehicle when that colleague has no space gets a
   `blocked` step saying it would be a transfer (DC-84). Approving does not change the
   request's status; the change records the request instead (DC-88): `change_vehicle` saves
@@ -273,7 +289,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 - Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now in
   the emails, else an owner's name, else, for a sender who is a member (not an
   administrator) with exactly one space, that space, but only when the emails name no one
-  (DC-84). Otherwise the reply asks.
+  (DC-84). Otherwise the reply asks. Cancel and Adjust space: a plate of the company's that
+  is in Directory but holds no space (DC-53, `named_without_space`) is told instead ("no
+  space for 59G2-129.97, send the plate that holds it"), and such an email names a
+  vehicle, so the sender's own space is not assumed.
   `RequestRead.member_role` gives the staff app the sender's role for the same rule
   (`vehicle-match.ts`).
 - Staff replies (US-17 #58, `replying.py`): `send_staff_reply` (`POST /requests/{id}/reply`)

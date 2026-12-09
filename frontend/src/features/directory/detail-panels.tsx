@@ -2,10 +2,13 @@
 
 import { formatPlate } from "@/lib/plate";
 import { App, AutoComplete, Button, Form, Input, Space } from "antd";
+import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { Chip } from "@/components/ops";
 import { tenantRequest } from "@/features/dev-tenant";
-import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
+import { formatVnd } from "@/features/billing/types";
+import { floorHref, LEASE_STATUS_NAMES, type Lease } from "@/features/offices/types";
+import { formatDate, VEHICLE_TYPE_NAMES } from "@/features/parking/types";
 import { errorMessage } from "@/lib/api";
 import type {
   CompanyEmail,
@@ -210,10 +213,16 @@ export function CompanyDetail({
           ["Floor / office", company.unit],
           ["Phone", company.phone],
           ["Notice language", company.language ? LANGUAGES[company.language] : "Vietnamese (default)"],
-          ["Space limit", `Cars ${limit(company.car_space_limit)} · Scooters ${limit(company.scooter_space_limit)}`],
+          [
+            "Space limit",
+            `Cars ${limit(company.car_space_limit)} · Scooters ${limit(company.scooter_space_limit)}${
+              company.space_limit_from_leases ? " (from room leases)" : ""
+            }`,
+          ],
         ]}
       />
       <NoticeEmails tenantId={tenantId} company={company} onChanged={reload} />
+      <RoomLeases tenantId={tenantId} companyId={company.id} version={version} />
       <Section title={admins === null ? "Company administrators" : `Company administrators · ${admins.length}`}>
         {admins === null ? (
           <span className="ops-note">Loading…</span>
@@ -235,6 +244,35 @@ export function CompanyDetail({
         )}
       </Section>
     </DetailShell>
+  );
+}
+
+/** DC-77: the company's room leases in Office spaces, newest first. */
+function RoomLeases({ tenantId, companyId, version }: { tenantId: string; companyId: string; version: number }) {
+  const leases = useList<Lease>(tenantId, `/v1/offices/leases?company_id=${companyId}`, version);
+  const shown = (leases ?? []).filter((l) => l.status !== "voided");
+  return (
+    <Section title={`Room leases · ${shown.length}`}>
+      {leases === null ? (
+        <span className="ops-note">Loading…</span>
+      ) : shown.length === 0 ? (
+        <span className="ops-note">No room leases.</span>
+      ) : (
+        <ul className="directory-rows">
+          {shown.map((l) => (
+            <li key={l.id}>
+              <Link href={floorHref(l.floor_id)} className="directory-link">
+                {l.floor_name} · {l.room_name}
+              </Link>
+              <span className="ops-note">
+                {LEASE_STATUS_NAMES[l.status]} · {l.seats != null ? `${l.seats} seats` : "whole room"} · {formatDate(l.start_date)} –{" "}
+                {l.end_date ? formatDate(l.end_date) : "no end"} · {formatVnd(l.monthly_fee)} a month
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
   );
 }
 

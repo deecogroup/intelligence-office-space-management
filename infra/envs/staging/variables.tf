@@ -231,3 +231,20 @@ variable "auth_google_client_id" {
   type        = string
   default     = null
 }
+
+variable "llm_model_detect_rooms" {
+  description = "Claude model that finds the rooms on a floor plan (DC-76, LLM_MODEL_DETECT_ROOMS); null keeps the app default, claude-opus-5-5."
+  type        = string
+  default     = null
+}
+
+variable "offices_m2_per_seat" {
+  description = "Floor area per seat, to suggest a room's max seats from its area (DC-76, OFFICES_M2_PER_SEAT); null keeps the app default, 2. Staff always confirm the number."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.offices_m2_per_seat == null || (coalesce(var.offices_m2_per_seat, 1) > 0 && coalesce(var.offices_m2_per_seat, 1) <= 100)
+    error_message = "offices_m2_per_seat must be more than 0 and at most 100."
+  }
+}

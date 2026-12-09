@@ -32,6 +32,9 @@ class CompanyRead(_Read):
     # None means no limit set.
     car_space_limit: int | None
     scooter_space_limit: int | None
+    # DC-77: the limits are the sum of the company's running room leases (Office spaces),
+    # not typed by staff.
+    space_limit_from_leases: bool = False
 
 
 class MemberRead(_Read):

@@ -379,7 +379,8 @@ function limitsBelowHeld(name: string, values: CompanyForm, held: SpacesHeld) {
 function spaceLimits(row: CompanyListItem) {
   const show = (limit: number | null) => (limit === null ? "–" : limit);
   if (row.car_space_limit === null && row.scooter_space_limit === null) return "No limit";
-  return `${show(row.car_space_limit)} / ${show(row.scooter_space_limit)}`;
+  const limits = `${show(row.car_space_limit)} / ${show(row.scooter_space_limit)}`;
+  return row.space_limit_from_leases ? `${limits} (leases)` : limits;
 }
 
 function CompaniesTab({ tenantId }: { tenantId: string }) {
@@ -544,14 +545,30 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
         </Form.Item>
         <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
           <Form.Item name="car_space_limit" label="Car space limit">
-            <InputNumber min={0} max={10000} precision={0} placeholder="No limit" style={{ width: "100%" }} />
+            <InputNumber
+              min={0}
+              max={10000}
+              precision={0}
+              placeholder="No limit"
+              style={{ width: "100%" }}
+              disabled={current?.space_limit_from_leases}
+            />
           </Form.Item>
           <Form.Item name="scooter_space_limit" label="Scooter space limit">
-            <InputNumber min={0} max={10000} precision={0} placeholder="No limit" style={{ width: "100%" }} />
+            <InputNumber
+              min={0}
+              max={10000}
+              precision={0}
+              placeholder="No limit"
+              style={{ width: "100%" }}
+              disabled={current?.space_limit_from_leases}
+            />
           </Form.Item>
         </Space>
         <Typography.Text type="secondary">
-          From the lease. A new parking space past the limit is refused. Leave empty for no limit.
+          {current?.space_limit_from_leases
+            ? "From the company's room leases in Office spaces: the parking of its running leases, added up. Change the leases to change them."
+            : "From the lease. A new parking space past the limit is refused. Leave empty for no limit."}
         </Typography.Text>
       </EditModal>
     </>

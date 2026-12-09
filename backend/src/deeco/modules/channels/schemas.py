@@ -444,6 +444,32 @@ class DeactivatedSender(BaseModel):
     company_deactivated: bool
 
 
+class HelpGuideRef(BaseModel):
+    """A guide the staff app holds: what the model picks from (DC-85)."""
+
+    id: str = Field(min_length=1, max_length=60)
+    title: str = Field(min_length=1, max_length=120)
+    why: str = Field(default="", max_length=240)
+
+
+class HelpQuestion(BaseModel):
+    """A follow-up question in the "How to fix" panel (DC-85)."""
+
+    question: str = Field(min_length=1, max_length=500)
+    guide_id: str | None = Field(default=None, max_length=60)
+    guides: list[HelpGuideRef] = Field(min_length=1, max_length=60)
+
+
+class HelpAnswer(BaseModel):
+    """The guide to show, or none; the staff app holds the steps, in both languages."""
+
+    guide_id: str | None
+    # False when the AI could not answer: the app shows a fixed line instead.
+    ai_available: bool
+    # True when the staff user has used today's questions: the app shows a fixed line.
+    limited: bool = False
+
+
 class StallGuide(BaseModel):
     status: str
     title: str
@@ -862,6 +888,8 @@ ProposalStepCode = Literal[
     "confirm",
     # DC-84: the "new" plate is the vehicle on the space now (just approved, or misread).
     "same_vehicle",
+    # #85: the email names an owner who is not an active member of the sender's company.
+    "owner_unknown",
 ]
 
 

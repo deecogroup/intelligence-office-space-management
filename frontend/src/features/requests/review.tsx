@@ -18,6 +18,7 @@ import { type ParkedVehicle, localToday } from "@/features/parking/types";
 import { type CardAction, type DoneChange, doneText } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { VehicleListItem } from "@/features/directory/types";
+import { HowToFix } from "@/features/help/help-panel";
 import { StatusChip } from "./chips";
 import { AiReadPanel, ReplyPanel } from "./request-detail";
 import { RichText } from "./rich-text";
@@ -27,7 +28,7 @@ import {
   formatAge,
   formatDate,
 } from "./types";
-import { matchVehicles, plainName } from "./vehicle-match";
+import { matchVehicles, namedWithoutSpace, plainName } from "./vehicle-match";
 
 /**
  * The review screen for a change, adjustment or cancellation (ui-ux-design: "Change, adjust,
@@ -240,6 +241,19 @@ function ReviewChange(props: ScreenProps) {
     ).then(setAllocations);
   }, [tenantId, detail.company_id, reload]);
 
+  // DC-53: the company's Directory vehicles, to tell staff when the email names one that
+  // holds no space (Cancel and Adjust space), rather than "the email does not say which".
+  const [owned, setOwned] = useState<VehicleListItem[]>([]);
+  useEffect(() => {
+    if (!detail.company_id) return;
+    void tenantRequest<VehicleListItem[]>(
+      tenantId,
+      `/v1/directory/vehicles?${new URLSearchParams({ company_id: detail.company_id })}`,
+    )
+      .then(setOwned)
+      .catch(() => setOwned([]));
+  }, [tenantId, detail.company_id, reload]);
+
   // DC-88: Change vehicle already approved for this request, as Parking recorded it (the
   // request's id is on the change), shown as done instead of "missing". Read again with the
   // vehicle list, which reloads after each approval.
@@ -294,7 +308,10 @@ function ReviewChange(props: ScreenProps) {
   // The vehicles the emails name (plates parked now, else owners' names), worked out again
   // when a customer reply comes in. Staff can still choose others, add or remove one.
   // A member (not an administrator) with one space means that space (DC-84).
-  const memberSender = detail.member_role === "member" ? detail.member_id : null;
+  // DC-53 (Cancel and Adjust): plates the emails name that are in Directory but hold no
+  // space. Such an email names a vehicle, so the sender's own space is not assumed.
+  const unparked = tab !== "vehicle" && allocations ? namedWithoutSpace(owned, allocations, detail.messages) : [];
+  const memberSender = detail.member_role === "member" && unparked.length === 0 ? detail.member_id : null;
   const found = allocations
     ? matchVehicles(allocations, detail.messages, e, tab === "vehicle", memberSender)
     : null;
@@ -499,6 +516,7 @@ function ReviewChange(props: ScreenProps) {
 
   // Which vehicles the change is about: found by code, or asked of the customer.
   const n = found?.rows.length ?? 0;
+  const unparkedText = unparked.map((v) => `${formatPlate(v.plate)} (${v.member_name})`).join(", ");
   const vehicleFound =
     allocations && allocations.length > 0 ? (
       found && n > 0 ? (
@@ -513,13 +531,26 @@ function ReviewChange(props: ScreenProps) {
                 ? `The email names no vehicle; ${found.rows[0].member_name ?? "the sender"} has one space, so it is that one.`
                 : `${detail.company_name} has one vehicle with a space.`}
         </p>
+      ) : unparked.length > 0 ? (
+        <Alert
+          className="sr-mb"
+          type="warning"
+          showIcon
+          title={`The email names ${unparkedText}, which holds no space`}
+          description={`${unparked.length === 1 ? "This vehicle is" : "These vehicles are"} in Directory but ${unparked.length === 1 ? "has" : "have"} no current allocation, so there is nothing to ${tab === "cancel" ? "cancel" : "adjust"} for ${unparked.length === 1 ? "it" : "them"}. The reply tells the customer and asks for the plate that holds the space. Choose the vehicle if you already know it.`}
+        />
       ) : (
         <Alert
           className="sr-mb"
           type="warning"
           showIcon
           title="The email does not say which vehicle"
-          description="It names neither the plate parked now nor the vehicle owner, so the reply asks the customer. Choose the vehicle if you already know it."
+          description={
+            <>
+              It names neither the plate parked now nor the vehicle owner, so the reply asks the customer. Choose the vehicle if you already know it.{" "}
+              <HowToFix guideId="warn:no_vehicle" />
+            </>
+          }
         />
       )
     ) : null;

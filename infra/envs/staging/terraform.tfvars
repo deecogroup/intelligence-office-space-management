@@ -60,3 +60,10 @@ api_allowed_ip_ranges = [
   "42.116.76.180/32",
 ]
 staging_test_user = true
+
+# Office spaces (DC-76). Uncomment to change the app defaults without a new image, then apply.
+# m² per seat for suggesting a room's max seats from its area (app default 2, BeBee's figure).
+# Staff always confirm the number.
+# offices_m2_per_seat = 2
+# The Claude model that reads floor plans (app default claude-opus-5-5).
+# llm_model_detect_rooms = "claude-opus-5-5"

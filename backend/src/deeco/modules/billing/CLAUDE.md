@@ -1,7 +1,7 @@
 # Module: billing
 
 Owner: Ti. Payment notices (#33, US-20 #61), recheck (US-13 #54), corrections (US-14 #55),
-escalation to accounting (US-15 #56).
+escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
 
 ## Owns
 
@@ -14,6 +14,16 @@ escalation to accounting (US-15 #56).
   notice is sent again with the same key. `send_ready` approves and sends a month's ready
   notices within `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per
   notice. Decisions: `docs/decisions/DC-61-us-20-payment-notices.md`.
+- Office rent (DC-78, migration 0041): `generate_notices` adds, per room lease running in the
+  month (`offices.leases.rent_lines`), an `office_rent` line and, where the lease has a service
+  charge, an `office_service` line, each with 10% VAT (`calculate_line`). Amounts are worked
+  out by day in Office spaces (`offices.rules.prorate`, half up; a full month is the fee).
+  Lines carry `source_id` (the lease) and a bilingual description (`office_line_description`,
+  English " / " Vietnamese). A company with only a lease gets a notice. The snapshot keeps each
+  office line's inputs under `input_snapshot["office"]["<lease id>:<type>"]` (`fee`, `days`,
+  `days_in_month`); the recheck works them out again with `prorate` and needs rates only for
+  allocation lines. Corrections copy `source_id`. The PDF invoice takes office lines from the
+  stored notice lines (Vietnamese half of the text), not from the leases again.
 - Escalation (US-15): when the recheck says `cannot_tell`, `escalate_dispute`
   (`POST /billing/notices/{id}/escalation`) builds the holding reply (`holding_replies`, both
   languages, no amount, no judgment) and the accounting email, and calls Channels
@@ -34,7 +44,8 @@ escalation to accounting (US-15 #56).
 ## Calls
 
 - `parking.service` for allocations and `directory.service` for companies, through public
-  services and schemas only. `channels` for the tenant's mailbox and sending
+  services and schemas only. `offices.leases.rent_lines` and `offices.rules.prorate` for office
+  rent (DC-78). `channels` for the tenant's mailbox and sending
   (`get_tenant_channel_account`, `outbound.send_new`).
 
 ## Rules

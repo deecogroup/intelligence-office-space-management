@@ -24,6 +24,7 @@ from deeco.modules.channels import (
 )
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import gmail_http
+from deeco.modules.offices import daily as offices_daily
 from deeco.modules.parking import daily as parking_daily
 
 logger = logging.getLogger("deeco.worker")
@@ -67,6 +68,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     hold_pass = _start_holds(engine, settings, stop)
     # Ended allocations and expired waitlist holds (US-12 contract, US-09) until #21.
     parking_pass = _start_parking_daily(engine, settings, stop)
+    offices_pass = _start_offices_daily(engine, settings, stop)
     # AI steps whose event was raised in the API, where nothing listens (#21 replaces it).
     catching_up = threading.Thread(
         target=catch_up.run_worker,
@@ -94,6 +96,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
             offer_retry,
             hold_pass,
             parking_pass,
+            offices_pass,
             catching_up,
         )
         for thread in threads:
@@ -223,6 +226,25 @@ def _start_parking_daily(engine, settings: Settings, stop: threading.Event) -> t
         args=(engine, tenant_ids, settings),
         kwargs={"stop": stop},
         name="parking-daily",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_offices_daily(engine, settings: Settings, stop: threading.Event) -> threading.Thread:
+    """DC-77: keep company space limits in step with room leases, for the same tenants as
+    parking's pass; the job queue (#21) replaces the thread."""
+
+    def tenant_ids() -> set:
+        with Session(engine) as session:
+            return {a.tenant_id for a in channels_service.list_active_channel_accounts(session)}
+
+    thread = threading.Thread(
+        target=offices_daily.run_worker,
+        args=(engine, tenant_ids, settings),
+        kwargs={"stop": stop},
+        name="offices-daily",
         daemon=True,
     )
     thread.start()
