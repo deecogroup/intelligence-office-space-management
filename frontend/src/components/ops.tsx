@@ -167,4 +167,5 @@ export const IMPORT_TABS = [
 export const SETTINGS_TABS = [
   { href: "/admin/settings", label: "Rates and offers" },
   { href: "/admin/staff-notifications", label: "Staff notifications" },
+  { href: "/admin/blocked-senders", label: "Blocked senders" },
 ];

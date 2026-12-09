@@ -6,6 +6,7 @@ with these helpers; the owning module then checks and loads them. Nothing here k
 companies, members or spaces.
 """
 
+import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from zipfile import BadZipFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell.cell import MergedCell
+from openpyxl.utils.datetime import from_excel
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
@@ -87,6 +89,29 @@ def yes_no(value: object) -> bool | None:
     raise ValueError(str(value))
 
 
+_DAY_MONTH_YEAR = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
+
+
+def day(value: object) -> date | None:
+    """A date cell: an Excel date, or text written dd/mm/yyyy (as in the monthly list, decided
+    25 Nov 2026); None when the cell is empty. Raises ValueError."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if is_number(value):
+        try:
+            return from_excel(value).date()
+        except (ValueError, OverflowError, AttributeError) as exc:
+            raise ValueError(str(value)) from exc
+    match = _DAY_MONTH_YEAR.fullmatch(str(value).strip())
+    if not match:
+        raise ValueError(str(value))
+    return date(int(match[3]), int(match[2]), int(match[1]))
+
+
 # Sheet descriptions
 
 
@@ -98,6 +123,9 @@ class Column:
     required: bool = False
     # Excel drops a leading 0 from a number (tax codes, phones), so a number cell is refused.
     text_only: bool = False
+    # A dd/mm/yyyy date. The template formats it as Text: Excel set to another language
+    # would read a typed 01/06/2026 as 6 January.
+    is_date: bool = False
     # For the downloadable template (#79): what to enter, an example, the values allowed (a
     # dropdown in Excel) and the column's width in characters.
     hint: str = ""
@@ -115,6 +143,8 @@ class SheetSpec:
     label: str
     sheet_names: tuple[str, ...]
     columns: tuple[Column, ...]
+    # A second record a row can also make, reported on its own (a space's registration).
+    linked_label: str | None = None
 
     @property
     def required(self) -> tuple[Column, ...]:
@@ -145,6 +175,9 @@ class RowResult:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     loaded: bool = False
+    # The second record the row makes, when its sheet has one (`SheetSpec.linked_label`):
+    # it has its own status, so a space still loads when its registration cannot.
+    linked: "RowResult | None" = None
 
     def error(self, message: str) -> None:
         self.errors.append(message)

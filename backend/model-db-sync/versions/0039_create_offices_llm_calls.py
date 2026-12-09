@@ -4,16 +4,16 @@
 plan image or the labels read from it. No foreign key to the floor, so the log outlives a
 deleted floor. Forced row-level security by `tenant_id` on PostgreSQL.
 
-Revision ID: 0033
-Revises: 0032
+Revision ID: 0039
+Revises: 0038
 Create Date: 2026-12-03
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0033"
-down_revision = "0032"
+revision = "0039"
+down_revision = "0038"
 branch_labels = None
 depends_on = None
 

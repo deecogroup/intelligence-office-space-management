@@ -6,7 +6,14 @@ import { tenantRequest } from "@/features/dev-tenant";
 import type { CompanyListItem, MemberListItem, VehicleListItem } from "@/features/directory/types";
 import { ApiError, errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
-import { type ParkedVehicle, type ParkingSpace, VEHICLE_TYPE_NAMES, type VehicleType, localToday } from "./types";
+import {
+  type ParkedVehicle,
+  type ParkingSpace,
+  VEHICLE_TYPE_NAMES,
+  type VehicleType,
+  type Zone,
+  localToday,
+} from "./types";
 
 /**
  * Add a parking registration by hand, or correct any field of one (Admin > Registration).
@@ -20,6 +27,17 @@ import { type ParkedVehicle, type ParkingSpace, VEHICLE_TYPE_NAMES, type Vehicle
  */
 
 const NEW_VEHICLE = "__new__";
+// The Space field's other choices besides a numbered space (DC-70): the first free space of
+// the vehicle's type, or any free place of a capacity-only zone ("zone:<id>").
+const ANY_SPACE = "__any__";
+const ZONE_PREFIX = "zone:";
+
+/** What the Space field sends: a space, a zone (capacity-only) or nothing (any free space). */
+function spaceChoice(value: string | undefined): { space_id?: string; zone_id?: string } {
+  if (!value || value === ANY_SPACE) return {};
+  if (value.startsWith(ZONE_PREFIX)) return { zone_id: value.slice(ZONE_PREFIX.length) };
+  return { space_id: value };
+}
 
 type Values = {
   company_id?: string;
@@ -76,6 +94,7 @@ export function RegistrationModal({
   const [members, setMembers] = useState<MemberListItem[]>([]);
   const [vehicles, setVehicles] = useState<VehicleListItem[]>([]);
   const [spaces, setSpaces] = useState<ParkingSpace[]>([]);
+  const [zones, setZones] = useState<Zone[]>([]);
   // Cards in stock, lowest code first (the order approval takes them in).
   const [stockCards, setStockCards] = useState<string[] | null>(null);
   // What staff typed in the card field; the list shows every card until they type.
@@ -107,6 +126,9 @@ export function RegistrationModal({
     tenantRequest<ParkingSpace[]>(tenantId, "/v1/parking/spaces")
       .then(setSpaces)
       .catch(() => setSpaces([]));
+    tenantRequest<Zone[]>(tenantId, "/v1/parking/zones")
+      .then(setZones)
+      .catch(() => setZones([]));
     tenantRequest<{ code: string }[]>(tenantId, "/v1/parking/cards?status=in_stock&limit=1000")
       .then((cards) => {
         const codes = cards
@@ -153,7 +175,7 @@ export function RegistrationModal({
             plate: row.plate,
             brand_model: row.brand_model ?? "",
           }
-        : { start_date: localToday(), end_date: "", card_code: "", no_card: false },
+        : { start_date: localToday(), end_date: "", card_code: "", no_card: false, space_id: ANY_SPACE },
     [row],
   );
 
@@ -161,7 +183,20 @@ export function RegistrationModal({
   const memberVehicles = vehicles.filter(
     (v) => (v.is_active || v.id === row?.vehicle_id) && (!editing || v.vehicle_type === row.vehicle_type),
   );
-  const typeSpaces = spaces.filter((s) => vehicleType && s.vehicle_type === vehicleType);
+  const capacityZones = zones.filter((z) => z.capacity_only && vehicleType && z.vehicle_type === vehicleType);
+  const capacityIds = new Set(capacityZones.map((z) => z.id));
+  // Numbered spaces only: a capacity-only zone is one choice, not its places.
+  const typeSpaces = spaces.filter(
+    (s) => vehicleType && s.vehicle_type === vehicleType && !capacityIds.has(s.zone_id),
+  );
+  // Editing a registration in a capacity-only zone: the field shows the zone, not its number.
+  const ownZoneId = row ? spaces.find((s) => s.id === row.space_id)?.zone_id : undefined;
+  const ownCapacityZone = ownZoneId && zones.some((z) => z.id === ownZoneId && z.capacity_only) ? ownZoneId : null;
+  useEffect(() => {
+    if (ownCapacityZone && form.getFieldValue("space_id") === row?.space_id) {
+      form.setFieldValue("space_id", `${ZONE_PREFIX}${ownCapacityZone}`);
+    }
+  }, [ownCapacityZone, row, form]);
 
   function close() {
     setError(null);
@@ -225,7 +260,7 @@ export function RegistrationModal({
     const code = values.card_code?.trim();
     const body = {
       vehicle_id: vehicleIdToUse,
-      space_id: values.space_id,
+      ...spaceChoice(values.space_id),
       start_date: values.start_date,
       end_date: values.end_date || null,
       issue_card: !values.no_card,
@@ -253,7 +288,9 @@ export function RegistrationModal({
   async function updateRegistration(values: Values, vehicleIdToUse: string, current: ParkedVehicle) {
     const changes: Record<string, unknown> = {};
     if (vehicleIdToUse !== current.vehicle_id) changes.vehicle_id = vehicleIdToUse;
-    if (values.space_id !== current.space_id) changes.space_id = values.space_id;
+    const choice = spaceChoice(values.space_id);
+    if (choice.space_id && choice.space_id !== current.space_id) changes.space_id = choice.space_id;
+    if (choice.zone_id && choice.zone_id !== ownZoneId) changes.zone_id = choice.zone_id;
     if (values.start_date !== current.start_date) changes.start_date = values.start_date;
     if ((values.end_date || null) !== current.end_date) changes.end_date = values.end_date || null;
     if ((values.card_code?.trim().toUpperCase() || null) !== (current.card_code ?? null)) {
@@ -346,7 +383,7 @@ export function RegistrationModal({
               { value: NEW_VEHICLE, label: "+ A vehicle not in Directory yet" },
             ]}
             onChange={() => {
-              if (!editing) form.setFieldsValue({ space_id: undefined });
+              if (!editing) form.setFieldsValue({ space_id: ANY_SPACE });
             }}
           />
         </Form.Item>
@@ -355,7 +392,7 @@ export function RegistrationModal({
             <Select
               placeholder="Car or scooter"
               options={(["car", "scooter"] as const).map((t) => ({ value: t, label: VEHICLE_TYPE_NAMES[t] }))}
-              onChange={() => form.setFieldsValue({ space_id: undefined })}
+              onChange={() => form.setFieldsValue({ space_id: ANY_SPACE })}
             />
           </Form.Item>
         )}
@@ -383,11 +420,18 @@ export function RegistrationModal({
             showSearch={{ optionFilterProp: "label" }}
             placeholder={vehicleType ? `Choose a ${VEHICLE_TYPE_NAMES[vehicleType].toLowerCase()} space` : "Choose the vehicle first"}
             disabled={!vehicleType}
-            options={typeSpaces.map((s) => ({
-              value: s.id,
-              label: spaceLabel(s, row?.space_id ?? null),
-              disabled: s.status === "disabled" && s.id !== row?.space_id,
-            }))}
+            options={[
+              ...(editing ? [] : [{ value: ANY_SPACE, label: "Any free space (the first free one)" }]),
+              ...capacityZones.map((z) => ({
+                value: `${ZONE_PREFIX}${z.id}`,
+                label: `${z.name} · any free place (${z.free_count} free)${z.id === ownCapacityZone ? " · this registration" : ""}`,
+              })),
+              ...typeSpaces.map((s) => ({
+                value: s.id,
+                label: spaceLabel(s, row?.space_id ?? null),
+                disabled: s.status === "disabled" && s.id !== row?.space_id,
+              })),
+            ]}
           />
         </Form.Item>
         <div className="registration-form-row">

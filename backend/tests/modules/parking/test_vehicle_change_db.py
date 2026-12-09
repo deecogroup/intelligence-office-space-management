@@ -85,7 +85,12 @@ def test_a_change_in_the_month_keeps_one_allocation_billed_a_full_month(session:
     november = [
         row
         for row in list_vehicles(
-            session, BEBEE, on_date=date(2026, 11, 1), to_date=date(2026, 11, 30), limit=500
+            session,
+            BEBEE,
+            on_date=date(2026, 11, 1),
+            to_date=date(2026, 11, 30),
+            limit=500,
+            with_period_plates=True,
         )
         if row.space_number == "S2-01"
     ]
@@ -93,6 +98,8 @@ def test_a_change_in_the_month_keeps_one_allocation_billed_a_full_month(session:
     assert len(november) == 1
     assert (november[0].allocation_id, november[0].first_month) == (created.allocation_id, "full")
     assert november[0].vehicle_id == second
+    # The change inside the month is shown as old -> new, so the notice line can name both.
+    assert november[0].period_plates == ["59-K1 777.88", "59-K1 999.00"]
 
 
 # The exclusion constraints refuse what the code checks, should two approvals race.

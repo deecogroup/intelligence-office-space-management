@@ -6,9 +6,11 @@ a proposal for staff, in code and without writing anything:
 
 - the new plate is looked up in Directory (`find_vehicle_by_plate`); when it is not there,
   the proposal says which vehicle to create (same owner as the space);
-- the space is the holder's current allocation (the new vehicle's owner, else the sender);
-  with several, staff choose (`allocation_id`);
-- the sender's role is checked (`check_permission`, Change vehicle);
+- the space is the holder's current allocation: the new vehicle's owner; for a plate not in
+  Directory, the owner the email names (#85), else the sender; with several, staff choose
+  (`allocation_id`);
+- the sender's role is checked (`check_permission`, Change vehicle): against the new vehicle,
+  or, for a colleague's plate not in Directory, against the vehicle now on their space;
 - Parking's `preview_vehicle_change` gives the card, the stock and any reason the change
   is refused (other owner, other type, vehicle on another space, no card in stock...).
 
@@ -30,6 +32,7 @@ from deeco.modules.channels.schemas import (
     ProposalStep,
     VehicleChangeProposal,
 )
+from deeco.modules.channels.vehicle_questions import _has_words, _plain
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import CardAction, VehicleSummary
@@ -112,8 +115,38 @@ def propose(
     holder_id = request.member_id
     if new_vehicle is not None and permission is not None and permission.allowed:
         holder_id = new_vehicle.member_id
+    elif new_vehicle is None and plate is not None:
+        # #85: a plate not in Directory yet is for the owner the email names, not
+        # automatically the sender ("Bình's car changes to ..." from the administrator).
+        named, problem = _named_owner(session, tenant_id, request.member_id, extracted)
+        if problem:
+            steps.append(_step("owner_unknown", problem))
+            return proposal()
+        holder_id = named or holder_id
     allocations = _held_by(session, tenant_id, holder_id, today)
+    if new_vehicle is not None and holder_id != request.member_id and not allocations:
+        # DC-84: an administrator names a colleague's vehicle and the colleague has no
+        # space, so the sender means their own space: that is a transfer, not a change.
+        steps.append(
+            _step(
+                "blocked",
+                f"Xe {new_vehicle.plate_raw} thuộc {new_vehicle.member.full_name}, người này "
+                "không có chỗ đậu nào đang dùng. Đổi sang xe của người khác là chuyển nhượng "
+                "chỗ, chưa hỗ trợ.",
+            )
+        )
+        return proposal(new_vehicle=_summary(new_vehicle), permission=permission)
     chosen = _choose(allocations, allocation_id, steps)
+    if new_vehicle is None and holder_id != request.member_id and allocations:
+        # The vehicle now on the colleague's space decides (CONFIRM #44): an administrator
+        # may ask for it, a member may not. Their spaces are all theirs, so any one answers
+        # until staff choose.
+        on_space = chosen or allocations[0]
+        permission = directory.check_permission(
+            session, tenant_id, request.member_id, "change_vehicle", on_space.vehicle_id
+        )
+        if not permission.allowed:
+            steps.append(_step("not_authorised", permission.reason or "Không được phép."))
 
     to_create = None
     if plate is not None and new_vehicle is None:
@@ -132,7 +165,19 @@ def propose(
         )
 
     review = None
-    if chosen is not None and effective is not None:
+    if chosen is not None and new_vehicle is not None and chosen.vehicle_id == new_vehicle.id:
+        # DC-84: the "new" plate is the vehicle on the space now. Either the change was just
+        # approved, or the email gave the plate in use: say which to check, not only that
+        # Parking refuses it.
+        steps.append(
+            _step(
+                "same_vehicle",
+                f"{plate.text} đã là xe đang dùng chỗ {chosen.space_number}. Nếu vừa duyệt đổi "
+                "xe thì không cần làm gì thêm; nếu chưa, có thể email ghi biển số xe đang dùng: "
+                "hỏi lại khách biển số xe mới.",
+            )
+        )
+    elif chosen is not None and effective is not None:
         review = parking.preview_vehicle_change(
             session,
             tenant_id,
@@ -155,6 +200,34 @@ def propose(
         allocation_id=chosen.allocation_id if chosen else None,
         review=review,
     )
+
+
+def _named_owner(
+    session: Session, tenant_id: uuid.UUID, sender_id: uuid.UUID, extracted: Extracted | None
+) -> tuple[uuid.UUID | None, str | None]:
+    """The member the email names as the vehicle's owner (#85): their email first, else their
+    name, among the sender's company's active members. (None, None) when the email names no
+    one else; (None, why) when it names someone who is not such a member, for staff to ask."""
+    if extracted is None or extracted.owner_is_sender:
+        return None, None
+    email, name = extracted.owner_email, extracted.vehicle_owner
+    sender = directory.get_member(session, tenant_id, sender_id)
+    if sender is None or not (email or name):
+        return None, None
+    if email:
+        written = email
+        member = directory.find_member_by_email(session, tenant_id, email)
+    else:
+        written = name
+        if _has_words(_plain(sender.full_name), _plain(name)):
+            return None, None  # the sender's own name, or part of it
+        member = directory.find_member_by_name(session, tenant_id, sender.company_id, name)
+    if member is None or member.company_id != sender.company_id:
+        return None, (
+            f"Email nói đây là xe của {written}, nhưng không tìm thấy thành viên đang hoạt động "
+            f"nào như vậy ở {sender.company.name}: hỏi lại khách xe của ai."
+        )
+    return (None if member.id == sender_id else member.id), None
 
 
 def _effective_date(extracted: Extracted | None, steps: list[ProposalStep]):

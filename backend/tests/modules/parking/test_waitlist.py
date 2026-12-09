@@ -128,14 +128,34 @@ def test_same_request_returns_its_entry_and_takes_the_plate(session: Session) ->
     assert again.entry.plate == "59A11111"
 
 
-def test_a_request_that_changes_its_vehicle_type_moves_queue(session: Session) -> None:
+def test_a_request_waits_in_two_queues(session: Session) -> None:
+    """DC-81: a request's scooter and car each have an entry; leaving the queue when the
+    request changes its type is the caller's (channels `request_waitlist.sync`)."""
     member = make_member(session)
     request_id = uuid.uuid4()
     scooter = join(session, member, SCOOTER, request_id=request_id)
     car = join(session, member, CAR, request_id=request_id)
     assert car.outcome == "joined"
     old = service.get_waitlist_entry(session, TENANT, scooter.entry.id)
-    assert old is not None and old.status == "withdrawn" and old.position is None
+    assert old is not None and old.status == "waiting" and old.position == 1
+
+
+def test_a_request_s_second_scooter_without_a_plate_is_its_own_entry(session: Session) -> None:
+    member = make_member(session)
+    request_id = uuid.uuid4()
+    first = join(session, member, SCOOTER, request_id=request_id)
+    second = service.join_waitlist(
+        session,
+        TENANT,
+        member_id=member.id,
+        vehicle_type=SCOOTER,
+        plate=None,
+        request_id=request_id,
+        actor="test",
+        request_vehicle=2,
+    )
+    assert second.outcome == "joined" and second.entry.id != first.entry.id
+    assert (second.entry.request_vehicle, second.entry.position) == (2, 2)
 
 
 def test_the_members_directory_vehicle_is_linked(session: Session) -> None:

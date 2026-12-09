@@ -266,7 +266,7 @@ def test_switch_to_english_regenerates_and_keeps_the_earlier_text(
     newest, earlier = read.drafts
     assert (newest.status, newest.language, newest.trigger) == ("current", "en", "language_switch")
     assert newest.created_by == "staff-1"
-    assert (newest.body or "").startswith("Dear Member of Tenant Co - Tenant Co,")
+    assert (newest.body or "").startswith("Dear Customer - Tenant Co,")
     assert (earlier.status, earlier.language, earlier.body) == ("replaced", "vi", vi_text)
     assert earlier.replaced_at is not None
     assert read.status == statuses.AI_DRAFT_READY
@@ -482,7 +482,7 @@ def test_the_mock_drafts_in_both_languages(session: Session, account, make_messa
     labelling.label_request(
         session, account.tenant_id, request_id, settings=SETTINGS, transport=MockTransport()
     )
-    named = "Member of Tenant Co - Tenant Co,"
+    named = "Customer - Tenant Co,"
     for language, greeting in (("vi", f"Kính gửi {named}"), ("en", f"Dear {named}")):
         row = drafting.draft_request(
             session,
