@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     # Per-task override, for example LLM_MODEL_ANALYZE_REQUEST=claude-sonnet-5-5.
     llm_model_analyze_request: str | None = None
     llm_model_draft_reply: str | None = None
+    # The staff help assistant (DC-85); empty uses `llm_model`.
+    llm_model_answer_help: str | None = None
+    # Help questions that may reach the AI per staff user per day (DC-85); questions the
+    # saved answers cover do not count.
+    help_questions_per_day: int = 30
     llm_timeout_seconds: float = 30.0
     # Office spaces (DC-76): finding the rooms on a floor plan image. Reading a plan needs a
     # stronger model and more time than labelling an email; it runs only when staff press
