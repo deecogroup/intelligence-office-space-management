@@ -21,6 +21,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.worksheet import Worksheet
 
 from deeco.modules.directory.workbook import COMPANIES, MEMBERS, VEHICLES
+from deeco.modules.parking.sheets import SPACES
 from deeco.shared.spreadsheet import MAX_ROWS, SheetSpec
 
 # Colours of the staff app: the header's navy, its pale greys and BeBee's amber.
@@ -46,9 +47,9 @@ def build_templates() -> dict[str, bytes]:
     return {
         "import-workbook-template.xlsx": _directory_template(
             "Whole workbook",
-            "Companies, members and vehicles in one file",
+            "Companies, members, vehicles and parking spaces in one file",
             "Whole workbook",
-            (COMPANIES, MEMBERS, VEHICLES),
+            (COMPANIES, MEMBERS, VEHICLES, SPACES),
         ),
         "company-list-template.xlsx": _directory_template(
             "Company list", "Customer companies", "Companies", (COMPANIES,)
@@ -59,6 +60,9 @@ def build_templates() -> dict[str, bytes]:
         "vehicle-list-template.xlsx": _directory_template(
             "Vehicle list", "Members' vehicles", "Vehicles", (VEHICLES,)
         ),
+        "parking-space-list-template.xlsx": _directory_template(
+            "Parking space list", "Spaces and who holds them", "Parking spaces", (SPACES,)
+        ),
         "monthly-parking-list-template.xlsx": _monthly_template(),
     }
 
@@ -67,7 +71,7 @@ def header_text(column) -> str:
     return f"{column.label} *" if column.required else column.label
 
 
-# Companies, Members and Vehicles
+# Companies, Members, Vehicles and Parking spaces
 
 _SHEET_NOTES = {
     "companies": [
@@ -87,6 +91,16 @@ _SHEET_NOTES = {
         "of the same file, or already in Directory.",
         "A plate already saved for the same owner is matched; a plate held by someone else is "
         "an error.",
+    ],
+    "spaces": [
+        "One row per space. A saved space (same zone and number) is matched; a zone that is "
+        "not saved yet is added with the Vehicle type of its rows.",
+        "A Holder plate also registers the space to that vehicle from the Start date, with the "
+        "card if one is given; the space still loads if the registration cannot. A row "
+        "without a holder is a free space, offered to customers on the waitlist after loading.",
+        "The registration follows the usual rules: no other registration on the space or the "
+        "vehicle on those dates, and within the company's space limit. Loading never ends, "
+        "moves or changes a saved registration.",
     ],
 }
 
@@ -160,7 +174,8 @@ def _guide(ws: Worksheet, title: str, subtitle: str, tab: str, specs) -> None:
     if len(specs) > 1:
         rules.append(
             "Sheets are recognised by their name or their header row, and load in order: "
-            "companies first, then members, then vehicles. Leave out a sheet you do not need."
+            "companies, members, vehicles, then parking spaces. Leave out a sheet you do not "
+            "need."
         )
     for spec in specs:
         rules += _SHEET_NOTES[spec.kind]
@@ -203,7 +218,8 @@ def _guide(ws: Worksheet, title: str, subtitle: str, tab: str, specs) -> None:
                 "Required" if column.required else "Optional",
                 column.hint,
                 column.example,
-                ", ".join(column.choices) or ("Text" if column.text_only else ""),
+                ", ".join(column.choices)
+                or ("dd/mm/yyyy" if column.is_date else "Text" if column.text_only else ""),
             )
             for col, value in enumerate(values, start=2):
                 cell = ws.cell(row, col, value)
@@ -262,7 +278,7 @@ def _data_sheet(ws: Worksheet, spec: SheetSpec) -> None:
         # Room for the filter arrow beside the header text.
         ws.column_dimensions[letter].width = max(column.width, len(header_text(column)) + 6)
         cells = f"{letter}2:{letter}{_LAST_ROW}"
-        if column.text_only:
+        if column.text_only or column.is_date:
             for (data_cell,) in ws[cells]:
                 data_cell.number_format = "@"
         if column.choices:

@@ -28,6 +28,7 @@ from deeco.modules.channels import (
     greeting,
     replies,
     replying,
+    request_waitlist,
     service,
     statuses,
     templates,
@@ -117,6 +118,7 @@ def proposal(
     today = parking.tenant_today()
     earliest = parking.earliest_start_date(today)
     listed = _email_vehicles(request)
+    whole = request
     index: int | None = None
     if listed:
         index = _vehicle_index(listed, vehicle_index)
@@ -172,10 +174,12 @@ def proposal(
     else:
         vehicle_type = extracted.vehicle_type if extracted else None
 
-    # US-09: a space held for this customer's waitlist entry is theirs to approve.
-    hold = None
-    if request.waitlist is not None and request.waitlist.position is not None:
-        hold = parking.get_entry_hold(session, tenant_id, request.waitlist.id)
+    # US-09: a space held for this vehicle's waitlist entry is theirs to approve (each
+    # vehicle of a request for several has its own entry, DC-81).
+    entry = request_waitlist.entry_for_vehicle(
+        whole.extracted, whole.allocations, whole.waitlist, index
+    )
+    hold = parking.get_entry_hold(session, tenant_id, entry.id) if entry else None
     entry_id = hold.waitlist_entry_id if hold else None
     # US-24: spaces held for this request until the customer confirms are theirs too.
     request_holds = request.hold.spaces if request.hold else []
@@ -486,7 +490,8 @@ def approve(
     )
     outcome = _outcome(request, listed, allocation, data.vehicle_index)
     if created:
-        _leave_waitlist(session, tenant_id, request, actor)
+        index = _vehicle_index(listed, data.vehicle_index) if listed else None
+        leave_waitlist(session, tenant_id, request, None if index is None else [index], actor)
         if outcome == "sent":
             release_unused_holds(session, tenant_id, request, actor)
         service.mark_staff_action(session, tenant_id, request.id)
@@ -670,20 +675,20 @@ def release_unused_holds(
         )
 
 
-def _leave_waitlist(
-    session: Session, tenant_id: uuid.UUID, request: RequestRead, actor: str
+def leave_waitlist(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: RequestRead,
+    indexes: list[int] | None,
+    actor: str,
 ) -> None:
-    if request.waitlist is not None and request.waitlist.position is not None:
-        # US-08: the customer has a space now, so they leave the queue.
-        parking.leave_waitlist(
-            session,
-            tenant_id,
-            request.waitlist.id,
-            status="allocated",
-            reason=None,
-            actor=actor,
-            commit=False,
-        )
+    """US-08: the vehicles just approved have a space, so their own entries leave the queue
+    (`allocated`); the request's other vehicles keep their places. `request` as read before
+    the approval; `indexes`: the vehicles approved (None for a request for one vehicle).
+    Flushes; the caller commits."""
+    request_waitlist.leave_approved(
+        session, tenant_id, request.id, request.extracted, request.allocations, indexes, actor
+    )
 
 
 def _outcome(
@@ -867,9 +872,10 @@ class Owner(NamedTuple):
 
 def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Owner:
     """The vehicle's owner, from what the request says (one vehicle's details): the active
-    member of the requesting company with the owner's email written in the request, or the
-    sender when the email says the vehicle is theirs ("for me") and names no other owner's
-    email. Without either, approval waits for the owner's email (the draft asks for it)."""
+    member of the requesting company with the owner's email written in the request, else the
+    one active member of that company with the owner's name the request gives, else the
+    sender when the email says the vehicle is theirs ("for me") and names no other owner.
+    Without any, approval waits for the owner's email (the draft asks for it)."""
     extracted = request.extracted
     company = request.company_name or "the company"
     email = extracted.owner_email if extracted else None
@@ -899,6 +905,17 @@ def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Ow
                 f"{member.company.name}, not {company}. Check the owner with the customer.",
             )
         return owner("ok", f"Owner: {member.full_name} ({email}), a member of {company}", member)
+    if named and request.company_id is not None:
+        # The owner the email names, without their email: the one active member of the
+        # company with that full name (a member staff added after the email was read too).
+        member = directory.find_member_by_name(session, tenant_id, request.company_id, named)
+        if member is not None:
+            return owner(
+                "ok",
+                f"Owner: {member.full_name} ({member.email or 'no email'}), a member of "
+                f"{company}, found by the name the email gives",
+                member,
+            )
     if extracted is not None and extracted.owner_is_sender and request.member_id is not None:
         member = directory.get_member(session, tenant_id, request.member_id)
         if member is not None:

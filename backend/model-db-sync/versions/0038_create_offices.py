@@ -7,16 +7,16 @@
   fees and its outline on the plan (fractions of the image size, JSON).
 - Forced row-level security by `tenant_id` on PostgreSQL, like the other modules' tables.
 
-Revision ID: 0032
-Revises: 0031
+Revision ID: 0038
+Revises: 0036
 Create Date: 2026-12-03
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0032"
-down_revision = "0031"
+revision = "0038"
+down_revision = "0036"
 branch_labels = None
 depends_on = None
 

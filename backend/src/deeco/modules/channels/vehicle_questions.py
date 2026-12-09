@@ -3,9 +3,11 @@
 Worked out by code, never by the AI, from the customer's emails and Parking and Directory:
 
 - Which vehicle: the company has several vehicles with a space and the emails name none of
-  them, neither by a plate parked now nor by the owner's name: the reply asks for one. An
-  email may name several (cancel two spaces, change two scooters): each is found, and
-  nothing is asked.
+  them, neither by a plate parked now nor by the owner's name, and the sender does not hold
+  exactly one space themselves: the reply asks for one. An email may name several (cancel
+  two spaces, change two scooters): each is found, and nothing is asked. A member (not an
+  administrator) with one space means that space (DC-84), as the Change vehicle proposal
+  already takes it.
 - The new vehicle (Adjust space): the move is to a space of the other type and its holder
   has no vehicle of that type in Directory, nor do the emails give its plate and brand and
   model: the reply asks for them, since staff cannot approve the move without that vehicle.
@@ -18,6 +20,7 @@ customer. The same matching rule shows the found vehicle in the staff app
 
 import re
 import unicodedata
+import uuid
 from collections.abc import Sequence
 
 from sqlalchemy import select
@@ -106,7 +109,13 @@ def questions(
     if not rows:
         return []
     texts = _customer_texts(session, request)
-    found = match_vehicles(rows, texts, extracted, new_plate_read=kind == "vehicle")
+    found = match_vehicles(
+        rows,
+        texts,
+        extracted,
+        new_plate_read=kind == "vehicle",
+        sender_member_id=_member_sender(session, request),
+    )
     if not found:
         return [WHICH_VEHICLE[kind][language]]
     if kind == "adjust" and any(
@@ -136,13 +145,14 @@ def match_vehicles(
     extracted: Extracted | None,
     *,
     new_plate_read: bool = False,
+    sender_member_id: uuid.UUID | None = None,
 ) -> list[ParkedVehicle]:
     """The vehicles the emails name, newest email first: the plates parked now written in
     the newest email that writes any, in the order written; else the owners' names (the
     ones the AI read, or, when it read none, holders' names in the text), counted only for
-    an owner with one vehicle. The company's only vehicle when it has one. Empty when the
-    emails name none. `new_plate_read`: Change vehicle, where the plates the AI read are
-    the new vehicles."""
+    an owner with one vehicle; else the sender's own space when they hold exactly one
+    (DC-84). The company's only vehicle when it has one. Empty when none is found.
+    `new_plate_read`: Change vehicle, where the plates the AI read are the new vehicles."""
     if len(rows) == 1:
         return [rows[0]]
     new_plates = set()
@@ -179,7 +189,12 @@ def match_vehicles(
             o == name or _has_words(name, o) or _has_words(o, name) for o in plain_owners
         ) or any(_has_words(t, name) for t in plain_texts):
             by_owner.setdefault(name, []).append(r)
-    return [held[0] for held in by_owner.values() if len(held) == 1]
+    found = [held[0] for held in by_owner.values() if len(held) == 1]
+    if found or by_owner or sender_member_id is None:
+        # Only an email that names no one means the sender's own space.
+        return found
+    own = [r for r in rows if r.member_id == sender_member_id]
+    return own if len(own) == 1 else []
 
 
 def _needs_new_vehicle(
@@ -203,6 +218,16 @@ def _needs_new_vehicle(
     plate = extracted.plate if extracted else None
     given = plate is not None and plate.normalized not in parked
     return not (given and extracted is not None and extracted.vehicle_model)
+
+
+def _member_sender(session: Session, request: Request) -> uuid.UUID | None:
+    """The sender, when they are a plain member: a member may ask only about their own
+    vehicles, so their one space is the one meant. An administrator often writes for the
+    company ("cancel one of our spaces"), so their own space is not assumed."""
+    if request.member_id is None:
+        return None
+    member = directory.get_member(session, request.tenant_id, request.member_id)
+    return member.id if member is not None and member.role == "member" else None
 
 
 def _customer_texts(session: Session, request: Request) -> list[str]:

@@ -72,6 +72,12 @@ class ParkedVehicle(BaseModel):
     # Fee basis of the first and (when an end date is set) the last month.
     first_month: MonthBasis | None = None
     last_month: MonthBasis | None = None
+    # The plates that held this space during the queried period, oldest first, so a US-10
+    # vehicle change inside the period reads as "old -> new". Filled only when list_vehicles is
+    # asked for it (with_period_plates); a single plate when the vehicle did not change.
+    period_plates: list[str] | None = None
+    # When it was approved (UTC); set only by `list_request_allocations`.
+    approved_at: datetime | None = None
 
 
 class CompanyVehicles(BaseModel):
@@ -127,6 +133,8 @@ class ZoneRead(BaseModel):
     # US-09: free spaces held for the first customer in the queue.
     offered_count: int = 0
     disabled_count: int
+    # DC-70: managed by its number of places; `space_count - disabled_count` is that number.
+    capacity_only: bool = False
 
 
 class SpaceHolder(BaseModel):
@@ -199,6 +207,9 @@ SPACE_NUMBER_MAX = 20
 ZONE_NAME_MAX = 50
 
 
+MAX_BULK_SPACES = 500
+
+
 class ZoneCreate(BaseModel):
     """DC-70: a new zone with its vehicle type; every space added to it takes that type.
     The name is trimmed, inner spaces collapsed, and unique per tenant (case-insensitive)."""
@@ -207,11 +218,22 @@ class ZoneCreate(BaseModel):
 
     name: str
     vehicle_type: VehicleType
+    # Capacity-only zone: give its number of places; the spaces are made for it.
+    capacity_only: bool = False
+    capacity: Annotated[int, Field(ge=1, le=MAX_BULK_SPACES)] | None = None
 
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
         return _zone_name(value)
+
+    @model_validator(mode="after")
+    def _capacity(self) -> "ZoneCreate":
+        if self.capacity_only and self.capacity is None:
+            raise ValueError("Nhập số chỗ cho khu chỉ quản lý theo sức chứa.")
+        if not self.capacity_only and self.capacity is not None:
+            raise ValueError("Chỉ khu quản lý theo sức chứa mới nhập số chỗ.")
+        return self
 
 
 def _zone_name(value: str) -> str:
@@ -231,6 +253,9 @@ class ZoneUpdate(BaseModel):
 
     name: str | None = None
     vehicle_type: VehicleType | None = None
+    # DC-70: switch the zone to (or from) capacity-only, and set its number of places.
+    capacity_only: bool | None = None
+    capacity: Annotated[int, Field(ge=0, le=MAX_BULK_SPACES)] | None = None
 
     @field_validator("name")
     @classmethod
@@ -261,6 +286,48 @@ class SpaceCreate(BaseModel):
         return number
 
 
+class SpaceRangeCreate(BaseModel):
+    """DC-70: add a run of spaces to a zone at once, such as "S2-01" to "S2-50". Both
+    numbers end in digits and share what comes before them; every number in between is
+    added, keeping the first number's width (leading zeros)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    zone_id: uuid.UUID
+    first: str = Field(max_length=SPACE_NUMBER_MAX)
+    last: str = Field(max_length=SPACE_NUMBER_MAX)
+
+
+class SpaceBulkResult(BaseModel):
+    added: list[str]
+    # Numbers the zone already has: skipped, nothing changed.
+    duplicates: list[str]
+
+
+class SpaceSelection(BaseModel):
+    """DC-70: several spaces for one action (block, unblock, delete)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    space_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=MAX_BULK_SPACES)]
+
+
+class SpaceBulkDisable(SpaceSelection):
+    reason: Reason
+
+
+class SpaceRefused(BaseModel):
+    number: str
+    reason: str
+
+
+class SpaceBulkActionResult(BaseModel):
+    """The spaces changed, and the ones left as they were with the reason."""
+
+    done: list[str]
+    refused: list[SpaceRefused]
+
+
 class SpaceDisable(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -274,7 +341,10 @@ class AllocationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     vehicle_id: uuid.UUID
-    space_id: uuid.UUID
+    # DC-70: leave it out to take the first free space of the vehicle's type (lowest
+    # number), within `zone_id` when given.
+    space_id: uuid.UUID | None = None
+    zone_id: uuid.UUID | None = None
     start_date: date
     end_date: date | None = None
     # Take a card from stock and issue it to the vehicle: `card_id` when staff picked one,
@@ -297,6 +367,8 @@ class AllocationCreate(BaseModel):
             raise ValueError("Bỏ chọn thẻ khi không cấp thẻ.")
         if self.card_id is not None and self.card_code:
             raise ValueError("Chọn thẻ trong kho hoặc nhập mã thẻ, không cả hai.")
+        if self.space_id is not None and self.zone_id is not None:
+            raise ValueError("Chọn một chỗ hoặc một khu, không cả hai.")
         return self
 
 
@@ -321,6 +393,8 @@ class AllocationUpdate(BaseModel):
     end_date: date | None = None
     vehicle_id: uuid.UUID | None = None
     space_id: uuid.UUID | None = None
+    # DC-70: or move to the first free space of this zone (a capacity-only zone).
+    zone_id: uuid.UUID | None = None
     card_code: str | None = Field(default=None, max_length=50)
 
 
@@ -698,6 +772,8 @@ class WaitlistEntryRead(BaseModel):
     plate: str | None = None
     company_id: uuid.UUID
     request_id: uuid.UUID | None
+    # DC-81: the entry's number among its request's entries of this type (1, 2, ...).
+    request_vehicle: int = 1
     kind: Literal["new", "swap"]
     swap_from_allocation_id: uuid.UUID | None
     queued_at: datetime

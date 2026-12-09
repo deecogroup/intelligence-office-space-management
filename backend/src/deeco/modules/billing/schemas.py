@@ -1,7 +1,7 @@
 """Pydantic schemas for the billing module (US-20, US-13, US-14)."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -101,6 +101,15 @@ class NoticeRead(BaseModel):
     # with any is held: it cannot be approved until the rate is set and notices are made
     # again for the month.
     missing_rates: list[str] = []
+    # Admin-ops (DC-61 notice-admin-ops):
+    # issue_date: the date the notice was sent (None if not sent yet).
+    # due_date:   issue_date + 9 days (10-day inclusive window); None if not sent.
+    issue_date: date | None = None
+    due_date: date | None = None
+    # Date the customer's payment was recorded; None if unpaid (C1).
+    paid_at: date | None = None
+    # True when lines were manually adjusted via PUT /notices/{id}/lines (A2).
+    manually_adjusted: bool = False
 
 
 class NoticeDetail(NoticeRead):
@@ -277,3 +286,108 @@ class HoldingReplyRead(BaseModel):
     reply_drafts: list[ReplyDraft]
     # Who accounting are: the configured addresses (for the screen's "Accounting are told").
     accounting_configured: bool
+
+
+# ---------------------------------------------------------------------------
+# Notice admin-ops (DC-61 notice-admin-ops)
+# ---------------------------------------------------------------------------
+
+
+class EditNoticeLineItem(BaseModel):
+    """One line being created, updated or deleted in PUT /notices/{id}/lines (A2).
+
+    If `id` is given, the existing line is updated or deleted; without it a new line is
+    added. `delete=True` removes the line. `vat_percent` is the VAT rate as a whole number
+    (e.g. 10 for 10%); if omitted it defaults to `billing_vat_percent`. The VAT amount and
+    total are computed from `amount` and this rate (rounded half-up).
+    """
+
+    id: uuid.UUID | None = None
+    line_type: str = "allocation"
+    vehicle_type: str | None = None
+    billing_unit: str | None = None
+    description: str | None = None
+    amount: int
+    vat_percent: int | None = None
+    delete: bool = False
+
+
+class EditNoticeLinesRequest(BaseModel):
+    """Body for PUT /notices/{id}/lines (A2)."""
+
+    lines: list[EditNoticeLineItem] = Field(min_length=1)
+
+
+class PaidRequest(BaseModel):
+    """Body for POST /notices/{id}/paid (C1)."""
+
+    paid_on: date
+
+
+class ResendRequest(BaseModel):
+    """Body for POST /notices/{id}/resend (admin-ops).
+
+    `to`: override recipient list for this resend only; if omitted the stored email_to
+    is used. The stored email_to is never overwritten by a resend.
+    """
+
+    to: list[str] | None = None
+
+
+class NoticeSendRecord(BaseModel):
+    """One entry in the notice send history, returned by GET /notices/{id}/sends."""
+
+    to: list[str]
+    sent_at: datetime
+    actor: str
+    status: str  # 'sent' | 'failed'
+    kind: str  # 'original' | 'resend'
+
+
+class SyncFromParkingResult(BaseModel):
+    """What "Sync from parking" did to one month's notices (DC-61).
+
+    Draft notices are rebuilt from today's parking data; a sent or approved notice that no
+    longer matches parking gets a 'proposed' correction for staff to review and accounting
+    to approve (US-14), rather than being changed silently.
+    """
+
+    period_year: int
+    period_month: int
+    # Draft notices created or rebuilt from parking (a hand-edited draft is left untouched).
+    drafts_synced: int
+    # Sent/approved notices that now differ from parking and got a new proposed correction.
+    corrections_created: int
+    # Open corrections re-filled from parking (a repeat sync does not pile up corrections).
+    corrections_updated: int
+    # Sent/approved notices that still match parking exactly; left untouched.
+    unchanged: int
+
+
+class NoticeDriftResult(BaseModel):
+    """Which sent/approved notices of a month no longer match current data (DC-61).
+
+    "Out of sync" means a stored notice's lines differ from a fresh recompute (parking, rate
+    cards or the billing VAT changed since it was sent). The notices list flags these so staff
+    know when to Sync from parking. Drafts are never listed: they rebuild on every load.
+    """
+
+    out_of_sync: list[uuid.UUID]
+
+
+# ---------------------------------------------------------------------------
+# Billing settings (VAT percent, editable per tenant)
+# ---------------------------------------------------------------------------
+
+
+class BillingSettingsRead(BaseModel):
+    """Current billing settings for the tenant."""
+
+    # VAT rate applied to parking allocation fees, as a whole percent (e.g. 10 for 10%).
+    vat_percent: int
+
+
+class BillingSettingsUpsert(BaseModel):
+    """Body for PUT /billing/settings. Sets the VAT percent for this tenant."""
+
+    vat_percent: int = Field(ge=0, le=100)

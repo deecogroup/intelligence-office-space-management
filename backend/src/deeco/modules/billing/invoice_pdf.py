@@ -82,7 +82,7 @@ RULES = [
     "quá trình sử dụng không do lỗi của chip trong thẻ: 120.000 VNĐ / thẻ.",
 ]
 
-INV_HEADERS = ["Description", "Quantity", "Unit Price", "VAT", "Amount VND"]
+INV_HEADERS = ["Description", "Quantity", "Unit Price", "VAT", "Amount after VAT"]
 INV_WIDTHS = [48, 11, 17, 7, 17]
 
 
@@ -453,14 +453,15 @@ def render_payment_request_pdf(
     # --- Line table: header underline + thin row rules, no vertical lines ---
     header_row = [Paragraph(INV_HEADERS[0], head)] + [Paragraph(h, head_r) for h in INV_HEADERS[1:]]
     body: list[list] = [header_row]
-    for desc, qty, unit_price, vat_pct, amount, _vat, _tot in lines:
+    for desc, qty, unit_price, vat_pct, _amount, _vat, _tot in lines:
+        # Last column is now "Amount after VAT" (VAT-inclusive total), not the pre-VAT amount.
         body.append(
             [
                 Paragraph(desc, cell),
                 Paragraph(str(qty), cell_r),
                 Paragraph(_money_vnd(unit_price), cell_r),
                 Paragraph(str(vat_pct), cell_r),
-                Paragraph(_money_vnd(amount), cell_r),
+                Paragraph(_money_vnd(_tot), cell_r),
             ]
         )
     line_table = Table(body, colWidths=col_widths, repeatRows=1)

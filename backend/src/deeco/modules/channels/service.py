@@ -5,7 +5,7 @@ The poller and other modules call these; they never query Channels tables.
 """
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime
 
 from sqlalchemy import and_, exists, func, or_, select
@@ -18,9 +18,11 @@ from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundErro
 from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import (
     analysis,
+    blocked_senders,
     events,
     quoting,
     replies,
+    request_waitlist,
     stall_guide,
     statuses,
     templates,
@@ -73,6 +75,9 @@ OWN_MAIL_WITHOUT_REQUEST = "own_mail_without_request"
 # Ignored: a reply in the thread of a staff email (US-16), for example staff answering a
 # notification. It is about a request that exists already, never a new one.
 REPLY_TO_STAFF_EMAIL = "reply_to_staff_email"
+# Ignored: mail from an address or domain staff blocked (DC-82), new or in a request's
+# thread. No request, no AI call, no staff email.
+BLOCKED_SENDER = "blocked_sender"
 # The idempotency keys of staff emails (`notifications`, `waitlist`, `reminders`). Customer
 # notices sent the same way (monthly notices, US-20) are not here: a reply to one is a
 # customer writing in, so it becomes a request.
@@ -255,6 +260,10 @@ def ingest(session: Session, account: ChannelAccountRead, message: ChannelMessag
 
     if message.ignored_reason:
         return _ignore(session, account, message, message.ignored_reason)
+    if message.direction == "in" and blocked_senders.is_blocked(
+        session, account.tenant_id, account.channel, message.sender_external_id
+    ):
+        return _ignore(session, account, message, BLOCKED_SENDER)
 
     owner = _thread_owner(session, account, message)
     if owner is None and message.direction == "out":
@@ -602,6 +611,32 @@ def match_senders(
     return [event.request_id for event in raised]
 
 
+def count_waiting_on_senders(
+    session: Session, tenant_id: uuid.UUID, channel: str, external_ids: Iterable[str]
+) -> int:
+    """How many requests wait in `unknown_sender` on one of these senders: those
+    `match_senders` re-checks once Directory knows them. Reads only (#79: the data import
+    shows the count before staff load new member emails)."""
+    channel = channel.strip().lower()
+    ids = {i.strip().lower() if channel == "email" else i.strip() for i in external_ids}
+    ids.discard("")
+    if not ids:
+        return 0
+    from_channel = exists().where(
+        RequestMessage.tenant_id == Request.tenant_id,
+        RequestMessage.request_id == Request.id,
+        RequestMessage.channel == channel,
+    )
+    return session.scalar(
+        select(func.count()).where(
+            Request.tenant_id == tenant_id,
+            Request.status == statuses.UNKNOWN_SENDER,
+            Request.sender_external_id.in_(ids),
+            from_channel,
+        )
+    )
+
+
 def match_senders_on_directory_changes() -> Callable[[], None]:
     """Re-check waiting requests whenever Directory may have made a sender known (a member
     created or given an email, an address added, a member reactivated). Registered
@@ -616,6 +651,53 @@ def match_senders_on_directory_changes() -> Callable[[], None]:
             match_senders(session, tenant_id, channel, external_id, actor)
 
     return directory_service.on_sender_known(on_known)
+
+
+def reopen_blocked_requests(
+    session: Session,
+    tenant_id: uuid.UUID,
+    sender_matches: Callable[[str], bool],
+    actor: str,
+) -> tuple[list[uuid.UUID], list[events.SenderMatched]]:
+    """DC-82, unblock: requests closed by "Block sender" whose sender `sender_matches` go
+    back to `unknown_sender` (reason worked out again from Directory), or continue at once
+    when the sender is an active member by now. Flush-only; the caller commits, then
+    publishes the events. Returns the requests reopened."""
+    closed = session.scalars(
+        select(Request)
+        .where(
+            Request.tenant_id == tenant_id,
+            Request.status == statuses.HANDLED_MANUALLY,
+            Request.status_reason == statuses.REASON_SENDER_BLOCKED,
+        )
+        .order_by(Request.request_number)
+        .with_for_update()
+    ).all()
+    reopened: list[uuid.UUID] = []
+    matched: list[events.SenderMatched] = []
+    for request in closed:
+        if not sender_matches(request.sender_external_id):
+            continue
+        request.handled_note = None
+        deactivated = _deactivated_sender(session, tenant_id, "email", request.sender_external_id)
+        set_request_status(
+            session,
+            tenant_id,
+            request.id,
+            statuses.UNKNOWN_SENDER,
+            actor,
+            reason=statuses.REASON_SENDER_UNBLOCKED,
+            status_reason=(
+                statuses.REASON_MEMBER_DEACTIVATED
+                if deactivated
+                else statuses.REASON_NO_MEMBER_MATCH
+            ),
+        )
+        event = _rematch(session, request, actor)
+        if event:
+            matched.append(event)
+        reopened.append(request.id)
+    return reopened, matched
 
 
 def _rematch(session: Session, request: Request, actor: str) -> events.SenderMatched | None:
@@ -1132,6 +1214,11 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         if request.company_id
         else None
     )
+    member = (
+        directory_service.get_member(session, tenant_id, request.member_id)
+        if request.member_id
+        else None
+    )
     return RequestRead(
         id=request.id,
         request_number=request.request_number,
@@ -1140,6 +1227,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         status_reason=status_reason,
         sender_external_id=request.sender_external_id,
         member_id=request.member_id,
+        member_role=member.role if member else None,
         company_id=request.company_id,
         company_name=company.name if company else None,
         handled_note=request.handled_note,
@@ -1166,9 +1254,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         stall=stall_guide.get_stall_guide(request.status, status_reason),
         deactivated_sender=deactivated_sender,
         allocations=parking.list_request_allocations(session, tenant_id, request.id),
-        waitlist=parking.get_waitlist_entry(session, tenant_id, request.waitlist_entry_id)
-        if request.waitlist_entry_id
-        else None,
+        waitlist=request_waitlist.entries(session, tenant_id, request.id),
         hold=request_hold(session, request),
         overdue=is_overdue(request),
         reminder_count=request.reminder_count,

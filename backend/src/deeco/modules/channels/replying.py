@@ -118,6 +118,24 @@ def handle_manually(
     """Close a request dealt with outside the app (phone, in person). Spaces still held
     for it (US-24), confirmed or not, are released in the same transaction: they go to the
     waitlist or are free again. Commits."""
+    close_manually(session, tenant_id, request_id, note=note, actor=actor)
+    session.commit()
+    return service.get_request(session, tenant_id, request_id)
+
+
+def close_manually(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    *,
+    note: str,
+    actor: str,
+    action: str = "handle_manually",
+    status_reason: str | None = None,
+) -> None:
+    """`handle_manually` without the commit, for a caller that closes the request as part
+    of its own change (blocking the sender, DC-82). `action` names the audit entry;
+    `status_reason` says why it closed (`sender_blocked`), so it can be found again."""
     note = note.strip()
     if not note:
         raise BusinessRuleError("Write a short note on how it was handled.")
@@ -136,6 +154,7 @@ def handle_manually(
         statuses.HANDLED_MANUALLY,
         actor,
         reason=statuses.REASON_HANDLED_MANUALLY,
+        status_reason=status_reason,
     )
     released = parking.release_request_holds(
         session, tenant_id, request_id, "Request closed by staff.", actor
@@ -143,13 +162,11 @@ def handle_manually(
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
-        action="handle_manually",
+        action=action,
         entity="request",
         entity_id=request_id,
         changes={"note_length": len(note), "released_spaces": released},
     )
-    session.commit()
-    return service.get_request(session, tenant_id, request_id)
 
 
 def _after_send(
