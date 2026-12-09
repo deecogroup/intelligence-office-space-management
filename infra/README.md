@@ -160,7 +160,7 @@ One image, two apps, both running as the app identity:
 
 | App | Name | What it runs |
 | --- | --- | --- |
-| API | `ca-api-office-space-mng-myw-stg` | `uvicorn` on port 8000: staff app at `/`, API at `/api/v1`. Public HTTPS only; with `api_allowed_ip_ranges` set, only listed addresses (403 for others). The variable seeds the list; testers are then added in the portal (Ingress > IP Security Restrictions), which Terraform ignores. `staging_test_user = true` (needs the list) answers requests without a session as a fixed tester until sign-in works. `api_min_replicas = 1` keeps one replica warm (0 scales to zero, with a cold start of about 30 s); at most `api_max_replicas` |
+| API | `ca-api-office-space-mng-myw-stg` | `uvicorn` on port 8000: staff app at `/`, API at `/api/v1`. Public HTTPS only; with `api_allowed_ip_ranges` set, only listed addresses (403 for others). The variable seeds the list; testers are then added in the portal (Ingress > IP Security Restrictions), which Terraform ignores. `staging_test_user = true` (needs the list) answers requests without a session as a fixed tester until sign-in works. `api_min_replicas = 0` scales to zero when idle (a cold start of about 30 s on the first request; 1 keeps one replica warm); at most `api_max_replicas` |
 | Worker | `ca-wrk-office-space-mng-myw-stg` | `deeco-worker` (mailbox polling, reminders, parking pass). No ingress; `worker_min_replicas = 1` keeps it running, `0` turns it off |
 
 - **Staging URL:** `terraform output api_url`.
