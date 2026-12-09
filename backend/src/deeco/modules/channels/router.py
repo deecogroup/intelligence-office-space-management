@@ -15,6 +15,7 @@ from deeco.modules.channels import (
     availability,
     blocked_senders,
     drafting,
+    help_assistant,
     holds,
     labelling,
     notifications,
@@ -44,6 +45,8 @@ from deeco.modules.channels.schemas import (
     ChannelAccountRead,
     DraftLanguageInput,
     HandleManuallyInput,
+    HelpAnswer,
+    HelpQuestion,
     HoldReleaseInput,
     OfferEmailPreview,
     RelabelInput,
@@ -128,6 +131,27 @@ def count_requests(
 ) -> list[RequestCount]:
     """Requests per status and type, for the queue's filter buttons."""
     return service.count_requests(session, tenant_id, search=q)
+
+
+# Before "/{request_id}", which would otherwise take this path.
+@router.post("/help-question")
+def ask_help(
+    data: HelpQuestion,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> HelpAnswer:
+    """The "How to fix" panel's follow-up question (DC-85). Text only; changes nothing."""
+    return help_assistant.ask(
+        session,
+        tenant_id,
+        actor=str(user.id),
+        question=data.question,
+        guide_id=data.guide_id,
+        guides=data.guides,
+        settings=_settings(request),
+    )
 
 
 # Before "/{request_id}", which would otherwise take this path.

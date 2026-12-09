@@ -140,6 +140,8 @@ class MockTransport:
     def create(self, **params: Any) -> MockResponse:
         if params.get("tool_choice", {}).get("name") == "write_reply":
             return _mock_draft(params["messages"][-1]["content"])
+        if params.get("tool_choice", {}).get("name") == "pick_guide":
+            return _mock_help(params["messages"][-1]["content"])
         if params.get("tool_choice", {}).get("name") == "record_hold_answer":
             return _mock_hold_answer(params["messages"][-1]["content"])
         text = params["messages"][-1]["content"]
@@ -260,6 +262,13 @@ def _mock_draft(text: str) -> MockResponse:
 
 _CONFIRM_WORDS = ("xac nhan", "dong y", "confirm", "yes", "go ahead")
 _DECLINE_WORDS = ("khong can", "huy", "no thanks", "cancel", "not needed")
+
+
+def _mock_help(text: str) -> MockResponse:
+    """DC-85: the guide that is open, so local demos need no key."""
+    guide = re.search(r"<guide_open>([^<]*)</guide_open>", text)
+    guide_id = guide.group(1) if guide and guide.group(1) != "none" else None
+    return tool_response("pick_guide", {"guide_id": guide_id}, usage=MockUsage(len(text) // 4, 10))
 
 
 def _mock_hold_answer(text: str) -> MockResponse:

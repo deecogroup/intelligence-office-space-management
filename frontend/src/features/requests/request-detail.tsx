@@ -54,6 +54,8 @@ import {
   formatDate,
   formatDateTime,
 } from "./types";
+import { guideForMissing } from "@/features/help/guides";
+import { HowToFix } from "@/features/help/help-panel";
 import { RichText } from "./rich-text";
 
 /**
@@ -1062,6 +1064,7 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
                 <span className="sr-visually-hidden">
                   {missing.has(f) ? ": missing" : ": found"}
                 </span>
+                {missing.has(f) && <HowToFix guide={guideForMissing(f)} />}
               </li>
             ))}
           </ul>
@@ -1073,7 +1076,12 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
           type="warning"
           showIcon
           title="The same plate is written for two vehicles"
-          description="The draft asks the customer to check each vehicle's plate. Approval waits until the plates are corrected."
+          description={
+            <>
+              The draft asks the customer to check each vehicle&apos;s plate. Approval waits until the plates are corrected.{" "}
+              <HowToFix guideId="warn:duplicate_plates" />
+            </>
+          }
         />
       )}
       {e?.start_date_too_soon && (

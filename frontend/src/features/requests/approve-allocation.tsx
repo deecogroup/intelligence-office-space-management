@@ -18,6 +18,8 @@ import {
   newKey,
 } from "./approve-shared";
 import { ApproveAll } from "./approve-all";
+import { guideForCheck } from "@/features/help/guides";
+import { HowToFix } from "@/features/help/help-panel";
 import { StatusChip } from "./chips";
 import {
   type ApprovalProposal,
@@ -526,6 +528,7 @@ function ApproveAllocation({
                           ? " (blocks approval)"
                           : ""}
                     </span>
+                    {c.level !== "ok" && <HowToFix guide={guideForCheck(c.key, c.level)} />}
                   </span>
                 </li>
               ))}

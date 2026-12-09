@@ -21,6 +21,7 @@ dependencies = [
     "authlib>=1.9.10,<2",
     "joserfc>=1.8,<2",
     "reportlab>=4.2,<5",
+    "pillow>=13,<14",
 ]
 
 [dependency-groups]

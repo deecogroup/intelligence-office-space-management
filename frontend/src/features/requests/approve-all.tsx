@@ -17,6 +17,8 @@ import {
   VEHICLE_NAMES,
   newKey,
 } from "./approve-shared";
+import { guideForCheck } from "@/features/help/guides";
+import { HowToFix } from "@/features/help/help-panel";
 import { StatusChip } from "./chips";
 import {
   type ApprovalAll,
@@ -815,6 +817,7 @@ function CheckList({ checks }: { checks: ApprovalCheck[] }) {
                   ? " (blocks approval)"
                   : ""}
             </span>
+            {c.level !== "ok" && <HowToFix guide={guideForCheck(c.key, c.level)} />}
           </span>
         </li>
       ))}
