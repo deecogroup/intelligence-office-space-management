@@ -257,6 +257,46 @@ def test_invoice_lines_use_the_vietnamese_text_and_add_up() -> None:
     )
 
 
+def test_invoice_from_stored_lines_shows_office_lines_in_vietnamese() -> None:
+    """The invoice is built from the notice's stored lines: office rent and service lines come
+    after the card fees, in Vietnamese, and each line's own VAT rate splits the 8% and 10% rows."""
+
+    class Stored:
+        def __init__(self, line_type, description, amount, vat_rate, vehicle_type=None):
+            self.line_type, self.description = line_type, description
+            self.amount, self.vat_rate = amount, Decimal(vat_rate)
+            self.vat_amount = int(amount * Decimal(vat_rate))
+            self.total = amount + self.vat_amount
+            self.vehicle_type, self.billing_unit = vehicle_type, None
+
+    stored = [
+        Stored(
+            "office_rent",
+            "Office rent: Room 3.02 (…) / Tiền thuê văn phòng: Phòng 3.02 (…)",
+            15_000_000,
+            "0.10",
+        ),
+        Stored("card_fee", "Phí cấp lại thẻ xe", 100_000, "0.08"),
+        Stored(
+            "office_service",
+            "Service charge: Room 3.02 / Phí quản lý: Phòng 3.02",
+            2_125_000,
+            "0.10",
+        ),
+    ]
+    invoice, totals = billing._build_invoice_lines_from_notice(stored, 2026, 12)
+    assert [line[0] for line in invoice] == [
+        "Phí cấp lại thẻ xe",
+        "Tiền thuê văn phòng: Phòng 3.02 (…)",
+        "Phí quản lý: Phòng 3.02",
+    ]
+    assert invoice[1][1:] == (1, 15_000_000, 10, 15_000_000, 1_500_000, 16_500_000)
+    assert totals["subtotal"] == 17_225_000
+    assert totals["vat8"] == 8_000
+    assert totals["vat10"] == 1_712_500
+    assert totals["total"] == 17_225_000 + 8_000 + 1_712_500
+
+
 @pytest.mark.parametrize(
     ("fee", "days", "days_in_month", "expected"),
     [
