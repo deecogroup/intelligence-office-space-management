@@ -11,7 +11,7 @@ import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { EndAllocationModal, VoidAllocationModal } from "./allocation-modals";
 import { RegistrationModal } from "./registration-form";
-import { type ParkedVehicle, type ParkingSpace, VEHICLE_TYPE_NAMES, formatDate, localToday } from "./types";
+import { type ParkedVehicle, type Zone, VEHICLE_TYPE_NAMES, formatDate, localToday } from "./types";
 import { ChangeVehicleModal } from "./vehicle-change";
 
 type Action = "edit" | "change" | "end" | "void";
@@ -143,25 +143,27 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
 export function ParkingVehiclesPage() {
   const { message } = App.useApp();
   const [tenantId] = useDevTenant();
-  // `?space=<id>` (the Space filter; links from the Spaces tab set it).
+  // A link from the Spaces tab opens one space: `?zone=` sets the Zone filter, `?q=` the
+  // search box (the space number) and `?company=` the Company filter (who holds the space).
+  // This page's own Company filter: the Ops Hub sidebar company does not change it.
   const params = useSearchParams();
-  const spaceId = params.get("space");
-  // This page's own Company filter: the Ops Hub sidebar company does not change it. A link
-  // from the Spaces tab (`?company=`) sets it to the company holding the space.
-  const linkedCompany = params.get("company");
+  const link = params.toString();
   const { companies } = useOpsCompany();
-  const [companyId, setCompanyId] = useState<string | null>(linkedCompany);
-  const [shownCompanyLink, setShownCompanyLink] = useState(linkedCompany);
-  if (shownCompanyLink !== linkedCompany) {
-    setShownCompanyLink(linkedCompany);
-    if (linkedCompany) setCompanyId(linkedCompany);
+  const [companyId, setCompanyId] = useState<string | null>(params.get("company"));
+  const [zoneId, setZoneId] = useState<string | null>(params.get("zone"));
+  const [search, setSearch] = useState(params.get("q") ?? "");
+  const [shownLink, setShownLink] = useState(link);
+  if (shownLink !== link) {
+    setShownLink(link);
+    if (params.get("company")) setCompanyId(params.get("company"));
+    if (params.get("zone")) setZoneId(params.get("zone"));
+    if (params.get("q")) setSearch(params.get("q") ?? "");
   }
   const router = useRouter();
-  const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
   const [cardFilter, setCardFilter] = useState<CardFilter>("all");
-  // Every space, for the Space filter (a space with no registration in the dates still shows).
-  const [spaces, setSpaces] = useState<ParkingSpace[]>([]);
+  // Every zone, for the Zone filter.
+  const [zones, setZones] = useState<Zone[]>([]);
   const [onDate, setOnDate] = useState(localToday);
   const [toDate, setToDate] = useState("");
   const [vehicles, setVehicles] = useState<ParkedVehicle[]>([]);
@@ -186,9 +188,9 @@ export function ParkingVehiclesPage() {
   }, [fetchData]);
 
   useEffect(() => {
-    tenantRequest<ParkingSpace[]>(tenantId, "/v1/parking/spaces")
-      .then(setSpaces)
-      .catch(() => setSpaces([]));
+    tenantRequest<Zone[]>(tenantId, "/v1/parking/zones")
+      .then(setZones)
+      .catch(() => setZones([]));
   }, [tenantId]);
 
   // Filter changes re-run the effect above; show the spinner until it finishes.
@@ -206,8 +208,10 @@ export function ParkingVehiclesPage() {
     reload();
   }
 
-  const spaceRows = spaceId ? vehicles.filter((v) => v.space_id === spaceId) : vehicles;
-  const rows = spaceRows.filter(
+  // Zone names are unique in a tenant, and each registration carries its zone's name.
+  const zoneName = zones.find((z) => z.id === zoneId)?.name;
+  const zoneRows = zoneId ? vehicles.filter((v) => v.zone_name === zoneName) : vehicles;
+  const rows = zoneRows.filter(
     (v) =>
       matches(v, search) &&
       (typeFilter === "all" || v.vehicle_type === typeFilter) &&
@@ -218,15 +222,10 @@ export function ParkingVehiclesPage() {
     onDate !== today ||
     toDate !== "" ||
     !!companyId ||
-    !!spaceId ||
+    !!zoneId ||
     typeFilter !== "all" ||
     cardFilter !== "all" ||
     search.trim() !== "";
-
-  /** The Space filter lives in the URL (`?space=`), so links from the Spaces tab land on it. */
-  function setSpaceFilter(id: string | null) {
-    router.push(id ? `/admin/registration?${new URLSearchParams({ space: id })}` : "/admin/registration");
-  }
 
   function clearFilters() {
     // Only dates and company are fetched again; the other filters narrow the rows already
@@ -238,7 +237,9 @@ export function ParkingVehiclesPage() {
     setTypeFilter("all");
     setCardFilter("all");
     setCompanyId(null);
-    if (spaceId) setSpaceFilter(null);
+    setZoneId(null);
+    // Drop a link's query, so it does not look like it still applies.
+    if (link) router.replace("/admin/registration");
   }
   const cars = rows.filter((v) => v.vehicle_type === "car").length;
   const scooters = rows.length - cars;
@@ -308,17 +309,20 @@ export function ParkingVehiclesPage() {
           />
         </label>
         <label className="filter-field">
-          <Typography.Text type="secondary">Space</Typography.Text>
+          <Typography.Text type="secondary">Zone</Typography.Text>
           <Select
-            aria-label="Space"
+            aria-label="Zone"
             style={{ width: 170 }}
             showSearch={{ optionFilterProp: "label" }}
             allowClear
-            placeholder="All spaces"
-            value={spaceId ?? undefined}
-            onChange={(value?: string) => setSpaceFilter(value ?? null)}
-            options={spaces.map((sp) => ({ value: sp.id, label: `${sp.number} · zone ${sp.zone_name}` }))}
-            notFoundContent="No space matches."
+            placeholder="All zones"
+            value={zoneId ?? undefined}
+            onChange={(value?: string) => setZoneId(value ?? null)}
+            options={zones.map((z) => ({
+              value: z.id,
+              label: `${z.name} · ${VEHICLE_TYPE_NAMES[z.vehicle_type].toLowerCase()}`,
+            }))}
+            notFoundContent="No zone matches."
           />
         </label>
         <label className="filter-field">
@@ -389,8 +393,8 @@ export function ParkingVehiclesPage() {
           locale={{
             emptyText: search.trim()
               ? "No registration matches the search."
-              : spaceId
-                ? "No registration on this space in the selected dates."
+              : zoneId
+                ? "No registration in this zone in the selected dates."
                 : "No vehicles.",
           }}
           summary={() =>

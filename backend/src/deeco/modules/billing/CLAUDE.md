@@ -14,7 +14,7 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   notice is sent again with the same key. `send_ready` approves and sends a month's ready
   notices within `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per
   notice. Decisions: `docs/decisions/DC-61-us-20-payment-notices.md`.
-- Office rent (DC-78, migration 0035): `generate_notices` adds, per room lease running in the
+- Office rent (DC-78, migration 0041): `generate_notices` adds, per room lease running in the
   month (`offices.leases.rent_lines`), an `office_rent` line and, where the lease has a service
   charge, an `office_service` line, each with 10% VAT (`calculate_line`). Amounts are worked
   out by day in Office spaces (`offices.rules.prorate`, half up; a full month is the fee).

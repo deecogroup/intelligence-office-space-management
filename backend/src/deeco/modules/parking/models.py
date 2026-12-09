@@ -20,9 +20,11 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    SmallInteger,
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     text,
 )
@@ -78,6 +80,8 @@ class Zone(TenantRow, Base):
     name: Mapped[str] = mapped_column(Text)
     vehicle_type: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="active")
+    # DC-70: managed by its number of places; the code keeps one numbered space per place.
+    capacity_only: Mapped[bool] = mapped_column(Boolean, server_default=false())
 
 
 class Space(TenantRow, Base):
@@ -410,9 +414,13 @@ class WaitlistEntry(TenantRow, Base):
     up with no update.
 
     US-08: a new-space customer is queued once: one active `new` entry per company, type
-    and plate; per member and type while the plate is not known; and per request. The
-    plate is kept as text (normalised like Directory's) because a new customer's plate is
-    usually not a Directory vehicle yet.
+    and plate; per member, type and `request_vehicle` while the plate is not known; and per
+    request, type and `request_vehicle`. The plate is kept as text (normalised like
+    Directory's) because a new customer's plate is usually not a Directory vehicle yet.
+
+    DC-81: a request for several vehicles has one entry per vehicle still without a space,
+    each in its own type's queue; `request_vehicle` numbers a request's entries of one type
+    (1, 2, ...), so two scooters with no plate yet are two entries.
     """
 
     __tablename__ = "parking_waitlist_entries"
@@ -456,6 +464,7 @@ class WaitlistEntry(TenantRow, Base):
             name="closed_needs_reason",
         ),
         CheckConstraint("plate IS NULL OR (plate = trim(plate) AND plate <> '')", name="plate"),
+        CheckConstraint("request_vehicle >= 1", name="request_vehicle"),
         Index("ix_parking_waitlist_entries_member_id", "member_id"),
         Index("ix_parking_waitlist_entries_vehicle_type_queued_at", "vehicle_type", "queued_at"),
         Index(
@@ -473,14 +482,17 @@ class WaitlistEntry(TenantRow, Base):
             "tenant_id",
             "member_id",
             "vehicle_type",
+            "request_vehicle",
             unique=True,
             postgresql_where=text(f"{_ACTIVE_NEW} AND plate IS NULL"),
             sqlite_where=text(f"{_ACTIVE_NEW} AND plate IS NULL"),
         ),
         Index(
-            "uq_parking_waitlist_entries_request_active",
+            "uq_parking_waitlist_entries_request_vehicle_active",
             "tenant_id",
             "request_id",
+            "vehicle_type",
+            "request_vehicle",
             unique=True,
             postgresql_where=text(f"{_ACTIVE_NEW} AND request_id IS NOT NULL"),
             sqlite_where=text(f"{_ACTIVE_NEW} AND request_id IS NOT NULL"),
@@ -500,6 +512,8 @@ class WaitlistEntry(TenantRow, Base):
     company_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     # The request that created this entry (null for admin-added entries).
     request_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # The entry's number among its request's entries of this type (DC-81); 1 without one.
+    request_vehicle: Mapped[int] = mapped_column(SmallInteger, server_default="1", default=1)
     # 'new' for a fresh allocation; 'swap' keeps the old space until the new one arrives.
     kind: Mapped[str] = mapped_column(Text, default="new")
     # Required for kind='swap': the allocation the member holds while waiting.

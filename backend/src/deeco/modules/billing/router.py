@@ -19,20 +19,28 @@ from deeco.core.tenancy import TenantIdDep
 from deeco.modules.billing import service
 from deeco.modules.billing.schemas import (
     ApproveNoticeRequest,
+    BillingSettingsRead,
+    BillingSettingsUpsert,
     CorrectionRead,
+    EditNoticeLinesRequest,
     EscalateInput,
     EscalationOutcomeInput,
     EscalationRead,
     GenerateNoticesRequest,
     HoldingReplyRead,
     NoticeDetail,
+    NoticeDriftResult,
     NoticeRead,
+    NoticeSendRecord,
+    PaidRequest,
     RateCardRead,
     RateCardUpsert,
     RecheckResult,
+    ResendRequest,
     SendQuota,
     SendReadyRequest,
     SendReadyResult,
+    SyncFromParkingResult,
 )
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
@@ -95,6 +103,38 @@ def upsert_rate_card(
 
 
 # ---------------------------------------------------------------------------
+# Billing settings (VAT percent, editable per tenant)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/settings", response_model=BillingSettingsRead)
+def get_billing_settings(tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep):
+    """Return the current billing VAT percent for the tenant.
+
+    Falls back to the BILLING_VAT_PERCENT env var (default 10) when no DB value has
+    been set yet.
+    """
+    return BillingSettingsRead(vat_percent=service.get_vat_percent(session, tenant_id))
+
+
+@router.put("/settings", response_model=BillingSettingsRead, status_code=200)
+def update_billing_settings(
+    data: BillingSettingsUpsert,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Set the billing VAT percent for the tenant.
+
+    The new rate applies to notices generated from this point on; sent notices are
+    never changed.  Commits immediately.
+    """
+    result = service.set_vat_percent(session, tenant_id, data.vat_percent, actor=user.id)
+    session.commit()
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Notice generation, listing and detail
 # ---------------------------------------------------------------------------
 
@@ -112,6 +152,36 @@ def generate_notices(
     )
     session.commit()
     return result
+
+
+@router.post("/notices/sync-from-parking", response_model=SyncFromParkingResult)
+def sync_from_parking(
+    data: GenerateNoticesRequest, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+):
+    """Re-sync a whole month's notices to today's parking data (DC-61).
+
+    Draft notices are rebuilt from parking; a sent or approved notice that no longer matches
+    gets a 'proposed' correction to review and approve (US-14) rather than being changed.
+    """
+    result = service.sync_month_from_parking(
+        session, tenant_id, data.period_year, data.period_month, actor=user.id
+    )
+    session.commit()
+    return result
+
+
+@router.get("/notices/out-of-sync", response_model=NoticeDriftResult)
+def notices_out_of_sync(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    year: Annotated[int, Query(ge=2000, le=9999)],
+    month: Annotated[int, Query(ge=1, le=12)],
+):
+    """Read-only: ids of sent/approved notices in the month that no longer match current data
+    (parking, rates or VAT changed). The notices list uses this to flag "out of sync" rows."""
+    ids = service.notices_out_of_sync(session, tenant_id, year, month)
+    return NoticeDriftResult(out_of_sync=ids)
 
 
 @router.get("/notices/export")
@@ -195,6 +265,116 @@ def get_notice(
 ):
     """Return a notice with its full line detail."""
     return service.get_notice(session, tenant_id, notice_id)
+
+
+# ---------------------------------------------------------------------------
+# Admin-ops (DC-61 notice-admin-ops)
+# ---------------------------------------------------------------------------
+
+
+@router.put("/notices/{notice_id}/lines", response_model=NoticeDetail)
+def update_notice_lines(
+    notice_id: uuid.UUID,
+    data: EditNoticeLinesRequest,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Add, update or delete lines on a draft or approved notice (A2).
+
+    Refused for sent or superseded notices. Each kept line's vat_amount defaults to
+    billing_vat_percent applied to the amount (rounded half-up); pass vat_amount to override.
+    Sets manually_adjusted=True on the notice; re-generating the month's notices skips
+    manually-adjusted drafts.
+    """
+    result = service.update_notice_lines(session, tenant_id, notice_id, data, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/correction", response_model=NoticeDetail, status_code=201)
+def create_manual_correction(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Create an editable correction of a sent notice (B1).
+
+    The original must be 'sent'. The correction starts as 'proposed', can be hand-edited via
+    PUT /lines (A2), and is approved via POST /corrections/{id}/approve (accounting required,
+    same rules as US-14). Sending the approved correction supersedes the original.
+    Returns the correction detail. Idempotent: a second call returns the existing correction.
+    """
+    result = service.create_manual_correction(session, tenant_id, notice_id, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/paid", response_model=NoticeRead)
+def mark_paid(
+    notice_id: uuid.UUID,
+    data: PaidRequest,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Record the date a notice was paid (C1). The notice must be 'sent'."""
+    result = service.mark_paid(session, tenant_id, notice_id, paid_on=data.paid_on, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/unpaid", response_model=NoticeRead)
+def mark_unpaid(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Clear the payment date on a notice (C1). Refused if the notice is not marked paid."""
+    result = service.mark_unpaid(session, tenant_id, notice_id, actor=user.id)
+    session.commit()
+    return result
+
+
+@router.post("/notices/{notice_id}/resend", response_model=NoticeRead)
+def resend_notice(
+    notice_id: uuid.UUID,
+    data: ResendRequest,
+    request: Request,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Resend a sent notice by email (up to RESEND_LIMIT times).
+
+    Uses a new idempotency key for each resend. If `to` is given in the body, it overrides
+    the recipient list for this resend only; the stored email_to is never changed.
+    """
+    account, adapter = _sender(request, session, tenant_id)
+    result = service.resend_notice(
+        session,
+        tenant_id,
+        notice_id,
+        to_override=data.to,
+        account=account,
+        adapter=adapter,
+        actor=user.id,
+    )
+    session.commit()
+    return result
+
+
+@router.get("/notices/{notice_id}/sends", response_model=list[NoticeSendRecord])
+def list_notice_sends(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+):
+    """Return the full send history of a notice (original send + each resend)."""
+    return service.list_notice_sends(session, tenant_id, notice_id)
 
 
 # ---------------------------------------------------------------------------

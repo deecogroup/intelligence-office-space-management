@@ -1,9 +1,9 @@
 "use client";
 
-import { Alert, App, Button, Input, Modal, Spin, Table, Typography } from "antd";
+import { Alert, App, Button, Input, InputNumber, Modal, Space, Spin, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
@@ -12,10 +12,12 @@ import {
   type Notice,
   type NoticeDetail,
   type NoticeLine,
+  type NoticeSend,
   type NoticeStatus,
   type SendQuota,
   type SendReadyResult,
   formatVnd,
+  lineLabel,
 } from "./types";
 
 /* Payment notices (US-20, #61; ui-guide.md "Payment notices" and the "Admin > Payment
@@ -23,16 +25,16 @@ import {
  * approve and send it; every amount is calculated by the backend from the rate cards.
  *
  * Workflow on this page:
- * 1. Pick the month. When a month has no notices, they are generated automatically on first
- *    open. "Regenerate" rebuilds drafts from today's data (a fixed allocation or rate, a
- *    rate set for a held notice); approved and sent notices stay as they are.
+ * 1. Pick the month. Drafts are generated automatically on every month load; the backend is
+ *    idempotent and also picks up newly-active companies, so there is no manual "Regenerate".
  * 2. Pick a notice: its lines (full or half month, amount, VAT, total), its recipients and
  *    the snapshot time. A notice with a line that has no rate is held and cannot be approved.
  * 3. "Approve and send" approves the draft and sends it from the parking mailbox; a failed
  *    one is sent again with "Send again" (never twice). "Approve and send all ready" does
  *    every ready notice of the month within the daily limit.
- * Lines are never edited by hand: staff fix the allocation or the rate card and make the
- * notices again, so every amount stays calculated in code (DC-61 decision 13).
+ * 4. Admin-ops (US-20): staff can edit a draft/approved notice's amounts by hand (a manual
+ *    adjustment), raise a correction for a sent one, mark it paid/unpaid, and resend it or
+ *    send it to another address. The AI never writes these amounts: staff do (DC-61).
  * Decisions: docs/decisions/DC-61-us-20-payment-notices.md. */
 
 type RateCard = { vehicle_type: "car" | "scooter"; billing_unit: string; amount: string };
@@ -140,30 +142,86 @@ function groupLines(lines: NoticeLine[]): GroupedLine[] {
   return [...GROUP_ORDER.filter((k) => map.has(k)).map((k) => map.get(k)!), ...office];
 }
 
-const COLUMNS: TableColumnsType<Notice> = [
-  { title: "Notice", dataIndex: "notice_number", width: 170 },
-  {
-    title: "Company",
-    dataIndex: "company_name",
-    render: (name: string | null) => <strong style={{ fontWeight: 600 }}>{name ?? "Unknown company"}</strong>,
-  },
-  {
-    title: "Total with VAT",
-    dataIndex: "total",
-    width: 150,
-    align: "right",
-    render: (total: string) => formatVnd(total),
-  },
-  {
-    title: "Status",
-    width: 220,
-    render: (_: unknown, n: Notice) => <Chip tone={chip(n).tone}>{chip(n).label}</Chip>,
-  },
-];
+/** A "YYYY-MM-DD" (or ISO) date as "03 Dec 2026"; the dash for an empty value. */
+function formatDate(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/** Payment status cell: the paid date, or "Unpaid" once sent, or a dash before that. */
+function paymentStatus(n: Notice) {
+  if (n.paid_at) return `Paid ${formatDate(n.paid_at)}`;
+  return n.status === "sent" ? "Unpaid" : "—";
+}
+
+/** Columns, built with the set of "out of sync" notice ids so the Status cell can flag them. */
+function buildColumns(outOfSync: Set<string>): TableColumnsType<Notice> {
+  return [
+    { title: "Notice", dataIndex: "notice_number", width: 170 },
+    {
+      title: "Company",
+      dataIndex: "company_name",
+      render: (name: string | null) => <strong style={{ fontWeight: 600 }}>{name ?? "Unknown company"}</strong>,
+    },
+    {
+      title: "Issue date",
+      dataIndex: "issue_date",
+      width: 130,
+      render: (value: string | null) => formatDate(value),
+    },
+    {
+      title: "Due date",
+      dataIndex: "due_date",
+      width: 130,
+      render: (value: string | null) => formatDate(value),
+    },
+    {
+      title: "Total with VAT",
+      dataIndex: "total",
+      width: 150,
+      align: "right",
+      render: (total: string) => formatVnd(total),
+    },
+    {
+      title: "Payment status",
+      width: 150,
+      render: (_: unknown, n: Notice) => paymentStatus(n),
+    },
+    {
+      title: "Status",
+      width: 240,
+      render: (_: unknown, n: Notice) => (
+        <Space size={4} wrap>
+          <Chip tone={chip(n).tone}>{chip(n).label}</Chip>
+          {outOfSync.has(n.id) && (
+            <Chip
+              tone="warn"
+              title="This notice no longer matches current parking, rates or VAT. Use Sync from parking to raise a correction."
+            >
+              Out of sync
+            </Chip>
+          )}
+        </Space>
+      ),
+    },
+  ];
+}
 
 /** "2026-11" for the month containing today, in the building's time zone. */
 function thisMonth() {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).slice(0, 7);
+}
+
+/** "YYYY-MM" with a real month 01-12. */
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** The month in the ?month= query, if it is a valid "YYYY-MM"; otherwise null. */
+function monthFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const m = new URLSearchParams(window.location.search).get("month");
+  return m && MONTH_RE.test(m) ? m : null;
 }
 
 function monthName(year: number, month: number) {
@@ -177,28 +235,49 @@ function monthName(year: number, month: number) {
 /** Fetch notices, rates and quota independently so one failure does not block the others. */
 async function fetchNotices(tenantId: string, year: number, month: number) {
   const query = new URLSearchParams({ year: String(year), month: String(month) });
-  const [noticesResult, ratesResult, quotaResult] = await Promise.allSettled([
+  const [noticesResult, ratesResult, quotaResult, driftResult] = await Promise.allSettled([
     tenantRequest<Notice[]>(tenantId, `/v1/billing/notices?${query}`),
     tenantRequest<RateCard[]>(tenantId, "/v1/billing/rate-cards"),
     tenantRequest<SendQuota>(tenantId, "/v1/billing/notices/send-quota"),
+    tenantRequest<{ out_of_sync: string[] }>(tenantId, `/v1/billing/notices/out-of-sync?${query}`),
   ]);
   const notices = noticesResult.status === "fulfilled" ? noticesResult.value : null;
   const rates = ratesResult.status === "fulfilled" ? ratesResult.value : null;
   const quota = quotaResult.status === "fulfilled" ? quotaResult.value : null;
+  // Drift is a non-critical hint; if it fails, just show no "out of sync" flags.
+  const outOfSync = driftResult.status === "fulfilled" ? driftResult.value.out_of_sync : [];
   const rows = notices ? [...notices].sort((a, b) => (a.company_name ?? "").localeCompare(b.company_name ?? "")) : null;
   const errors: string[] = [];
   if (!notices) errors.push("notices");
   if (!rates) errors.push("rate cards");
   if (!quota) errors.push("send quota");
-  return { rows, rates, quota, errors };
+  return { rows, rates, quota, errors, outOfSync };
 }
+
+/** Result of POST /notices/sync-from-parking. */
+type SyncResult = {
+  drafts_synced: number;
+  corrections_created: number;
+  corrections_updated: number;
+  unchanged: number;
+};
 
 export function PaymentNoticesPage() {
   const { message, modal } = App.useApp();
   // BeBee's sample tenant until sign-in gives the tenant (the tenant box left in #64).
   const [tenantId] = useDevTenant();
   const { company } = useOpsCompany();
-  const [month, setMonth] = useState(thisMonth);
+  // Start from the ?month= in the URL (if valid), else this month. setMonth writes the
+  // choice back to the URL, so a reload keeps the month and the link is shareable.
+  const [month, setMonthState] = useState(() => monthFromUrl() ?? thisMonth());
+  const setMonth = useCallback((next: string) => {
+    setMonthState(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("month", next);
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, []);
   const [rows, setRows] = useState<Notice[]>([]);
   const [rates, setRates] = useState<RateCard[] | null>(null);
   const [quota, setQuota] = useState<SendQuota | null>(null);
@@ -207,8 +286,11 @@ export function PaymentNoticesPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [outOfSync, setOutOfSync] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [year, monthNumber] = month.split("-").map(Number);
+  const columns = useMemo(() => buildColumns(outOfSync), [outOfSync]);
 
   const fetchData = useCallback(
     () =>
@@ -217,6 +299,7 @@ export function PaymentNoticesPage() {
           setRows(data.rows ?? []);
           setRates(data.rates);
           setQuota(data.quota);
+          setOutOfSync(new Set(data.outOfSync ?? []));
           if (data.errors.length > 0) {
             const msg = `Could not load: ${data.errors.join(", ")}. Other data loaded OK.`;
             setLoadError(msg);
@@ -243,13 +326,52 @@ export function PaymentNoticesPage() {
     void fetchData();
   }
 
-  // Auto-generate once when a month has no notices (option A).
-  // The Set guard prevents an infinite loop when generating produces zero notices:
-  // once a month is marked, re-renders or reloads with an empty list do not retrigger.
+  // Re-sync the whole displayed month to current parking data. Drafts are rebuilt in place;
+  // a sent/approved notice that no longer matches gets a proposed correction to review
+  // (never changed directly). Reuses the correction flow already on this page.
+  const syncFromParking = async () => {
+    setSyncing(true);
+    try {
+      const r = await tenantRequest<SyncResult>(
+        tenantId,
+        "/v1/billing/notices/sync-from-parking",
+        "POST",
+        { period_year: year, period_month: monthNumber },
+      );
+      const parts: string[] = [];
+      if (r.drafts_synced) parts.push(`${r.drafts_synced} draft(s) updated`);
+      if (r.corrections_created) parts.push(`${r.corrections_created} correction(s) created`);
+      if (r.corrections_updated) parts.push(`${r.corrections_updated} correction(s) updated`);
+      if (r.unchanged) parts.push(`${r.unchanged} already in sync`);
+      message.success(
+        parts.length > 0 ? `Synced from parking: ${parts.join(", ")}.` : "Already in sync with parking.",
+      );
+      reload();
+    } catch {
+      message.error("Could not sync this month from parking.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const confirmSyncFromParking = () => {
+    modal.confirm({
+      title: "Sync this month from parking?",
+      content:
+        "Drafts are rebuilt from current parking data. Any sent or approved notice that no longer matches gets a proposed correction for you to review — sent notices are never changed directly.",
+      okText: "Sync",
+      cancelText: "Cancel",
+      onOk: syncFromParking,
+    });
+  };
+
+  // Auto-generate drafts on every month load. The backend is idempotent and also covers
+  // newly-active companies, so this runs for every month, not only an empty one. The Set
+  // guard keeps it to once per month load, so re-renders and reloads do not retrigger it.
   const autoAttempted = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (loading || loadError !== null || rows.length > 0 || busy) return;
+    if (loading || loadError !== null || busy) return;
     if (autoAttempted.current.has(month)) return;
     // Mark before firing so a re-render of the same month does not retrigger.
     autoAttempted.current.add(month);
@@ -265,28 +387,19 @@ export function PaymentNoticesPage() {
       })
       .catch(() => message.error("Could not auto-generate notices for this month."))
       .finally(() => setBusy(false));
-  }, [loading, loadError, rows, busy, month, tenantId, year, monthNumber, message, fetchData]);
+  }, [loading, loadError, busy, month, tenantId, year, monthNumber, message, fetchData]);
 
-  const generate = () =>
-    modal.confirm({
-      title: `Regenerate the notices for ${monthName(year, monthNumber)}?`,
-      content:
-        "Draft notices are rebuilt from today's allocations and rates, so a fix to an allocation or a rate card shows here. Approved and sent notices stay as they are.",
-      okText: "Regenerate",
-      onOk: () => {
-        setBusy(true);
-        return tenantRequest<Notice[]>(tenantId, "/v1/billing/notices/generate", "POST", {
-          period_year: year,
-          period_month: monthNumber,
-        })
-          .then((made) => {
-            message.success(made.length ? `${made.length} notice(s) made or changed.` : "Nothing changed: every company already has its notice.");
-            reload();
-          })
-          .catch((e) => message.error(errorMessage(e, "Could not regenerate the notices.")))
-          .finally(() => setBusy(false));
-      },
-    });
+  // Open a correction returned by the backend in the detail modal straight away. The new draft
+  // belongs to the same month, so add it to the list optimistically (no flicker) and refresh.
+  const openCorrection = (correction: NoticeDetail) => {
+    setRows((prev) =>
+      [...prev.filter((r) => r.id !== correction.id), correction].sort((a, b) =>
+        (a.company_name ?? "").localeCompare(b.company_name ?? ""),
+      ),
+    );
+    setSelectedId(correction.id);
+    void fetchData();
+  };
 
   // Send straight away (no extra confirm dialog): the detail modal already shows the amount
   // and recipients, so the button there is the deliberate step. The batch "Approve and send
@@ -395,8 +508,6 @@ export function PaymentNoticesPage() {
             {readyRows.length})
           </Button>
         }
-        addLabel="Regenerate"
-        onAdd={generate}
       />
 
       <div className="stat-tiles">
@@ -425,6 +536,7 @@ export function PaymentNoticesPage() {
           />
         </label>
         <Button onClick={reload}>Reload</Button>
+        <Button loading={syncing} onClick={confirmSyncFromParking}>Sync from parking</Button>
         <Button loading={exporting} onClick={exportList}>Export</Button>
         {quota && (
           <span className="ops-note">
@@ -449,7 +561,21 @@ export function PaymentNoticesPage() {
           showIcon
           style={{ marginBottom: 16 }}
           title="The car rate is not set."
-          description="Notices with car lines are held until it is set. Set the car rate under the rate cards, then use Regenerate to complete them."
+          description="Notices with car lines are held until it is set. Set the car rate under the rate cards, then reload the page to complete them."
+        />
+      )}
+      {outOfSync.size > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`${outOfSync.size} sent/approved notice(s) no longer match current data (parking, rates or VAT).`}
+          description="Sync from parking raises a proposed correction for each; review and approve it to replace the sent notice."
+          action={
+            <Button size="small" loading={syncing} onClick={confirmSyncFromParking}>
+              Sync from parking
+            </Button>
+          }
         />
       )}
       {batch && <BatchResult result={batch} onClose={() => setBatch(null)} />}
@@ -460,10 +586,10 @@ export function PaymentNoticesPage() {
           rowKey="id"
           loading={loading}
           dataSource={shown}
-          columns={COLUMNS}
+          columns={columns}
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
-          scroll={{ x: 680 }}
-          locale={{ emptyText: `No notices for ${monthName(year, monthNumber)} yet. Use Regenerate to rebuild.` }}
+          scroll={{ x: 980 }}
+          locale={{ emptyText: `No notices for ${monthName(year, monthNumber)} yet.` }}
           rowClassName={(row) => (row.id === selectedId ? "card-row-selected" : "card-row")}
           onRow={(row) => ({
             onClick: () => setSelectedId(row.id),
@@ -490,23 +616,33 @@ export function PaymentNoticesPage() {
           <Button key="close" onClick={() => setSelectedId(null)}>
             Close
           </Button>,
-          <Button
-            key="send"
-            type="primary"
-            loading={busy}
-            disabled={!canSend || !(selected?.email_to)}
-            onClick={() => selected && approveAndSend(selected)}
-          >
-            {sendAction}
-          </Button>,
+          // Show Send only when the notice can actually be sent (draft/approved/failed). A
+          // sent notice is re-sent with Resend in the body; a proposed correction needs
+          // approving first — so no greyed-out Send button for those.
+          ...(canSend
+            ? [
+                <Button
+                  key="send"
+                  type="primary"
+                  loading={busy}
+                  disabled={!selected?.email_to}
+                  onClick={() => selected && approveAndSend(selected)}
+                >
+                  {sendAction}
+                </Button>,
+              ]
+            : []),
         ]}
       >
         {selected && (
           <NoticePanel
-            // Remount when the notice changes or after a reload (status or total changes).
-            key={`${selected.id}:${selected.status}:${selected.total}`}
+            // Remount when the notice changes or after a reload (status, total, paid or
+            // manual-adjustment state), so the body always reflects the latest list row.
+            key={`${selected.id}:${selected.status}:${selected.total}:${selected.paid_at}:${selected.manually_adjusted}`}
             tenantId={tenantId}
             row={selected}
+            onReload={reload}
+            onOpenCorrection={openCorrection}
           />
         )}
       </Modal>
@@ -539,17 +675,61 @@ function BatchResult({ result, onClose }: { result: SendReadyResult; onClose: ()
   );
 }
 
-/** The selected notice body: recipients, grouped lines, and informational notes.
- * Rendered inside the detail Modal; the action button lives in the modal footer. */
+/** One editable line while the notice is being adjusted by hand. `_key` keys the React row;
+ * `_vatTouched` stops the auto VAT from overwriting a value staff typed; `_delete` marks an
+ * existing line for removal (brand-new lines are just dropped). */
+type EditLine = {
+  _key: string;
+  id?: string;
+  line_type: "allocation" | "card_fee";
+  vehicle_type: "car" | "scooter" | null;
+  billing_unit: "full_month" | "half_month" | null;
+  description: string | null;
+  amount: number;
+  /** VAT rate as a whole percent, e.g. 10. */
+  vat_percent: number;
+  _delete?: boolean;
+};
+
+let nextEditKey = 0;
+
+function toEditLine(line: NoticeLine): EditLine {
+  return {
+    _key: `l${nextEditKey++}`,
+    id: line.id,
+    line_type: line.line_type,
+    vehicle_type: line.vehicle_type,
+    billing_unit: line.billing_unit,
+    description: line.description,
+    amount: Math.round(Number(line.amount)),
+    vat_percent: Math.round((Number(line.vat_rate) || 0.1) * 100),
+  };
+}
+
+/** VND for an input value that may be null while the field is being cleared. */
+const num = (v: number | null): number => (v === null || Number.isNaN(v) ? 0 : Math.round(v));
+
+/** The selected notice body: recipients, lines (view or edit), the admin-ops actions
+ * (edit, correction, paid/unpaid, resend) and informational notes. Rendered in the modal. */
 function NoticePanel({
   tenantId,
   row,
+  onReload,
+  onOpenCorrection,
 }: {
   tenantId: string;
   row: Notice;
+  onReload: () => void;
+  onOpenCorrection: (correction: NoticeDetail) => void;
 }) {
+  const { message } = App.useApp();
   const [detail, setDetail] = useState<NoticeDetail | null>(null);
   const [failed, setFailed] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editLines, setEditLines] = useState<EditLine[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [acting, setActing] = useState(false);
+  const [paidOn, setPaidOn] = useState(todayIso);
 
   useEffect(() => {
     let live = true;
@@ -566,13 +746,143 @@ function NoticePanel({
   }, [tenantId, row.id]);
 
   const held = isHeld(row);
+  // A manual correction is a 'proposed' notice (B1), editable before accounting approves it.
+  const canEdit = row.status === "draft" || row.status === "approved" || row.status === "proposed";
+  const canCorrect = row.status === "sent";
+  const canApproveCorrection = row.status === "proposed" && !!row.corrects_notice_id;
+  const liveLines = editLines.filter((l) => !l._delete);
+  const lineVat = (l: EditLine) => Math.round((num(l.amount) * num(l.vat_percent)) / 100);
+  const editTotal = liveLines.reduce((sum, l) => sum + num(l.amount) + lineVat(l), 0);
+
+  function enterEdit() {
+    if (!detail) return;
+    setEditLines(detail.lines.map(toEditLine));
+    setEditing(true);
+  }
+
+  function patchLine(key: string, patch: Partial<EditLine>) {
+    setEditLines((prev) => prev.map((l) => (l._key === key ? { ...l, ...patch } : l)));
+  }
+
+  function setAmount(line: EditLine, value: number | null) {
+    // VAT is a percent, independent of the amount; the VAT đồng is recomputed for display.
+    patchLine(line._key, { amount: num(value) });
+  }
+
+  function addLine() {
+    setEditLines((prev) => [
+      ...prev,
+      {
+        _key: `l${nextEditKey++}`,
+        line_type: "card_fee",
+        vehicle_type: null,
+        billing_unit: null,
+        description: "",
+        amount: 0,
+        vat_percent: 10,
+      },
+    ]);
+  }
+
+  async function saveEdit() {
+    setSaving(true);
+    try {
+      const lines = editLines
+        // Drop brand-new lines that were added then deleted; they never reached the server.
+        .filter((l) => !(l._delete && !l.id))
+        .map((l) => ({
+          ...(l.id ? { id: l.id } : {}),
+          line_type: l.line_type,
+          ...(l.vehicle_type ? { vehicle_type: l.vehicle_type } : {}),
+          ...(l.billing_unit ? { billing_unit: l.billing_unit } : {}),
+          description: l.description,
+          amount: num(l.amount),
+          vat_percent: num(l.vat_percent),
+          ...(l._delete ? { delete: true } : {}),
+        }));
+      const updated = await tenantRequest<NoticeDetail>(tenantId, `/v1/billing/notices/${row.id}/lines`, "PUT", {
+        lines,
+      });
+      setDetail(updated);
+      message.success("Notice updated.");
+      setEditing(false);
+      onReload();
+    } catch (e) {
+      message.error(errorMessage(e, "Could not save the notice lines."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function createCorrection() {
+    setActing(true);
+    try {
+      const correction = await tenantRequest<NoticeDetail>(
+        tenantId,
+        `/v1/billing/notices/${row.id}/correction`,
+        "POST",
+      );
+      message.success("Correction draft created.");
+      onOpenCorrection(correction);
+    } catch (e) {
+      message.error(errorMessage(e, "Could not create a correction."));
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function approveCorrection() {
+    setActing(true);
+    try {
+      await tenantRequest(tenantId, `/v1/billing/corrections/${row.id}/approve`, "POST");
+      message.success("Correction approved. You can send it now.");
+      onReload();
+    } catch (e) {
+      message.error(errorMessage(e, "Could not approve the correction (accounting only)."));
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function markPaid() {
+    setActing(true);
+    try {
+      await tenantRequest<Notice>(tenantId, `/v1/billing/notices/${row.id}/paid`, "POST", { paid_on: paidOn });
+      message.success("Marked as paid.");
+      onReload();
+    } catch (e) {
+      message.error(errorMessage(e, "Could not mark the notice paid."));
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function markUnpaid() {
+    setActing(true);
+    try {
+      await tenantRequest<Notice>(tenantId, `/v1/billing/notices/${row.id}/unpaid`, "POST");
+      message.success("Marked as unpaid.");
+      onReload();
+    } catch (e) {
+      message.error(errorMessage(e, "Could not mark the notice unpaid."));
+    } finally {
+      setActing(false);
+    }
+  }
 
   return (
     <>
       <p className="ops-note">
         To {row.email_to ?? "no notice address"} · {monthName(row.period_year, row.period_month)}
       </p>
-      <Chip tone={chip(row).tone}>{chip(row).label}</Chip>
+      <Space size={6} wrap>
+        <Chip tone={chip(row).tone}>{chip(row).label}</Chip>
+        {row.manually_adjusted && (
+          <Chip tone="info" title="A staff member edited this notice's amounts by hand.">
+            Manually adjusted
+          </Chip>
+        )}
+      </Space>
 
       {!row.email_to && (
         <Alert
@@ -589,7 +899,7 @@ function NoticePanel({
           showIcon
           className="sr-mt"
           title={`Held: there is no rate for ${row.missing_rates.map(rateLabel).join("; ")}.`}
-          description="Those lines are not on the notice yet, so it cannot be approved. Set the rate, then use Regenerate."
+          description="Those lines are not on the notice yet, so it cannot be approved. Set the rate, then reload the page."
         />
       )}
       {row.status === "failed" && (
@@ -609,9 +919,102 @@ function NoticePanel({
         <Alert type="error" showIcon className="sr-mt" title="Could not load the lines of this notice." />
       ) : !detail ? (
         <Spin size="small" />
+      ) : editing ? (
+        // Edit mode: one row per line so staff can change amounts, add and delete lines.
+        // Columns: Line | Amount (pre-VAT) | VAT amount | Total | (remove).
+        <div className="ap-table-wrap sr-mt">
+          <table className="ap-table" style={{ minWidth: 0 }}>
+            <thead>
+              <tr>
+                <th>Line</th>
+                <th>Amount</th>
+                <th>VAT %</th>
+                <th>Total</th>
+                <th aria-label="Remove" />
+              </tr>
+            </thead>
+            <tbody>
+              {editLines.map((line) =>
+                line._delete ? (
+                  <tr key={line._key} style={{ opacity: 0.5 }}>
+                    <td colSpan={4}>
+                      <s>{lineLabel(line) || "New line"}</s> — will be removed
+                    </td>
+                    <td>
+                      <Button size="small" type="link" onClick={() => patchLine(line._key, { _delete: false })}>
+                        Undo
+                      </Button>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={line._key}>
+                    <td>
+                      {line.line_type === "allocation" ? (
+                        lineLabel(line)
+                      ) : (
+                        <Input
+                          aria-label="Line description"
+                          size="small"
+                          placeholder="Description (e.g. card fee, credit)"
+                          value={line.description ?? ""}
+                          onChange={(e) => patchLine(line._key, { description: e.target.value })}
+                          style={{ minWidth: 180 }}
+                        />
+                      )}
+                    </td>
+                    <td>
+                      <InputNumber<number>
+                        aria-label="Amount"
+                        size="small"
+                        value={line.amount}
+                        step={1000}
+                        precision={0}
+                        style={{ width: 130 }}
+                        formatter={(v) => (v == null ? "" : Math.round(Number(v)).toLocaleString("en-US"))}
+                        parser={(v) => Math.round(Number((v ?? "").replace(/,/g, "")) || 0)}
+                        onChange={(v) => setAmount(line, v)}
+                      />
+                    </td>
+                    <td>
+                      <InputNumber<number>
+                        aria-label="VAT percent"
+                        size="small"
+                        value={line.vat_percent}
+                        min={0}
+                        max={100}
+                        step={1}
+                        precision={0}
+                        style={{ width: 90 }}
+                        addonAfter="%"
+                        onChange={(v) => patchLine(line._key, { vat_percent: num(v) })}
+                      />
+                    </td>
+                    <td>{formatVnd(num(line.amount) + lineVat(line))}</td>
+                    <td>
+                      <Button size="small" type="link" danger onClick={() => patchLine(line._key, { _delete: true })}>
+                        Delete
+                      </Button>
+                    </td>
+                  </tr>
+                ),
+              )}
+              <tr>
+                <td>
+                  <strong>Total with VAT</strong>
+                </td>
+                <td />
+                <td />
+                <td>
+                  <strong>{formatVnd(editTotal)}</strong>
+                </td>
+                <td />
+              </tr>
+            </tbody>
+          </table>
+        </div>
       ) : (
-        // Grouped table: one row per (vehicle_type × billing_unit) and one for all card fees.
-        // Columns: Line | Qty | Amount (pre-VAT) | VAT % | Total (VAT-inclusive).
+        // View mode. Grouped table: one row per (vehicle_type × billing_unit) and one for all
+        // card fees. Columns: Line | Qty | Amount (pre-VAT) | VAT % | Total (VAT-inclusive).
         <div className="ap-table-wrap sr-mt">
           <table className="ap-table" style={{ minWidth: 0 }}>
             <thead>
@@ -648,10 +1051,75 @@ function NoticePanel({
           </table>
         </div>
       )}
+
+      {/* Admin-ops actions. Edit is for a draft/approved notice; a correction for a sent one. */}
+      {detail && !failed && (
+        <div className="sr-mt">
+          {editing ? (
+            <Space wrap>
+              <Button type="primary" loading={saving} onClick={saveEdit}>
+                Save
+              </Button>
+              <Button disabled={saving} onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+              <Button disabled={saving} onClick={addLine}>
+                Add a line
+              </Button>
+            </Space>
+          ) : (
+            <Space wrap>
+              {canEdit && <Button onClick={enterEdit}>Edit lines</Button>}
+              {canCorrect && (
+                <Button loading={acting} onClick={createCorrection}>
+                  Create correction
+                </Button>
+              )}
+              {canApproveCorrection && (
+                <Button type="primary" loading={acting} onClick={approveCorrection}>
+                  Approve correction
+                </Button>
+              )}
+            </Space>
+          )}
+        </div>
+      )}
+
+      {/* Payment status (C1): mark paid with a date, or unmark a paid notice. */}
+      {(row.status === "sent" || row.paid_at) && !editing && (
+        <div className="sr-mt">
+          {row.paid_at ? (
+            <Space wrap>
+              <span className="ops-note">Paid {formatDate(row.paid_at)}.</span>
+              <Button size="small" loading={acting} onClick={markUnpaid}>
+                Mark as unpaid
+              </Button>
+            </Space>
+          ) : (
+            <Space wrap>
+              <Input
+                aria-label="Paid on"
+                type="date"
+                style={{ width: 170 }}
+                value={paidOn}
+                max={todayIso()}
+                onChange={(e) => e.target.value && setPaidOn(e.target.value)}
+              />
+              <Button size="small" loading={acting} onClick={markPaid}>
+                Mark as paid
+              </Button>
+            </Space>
+          )}
+        </div>
+      )}
+
+      {/* Resend or send to another address, with the send history (sent notices only). */}
+      {row.status === "sent" && !editing && (
+        <ResendControl tenantId={tenantId} notice={row} onReload={onReload} />
+      )}
+
       <p className="ops-note sr-mt">
-        {/* Each rule only where the notice has such lines (DC-78: office lines go by day). */}
-        {detail?.lines.some((l) => l.line_type === "allocation") &&
-          "Parking: start before the 15th: full month; on or after the 15th: half month. End on or before the 15th: half month; after: full month. "}
+        {/* DC-78: office lines go by day. */}
         {detail?.lines.some((l) => l.line_type === "office_rent" || l.line_type === "office_service") &&
           "Office rent and service charge: a part month is charged by day. "}
         Snapshot saved{" "}
@@ -665,5 +1133,89 @@ function NoticePanel({
         <Link href="/requests">Service requests</Link> and use Open fee check.
       </p>
     </>
+  );
+}
+
+/** Today in the building's time zone as "YYYY-MM-DD", for the paid-on date default. */
+function todayIso() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
+}
+
+/** Resend a sent notice (optionally to other, comma-separated, addresses) and show the send
+ * history. The server limits resends; when it refuses, its reason is shown to staff. */
+function ResendControl({
+  tenantId,
+  notice,
+  onReload,
+}: {
+  tenantId: string;
+  notice: Notice;
+  onReload: () => void;
+}) {
+  const { message } = App.useApp();
+  const [to, setTo] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sends, setSends] = useState<NoticeSend[] | null>(null);
+
+  const loadSends = useCallback(() => {
+    tenantRequest<NoticeSend[]>(tenantId, `/v1/billing/notices/${notice.id}/sends`)
+      .then(setSends)
+      .catch(() => setSends([]));
+  }, [tenantId, notice.id]);
+
+  useEffect(() => {
+    loadSends();
+  }, [loadSends]);
+
+  async function resend() {
+    const addresses = to
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setSending(true);
+    try {
+      await tenantRequest(
+        tenantId,
+        `/v1/billing/notices/${notice.id}/resend`,
+        "POST",
+        addresses.length > 0 ? { to: addresses } : {},
+      );
+      message.success(addresses.length > 0 ? "Sent to the address given." : "Notice resent.");
+      setTo("");
+      loadSends();
+      onReload();
+    } catch (e) {
+      message.error(errorMessage(e, "Could not resend the notice."));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <div className="sr-mt">
+      <Space.Compact style={{ width: "100%", maxWidth: 460 }}>
+        <Input
+          aria-label="Resend to"
+          placeholder={`Resend to (blank = ${notice.email_to ?? "the notice address"})`}
+          value={to}
+          onChange={(e) => setTo(e.target.value)}
+          onPressEnter={() => !sending && resend()}
+        />
+        <Button loading={sending} onClick={resend}>
+          Resend
+        </Button>
+      </Space.Compact>
+      {sends && sends.length > 0 && (
+        <ul className="ops-note" style={{ margin: "8px 0 0", paddingLeft: 18 }}>
+          {sends.map((s, i) => (
+            <li key={`${s.sent_at}-${i}`}>
+              {s.kind} · {Array.isArray(s.to) ? s.to.join(", ") : s.to} ·{" "}
+              {new Date(s.sent_at).toLocaleString("en-GB", { timeZone: "Asia/Ho_Chi_Minh" })} · {s.status}
+              {s.actor ? ` · ${s.actor}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

@@ -7,16 +7,16 @@
   and scooter space limits are then the sum of its running leases' parking.
 - Forced row-level security by `tenant_id` on PostgreSQL for the new table.
 
-Revision ID: 0034
-Revises: 0033
+Revision ID: 0040
+Revises: 0039
 Create Date: 2026-12-03
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0034"
-down_revision = "0033"
+revision = "0040"
+down_revision = "0039"
 branch_labels = None
 depends_on = None
 

@@ -23,7 +23,7 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
   tenant has (active or deactivated, 409 naming it). It runs only when a code is entered or
   changed, so companies saved before the check keep their old code until staff change it.
 
-- Space limits from room leases (DC-77, migration 0034): `space_limit_from_leases` on a
+- Space limits from room leases (DC-77, migration 0040): `space_limit_from_leases` on a
   company is set by Office spaces through `set_space_limits_from_leases` (flush only, audited,
   company row locked) while the company leases a room; its car and scooter limits are then the
   parking of its running leases, and `update_company` refuses typed limits. Released (limits
@@ -40,6 +40,11 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
   Channels subscribes in the API (`channels.service.match_senders_on_directory_changes`) and
   continues the requests waiting on that sender. A new path that makes a sender known: call
   `_sender_may_be_known` before the commit.
+- Blocked senders (DC-82): `count_active_members_on_email_domain` (read only) tells Channels
+  whether active members write from a domain, so it refuses to block it.
+  `find_member_by_name` (read only) gives Channels the one active member of a company with
+  the vehicle owner's name an email gives (case, spacing and accents aside; none when two
+  members have it), so the owner's email is not asked for.
 
 ## Rules
 

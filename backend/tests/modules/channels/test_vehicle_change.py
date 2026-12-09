@@ -53,6 +53,8 @@ def request_for(
     start: DateValue | None = None,
     model: str | None = "Honda Lead",
     request_type: str = "change_vehicle",
+    owner: str | None = None,
+    owner_email: str | None = None,
 ) -> str:
     """A labelled Change vehicle request, as US-03 leaves it."""
     if start is None:
@@ -68,6 +70,8 @@ def request_for(
         unclear=False,
         not_found=[],
         vehicle_model=model,
+        vehicle_owner=owner,
+        owner_email=owner_email,
     )
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
@@ -272,6 +276,67 @@ def test_an_administrator_may_ask_for_a_colleague(seeded: TestClient) -> None:
     assert body["permission"]["allowed"] is True
     assert body["allocation_id"] == sid("allocation:s1-01")
     assert body["ready"] is True
+
+
+def test_a_colleagues_vehicle_without_a_space_is_a_transfer(seeded: TestClient) -> None:
+    """DC-84: an administrator names a colleague's vehicle that has no space; the proposal
+    says it would be a transfer, not that the holder has no space."""
+    add_vehicle(seeded, member="em", plate="51M-777.00", vehicle_type="car")
+    body = propose(seeded, request_for(seeded, member="anh", new_plate="51M-777.00")).json()
+    assert body["permission"]["allowed"] is True
+    assert codes(body) == ["blocked"]
+    assert "chuyển nhượng" in body["steps"][0]["message"]
+    assert body["allocations"] == [] and body["ready"] is False
+
+
+def test_the_plate_already_on_the_space_says_what_to_check(seeded: TestClient) -> None:
+    """DC-84: the email's "new" plate is Giang's scooter on S1-01 now (59-B1 234.56)."""
+    body = propose(seeded, request_for(seeded, new_plate="59-B1 234.56")).json()
+    assert codes(body) == ["same_vehicle"]
+    assert "hỏi lại khách biển số xe mới" in body["steps"][0]["message"]
+    assert body["ready"] is False
+
+
+def test_a_colleagues_new_plate_goes_on_the_colleagues_space(seeded: TestClient) -> None:
+    """#85: Acme's administrator asks for Bình's new car (not in Directory yet): Bình's
+    space C1-02 and Bình as the owner to create, by email or by full name."""
+    binh = sid("member:binh")
+    for named in ({"owner_email": "binh@acme.example"}, {"owner": "Tran Thi Binh"}):
+        rid = request_for(seeded, member="anh", new_plate="51K-222.33", model="Kia K3", **named)
+        body = propose(seeded, rid).json()
+        assert [a["member_id"] for a in body["allocations"]] == [binh]
+        assert body["vehicle_to_create"]["member_id"] == binh
+        assert body["permission"]["allowed"] is True
+        assert codes(body) == ["create_vehicle"]
+
+
+def test_a_member_may_not_ask_for_a_colleagues_new_plate(seeded: TestClient) -> None:
+    """#85: the same request from Giang, a plain member: refused, on Bình's vehicle now."""
+    rid = request_for(seeded, member="giang", new_plate="51K-222.33", owner="Trần Thị Bình")
+    body = propose(seeded, rid).json()
+    assert body["permission"]["allowed"] is False
+    assert "not_authorised" in codes(body) and body["ready"] is False
+
+
+def test_an_owner_who_is_not_a_member_of_the_company_is_asked_about(
+    seeded: TestClient,
+) -> None:
+    """#85: a name no member has, or a member of another company: a step for staff, not
+    the sender's space."""
+    for named in ({"owner": "Lê Văn Lạ"}, {"owner_email": "khanh@lotus.example"}):
+        rid = request_for(seeded, member="anh", new_plate="51K-222.33", **named)
+        body = propose(seeded, rid).json()
+        assert codes(body) == ["owner_unknown"]
+        assert body["allocations"] == [] and body["vehicle_to_create"] is None
+
+
+def test_the_senders_own_name_keeps_the_senders_space(seeded: TestClient) -> None:
+    """#85: no one else named (the sender's name, or part of it): unchanged."""
+    giang = sid("member:giang")
+    for owner in ("Đặng Hoàng Giang", "Giang"):
+        body = propose(seeded, request_for(seeded, owner=owner)).json()
+        assert body["vehicle_to_create"]["member_id"] == giang
+        assert codes(body) == ["create_vehicle"]
 
 
 def test_an_unknown_sender_or_missing_plate_stops_early(seeded: TestClient) -> None:

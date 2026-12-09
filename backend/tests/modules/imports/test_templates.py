@@ -8,8 +8,8 @@ from openpyxl import load_workbook
 from sqlalchemy.orm import Session
 
 from deeco.modules.directory.parking_list import read_parking_list
-from deeco.modules.directory.workbook import SHEETS
 from deeco.modules.imports import service
+from deeco.modules.imports.service import SPECS
 from deeco.modules.imports.templates import (
     GUIDE_TITLE,
     MONTHLY_SHEET,
@@ -40,16 +40,20 @@ def test_the_committed_template_is_up_to_date(name: str) -> None:
 
 def test_headers_are_the_reader_columns() -> None:
     sheets = headers(BUILT["import-workbook-template.xlsx"])
-    assert list(sheets) == [GUIDE_TITLE, "Companies", "Members", "Vehicles"]
-    for spec in SHEETS:
+    assert list(sheets) == [GUIDE_TITLE, "Companies", "Members", "Vehicles", "Parking spaces"]
+    for spec in SPECS:
         assert sheets[spec.label] == [header_text(c) for c in spec.columns]
     assert sheets["Members"][:2] == ["Company *", "Full name *"]
+    assert headers(BUILT["parking-space-list-template.xlsx"]) == {
+        GUIDE_TITLE: headers(BUILT["parking-space-list-template.xlsx"])[GUIDE_TITLE],
+        "Parking spaces": sheets["Parking spaces"],
+    }
 
 
 def fill_examples(content: bytes) -> bytes:
     """The template with one row of each column's example under every data header."""
     wb = load_workbook(BytesIO(content))
-    for spec in SHEETS:
+    for spec in SPECS:
         if spec.label in wb.sheetnames:
             ws = wb[spec.label]
             for col, column in enumerate(spec.columns, start=1):
@@ -65,6 +69,7 @@ def test_the_empty_templates_check_cleanly(db: Session) -> None:
         ("company-list-template.xlsx", "companies"),
         ("member-list-template.xlsx", "members"),
         ("vehicle-list-template.xlsx", "vehicles"),
+        ("parking-space-list-template.xlsx", "spaces"),
     ):
         report = service.run_import(
             db, BEBEE, BUILT[name], kind=kind, dry_run=True, actor="staff-1"
@@ -82,11 +87,15 @@ def test_the_examples_pass_the_check(db: Session) -> None:
         "Companies": "checked",
         "Members": "checked",
         "Vehicles": "checked",
+        "Parking spaces": "checked",
         GUIDE_TITLE: "skipped",
     }
     for sheet in report.sheets:
         for row in sheet.rows:
             assert (row.status, row.errors) == ("new", []), (sheet.name, row)
+    (space,) = next(s for s in report.sheets if s.name == "Parking spaces").rows
+    # The example holder is the Vehicles sheet's example scooter.
+    assert space.linked_status == "new"
 
 
 def test_the_monthly_template_reads_once_the_month_is_written() -> None:

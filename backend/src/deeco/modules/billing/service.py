@@ -17,18 +17,23 @@ from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.modules.billing.models import (
     OFFICE_LINE_TYPES,
+    BillingSettings,
     DisputeEscalation,
     Notice,
     NoticeLine,
+    NoticeSend,
     RateCard,
 )
 from deeco.modules.billing.schemas import (
+    BillingSettingsRead,
     CorrectionRead,
+    EditNoticeLinesRequest,
     EscalationRead,
     HoldingReplyRead,
     NoticeDetail,
     NoticeLineRead,
     NoticeRead,
+    NoticeSendRecord,
     RateCardRead,
     RateCardUpsert,
     RecheckLineComparison,
@@ -36,6 +41,7 @@ from deeco.modules.billing.schemas import (
     ReplyDraft,
     SendQuota,
     SendReadyResult,
+    SyncFromParkingResult,
 )
 
 if TYPE_CHECKING:
@@ -109,7 +115,65 @@ def calculate_line(
 
 log = logging.getLogger(__name__)
 
-_VAT_RATE = Decimal("0.10")
+# Maximum number of resends per notice (admin-ops DC-61).
+RESEND_LIMIT = 5
+
+
+def get_vat_percent(session: Session, tenant_id: uuid.UUID) -> int:
+    """Return the billing VAT percent for the tenant (DB row, else env fallback).
+
+    If the tenant has no row in billing_settings, returns BILLING_VAT_PERCENT from config
+    (default 10). Card-replacement fees are not affected by this setting.
+    """
+    from deeco.core.config import Settings
+
+    row = session.scalar(select(BillingSettings).where(BillingSettings.tenant_id == tenant_id))
+    if row is not None:
+        return row.vat_percent
+    return Settings().billing_vat_percent
+
+
+def set_vat_percent(
+    session: Session,
+    tenant_id: uuid.UUID,
+    percent: int,
+    actor: str,
+) -> BillingSettingsRead:
+    """Upsert the billing VAT percent for the tenant.
+
+    Validates that percent is in [0, 100], writes an audit entry, and returns the
+    updated settings. Commits are the caller's responsibility.
+    """
+    if not (0 <= percent <= 100):
+        raise BusinessRuleError("VAT percent must be between 0 and 100 (inclusive).")
+
+    row = session.scalar(select(BillingSettings).where(BillingSettings.tenant_id == tenant_id))
+    if row is None:
+        row = BillingSettings(tenant_id=tenant_id, vat_percent=percent, created_by=actor)
+        session.add(row)
+    else:
+        row.vat_percent = percent
+    session.flush()
+
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="update_billing_settings",
+        entity="billing_settings",
+        entity_id=row.id,
+        changes={"vat_percent": percent},
+    )
+    return BillingSettingsRead(vat_percent=row.vat_percent)
+
+
+def _billing_vat_rate(session: Session, tenant_id: uuid.UUID) -> Decimal:
+    """Return the tenant's VAT rate for parking allocation fees as a Decimal fraction.
+
+    Reads the per-tenant billing_settings row (editable in Admin > Rates and settings),
+    falling back to BILLING_VAT_PERCENT from config (default 10). Card-replacement fees
+    keep Parking's own VAT rate and are unaffected.
+    """
+    return Decimal(get_vat_percent(session, tenant_id)) / 100
 
 
 # ---------------------------------------------------------------------------
@@ -191,6 +255,11 @@ def _next_notice_number(session: Session, tenant_id: uuid.UUID, year: int, month
 
 
 def _notice_to_read(notice: Notice) -> NoticeRead:
+    # issue_date is the calendar date the notice was sent; due_date is 9 days later so the
+    # 10-day window is inclusive (sent on the 1st → due on the 10th = 1st + 9 days).
+    issue_date: date | None = notice.sent_at.date() if notice.sent_at else None
+    due_date: date | None = issue_date + timedelta(days=9) if issue_date else None
+    snapshot = notice.input_snapshot or {}
     return NoticeRead(
         id=notice.id,
         company_id=notice.company_id,
@@ -207,7 +276,11 @@ def _notice_to_read(notice: Notice) -> NoticeRead:
         created_at=notice.created_at,
         proposed_by=notice.proposed_by,
         proposed_at=notice.proposed_at,
-        missing_rates=list((notice.input_snapshot or {}).get("missing_rates") or []),
+        missing_rates=list(snapshot.get("missing_rates") or []),
+        issue_date=issue_date,
+        due_date=due_date,
+        paid_at=notice.paid_at,
+        manually_adjusted=bool(snapshot.get("manual_adjusted", False)),
     )
 
 
@@ -359,7 +432,12 @@ def generate_notices(
 
     # Collect all active allocations in the billing period (pagination-safe limit).
     vehicles = parking.list_vehicles(
-        session, tenant_id, on_date=billing_month, to_date=last_day, limit=10_000
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        limit=10_000,
+        with_period_plates=True,
     )
     # Card replacement fees for this billing month.
     card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
@@ -386,22 +464,33 @@ def generate_notices(
 
     companies = directory.get_companies(session, tenant_id, all_company_ids)
 
+    # Use the tenant's billing VAT rate for all allocation lines created this run.
+    billing_vat = _billing_vat_rate(session, tenant_id)
+
     created: list[Notice] = []
     for company_id in sorted(all_company_ids, key=lambda c: companies[c].name.lower()):
-        # Skip companies that already have a notice for this period.
-        existing = session.scalar(
+        # Look for the in-force notice: not proposed (pending correction) and not superseded.
+        # This prevents skipping a company whose only notices are proposed/superseded, and
+        # avoids picking up a superseded original instead of its in-force draft correction.
+        in_force = session.scalar(
             select(Notice).where(
                 Notice.tenant_id == tenant_id,
                 Notice.company_id == company_id,
                 Notice.period_year == year,
                 Notice.period_month == month,
+                Notice.status.not_in(("proposed", "superseded")),
             )
         )
-        if existing:
-            if existing.status == "draft":
+        if in_force:
+            if in_force.status == "draft":
+                existing = in_force
                 # Not approved yet (US-20): make the lines again from today's allocations,
                 # card fees and rates. This is how a draft is corrected (staff fix the
                 # source data, never a line) and how a held notice is completed.
+                # Exception: a manually-adjusted draft is not regenerated (A2 edits are kept).
+                if (existing.input_snapshot or {}).get("manual_adjusted"):
+                    # Staff have hand-edited lines; leave them unchanged.
+                    continue
                 old_lines = session.scalars(
                     select(NoticeLine).where(
                         NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == existing.id
@@ -420,6 +509,7 @@ def generate_notices(
                     rates,
                     by_company.get(company_id, []),
                     card_fees_by_company.get(company_id, []),
+                    billing_vat=billing_vat,
                 )
                 office = _add_office_lines(
                     session, tenant_id, existing, rent_by_company.get(company_id, [])
@@ -444,11 +534,32 @@ def generate_notices(
                 if (_line_keys(new_lines), missing) != before:
                     created.append(existing)  # Returned only when something changed.
                 continue
+            # approved / sent / failed: already handled; skip.
             log.info(
-                "Skipping notice generation for company %s %d-%02d: already exists.",
+                "Skipping notice generation for company %s %d-%02d: already in status %s.",
                 company_id,
                 year,
                 month,
+                in_force.status,
+            )
+            continue
+        # No in-force notice: check whether there is any notice at all (a proposed/superseded
+        # state means a correction is in progress; we do not create a new notice alongside it).
+        any_notice = session.scalar(
+            select(Notice).where(
+                Notice.tenant_id == tenant_id,
+                Notice.company_id == company_id,
+                Notice.period_year == year,
+                Notice.period_month == month,
+            )
+        )
+        if any_notice:
+            log.info(
+                "Skipping notice generation for company %s %d-%02d: notice in status %s.",
+                company_id,
+                year,
+                month,
+                any_notice.status,
             )
             continue
 
@@ -478,6 +589,7 @@ def generate_notices(
             rates,
             by_company.get(company_id, []),
             card_fees_by_company.get(company_id, []),
+            billing_vat=billing_vat,
         )
         office = _add_office_lines(session, tenant_id, notice, rent_by_company.get(company_id, []))
         notice.input_snapshot = {
@@ -506,17 +618,27 @@ def _line_keys(lines) -> list[tuple]:
     )
 
 
-def _add_lines(
-    session: Session,
+def _computed_line_rows(
     tenant_id: uuid.UUID,
-    notice: Notice,
+    notice_id: uuid.UUID,
     billing_month: date,
     rates: dict[tuple[str, str], Decimal],
     vehicles: list,
     card_fees: list,
-) -> list[str]:
-    """Add a notice's allocation and card fee lines; return the rate cards that were
-    missing ("car_full_month"), whose lines were not made."""
+    *,
+    billing_vat: Decimal,
+    notice_number: str | None = None,
+) -> tuple[list[NoticeLine], list[str]]:
+    """The NoticeLine rows a notice would have for this data, plus the missing rate keys.
+
+    Returns transient NoticeLine objects (NOT added to a session). _add_lines persists them;
+    the drift check (notices_out_of_sync) compares their keys without writing. Keeping this one
+    computation shared means a stored notice and the drift check can never disagree.
+
+    billing_vat: the configured VAT fraction for parking allocation fees (e.g. Decimal('0.10')).
+    Card-replacement fees use Parking's own VAT rate (from the card-replacement record).
+    """
+    rows: list[NoticeLine] = []
     missing: set[str] = set()
     for v in vehicles:
         basis = fee_basis(billing_month, v.start_date, v.end_date)
@@ -530,25 +652,29 @@ def _add_lines(
                 "No rate card for %s / %s: notice %s is held.",
                 v.vehicle_type,
                 billing_unit,
-                notice.notice_number,
+                notice_number,
             )
             missing.add(f"{v.vehicle_type}_{billing_unit}")
             continue
 
-        amt, vat_amt, total = calculate_line(rates[rate_key])
-        desc = f"{v.plate} ({v.member_name})"
+        # Use the configured billing VAT rate for allocation lines (not the hardcoded 10%).
+        amt, vat_amt, total = calculate_line(rates[rate_key], billing_vat)
+        # Show a US-10 vehicle change made during the billed month as "old plate -> new plate"
+        # (the fee is one month either way); a space with no change keeps its single plate.
+        plates = getattr(v, "period_plates", None) or [v.plate]
+        desc = f"{' → '.join(plates)} ({v.member_name})"
         if getattr(v, "space_number", None):
             desc += f" · {v.space_number}"
-        session.add(
+        rows.append(
             NoticeLine(
                 tenant_id=tenant_id,
-                notice_id=notice.id,
+                notice_id=notice_id,
                 line_type="allocation",
                 vehicle_type=v.vehicle_type,
                 billing_unit=billing_unit,
                 description=desc,
                 amount=int(amt),
-                vat_rate=_VAT_RATE,
+                vat_rate=billing_vat,
                 vat_amount=int(vat_amt),
                 total=int(total),
             )
@@ -557,13 +683,13 @@ def _add_lines(
     for cf in card_fees:
         # A card replacement row IS the card fee line (US-23): take the fee, VAT and total as
         # Parking computed them, so the notice and the replacement never disagree. The card fee
-        # carries VAT at Parking's rate (10%, confirmed with BeBee); changing it in Parking
-        # (CARD_FEE_VAT_PERCENT) changes the notice line with it.
+        # carries VAT at Parking's rate (CARD_FEE_VAT_PERCENT); changing it in Parking changes
+        # the notice line with it. Card fees are intentionally not subject to billing_vat.
         desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
-        session.add(
+        rows.append(
             NoticeLine(
                 tenant_id=tenant_id,
-                notice_id=notice.id,
+                notice_id=notice_id,
                 line_type="card_fee",
                 description=desc,
                 amount=int(cf.fee_amount),
@@ -572,7 +698,44 @@ def _add_lines(
                 total=int(cf.total_amount),
             )
         )
-    return sorted(missing)
+    return rows, sorted(missing)
+
+
+def _add_lines(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice: Notice,
+    billing_month: date,
+    rates: dict[tuple[str, str], Decimal],
+    vehicles: list,
+    card_fees: list,
+    *,
+    billing_vat: Decimal,
+) -> list[str]:
+    """Add a notice's allocation and card fee lines; return the rate cards that were
+    missing ("car_full_month"), whose lines were not made.
+
+    billing_vat: the configured VAT fraction for parking allocation fees (e.g. Decimal('0.10')).
+    Card-replacement fees use Parking's own VAT rate (from the card-replacement record).
+    """
+    rows, missing = _computed_line_rows(
+        tenant_id,
+        notice.id,
+        billing_month,
+        rates,
+        vehicles,
+        card_fees,
+        billing_vat=billing_vat,
+        notice_number=notice.notice_number,
+    )
+    for row in rows:
+        session.add(row)
+    return missing
+
+
+# DC-78: office rent and service charge carry 10% VAT. Not the tenant's configured parking VAT
+# (`_billing_vat_rate`): that setting is for parking fees.
+_OFFICE_VAT_RATE = Decimal("0.10")
 
 
 def _add_office_lines(
@@ -588,7 +751,7 @@ def _add_office_lines(
         if rent.service is not None:
             charges.append(("office_service", rent.service_fee, rent.service))
         for line_type, fee, base in charges:
-            amt, vat_amt, total = calculate_line(Decimal(base), _VAT_RATE)
+            amt, vat_amt, total = calculate_line(Decimal(base), _OFFICE_VAT_RATE)
             session.add(
                 NoticeLine(
                     tenant_id=tenant_id,
@@ -597,7 +760,7 @@ def _add_office_lines(
                     source_id=rent.lease_id,
                     description=office_line_description(rent, line_type),
                     amount=int(amt),
-                    vat_rate=_VAT_RATE,
+                    vat_rate=_OFFICE_VAT_RATE,
                     vat_amount=int(vat_amt),
                     total=int(total),
                 )
@@ -835,13 +998,25 @@ def send_notice(
     )
 
     # outbound reports the delivery as a status; anything but "sent" is not delivered.
-    if result.status == "sent":
+    send_status = "sent" if result.status == "sent" else "failed"
+    if send_status == "sent":
         notice.status = "sent"
         notice.sent_at = datetime.now(UTC)
         notice.failed_reason = None
     else:
         notice.status = "failed"
         notice.failed_reason = f"Send status: {result.status}"
+
+    # Log this send in billing_notice_sends so GET /sends returns a complete history.
+    _log_notice_send(
+        session,
+        tenant_id=tenant_id,
+        notice=notice,
+        to_addresses=[a.strip() for a in notice.email_to.split(",") if a.strip()],
+        actor=actor,
+        status=send_status,
+        kind="original",
+    )
 
     (read,) = _reads(session, tenant_id, [notice])
     return read
@@ -1360,7 +1535,8 @@ def approve_correction(
     )
     if correction is None or correction.corrects_notice_id is None:
         raise NotFoundError("Correction not found.")
-    if correction.status != "proposed":
+    # Accept both 'proposed' (recheck-based, US-14) and 'draft' (B1 manual correction).
+    if correction.status not in ("proposed", "draft"):
         raise BusinessRuleError(f"This correction is already {correction.status!r}.")
     # Only BeBee's accounting staff approve (until Platform has roles: the settings list).
     if approver_email.strip().lower() not in policy.accounting_emails:
@@ -1793,17 +1969,19 @@ def _priced_monthly_vehicles(
         tenant_id,
         on_date=billing_month,
         to_date=last_day,
+        with_period_plates=True,
         company_id=company_id,
         limit=10_000,
     )
 
+    billing_vat = _billing_vat_rate(session, tenant_id)
     rows: list[tuple[ParkedVehicle, str, int, int, int, bool]] = []
     for v in vehicles:
         basis = fee_basis(billing_month, v.start_date, v.end_date)
         billing_unit = "full_month" if basis == "full" else "half_month"
         rate = rates.get((v.vehicle_type, billing_unit))
         if rate is not None:
-            amt, vat_amt, line_total = calculate_line(rate)
+            amt, vat_amt, line_total = calculate_line(rate, billing_vat)
         else:
             amt = vat_amt = line_total = Decimal(0)
         rows.append((v, basis, int(amt), int(vat_amt), int(line_total), rate is None))
@@ -2018,6 +2196,7 @@ def _build_invoice_lines(
     year: int,
     month: int,
     office_lines: list | tuple = (),
+    vat_percent: int = 10,
 ) -> tuple[list[tuple], dict]:
     """Group priced vehicle rows + card fees into invoice lines and totals.
 
@@ -2025,10 +2204,15 @@ def _build_invoice_lines(
     line per card fee. Empty groups are omitted. Order: scooter full, scooter
     half, car full, car half, then card fees.
 
+    `vat_percent` is the allocation-fee VAT rate as a whole integer (e.g. 10 for 10%);
+    it comes from the tenant's billing settings. Card-fee VAT is taken from each
+    card_fee record (Parking's own rate) and is not affected by this parameter.
+
     Returns (lines, totals) where each line is a tuple:
       (description, qty, unit_price, vat_pct, amount, vat_amount, total)
     and totals is a dict with keys {subtotal, discount, taxable, vat8, vat10,
-    total, due} all as integers (VND).  vat8 is always 0 (parking is 10%).
+    total, due} all as integers (VND).  vat8 is always 0 (parking allocation fees
+    use the tenant-configured rate; vat10 collects that rate's amount).
     """
     last_day = monthrange(year, month)[1]
     full_period = f"từ ngày 01/{month:02d}/{year} đến ngày {last_day:02d}/{month:02d}/{year}"
@@ -2059,8 +2243,10 @@ def _build_invoice_lines(
         if key not in groups:
             continue
         g = groups[key]
-        # VAT % for parking fees is always 10 (confirmed BeBee; vat_rate = 0.10).
-        lines.append((desc_map[key], g["qty"], g["unit"], 10, g["amount"], g["vat"], g["total"]))
+        # VAT % for parking allocation fees is the tenant-configured rate.
+        lines.append(
+            (desc_map[key], g["qty"], g["unit"], vat_percent, g["amount"], g["vat"], g["total"])
+        )
 
     # Card fees: one separate line per replacement, verbatim from parking.
     for cf in card_fees:
@@ -2095,6 +2281,130 @@ def _build_invoice_lines(
     vat8 = 0  # Parking fees are 10 %; the 8 % row is kept per template but always 0.
     vat10 = sum(line[5] for line in lines)
     total_all = subtotal + vat8 + vat10
+    totals = {
+        "subtotal": subtotal,
+        "discount": 0,
+        "taxable": subtotal,
+        "vat8": vat8,
+        "vat10": vat10,
+        "total": total_all,
+        "due": total_all,
+    }
+    return lines, totals
+
+
+def _build_invoice_lines_from_notice(
+    notice_lines: list[NoticeLine],
+    year: int,
+    month: int,
+) -> tuple[list[tuple], dict]:
+    """Build invoice lines and totals from a notice's STORED lines (US-20 / DC-61).
+
+    The invoice is the money document, so it must match exactly what the notice charges,
+    including any manual edits (A2: changed amounts, a per-line VAT percent, added or deleted
+    lines). It is therefore built from the saved notice lines, not recomputed from parking.
+
+    Allocation lines are grouped by (vehicle_type, billing_unit) into the four standard rows;
+    a manually added allocation line that fits none of them is shown on its own; card-fee
+    lines are shown one each. The per-line VAT percent and every amount come from the stored
+    lines; the 8%/10% total rows are split by each line's actual rate.
+
+    Returns (lines, totals); each line is a tuple:
+      (description, qty, unit_price, vat_pct, amount, vat_amount, total).
+    """
+    last_day = monthrange(year, month)[1]
+    full_period = f"từ ngày 01/{month:02d}/{year} đến ngày {last_day:02d}/{month:02d}/{year}"
+    desc_map = {
+        ("scooter", "full_month"): f"Phí gửi xe máy {full_period}",
+        ("scooter", "half_month"): f"Phí gửi xe máy (nửa tháng) Tháng {month:02d}/{year}",
+        ("car", "full_month"): f"Phí gửi ô tô {full_period}",
+        ("car", "half_month"): f"Phí gửi ô tô (nửa tháng) Tháng {month:02d}/{year}",
+    }
+    order = [
+        ("scooter", "full_month"),
+        ("scooter", "half_month"),
+        ("car", "full_month"),
+        ("car", "half_month"),
+    ]
+
+    def _pct(rate: Decimal) -> int:
+        return int((rate * 100).to_integral_value(rounding=ROUND_HALF_UP))
+
+    groups: dict[tuple[str, str], dict] = {}
+    extra_allocation: list[tuple] = []  # allocation lines outside the four standard groups
+    card_lines: list[tuple] = []
+    office_lines: list[tuple] = []  # DC-78: office rent and service charge, one line each
+    for line in notice_lines:
+        pct = _pct(line.vat_rate)
+        if line.line_type in OFFICE_LINE_TYPES:
+            office_lines.append(
+                (
+                    _vietnamese_part(line.description),
+                    1,
+                    int(line.amount),
+                    pct,
+                    int(line.amount),
+                    int(line.vat_amount),
+                    int(line.total),
+                )
+            )
+            continue
+        if line.line_type == "card_fee":
+            card_lines.append(
+                (
+                    line.description or "Phí cấp lại thẻ xe",
+                    1,
+                    int(line.amount),
+                    pct,
+                    int(line.amount),
+                    int(line.vat_amount),
+                    int(line.total),
+                )
+            )
+            continue
+        key = (line.vehicle_type, line.billing_unit)
+        if key in desc_map:
+            g = groups.setdefault(
+                key,
+                {"qty": 0, "unit": int(line.amount), "amount": 0, "vat": 0, "total": 0, "pct": pct},
+            )
+            g["qty"] += 1
+            g["amount"] += int(line.amount)
+            g["vat"] += int(line.vat_amount)
+            g["total"] += int(line.total)
+        else:
+            extra_allocation.append(
+                (
+                    line.description or "Phí gửi xe",
+                    1,
+                    int(line.amount),
+                    pct,
+                    int(line.amount),
+                    int(line.vat_amount),
+                    int(line.total),
+                )
+            )
+
+    lines: list[tuple] = []
+    for key in order:
+        if key not in groups:
+            continue
+        g = groups[key]
+        lines.append(
+            (desc_map[key], g["qty"], g["unit"], g["pct"], g["amount"], g["vat"], g["total"])
+        )
+    lines.extend(extra_allocation)
+    lines.extend(card_lines)
+    lines.extend(office_lines)
+
+    subtotal = sum(line[4] for line in lines)
+    total_vat = sum(line[5] for line in lines)
+    # Split the two template rows by each line's actual rate: 8% in the 8% row, the rest
+    # (10% allocation VAT and the card fees' 10%) in the 10% row, so they always sum to the
+    # total VAT whatever rate the notice uses.
+    vat8 = sum(line[5] for line in lines if line[3] == 8)
+    vat10 = total_vat - vat8
+    total_all = subtotal + total_vat
     totals = {
         "subtotal": subtotal,
         "discount": 0,
@@ -2193,7 +2503,6 @@ def build_notice_invoice_pdf(
     Issuer and bank details come from config defaults (billing_invoice_* settings).
     """
     import deeco.modules.directory.service as directory
-    import deeco.modules.parking.service as parking
     from deeco.core.config import Settings
     from deeco.modules.billing.invoice_pdf import (
         BankInfo,
@@ -2205,11 +2514,12 @@ def build_notice_invoice_pdf(
     year = notice.period_year
     month = notice.period_month
 
-    # Invoice date = 1st of next month; due date = 10th of that month.
-    inv_year = year + 1 if month == 12 else year
-    inv_month = 1 if month == 12 else month + 1
-    invoice_date = date(inv_year, inv_month, 1).strftime("%d/%m/%Y")
-    due_date = date(inv_year, inv_month, 10).strftime("%d/%m/%Y")
+    # Invoice Date = the date the PDF is built, which is the send date (or today for
+    # a preview). Due Date = Invoice Date + 9 days (10-day inclusive window: sent on the
+    # 1st → due on the 10th). Replaces the old "1st of next month / 10th" rule (DC-61).
+    today = date.today()
+    invoice_date = today.strftime("%d/%m/%Y")
+    due_date = (today + timedelta(days=9)).strftime("%d/%m/%Y")
 
     # Buyer company from directory.
     buyer_name = ""
@@ -2223,29 +2533,15 @@ def build_notice_invoice_pdf(
             buyer_address = company.billing_address or ""
             buyer_tax = company.tax_code or ""
 
-    # Priced vehicles and card fees for this company in this billing month.
-    billing_month = date(year, month, 1)
-    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, notice.company_id)
-    all_card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
-    # Card fees are for all companies; filter to this notice's company.
-    company_card_fees = (
-        [cf for cf in all_card_fees if cf.company_id == notice.company_id]
-        if notice.company_id is not None
-        else []
-    )
-
-    stored_office_lines = session.scalars(
-        select(NoticeLine)
-        .where(
-            NoticeLine.tenant_id == tenant_id,
-            NoticeLine.notice_id == notice.id,
-            NoticeLine.line_type.in_(OFFICE_LINE_TYPES),
+    # Build the invoice from the notice's STORED lines so it matches exactly what the notice
+    # charges, including manual edits (A2: amounts, per-line VAT, added/deleted lines). It is
+    # not recomputed from parking, which would ignore those edits.
+    notice_lines = session.scalars(
+        select(NoticeLine).where(
+            NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id
         )
-        .order_by(NoticeLine.description)
     ).all()
-    lines, totals = _build_invoice_lines(
-        priced, company_card_fees, year, month, office_lines=stored_office_lines
-    )
+    lines, totals = _build_invoice_lines_from_notice(notice_lines, year, month)
 
     # Fixed issuer / bank from config — override via BILLING_INVOICE_* env vars if needed.
     s = Settings()
@@ -2274,3 +2570,710 @@ def build_notice_invoice_pdf(
         issuer=issuer,
         bank=bank,
     )
+
+
+# ---------------------------------------------------------------------------
+# Admin-ops helpers (DC-61 notice-admin-ops)
+# ---------------------------------------------------------------------------
+
+
+def _log_notice_send(
+    session: Session,
+    *,
+    tenant_id: uuid.UUID,
+    notice: Notice,
+    to_addresses: list[str],
+    actor: str,
+    status: str,
+    kind: str,
+) -> NoticeSend:
+    """Insert a row into billing_notice_sends for one send attempt."""
+    row = NoticeSend(
+        tenant_id=tenant_id,
+        notice_id=notice.id,
+        to_addresses=to_addresses,
+        kind=kind,
+        status=status,
+        created_by=actor,
+    )
+    session.add(row)
+    return row
+
+
+# ---------------------------------------------------------------------------
+# A2 — Edit notice lines
+# ---------------------------------------------------------------------------
+
+
+def update_notice_lines(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    data: EditNoticeLinesRequest,
+    actor: str,
+) -> NoticeDetail:
+    """Add, update or delete lines on a draft or approved notice (A2).
+
+    Refused for sent or superseded notices. Each kept line's VAT rate is the request's
+    `vat_percent` (a whole number, e.g. 10) if given, otherwise billing_vat_percent; the VAT
+    amount and total are computed from the line amount and that rate (rounded half-up).
+    Sets input_snapshot["manual_adjusted"]=True and records an audit entry.
+    """
+    notice = _get_notice(session, tenant_id, notice_id)
+    # Allow editing draft, proposed (B1 manual corrections), and approved notices.
+    # Sent and superseded notices are immutable.
+    if notice.status in ("sent", "superseded"):
+        raise BusinessRuleError(
+            f"Cannot edit lines on a {notice.status!r} notice; only draft, proposed or approved "
+            "notices can be adjusted."
+        )
+
+    billing_vat = _billing_vat_rate(session, tenant_id)
+    billing_vat_pct = int(billing_vat * 100)
+
+    # Build a map of existing lines by id for updates / deletes.
+    existing_lines: dict[uuid.UUID, NoticeLine] = {
+        line.id: line
+        for line in session.scalars(
+            select(NoticeLine).where(
+                NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id
+            )
+        )
+    }
+
+    added = updated = deleted = 0
+    for item in data.lines:
+        if item.id is not None and item.id not in existing_lines:
+            raise NotFoundError(f"Line {item.id} not found on notice {notice_id}.")
+
+        if item.delete:
+            if item.id is None:
+                raise BusinessRuleError("Specify `id` to delete an existing line.")
+            session.delete(existing_lines[item.id])
+            deleted += 1
+            continue
+
+        # VAT rate as a whole percent (e.g. 10); default is the configured billing VAT.
+        pct = item.vat_percent if item.vat_percent is not None else billing_vat_pct
+        rate = Decimal(pct) / 100
+        raw_vat = int((Decimal(item.amount) * rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        total = item.amount + raw_vat
+
+        if item.id is not None:
+            # Update an existing line.
+            line = existing_lines[item.id]
+            line.line_type = item.line_type
+            line.vehicle_type = item.vehicle_type
+            line.billing_unit = item.billing_unit
+            line.description = item.description
+            line.amount = item.amount
+            line.vat_rate = rate
+            line.vat_amount = raw_vat
+            line.total = total
+            updated += 1
+        else:
+            # Add a new line.
+            session.add(
+                NoticeLine(
+                    tenant_id=tenant_id,
+                    notice_id=notice_id,
+                    line_type=item.line_type,
+                    vehicle_type=item.vehicle_type,
+                    billing_unit=item.billing_unit,
+                    description=item.description,
+                    amount=item.amount,
+                    vat_rate=rate,
+                    vat_amount=raw_vat,
+                    total=total,
+                    created_by=actor,
+                )
+            )
+            added += 1
+
+    # Mark the notice as manually adjusted so re-generation skips it and callers can tell.
+    snapshot = dict(notice.input_snapshot or {})
+    snapshot["manual_adjusted"] = True
+    notice.input_snapshot = snapshot
+    session.flush()
+
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="update_notice_lines",
+        entity="notice",
+        entity_id=notice_id,
+        changes={"added": added, "updated": updated, "deleted": deleted},
+    )
+    return get_notice(session, tenant_id, notice_id)
+
+
+# ---------------------------------------------------------------------------
+# B1 — Manual correction of a sent notice
+# ---------------------------------------------------------------------------
+
+
+def create_manual_correction(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    actor: str,
+) -> NoticeDetail:
+    """Create an editable draft correction of a sent notice (B1).
+
+    The original notice must have status 'sent'. The correction starts as 'proposed' (so the
+    period unique index lets it coexist with the sent original) and can be hand-edited via
+    update_notice_lines (A2) before accounting approves it via approve_correction. If an open
+    correction already exists, return its detail instead of creating a second one.
+
+    The correction is a full copy of the original's lines. Staff edit it, accounting approves
+    it, and sending the approved correction supersedes the original (same approve_correction
+    flow as US-14).
+    """
+    old = session.scalar(
+        select(Notice)
+        .where(Notice.tenant_id == tenant_id, Notice.id == notice_id)
+        .with_for_update()
+    )
+    if old is None:
+        raise NotFoundError("Notice not found.")
+    if old.status != "sent":
+        raise BusinessRuleError(
+            f"Only a sent notice can have a correction created this way; "
+            f"this one is {old.status!r}."
+        )
+
+    # Return the open correction if one already exists (idempotent second click).
+    open_correction = session.scalar(
+        select(Notice).where(
+            Notice.tenant_id == tenant_id,
+            Notice.corrects_notice_id == notice_id,
+            Notice.status.not_in(("superseded",)),
+        )
+    )
+    if open_correction is not None:
+        return get_notice(session, tenant_id, open_correction.id)
+
+    # Number a manual correction the same way as recheck-based ones: BEE-YYYY-MM-NNN-C1.
+    corrections_so_far = session.scalar(
+        select(func.count()).where(
+            Notice.tenant_id == tenant_id, Notice.corrects_notice_id == notice_id
+        )
+    )
+    correction = Notice(
+        tenant_id=tenant_id,
+        company_id=old.company_id,
+        period_year=old.period_year,
+        period_month=old.period_month,
+        notice_number=f"{old.notice_number}-C{corrections_so_far + 1}",
+        # B1 manual corrections use 'proposed' (like recheck-based corrections) so the
+        # partial unique index allows the correction to coexist with the original 'sent'
+        # notice. The proposed status is excluded from the period uniqueness constraint.
+        status="proposed",
+        email_to=old.email_to,
+        corrects_notice_id=old.id,
+        input_snapshot=dict(old.input_snapshot or {}),
+        proposed_by=actor,
+        proposed_at=datetime.now(UTC),
+        created_by=actor,
+    )
+    session.add(correction)
+    session.flush()
+
+    # Copy every line of the original into the correction.
+    old_lines = session.scalars(
+        select(NoticeLine).where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == old.id)
+    ).all()
+    for line in old_lines:
+        session.add(
+            NoticeLine(
+                tenant_id=tenant_id,
+                notice_id=correction.id,
+                line_type=line.line_type,
+                vehicle_type=line.vehicle_type,
+                billing_unit=line.billing_unit,
+                description=line.description,
+                amount=line.amount,
+                vat_rate=line.vat_rate,
+                vat_amount=line.vat_amount,
+                total=line.total,
+                created_by=actor,
+            )
+        )
+    session.flush()
+
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="create_manual_correction",
+        entity="notice",
+        entity_id=correction.id,
+        changes={"corrects_notice_id": str(old.id)},
+    )
+    return get_notice(session, tenant_id, correction.id)
+
+
+# ---------------------------------------------------------------------------
+# Sync a whole month's notices to current parking data (DC-61)
+# ---------------------------------------------------------------------------
+
+
+def sync_month_from_parking(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    actor: str,
+) -> SyncFromParkingResult:
+    """Re-sync a whole month's notices to today's parking data (DC-61).
+
+    Workflow overview:
+      1. Drafts and newly-active companies are rebuilt from parking by generate_notices
+         (which skips approved/sent/corrected notices and A2-hand-edited drafts).
+      2. Each sent or approved notice is recomputed from today's parking: if the result
+         differs from what was sent, a 'proposed' correction is filled from parking for
+         staff to review and accounting to approve (US-14); a notice that still matches is
+         left untouched. An already-open correction is re-filled instead of adding another,
+         so running the sync twice does not pile up corrections.
+
+    A sent/approved notice is never changed in place: a sent notice is already with the
+    customer, so the change has to go through the correction flow. This runs in the caller's
+    transaction (flush only; the router commits once).
+    """
+    import deeco.modules.parking.service as parking
+
+    billing_month = date(year, month, 1)
+    last_day = date(year, month, monthrange(year, month)[1])
+
+    # Step 1: drafts and new companies. generate_notices already rebuilds them from parking.
+    drafts = generate_notices(session, tenant_id, year, month, actor)
+    drafts_synced = len(drafts)
+
+    # Step 2: sent/approved notices -> corrections where parking no longer matches.
+    rates: dict[tuple[str, str], Decimal] = {
+        (rc.vehicle_type, rc.billing_unit): rc.amount
+        for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
+    }
+    snapshot_rates = {f"{vt}_{bu}": str(amt) for (vt, bu), amt in rates.items()}
+    billing_vat = _billing_vat_rate(session, tenant_id)
+
+    vehicles = parking.list_vehicles(
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        limit=10_000,
+        with_period_plates=True,
+    )
+    card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
+    vehicles_by_company: dict[uuid.UUID, list] = defaultdict(list)
+    for v in vehicles:
+        vehicles_by_company[v.company_id].append(v)
+    fees_by_company: dict[uuid.UUID, list] = defaultdict(list)
+    for cf in card_fees:
+        fees_by_company[cf.company_id].append(cf)
+
+    locked = session.scalars(
+        select(Notice).where(
+            Notice.tenant_id == tenant_id,
+            Notice.period_year == year,
+            Notice.period_month == month,
+            Notice.status.in_(("sent", "approved")),
+        )
+    ).all()
+
+    corrections_created = 0
+    corrections_updated = 0
+    unchanged = 0
+    for notice in locked:
+        # What the sent/approved notice currently charges, to tell whether parking changed.
+        original_keys = _line_keys(
+            session.scalars(
+                select(NoticeLine).where(
+                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice.id
+                )
+            ).all()
+        )
+
+        # Reuse an open correction so a repeat sync does not create a second one.
+        correction = session.scalar(
+            select(Notice).where(
+                Notice.tenant_id == tenant_id,
+                Notice.corrects_notice_id == notice.id,
+                Notice.status.not_in(("superseded",)),
+            )
+        )
+        newly_created = correction is None
+        if correction is None:
+            corrections_so_far = session.scalar(
+                select(func.count()).where(
+                    Notice.tenant_id == tenant_id, Notice.corrects_notice_id == notice.id
+                )
+            )
+            correction = Notice(
+                tenant_id=tenant_id,
+                company_id=notice.company_id,
+                period_year=notice.period_year,
+                period_month=notice.period_month,
+                notice_number=f"{notice.notice_number}-C{corrections_so_far + 1}",
+                # 'proposed' so the period unique index lets it coexist with the original.
+                status="proposed",
+                email_to=notice.email_to,
+                corrects_notice_id=notice.id,
+                input_snapshot={"rates": snapshot_rates},
+                proposed_by=actor,
+                proposed_at=datetime.now(UTC),
+                created_by=actor,
+            )
+            session.add(correction)
+            session.flush()
+
+        # Fill (or refill) the correction's lines from today's parking.
+        for line in session.scalars(
+            select(NoticeLine).where(
+                NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == correction.id
+            )
+        ).all():
+            session.delete(line)
+        session.flush()
+        missing = _add_lines(
+            session,
+            tenant_id,
+            correction,
+            billing_month,
+            rates,
+            vehicles_by_company.get(notice.company_id, []),
+            fees_by_company.get(notice.company_id, []),
+            billing_vat=billing_vat,
+        )
+        correction.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
+        session.flush()
+
+        new_keys = _line_keys(
+            session.scalars(
+                select(NoticeLine).where(
+                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == correction.id
+                )
+            ).all()
+        )
+
+        if newly_created and new_keys == original_keys:
+            # Parking still matches the sent/approved notice: no correction is needed, so
+            # drop the one we just built (never touch a correction that already existed).
+            for line in session.scalars(
+                select(NoticeLine).where(
+                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == correction.id
+                )
+            ).all():
+                session.delete(line)
+            session.delete(correction)
+            session.flush()
+            unchanged += 1
+            continue
+
+        action = "created" if newly_created else "updated"
+        if newly_created:
+            corrections_created += 1
+        else:
+            corrections_updated += 1
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="sync_notice_from_parking",
+            entity="notice",
+            entity_id=correction.id,
+            changes={"corrects_notice_id": str(notice.id), action: True},
+        )
+
+    session.flush()
+    return SyncFromParkingResult(
+        period_year=year,
+        period_month=month,
+        drafts_synced=drafts_synced,
+        corrections_created=corrections_created,
+        corrections_updated=corrections_updated,
+        unchanged=unchanged,
+    )
+
+
+def notices_out_of_sync(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+) -> list[uuid.UUID]:
+    """Read-only: ids of sent/approved notices whose stored lines no longer match a fresh
+    recompute from current data — parking allocations, rate cards AND the billing VAT.
+
+    Writes nothing: it builds the expected lines in memory (transient, never added to the
+    session) and compares their keys to the stored lines. The notices list uses this to flag
+    "out of sync" rows, so staff see when to Sync from parking without having to guess. Drafts
+    are excluded: they are rebuilt from current data on every load, so they are never stale.
+    """
+    import deeco.modules.parking.service as parking
+
+    billing_month = date(year, month, 1)
+    last_day = date(year, month, monthrange(year, month)[1])
+
+    rates: dict[tuple[str, str], Decimal] = {
+        (rc.vehicle_type, rc.billing_unit): rc.amount
+        for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
+    }
+    billing_vat = _billing_vat_rate(session, tenant_id)
+    vehicles = parking.list_vehicles(
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        limit=10_000,
+        with_period_plates=True,
+    )
+    card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
+    vehicles_by_company: dict[uuid.UUID, list] = defaultdict(list)
+    for v in vehicles:
+        vehicles_by_company[v.company_id].append(v)
+    fees_by_company: dict[uuid.UUID, list] = defaultdict(list)
+    for cf in card_fees:
+        fees_by_company[cf.company_id].append(cf)
+
+    locked = session.scalars(
+        select(Notice).where(
+            Notice.tenant_id == tenant_id,
+            Notice.period_year == year,
+            Notice.period_month == month,
+            Notice.status.in_(("sent", "approved")),
+        )
+    ).all()
+
+    out: list[uuid.UUID] = []
+    for notice in locked:
+        stored = _line_keys(
+            session.scalars(
+                select(NoticeLine).where(
+                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice.id
+                )
+            ).all()
+        )
+        fresh_rows, _missing = _computed_line_rows(
+            tenant_id,
+            notice.id,
+            billing_month,
+            rates,
+            vehicles_by_company.get(notice.company_id, []),
+            fees_by_company.get(notice.company_id, []),
+            billing_vat=billing_vat,
+            notice_number=notice.notice_number,
+        )
+        if _line_keys(fresh_rows) != stored:
+            out.append(notice.id)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# C1 — Paid / unpaid
+# ---------------------------------------------------------------------------
+
+
+def mark_paid(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    paid_on: date,
+    actor: str,
+) -> NoticeRead:
+    """Record the date a notice was paid (C1). The notice must be sent."""
+    notice = _get_notice(session, tenant_id, notice_id)
+    if notice.status != "sent":
+        raise BusinessRuleError(
+            f"Only a sent notice can be marked paid; this one is {notice.status!r}."
+        )
+    notice.paid_at = paid_on
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="mark_notice_paid",
+        entity="notice",
+        entity_id=notice_id,
+        changes={"paid_at": str(paid_on)},
+    )
+    (read,) = _reads(session, tenant_id, [notice])
+    return read
+
+
+def mark_unpaid(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    actor: str,
+) -> NoticeRead:
+    """Clear the payment date on a notice (C1)."""
+    notice = _get_notice(session, tenant_id, notice_id)
+    if notice.paid_at is None:
+        raise BusinessRuleError("This notice is not marked as paid.")
+    notice.paid_at = None
+    session.flush()
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="mark_notice_unpaid",
+        entity="notice",
+        entity_id=notice_id,
+        changes={},
+    )
+    (read,) = _reads(session, tenant_id, [notice])
+    return read
+
+
+# ---------------------------------------------------------------------------
+# Resend
+# ---------------------------------------------------------------------------
+
+
+def resend_notice(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+    to_override: list[str] | None,
+    account,
+    adapter,
+    actor: str,
+) -> NoticeRead:
+    """Resend a sent notice to its recipients (or to a custom `to_override` list).
+
+    Allowed only when status == 'sent', and at most RESEND_LIMIT times per notice.
+    Uses a unique idempotency key `notice:{id}:resend:{n}` so each resend is tracked
+    separately. The stored email_to is never overwritten.
+    """
+    from deeco.modules.channels import outbound
+    from deeco.modules.channels.schemas import EmailAttachment
+
+    notice = _get_notice(session, tenant_id, notice_id)
+    if notice.status != "sent":
+        raise BusinessRuleError(f"Only a sent notice can be resent; this one is {notice.status!r}.")
+
+    # Count previous resends (kind='resend') to enforce the limit.
+    resend_count = (
+        session.scalar(
+            select(func.count()).where(
+                NoticeSend.tenant_id == tenant_id,
+                NoticeSend.notice_id == notice_id,
+                NoticeSend.kind == "resend",
+            )
+        )
+        or 0
+    )
+    if resend_count >= RESEND_LIMIT:
+        raise BusinessRuleError(
+            f"This notice has already been resent {resend_count} times (limit is {RESEND_LIMIT})."
+        )
+
+    # Decide recipients: override if given, else stored email_to.
+    if to_override:
+        recipients = [a.strip() for a in to_override if a.strip()]
+    elif notice.email_to:
+        recipients = [a.strip() for a in notice.email_to.split(",") if a.strip()]
+    else:
+        raise BusinessRuleError(
+            "No email address on this notice; provide `to` in the request body."
+        )
+
+    detail = get_notice(session, tenant_id, notice_id)
+    replaces = (
+        get_notice(session, tenant_id, notice.corrects_notice_id)
+        if notice.corrects_notice_id
+        else None
+    )
+    subject, body = _build_notice_email(detail, replaces=replaces)
+
+    attachments: list[EmailAttachment] = []
+    if notice.company_id is not None:
+        import re
+
+        safe_company = re.sub(r'[\\/:*?"<>|]', "", detail.company_name or "").strip()
+        mm = notice.period_month
+        yyyy = notice.period_year
+
+        vehicle_list_pdf = build_notice_vehicle_list_pdf(
+            session, tenant_id, notice.period_year, notice.period_month, notice.company_id
+        )
+        attachments.append(
+            EmailAttachment(
+                filename=f"{safe_company} - DS Gửi xe Tháng {mm:02d} Năm {yyyy}.pdf",
+                content=vehicle_list_pdf,
+                content_type="application/pdf",
+            )
+        )
+        invoice_pdf = build_notice_invoice_pdf(session, tenant_id, notice_id)
+        attachments.append(
+            EmailAttachment(
+                filename=f"INV_{safe_company}_invoice_primary.pdf",
+                content=invoice_pdf,
+                content_type="application/pdf",
+            )
+        )
+
+    n = resend_count + 1
+    idempotency_key = f"notice:{notice_id}:resend:{n}"
+
+    result = outbound.send_new(
+        session,
+        account,
+        adapter,
+        to=recipients,
+        subject=subject,
+        body=body,
+        idempotency_key=idempotency_key,
+        actor=actor,
+        attachments=attachments,
+    )
+
+    send_status = "sent" if result.status == "sent" else "failed"
+    _log_notice_send(
+        session,
+        tenant_id=tenant_id,
+        notice=notice,
+        to_addresses=recipients,
+        actor=actor,
+        status=send_status,
+        kind="resend",
+    )
+
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="resend_notice",
+        entity="notice",
+        entity_id=notice_id,
+        changes={"resend_n": n, "status": send_status},
+    )
+
+    if send_status == "failed":
+        raise BusinessRuleError(f"Resend {n} failed: {result.status}")
+
+    (read,) = _reads(session, tenant_id, [notice])
+    return read
+
+
+def list_notice_sends(
+    session: Session,
+    tenant_id: uuid.UUID,
+    notice_id: uuid.UUID,
+) -> list[NoticeSendRecord]:
+    """Return the full send history of a notice (original + resends), oldest first."""
+    # Ensure the notice exists and belongs to this tenant.
+    _get_notice(session, tenant_id, notice_id)
+    rows = session.scalars(
+        select(NoticeSend)
+        .where(NoticeSend.tenant_id == tenant_id, NoticeSend.notice_id == notice_id)
+        .order_by(NoticeSend.created_at)
+    ).all()
+    return [
+        NoticeSendRecord(
+            to=row.to_addresses,
+            sent_at=row.created_at,
+            actor=row.created_by,
+            status=row.status,
+            kind=row.kind,
+        )
+        for row in rows
+    ]

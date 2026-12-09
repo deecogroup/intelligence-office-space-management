@@ -6,8 +6,8 @@ on the payment notice (#78, DC-78, built in billing). Design and decisions: `doc
 
 ## Owns
 
-- Tables: `offices_floors`, `offices_floor_plans`, `offices_rooms` (migration 0032),
-  `offices_llm_calls` (0033), `offices_room_leases` (0034).
+- Tables: `offices_floors`, `offices_floor_plans`, `offices_rooms` (migration 0038),
+  `offices_llm_calls` (0039), `offices_room_leases` (0040).
 - Floors: unique name per tenant (case-insensitive, trimmed, inner spaces collapsed), listed
   by `sort_order` then name. `delete_floor` only for a floor with no rooms; its plan goes with it.
 - Plan images: one per floor, the bytes in `offices_floor_plans.data`. `read_plan_image`

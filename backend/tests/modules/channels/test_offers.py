@@ -53,7 +53,7 @@ def waiting_customer(session: Session, account, wired) -> tuple[uuid.UUID, str]:
     message = email()
     request_id = ingest(session, account, message)
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.waitlist is not None and read.waitlist.position == 1
+    assert [e.position for e in read.waitlist] == [1]
     return request_id, message.external_thread_id
 
 

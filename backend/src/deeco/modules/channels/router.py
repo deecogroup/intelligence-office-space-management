@@ -13,6 +13,7 @@ from deeco.modules.channels import (
     approval,
     approval_all,
     availability,
+    blocked_senders,
     drafting,
     holds,
     labelling,
@@ -36,6 +37,9 @@ from deeco.modules.channels.schemas import (
     ApprovalResult,
     ApproveAllInput,
     ApproveInput,
+    BlockedSenderInput,
+    BlockedSenderRead,
+    BlockSenderInput,
     ChannelAccountRead,
     DraftLanguageInput,
     HandleManuallyInput,
@@ -51,6 +55,7 @@ from deeco.modules.channels.schemas import (
     StaffRecipientsInput,
     StaffRecipientsRead,
     StallGuide,
+    UnblockResult,
     VehicleChangeProposal,
 )
 from deeco.modules.channels.statuses import STATUSES
@@ -194,6 +199,43 @@ def set_staff_recipients(
     )
 
 
+@router.get("/blocked-senders")
+def list_blocked_senders(
+    tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> list[BlockedSenderRead]:
+    """DC-82: addresses and domains whose mail is ignored at ingest, newest first."""
+    return blocked_senders.list_blocked(session, tenant_id)
+
+
+@router.get("/blocked-senders/match")
+def match_blocked_sender(
+    email: Annotated[str, Query(min_length=3, max_length=254)],
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> BlockedSenderRead | None:
+    """The block that covers this address (itself or its domain), none when not blocked.
+    The staff app warns before adding a member whose email is blocked."""
+    return blocked_senders.find_block(session, tenant_id, email)
+
+
+@router.post("/blocked-senders", status_code=201)
+def block_sender(
+    data: BlockedSenderInput, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> BlockedSenderRead:
+    """Block an address (`name@example.com`) or a domain (`@example.com`)."""
+    return blocked_senders.block(session, tenant_id, data.value, note=data.note, actor=user.id)
+
+
+@router.delete("/blocked-senders/{blocked_id}")
+def unblock_sender(
+    blocked_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
+) -> UnblockResult:
+    """Unblock: new mail from it becomes requests again, and the requests "Block sender"
+    closed for it are back in Unknown sender. Ignored mail stays ignored."""
+    return blocked_senders.unblock(session, tenant_id, blocked_id, actor=user.id)
+
+
 @router.get("/stall-guide")
 def get_stall_guide() -> list[StallGuide]:
     """Every stall status with its guide, buttons and the events that resolve it (#38)."""
@@ -211,6 +253,20 @@ def match_sender(
 ) -> RequestRead:
     """Check an unknown sender again, after staff linked the address to a member."""
     return service.match_sender(session, tenant_id, request_id, actor=user.id)
+
+
+@router.post("/{request_id}/block-sender")
+def block_request_sender(
+    request_id: uuid.UUID,
+    data: BlockSenderInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """Unknown sender (DC-82): block the address or its domain and close the request."""
+    return blocked_senders.block_request_sender(
+        session, tenant_id, request_id, scope=data.scope, note=data.note, actor=user.id
+    )
 
 
 @router.post("/{request_id}/relabel")

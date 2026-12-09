@@ -9,7 +9,8 @@ import { errorMessage } from "@/lib/api";
 
 /**
  * Ops Hub > Rates and settings (UI/UX template): the monthly rates payment notices use
- * (`/billing/rate-cards`) and how long a waitlist offer is held (`/parking/settings`).
+ * (`/billing/rate-cards`), the billing VAT percent (`/billing/settings`), and how long a
+ * waitlist offer is held (`/parking/settings`).
  * Amounts are whole VND; the server keeps them, and notices are calculated in code.
  */
 
@@ -28,18 +29,22 @@ export function RatesSettingsPage() {
   const [tenantId] = useDevTenant();
   const [rates, setRates] = useState<RateCard[] | null>(null);
   const [holdDays, setHoldDays] = useState<number | null>(null);
+  const [vatPercent, setVatPercent] = useState<number | null>(null);
   const [editing, setEditing] = useState<Row | null>(null);
   const [editingHold, setEditingHold] = useState(false);
+  const [editingVat, setEditingVat] = useState(false);
 
   const fetchData = useCallback(
     () =>
       Promise.all([
         tenantRequest<RateCard[]>(tenantId, "/v1/billing/rate-cards"),
         tenantRequest<{ offer_hold_days: number }>(tenantId, "/v1/parking/settings"),
+        tenantRequest<{ vat_percent: number }>(tenantId, "/v1/billing/settings"),
       ])
-        .then(([rateRows, settings]) => {
+        .then(([rateRows, settings, billingSettings]) => {
           setRates(rateRows);
           setHoldDays(settings.offer_hold_days);
+          setVatPercent(billingSettings.vat_percent);
         })
         .catch(() => message.error("Could not load the rates and settings.")),
     [tenantId, message],
@@ -119,6 +124,16 @@ export function RatesSettingsPage() {
           pagination={false}
         />
       </ListCard>
+      <Panel title="VAT rate">
+        <p style={{ margin: "0 0 12px" }}>
+          Parking allocation fees are charged at{" "}
+          <strong>{vatPercent === null ? "…" : `${vatPercent}%`}</strong> VAT. The new rate
+          applies to notices generated from now on; sent notices are never changed.
+        </p>
+        <Button disabled={vatPercent === null} onClick={() => setEditingVat(true)}>
+          Change VAT %
+        </Button>
+      </Panel>
       <Panel title="Waitlist offers">
         <p style={{ margin: "0 0 12px" }}>
           A freed space is held for the first customer in line for{" "}
@@ -145,6 +160,20 @@ export function RatesSettingsPage() {
             amount,
           });
           message.success("Rate saved. It applies to notices made from now on.");
+          void fetchData();
+        }}
+      />
+      <AmountModal
+        title="VAT rate (%)"
+        open={editingVat}
+        initial={vatPercent}
+        label="VAT percent for parking allocation fees (0 to 100)"
+        min={0}
+        max={100}
+        onClose={() => setEditingVat(false)}
+        onSave={async (percent) => {
+          await tenantRequest(tenantId, "/v1/billing/settings", "PUT", { vat_percent: percent });
+          message.success("VAT % saved. It applies to notices generated from now on.");
           void fetchData();
         }}
       />

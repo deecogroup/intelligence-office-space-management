@@ -6,16 +6,16 @@
 - `billing_notice_lines.source_id`: the room lease an office line charges for, so the recheck
   can find the inputs it was worked out from in the notice's snapshot. NULL for parking lines.
 
-Revision ID: 0035
-Revises: 0034
+Revision ID: 0041
+Revises: 0040
 Create Date: 2026-12-03
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0035"
-down_revision = "0034"
+revision = "0041"
+down_revision = "0040"
 branch_labels = None
 depends_on = None
 

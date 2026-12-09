@@ -81,7 +81,7 @@ def test_check_then_load(client: TestClient, seeded_url: str) -> None:
 def test_one_kind(client: TestClient) -> None:
     report = upload(client, "/api/v1/imports", kind="members").json()
     assert [s["name"] for s in report["sheets"]] == ["Members"]
-    assert upload(client, "/api/v1/imports", kind="spaces").status_code == 422
+    assert upload(client, "/api/v1/imports", kind="cards").status_code == 422
 
 
 def test_report_download(client: TestClient) -> None:

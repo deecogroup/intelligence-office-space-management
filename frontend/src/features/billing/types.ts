@@ -26,8 +26,24 @@ export type Notice = {
   company_name: string | null;
   line_count: number;
   total: string;
+  /** US-20 admin-ops: the notice's issue and due dates, "YYYY-MM-DD" (null until set). */
+  issue_date: string | null;
+  due_date: string | null;
+  /** Set when staff mark the notice paid; null while it is unpaid. */
+  paid_at: string | null;
+  /** True once a staff member edited the lines by hand (US-20 admin-ops). */
+  manually_adjusted: boolean;
   /** Rate cards missing when the lines were made ("car_full_month"): the notice is held. */
   missing_rates: string[];
+};
+
+/** One row of a notice's send history (GET /v1/billing/notices/{id}/sends). */
+export type NoticeSend = {
+  to: string | string[];
+  sent_at: string;
+  actor: string | null;
+  status: string;
+  kind: string;
 };
 
 /** Billing's share of the mailbox's daily limit, counted over the last 24 hours. */

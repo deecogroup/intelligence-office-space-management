@@ -1,6 +1,6 @@
 "use client";
 
-import { AutoComplete, Form, Input, Modal, Select } from "antd";
+import { AutoComplete, Button, Form, Input, Modal, Select } from "antd";
 import { useState } from "react";
 
 /**
@@ -9,6 +9,15 @@ import { useState } from "react";
  * again, so a corrected value goes through the same checks as the rest of the file. The
  * staff member's own Excel file is not changed.
  */
+
+/** A row's Edit button on the check screen: any row can be edited, not only one with a problem. */
+export function EditButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button size="small" className="import-edit" aria-label={label} onClick={onClick}>
+      <span aria-hidden="true">✎</span> Edit
+    </Button>
+  );
+}
 
 /** A cell staff corrected: sent with the file on every check, load and download. */
 export type CellEdit = {
@@ -123,7 +132,7 @@ export function RowEditor({
         ))}
       </Form>
       <p className="ops-note" style={{ margin: 0 }}>
-        The correction is used when you load and is in the checked file you download. Your own Excel file is not
+        Your edit is used when you load and is in the checked file you download. Your own Excel file is not
         changed.
       </p>
     </Modal>
