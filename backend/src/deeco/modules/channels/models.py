@@ -676,3 +676,25 @@ class BlockedSender(TenantRow, Base):
     value: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text)
     note: Mapped[str | None] = mapped_column(Text)
+
+
+class HelpQuestion(TenantRow, Base):
+    """A question the help assistant sent to the AI and the guide it picked (DC-85). It is
+    both the saved answer (the next staff member asking the same thing gets it without an AI
+    call) and the daily count per staff user (`created_by`). The question text is not kept:
+    `question_key` is a hash of the cleaned-up question and the guide ids."""
+
+    __tablename__ = "help_questions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_help_questions_tenant_id_id"),
+        Index("ix_help_questions_tenant_id_question_key", "tenant_id", "question_key"),
+        Index(
+            "ix_help_questions_tenant_id_created_by_created_at",
+            "tenant_id",
+            "created_by",
+            "created_at",
+        ),
+    )
+
+    question_key: Mapped[str] = mapped_column(Text)
+    guide_id: Mapped[str | None] = mapped_column(Text)

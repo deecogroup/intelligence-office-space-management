@@ -659,6 +659,75 @@ def read_hold_answer(
     return result.output.answer
 
 
+# answer_help (DC-85)
+
+HELP_TASK = "answer_help"
+HELP_PROMPT_VERSION = "help_assistant.v2"
+HELP_QUESTION_LIMIT = 500
+
+HELP_TOOL = Tool(
+    name="pick_guide",
+    description="Pick the guide that answers a staff member's question, or none.",
+    input_schema={
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["guide_id"],
+        "properties": {
+            "guide_id": {
+                "type": ["string", "null"],
+                "description": "An id from the guide list, or null when none fits.",
+            },
+        },
+    },
+)
+
+
+class HelpOutput(BaseModel):
+    guide_id: str | None = None
+
+
+def answer_help(
+    session: Session | None,
+    ctx: LlmContext,
+    *,
+    question: str,
+    guide_id: str | None,
+    guides: Sequence[tuple[str, str, str]],
+    settings: Settings,
+    transport: Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> HelpOutput:
+    """Which guide answers a staff member's question (DC-85). `guides` is the list the staff
+    app sent as `(id, title, why)`; the answer is one of those ids or none, never text, so
+    staff only ever read the guides the app already holds. The model sees the question,
+    the guide list and the open guide's id, never a request, name or address. Raises
+    `LlmUnavailable` or `LlmInvalidOutput` when the call gives up."""
+    ids = {g[0] for g in guides}
+    listing = "\n".join(f"- {_escape(i)}: {_escape(t)}. {_escape(w)}" for i, t, w in guides)
+    opened = guide_id if guide_id in ids else "none"
+    content = (
+        f"<guide_open>{_escape(opened)}</guide_open>\n"
+        f"<question>{_escape(question[:HELP_QUESTION_LIMIT])}</question>\n\n"
+        "Pick the guide with the pick_guide tool."
+    )
+    result = call_structured(
+        session,
+        task=HELP_TASK,
+        system=_prompt(HELP_PROMPT_VERSION) + listing,
+        messages=[{"role": "user", "content": content}],
+        tool=HELP_TOOL,
+        output_type=HelpOutput,
+        ctx=ctx,
+        prompt_version=HELP_PROMPT_VERSION,
+        settings=settings,
+        model=settings.llm_model_answer_help,
+        transport=transport,
+        sleep=sleep,
+    )
+    picked = result.output.guide_id
+    return HelpOutput(guide_id=picked if picked in ids else None)
+
+
 def build_draft_input(view: ReplyView, language: ReplyLanguage, instruction: str) -> str:
     """The user message for `draft_reply`. The summary is the AI's own line about customer
     content, so it is escaped like customer text. Its numbers are hidden: the model copied
