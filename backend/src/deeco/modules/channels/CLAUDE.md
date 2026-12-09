@@ -263,6 +263,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   with `allocation_id` when there are several), `check_permission`, and Parking's
   `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
   `change_vehicle`; the request status is not changed there (sending, US-17, does it).
+- Which vehicle (DC-51, `vehicle_questions.py`): for Change vehicle, Adjust and Cancel
+  space, code finds the vehicles the emails name among those holding a space (plate, else
+  owner's name) and the reply asks when none is found. Cancel and Adjust: when the emails
+  name a plate of the company's that is in Directory but holds no space (DC-53,
+  `named_without_space`), the reply says that plate has no space and asks for the one that
+  does, instead of asking again. The staff app shows the same
+  (`frontend/src/features/requests/vehicle-match.ts`): keep the two in step.
 - Staff replies (US-17 #58, `replying.py`): `send_staff_reply` (`POST /requests/{id}/reply`)
   sends the text staff wrote or edited to the sender of the latest customer email, in the same
   thread, through `outbound.send_reply` (one email per idempotency key; the editor makes one

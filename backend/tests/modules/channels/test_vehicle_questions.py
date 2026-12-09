@@ -25,10 +25,13 @@ from deeco.modules.channels.models import ReplyDraft, RequestMessage
 from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.channels.vehicle_questions import (
     NEW_VEHICLE,
+    NO_SPACE,
     WHICH_VEHICLE,
     match_vehicle,
     match_vehicles,
 )
+from deeco.modules.directory import service as directory
+from deeco.modules.directory.schemas import VehicleCreate
 from deeco.modules.parking import seed as parking_seed
 
 from .conftest import T0
@@ -152,6 +155,49 @@ def test_cancel_naming_two_plates_asks_nothing(bebee: Session) -> None:
     )
     assert WHICH_VEHICLE["cancel"]["vi"] not in draft.body
     assert draft.instruction == replies.DEFAULT_INSTRUCTION
+
+
+def _add_unparked_vehicle(session: Session, plate: str = "59G2-129.97") -> None:
+    """Anh's scooter in Directory, with no space."""
+    directory.create_vehicle(
+        session,
+        BEBEE,
+        VehicleCreate(
+            member_id=parking_seed.seed_id(BEBEE, "member:anh"),
+            plate=plate,
+            vehicle_type="scooter",
+            brand_model="Honda Vision",
+        ),
+        "test",
+    )
+
+
+def test_cancel_naming_a_plate_without_a_space_says_so(bebee: Session) -> None:
+    """DC-53: the plate is in Directory but holds no space; the reply does not ask "which
+    vehicle" again, it says that plate has no space and asks for the one that does."""
+    _add_unparked_vehicle(bebee)
+    draft = email(bebee, "Chào BQL, hủy chỗ gửi xe biển 59G2 129.97 từ ngày 31/12/2026.")
+    assert draft.instruction in replies.ASK_INSTRUCTIONS
+    assert WHICH_VEHICLE["cancel"]["vi"] not in draft.body
+    assert NO_SPACE["cancel"]["vi"].format(plates="**59G2-129.97**") in draft.body
+
+
+def test_cancel_naming_another_company_plate_asks_which_one(bebee: Session) -> None:
+    """A plate in no Directory vehicle of the company is not told about."""
+    draft = email(bebee, "Chào BQL, hủy chỗ gửi xe biển 59G2-999.11 từ ngày 31/12/2026.")
+    assert WHICH_VEHICLE["cancel"]["vi"] in draft.body
+
+
+def test_change_naming_a_plate_without_a_space_asks_which_one(bebee: Session) -> None:
+    """Change vehicle: a Directory plate with no space may be the new vehicle."""
+    _add_unparked_vehicle(bebee)
+    draft = email(
+        bebee,
+        "Chào BQL, đổi xe sang Honda Vision biển 59G2-129.97 từ ngày 01/12/2026.",
+        subject="Đổi xe",
+    )
+    assert WHICH_VEHICLE["vehicle"]["vi"] in draft.body
+    assert "59G2-129.97**" not in draft.body
 
 
 def row(plate: str, owner: str) -> SimpleNamespace:
