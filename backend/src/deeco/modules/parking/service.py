@@ -225,6 +225,7 @@ def list_vehicles(
     allocation_id: uuid.UUID | None = None,
     offset: int = 0,
     limit: int = 100,
+    with_period_plates: bool = False,
 ) -> list[ParkedVehicle]:
     """Vehicles holding a space on or after `on_date` (future starts included), and up to
     `to_date` when given, sorted by company name, zone and space.
@@ -292,7 +293,47 @@ def list_vehicles(
             v.start_date,
         )
     )
-    return result[offset : offset + limit]
+    page = result[offset : offset + limit]
+    if with_period_plates:
+        _attach_period_plates(session, tenant_id, page, on_date, to_date or on_date)
+    return page
+
+
+def _attach_period_plates(
+    session: Session,
+    tenant_id: uuid.UUID,
+    rows: list[ParkedVehicle],
+    start: date,
+    end: date,
+) -> None:
+    """Fill each row's `period_plates`: the plates that held its space at any time in
+    [start, end], oldest first, so a US-10 vehicle change inside the period reads as
+    "old -> new". A row whose vehicle did not change in the period keeps a single plate.
+
+    One batched history query plus one Directory lookup for every allocation on the page.
+    """
+    if not rows:
+        return
+    history = session.execute(
+        select(AllocationVehicle.allocation_id, AllocationVehicle.vehicle_id)
+        .where(
+            AllocationVehicle.tenant_id == tenant_id,
+            AllocationVehicle.allocation_id.in_([r.allocation_id for r in rows]),
+            AllocationVehicle.voided_at.is_(None),
+            AllocationVehicle.valid_from <= end,
+            or_(AllocationVehicle.valid_to.is_(None), AllocationVehicle.valid_to >= start),
+        )
+        .order_by(AllocationVehicle.allocation_id, AllocationVehicle.valid_from)
+    ).all()
+    plates = directory.get_vehicles(session, tenant_id, (vehicle_id for _, vehicle_id in history))
+    by_allocation: dict[uuid.UUID, list[str]] = {}
+    for allocation_id, vehicle_id in history:
+        plate = plates[vehicle_id].plate_raw
+        seen = by_allocation.setdefault(allocation_id, [])
+        if not seen or seen[-1] != plate:  # drop a repeat of the same plate
+            seen.append(plate)
+    for row in rows:
+        row.period_plates = by_allocation.get(row.allocation_id) or [row.plate]
 
 
 def list_companies(

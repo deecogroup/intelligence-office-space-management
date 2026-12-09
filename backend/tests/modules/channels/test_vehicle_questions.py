@@ -8,7 +8,7 @@ what the reply asks; the draft is then an ask, sent like any other (DC-41).
 
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -18,8 +18,18 @@ from sqlalchemy.orm import Session
 
 from deeco.core.config import Settings
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import auto_reply, drafting, labelling, replies, service, statuses
+from deeco.modules.channels import (
+    analysis,
+    auto_reply,
+    drafting,
+    labelling,
+    owners,
+    replies,
+    service,
+    statuses,
+)
 from deeco.modules.channels.adapters.fake import FakeMailbox
+from deeco.modules.channels.analysis import DateValue, Extracted, PlateValue
 from deeco.modules.channels.mock_llm import MockTransport
 from deeco.modules.channels.models import ReplyDraft, RequestMessage
 from deeco.modules.channels.schemas import ChannelMessage
@@ -72,16 +82,19 @@ def bebee(engine: Engine) -> Iterator[Session]:
 _n = iter(range(1, 1000))
 
 
-def email(session: Session, body: str, subject: str = "Yêu cầu") -> ReplyDraft:
-    """Ingest one email from Anh (Acme's administrator) and return its current draft."""
+def email(
+    session: Session, body: str, subject: str = "Yêu cầu", sender: str = "anh@acme.example"
+) -> ReplyDraft:
+    """Ingest one email (from Anh, Acme's administrator, unless `sender` says otherwise) and
+    return its current draft."""
     n = next(_n)
     message = ChannelMessage(
         channel="email",
         external_message_id=f"vq-{n}",
         external_thread_id=f"vq-thread-{n}",
         direction="in",
-        sender_external_id="anh@acme.example",
-        sender_name="Anh",
+        sender_external_id=sender,
+        sender_name=sender.split("@")[0].title(),
         received_at=T0,
         subject=subject,
         body_text=body,
@@ -128,6 +141,51 @@ def test_change_naming_the_owner_asks_no_vehicle_question(bebee: Session) -> Non
     )
     assert WHICH_VEHICLE["vehicle"]["vi"] not in draft.body
     assert draft.instruction == replies.DEFAULT_INSTRUCTION
+
+
+def test_a_member_with_one_space_is_not_asked_which_vehicle(bebee: Session) -> None:
+    """DC-84: Giang (a member) holds one space, S1-01, and names only the new plate."""
+    draft = email(
+        bebee,
+        "Chào BeBee, em đổi xe máy sang Honda Lead biển 59-K1 777.88 từ ngày 01/12/2026.",
+        subject="Đổi xe",
+        sender="giang@acme.example",
+    )
+    assert WHICH_VEHICLE["vehicle"]["vi"] not in draft.body
+    assert draft.instruction == replies.DEFAULT_INSTRUCTION
+
+
+def test_a_plate_already_in_directory_takes_its_brand_and_model(bebee: Session) -> None:
+    """DC-84: 51A-999.01 is Acme's Hyundai Accent (Em's); the email gives only the plate.
+    A plate of another company (Lotus's 59-C2 345.67) is not looked at."""
+    acme = directory.find_member_by_email(bebee, BEBEE, "anh@acme.example")
+    assert acme is not None
+
+    def read(plate_text: str) -> Extracted:
+        normalized = directory.normalize_plate(plate_text)
+        plate = PlateValue(text=plate_text, normalized=normalized, verified=True)
+        start = DateValue(text="01/12/2026", value=date(2026, 12, 1), source="text")
+        bare = Extracted(
+            vehicle_type=None,
+            plate=plate,
+            start_date=start,
+            end_date=None,
+            notice_number=None,
+            missing_fields=[],
+            unclear=False,
+            not_found=[],
+        )
+        return analysis.for_type(bare, "change_vehicle")
+
+    asked = read("51A-999.01")
+    assert "vehicle_model" in asked.missing_fields
+    filled = owners.fill_from_directory(bebee, BEBEE, acme.company.id, asked, "change_vehicle")
+    assert filled.vehicle_model == "Hyundai Accent"
+    assert "vehicle_model" not in filled.missing_fields
+
+    other = read("59-C2 345.67")
+    kept = owners.fill_from_directory(bebee, BEBEE, acme.company.id, other, "change_vehicle")
+    assert kept.vehicle_model is None and "vehicle_model" in kept.missing_fields
 
 
 def test_adjust_to_another_type_asks_for_the_new_vehicle(bebee: Session) -> None:
@@ -179,6 +237,20 @@ def test_cancel_naming_a_plate_without_a_space_says_so(bebee: Session) -> None:
     draft = email(bebee, "Chào BQL, hủy chỗ gửi xe biển 59G2 129.97 từ ngày 31/12/2026.")
     assert draft.instruction in replies.ASK_INSTRUCTIONS
     assert WHICH_VEHICLE["cancel"]["vi"] not in draft.body
+    assert NO_SPACE["cancel"]["vi"].format(plates="**59G2-129.97**") in draft.body
+
+
+def test_a_member_naming_a_plate_without_a_space_is_told_not_given_their_own(
+    bebee: Session,
+) -> None:
+    """Giang (a member) holds one space, but names another plate of Acme's with none: the
+    email names a vehicle, so their own space is not assumed (DC-84 applies to no plate)."""
+    _add_unparked_vehicle(bebee)
+    draft = email(
+        bebee,
+        "Chào BQL, hủy chỗ gửi xe biển 59G2-129.97 từ ngày 31/12/2026.",
+        sender="giang@acme.example",
+    )
     assert NO_SPACE["cancel"]["vi"].format(plates="**59G2-129.97**") in draft.body
 
 
@@ -236,6 +308,29 @@ def test_every_plate_named_is_found_in_the_order_written() -> None:
 def test_an_owner_with_two_vehicles_is_not_a_match() -> None:
     rows = [*ROWS, row("51K-999.88", "Trần Thị Bình")]
     assert match_vehicles(rows, ["xe của Trần Thị Bình và Đặng Hoàng Giang"], None) == [ROWS[2]]
+
+
+def test_the_senders_one_space_is_meant_when_none_is_named() -> None:
+    """DC-84: given a member sender, their one space; with two, still no match."""
+    giang = uuid.uuid4()
+    rows = [SimpleNamespace(**vars(r), member_id=uuid.uuid4()) for r in ROWS[:2]]
+    rows.append(SimpleNamespace(**vars(ROWS[2]), member_id=giang))
+    texts = ["đổi xe sang 59-K1 777.88"]
+    assert match_vehicles(rows, texts, None, sender_member_id=giang) == [rows[2]]
+    assert match_vehicles(rows, texts, None) == []
+    second = SimpleNamespace(
+        allocation_id=uuid.uuid4(), plate="59-K1 111.22", member_name="Giang", member_id=giang
+    )
+    assert match_vehicles([*rows, second], texts, None, sender_member_id=giang) == []
+    # An email that names someone else who holds two spaces does not mean the sender's.
+    binh_two = SimpleNamespace(
+        allocation_id=uuid.uuid4(),
+        plate="51G-111.22",
+        member_name="Trần Thị Bình",
+        member_id=rows[1].member_id,
+    )
+    naming = ["đổi xe của chị Trần Thị Bình sang 59-K1 777.88"]
+    assert match_vehicles([*rows, binh_two], naming, None, sender_member_id=giang) == []
 
 
 def test_the_only_vehicle_needs_no_naming() -> None:

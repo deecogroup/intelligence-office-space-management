@@ -632,3 +632,21 @@ def test_details_requested_through_the_api(client: TestClient, add_member) -> No
     assert (body["status"], body["details_missing"]) == ("needs_info", ["plate"])
     # Already waiting: refused.
     assert client.post(url, headers=headers).status_code == 422
+
+
+def test_a_corrected_plate_does_not_keep_the_earlier_brand_and_model() -> None:
+    """DC-84: the model may have come from Directory for the first plate; a reply with
+    another plate and no model asks for the model again. The same plate written another
+    way keeps it."""
+    first = check(
+        output(plate_text="51A-999.01", vehicle_model_text="Hyundai Accent"),
+        "Change to 51A-999.01, a Hyundai Accent.",
+        TODAY,
+    )
+    corrected = check(output(plate_text="51A-999.10"), "Sorry, the plate is 51A-999.10.", TODAY)
+    merged = merge(first, corrected, "change_vehicle", TODAY)
+    assert merged.plate is not None and merged.plate.normalized == "51A99910"
+    assert merged.vehicle_model is None
+    assert "vehicle_model" in missing_required(merged, "change_vehicle")
+    again = check(output(plate_text="51A 999 01"), "The plate is 51A 999 01.", TODAY)
+    assert merge(first, again, "change_vehicle", TODAY).vehicle_model == "Hyundai Accent"

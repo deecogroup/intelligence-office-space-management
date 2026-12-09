@@ -5,20 +5,21 @@ import type { Extracted, MessageRead } from "./types";
  * Which of the customer's current vehicles a change is about (US-10 to US-12), worked out by
  * code from the customer's emails: the plates parked now written in the newest email that
  * writes any, else the owners' names (the ones the AI read, or, when it read none, holders'
- * names written in an email), counted only for an owner with one vehicle. An email may name
- * several vehicles (cancel two spaces); the company's only vehicle needs no naming. When
- * none is found, the reply asks the customer.
+ * names written in an email), counted only for an owner with one vehicle; else the sender's
+ * own space when the sender is a member (not an administrator) with exactly one (DC-84). An
+ * email may name several vehicles (cancel two spaces); the company's only vehicle needs no
+ * naming. When none is found, the reply asks the customer.
  * Same rule as the backend's `channels/vehicle_questions.py`, which writes that question:
  * keep the two in step.
  */
 
-type Row = { allocation_id: string; plate: string; member_name?: string | null };
+type Row = { allocation_id: string; plate: string; member_name?: string | null; member_id?: string };
 
-export type VehicleMatch<T extends Row> = { rows: T[]; by: "plate" | "owner" | "only" | null };
+type FoundBy = "plate" | "owner" | "sender" | "only";
 
-export type SingleMatch<T extends Row> =
-  | { row: T; by: "plate" | "owner" | "only" }
-  | { row: null; by: null };
+export type VehicleMatch<T extends Row> = { rows: T[]; by: FoundBy | null };
+
+export type SingleMatch<T extends Row> = { row: T; by: FoundBy } | { row: null; by: null };
 
 /** Lower case, accents and đ removed, single spaces: "Trần  Văn Đức" → "tran van duc". */
 export function plainName(text: string): string {
@@ -50,6 +51,8 @@ export function matchVehicles<T extends Row>(
   extracted: Extracted | null,
   /** Change vehicle: the plates the AI read are the new vehicles, never the ones replaced. */
   newPlateRead = false,
+  /** The sender when they are a member, not an administrator: their one space is meant. */
+  memberSenderId: string | null = null,
 ): VehicleMatch<T> {
   if (rows.length === 1) return { rows: [rows[0]], by: "only" };
   // The customer's emails, newest first: a reply naming the vehicles wins.
@@ -84,7 +87,10 @@ export function matchVehicles<T extends Row>(
     if (named) byOwner.set(name, [...(byOwner.get(name) ?? []), r]);
   }
   const found = [...byOwner.values()].filter((held) => held.length === 1).map((held) => held[0]);
-  return found.length > 0 ? { rows: found, by: "owner" } : { rows: [], by: null };
+  if (found.length > 0) return { rows: found, by: "owner" };
+  // Only an email that names no one means the sender's own space.
+  const own = memberSenderId && byOwner.size === 0 ? rows.filter((r) => r.member_id === memberSenderId) : [];
+  return own.length === 1 ? { rows: own, by: "sender" } : { rows: [], by: null };
 }
 
 /**

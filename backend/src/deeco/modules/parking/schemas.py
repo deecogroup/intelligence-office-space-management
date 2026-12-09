@@ -72,6 +72,10 @@ class ParkedVehicle(BaseModel):
     # Fee basis of the first and (when an end date is set) the last month.
     first_month: MonthBasis | None = None
     last_month: MonthBasis | None = None
+    # The plates that held this space during the queried period, oldest first, so a US-10
+    # vehicle change inside the period reads as "old -> new". Filled only when list_vehicles is
+    # asked for it (with_period_plates); a single plate when the vehicle did not change.
+    period_plates: list[str] | None = None
     # When it was approved (UTC); set only by `list_request_allocations`.
     approved_at: datetime | None = None
 

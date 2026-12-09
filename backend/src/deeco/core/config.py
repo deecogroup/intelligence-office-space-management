@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     # hours, billing's share of the parking mailbox's Gmail limit (400, Ti, 28 Nov 2026;
     # DC-61 decision 10). A batch also stops when Gmail refuses more mail.
     billing_daily_send_limit: int = 400
+    # VAT rate applied to parking allocation fees, in percent (integer, e.g. 10 → 10%).
+    # Card-replacement fees keep Parking's own VAT rate (CARD_FEE_VAT_PERCENT).
+    # Set BILLING_VAT_PERCENT to override without touching the code.
+    billing_vat_percent: int = 10
 
     # The parking mailbox in Gmail (#41): OAuth for that one account, read and send only.
     # Client id and secret belong to the Google Cloud OAuth client; the refresh token comes
