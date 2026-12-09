@@ -43,3 +43,11 @@ def lease_fees(
 def proposed_deposit(deposit_months: int, monthly_fee: int, service_fee: int | None) -> int:
     """The deposit a new lease proposes: deposit months × (fee + service charge) a month."""
     return deposit_months * (monthly_fee + (service_fee or 0))
+
+
+def prorate(monthly_fee: int, days: int, days_in_month: int) -> int:
+    """A month's fee for the days leased in it (DC-78): fee × days ÷ days in the month, whole
+    VND rounded half up. A full month is exactly the fee."""
+    if days >= days_in_month:
+        return monthly_fee
+    return int((Decimal(monthly_fee) * days / days_in_month).quantize(Decimal(1), ROUND_HALF_UP))

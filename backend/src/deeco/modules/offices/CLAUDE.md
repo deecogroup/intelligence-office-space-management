@@ -1,8 +1,8 @@
 # Module: offices
 
 Owner: Di. Office spaces: floors with their plan images, private offices and cowork rooms
-marked on them (#75, DC-75), AI room detection (#76, DC-76), room leases (#77, DC-77). Next:
-rent on the payment notice (#78). Design and decisions: `docs/decisions/DC-75-office-spaces.md`.
+marked on them (#75, DC-75), AI room detection (#76, DC-76), room leases (#77, DC-77), rent
+on the payment notice (#78, DC-78, built in billing). Design and decisions: `docs/decisions/DC-75-office-spaces.md`.
 
 ## Owns
 
@@ -64,7 +64,9 @@ rent on the payment notice (#78). Design and decisions: `docs/decisions/DC-75-of
 - `directory.service` for companies (`get_company`, `get_companies`) and their space limits
   (`set_space_limits_from_leases`, `companies_with_limits_from_leases`). The lease table has a
   composite foreign key to `directory_companies` (like parking's), never a query of it.
-- Billing (#78) will read rent lines through `offices` public functions.
+- Billing (DC-78) reads `leases.rent_lines(year, month)`: per lease running in the month
+  (voided left out), its days in the month and `rules.prorate` of its copied rent and service
+  charge. Billing makes the notice lines, VAT and text; Office spaces owns the by-day rule.
 
 ## Rules
 

@@ -45,7 +45,9 @@ NOTICE_STATUSES = ("draft", "proposed", "approved", "sent", "failed", "supersede
 NOT_IN_FORCE = "status NOT IN ('proposed', 'superseded')"
 
 # Allowed values for notice line type.
-LINE_TYPES = ("allocation", "card_fee")
+# DC-78: office rent and service charge from Office spaces' room leases.
+LINE_TYPES = ("allocation", "card_fee", "office_rent", "office_service")
+OFFICE_LINE_TYPES = ("office_rent", "office_service")
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -176,8 +178,9 @@ class NoticeLine(TenantRow, Base):
     """One line on a billing notice.
 
     line_type distinguishes monthly allocation charges ('allocation') from one-off
-    card-replacement fees ('card_fee'). Card-fee lines leave vehicle_type and
-    billing_unit NULL and use description to explain the charge.
+    card-replacement fees ('card_fee') and office rent and service charge ('office_rent',
+    'office_service', DC-78). All but allocation lines leave vehicle_type and billing_unit
+    NULL and use description to explain the charge.
 
     amount, vat_amount and total are stored as whole VND (BigInteger); VND has no sub-unit.
     vat_rate is stored per line so historical lines are self-contained.
@@ -221,6 +224,9 @@ class NoticeLine(TenantRow, Base):
 
     # Human-readable label for card_fee lines (e.g. "Lost card: ABC-123 → XYZ-456").
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # DC-78: the room lease an office line charges for (Office spaces); NULL otherwise.
+    source_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
 
     # Base charge before VAT (Thành tiền), in whole VND.
     amount: Mapped[int] = mapped_column(BigInteger)
