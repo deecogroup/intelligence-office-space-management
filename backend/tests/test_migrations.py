@@ -30,6 +30,9 @@ TABLES = {
     "reply_drafts",
     "request_availability_checks",
     "parking_waitlist_entries",
+    "offices_floors",
+    "offices_floor_plans",
+    "offices_rooms",
 }
 
 

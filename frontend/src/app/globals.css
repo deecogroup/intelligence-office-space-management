@@ -544,6 +544,32 @@ td .ap-checks { margin-top: 12px; }
 .sr-summary { border-top: 1px solid #e5e7eb; margin-top: 16px; padding-top: 12px; }
 .sr-summary-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .sr-ready { color: #1f6f43; font-weight: 600; }
+
+/* Office spaces (DC-75): the floor plan with rooms drawn over it. */
+.breadcrumb { margin: 0 0 -8px; }
+.plan-alert { margin-bottom: 16px; }
+.plan-card { margin-bottom: 16px; }
+.plan-toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-hint { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--ops-border); background: #fbf0dc; color: #7a4e00; font-size: 13px; }
+.plan-empty { padding: 40px 16px; }
+.plan-canvas { position: relative; width: 100%; overflow: hidden; background: #fff; user-select: none; }
+.plan-canvas img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; }
+.plan-canvas svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.plan-canvas svg.drawing { cursor: crosshair; }
+.plan-loading { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--ops-muted); font-size: 13px; }
+.plan-room { cursor: pointer; }
+.plan-room polygon { fill: rgba(60, 132, 155, 0.18); stroke: #2a6478; }
+.plan-room-cowork polygon { fill: rgba(38, 64, 138, 0.16); stroke: #26408a; }
+.plan-room-inactive polygon { fill: rgba(90, 107, 122, 0.12); stroke: #5a6b7a; }
+.plan-room polygon.selected { fill: rgba(95, 179, 204, 0.35); }
+.plan-room text { fill: #1a2b3c; font-weight: 600; paint-order: stroke; stroke: #fff; stroke-width: 0.25em; pointer-events: none; }
+.drawing .plan-room { cursor: crosshair; }
+.plan-draft { fill: rgba(122, 78, 0, 0.12); stroke: #7a4e00; }
+.plan-draft-point { fill: #fff; stroke: #7a4e00; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.room-kind-note { margin: -16px 0 16px; }
+.room-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.list-card .ant-table-wrapper .ant-table-tbody > tr.room-row-selected > td { background: #eef5f8; }
+.nowrap { white-space: nowrap; }
 .spaces-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: #e4eef1; border-bottom: 1px solid var(--ops-border); }
 .spaces-refused { margin: 8px 0 0; padding-left: 18px; }
 .spaces-refused li { margin-bottom: 4px; }
