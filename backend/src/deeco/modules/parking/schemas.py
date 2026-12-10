@@ -749,6 +749,22 @@ class VehicleChangeRead(BaseModel):
     drafts: list[ConfirmationDraft]
 
 
+class RequestVehicleChange(BaseModel):
+    """A vehicle change saved from a service request (DC-88), from the allocation's vehicle
+    history: the change staff approved with the request's `source_request_id`."""
+
+    allocation_id: uuid.UUID
+    zone_name: str
+    space_number: str
+    old_vehicle: VehicleSummary
+    new_vehicle: VehicleSummary
+    card_action: CardAction
+    effective_date: date
+    # Staff user who approved it, and when it was saved.
+    changed_by: str
+    changed_at: datetime
+
+
 # ---------------------------------------------------------------------------
 # Space type swap (US-11)
 # ---------------------------------------------------------------------------

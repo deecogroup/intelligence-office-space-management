@@ -9,7 +9,8 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 
 - Tables: `parking_zones`, `parking_spaces`, `parking_allocations`, `parking_cards`,
   `parking_card_events`, `parking_card_replacements` (migration 0009),
-  `parking_allocation_vehicles` (0017, the vehicle history of an allocation),
+  `parking_allocation_vehicles` (0017, the vehicle history of an allocation;
+  `source_request_id` and `card_action` in 0043),
   `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
   indexes in 0023), `parking_space_holds` and `parking_settings` (0027, US-09).
 - Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
@@ -65,6 +66,9 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   spans the allocation's dates (create, date fixes, end and void keep it in step). Since 0017
   an allocation may hold one active card plus locked ones of earlier vehicles: an active card
   always carries the allocation's current vehicle. Effective date: today or earlier only.
+  The new history row keeps `source_request_id` (the request staff approved it from, NULL
+  from the admin portal) and `card_action` (0043, DC-88); `list_request_vehicle_changes`
+  (read only) gives Channels the changes of one request, voided allocations left out.
   `preview_vehicle_change` also returns the confirmation drafts (`drafts`, holder's language
   first) once the new vehicle is known and nothing blocks the change, naming the card that
   would be kept, or the one locked and the replacement (`new_card_id`, else the first card in

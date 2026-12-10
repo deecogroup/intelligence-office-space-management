@@ -289,13 +289,20 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   space (CONFIRM #44): an administrator may, a member may not. A named owner who is not
   such a member is an `owner_unknown` step (ask the customer), never the sender's space.
   An administrator naming a colleague's vehicle when that colleague has no space gets a
-  `blocked` step saying it would be a transfer (DC-84). Approving does not mark the request:
-  the staff app shows the change as done when the new plate is the latest vehicle on a space
-  and was saved after the request came in (`findDoneChanges` in `vehicle-change.tsx`).
-- Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now in
-  the emails, else an owner's name, else, for a sender who is a member (not an
+  `blocked` step saying it would be a transfer (DC-84). Approving does not change the
+  request's status; the change records the request instead (DC-88): `change_vehicle` saves
+  `source_request_id` on the vehicle history row, and the proposal's `done_changes`
+  (`parking.list_request_vehicle_changes`) lists what was approved from this request (space,
+  old and new vehicle, card action, date, who, when). The staff app shows those as done; a
+  change made in the admin portal or from another request is never listed.
+- Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now and
+  the space numbers (#87: "C1-02", "c1 02" or "C102"; a number with no letter is not looked
+  for) in the emails, else an owner's name, else, for a sender who is a member (not an
   administrator) with exactly one space, that space, but only when the emails name no one
-  (DC-84). Otherwise the reply asks. Cancel and Adjust space: a plate of the company's that
+  (DC-84). Otherwise the reply asks for the current plate or the space number, and the
+  owner's name only when no one at the company holds two spaces (`which_vehicle`). The Change
+  vehicle proposal uses the same matching to pick one of the holder's spaces.
+  Cancel and Adjust space: a plate of the company's that
   is in Directory but holds no space (DC-53, `named_without_space`) is told instead ("no
   space for 59G2-129.97, send the plate that holds it"), and such an email names a
   vehicle, so the sender's own space is not assumed.
