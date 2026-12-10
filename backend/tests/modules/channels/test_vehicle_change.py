@@ -6,7 +6,7 @@ Parking's own tests cover the change itself.
 """
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,8 +14,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
+from deeco.modules.channels import service
 from deeco.modules.channels.analysis import DateValue, Extracted, PlateValue
-from deeco.modules.channels.models import Request
+from deeco.modules.channels.models import Request, RequestMessage
 from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import VehicleCreate
 from deeco.modules.parking import seed as parking_seed
@@ -88,6 +89,36 @@ def request_for(
         session.add(request)
         session.commit()
         return str(request.id)
+
+
+def add_message(client: TestClient, request_id: str, body: str) -> None:
+    """The customer's email on the request, as ingestion stores it."""
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        account = service.create_channel_account(
+            session,
+            BEBEE,
+            channel="email",
+            external_id=f"vc-{uuid.uuid4().hex[:8]}@bebee.example",
+            display_name="Test",
+            secret_ref=None,
+            actor="system",
+        )
+        session.add(
+            RequestMessage(
+                tenant_id=BEBEE,
+                request_id=uuid.UUID(request_id),
+                channel="email",
+                channel_account_id=account.id,
+                direction="in",
+                external_message_id=uuid.uuid4().hex,
+                sender_external_id="sender@example.com",
+                received_at=datetime.now(UTC),
+                body_text=body,
+                has_text=True,
+            )
+        )
+        session.commit()
 
 
 def add_vehicle(client: TestClient, member: str = "giang", **fields) -> str:
@@ -212,6 +243,14 @@ def test_two_spaces_without_saying_which_needs_a_choice(seeded: TestClient) -> N
     chosen = propose(seeded, request_id, allocation_id=sid("allocation:s1-01")).json()
     assert chosen["ready"] is True and chosen["new_vehicle"]["vehicle_id"] == third
     assert new != third
+    # #87: an email naming the space (or the plate on it now) needs no choice.
+    for written in ("đổi xe ở chỗ s2 01 sang 59-K1 111.00", "thay xe 59-K1 999.00"):
+        named = request_for(seeded, new_plate="59-K1 111.00")
+        add_message(seeded, named, written)
+        body = propose(seeded, named).json()
+        s2 = next(a for a in body["allocations"] if a["space_number"] == "S2-01")
+        assert body["allocation_id"] == s2["allocation_id"], written
+        assert "choose_allocation" not in codes(body)
 
 
 def test_a_missing_effective_date_is_a_question(seeded: TestClient) -> None:
