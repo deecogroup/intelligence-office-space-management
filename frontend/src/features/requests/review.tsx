@@ -15,7 +15,7 @@ import {
 } from "@/features/parking/missing";
 import { SpaceSwapPanel } from "@/features/parking/space-swap";
 import { type ParkedVehicle, localToday } from "@/features/parking/types";
-import { type CardAction, type DoneChange, doneText, findDoneChanges } from "@/features/parking/vehicle-change";
+import { type CardAction, type DoneChange, doneText } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { VehicleListItem } from "@/features/directory/types";
 import { HowToFix } from "@/features/help/help-panel";
@@ -254,28 +254,32 @@ function ReviewChange(props: ScreenProps) {
       .catch(() => setOwned([]));
   }, [tenantId, detail.company_id, reload]);
 
-  // DC-84: Change vehicle already approved for this request: the new plates now parked,
-  // shown as done instead of "missing" (approving does not mark the request).
+  // DC-88: Change vehicle already approved for this request, as Parking recorded it (the
+  // request's id is on the change), shown as done instead of "missing". Read again with the
+  // vehicle list, which reloads after each approval.
   const newPlateKeys = [e?.plate, ...(e?.vehicles ?? []).map((v) => v.plate)]
     .map((p) => p?.normalized)
     .filter((p): p is string => !!p);
-  const plateKey = newPlateKeys.join(",");
-  // The answer, with the vehicle list it was worked out from (stale once that reloads).
-  const [doneFound, setDoneFound] = useState<{ for: Allocation[]; done: Record<string, DoneChange> } | null>(null);
+  // The answer, with the vehicle list it was read with (stale once that reloads).
+  const [doneFound, setDoneFound] = useState<{ for: Allocation[]; done: DoneChange[] } | null>(null);
   useEffect(() => {
-    if (tab !== "vehicle" || !allocations || !plateKey) return;
+    if (tab !== "vehicle" || !allocations) return;
     let current = true;
-    findDoneChanges(tenantId, allocations, plateKey.split(","), detail.created_at)
-      .then((done) => current && setDoneFound({ for: allocations, done }))
-      .catch(() => current && setDoneFound({ for: allocations, done: {} }));
+    tenantRequest<{ done_changes: DoneChange[] }>(tenantId, `/v1/requests/${detail.id}/vehicle-change`)
+      .then((proposal) => current && setDoneFound({ for: allocations, done: proposal.done_changes }))
+      .catch(() => current && setDoneFound({ for: allocations, done: [] }));
     return () => {
       current = false;
     };
-  }, [tab, tenantId, allocations, plateKey, detail.created_at]);
-  const doneChanges = doneFound && doneFound.for === allocations ? doneFound.done : {};
+  }, [tab, tenantId, allocations, detail.id]);
+  // By normalised new plate; the latest change wins.
+  const doneChanges: Record<string, DoneChange> =
+    doneFound && doneFound.for === allocations
+      ? Object.fromEntries(doneFound.done.map((d) => [normalizePlate(d.new_vehicle.plate), d]))
+      : {};
   // Approved on this page just now: keep its summary and confirmation drafts on screen.
   const doneEarlier = Object.fromEntries(
-    Object.entries(doneChanges).filter(([, d]) => !approvedBy.vehicle[d.row.allocation_id]),
+    Object.entries(doneChanges).filter(([, d]) => !approvedBy.vehicle[d.allocation_id]),
   );
   const allDone = newPlateKeys.length > 0 && newPlateKeys.every((p) => doneEarlier[p]);
 
@@ -632,7 +636,7 @@ function ReviewChange(props: ScreenProps) {
         <Section label="Change vehicle" title="Change the vehicle on an allocation">
           <p className="sr-note">The space, card and fee stay the same. Only the plate changes; it is still one allocation.</p>
           {Object.values(doneEarlier).map((d) => (
-            <Alert key={d.row.allocation_id} className="sr-mb" type="success" showIcon title={doneText(d)} />
+            <Alert key={d.allocation_id + d.changed_at} className="sr-mb" type="success" showIcon title={doneText(d)} />
           ))}
           {!allDone && vehicleIntro}
           {!allDone &&

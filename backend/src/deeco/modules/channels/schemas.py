@@ -9,6 +9,7 @@ from deeco.modules.directory.schemas import PermissionResult
 from deeco.modules.parking.schemas import (
     MonthBasis,
     ParkedVehicle,
+    RequestVehicleChange,
     SpaceCandidate,
     SpaceHoldRead,
     VehicleChangePreview,
@@ -934,6 +935,9 @@ class VehicleChangeProposal(BaseModel):
     # What is left before approving; empty when staff can approve as proposed.
     steps: list[ProposalStep]
     ready: bool
+    # DC-88: the changes staff already approved from this request, as Parking saved them.
+    # A change made in the admin portal is never listed here.
+    done_changes: list[RequestVehicleChange] = []
 
 
 # Defined above NewVehicleInput, which it refers to.

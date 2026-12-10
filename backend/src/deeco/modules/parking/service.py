@@ -72,6 +72,7 @@ from deeco.modules.parking.schemas import (
     PastReplacement,
     ReplacementPreview,
     ReplacementReason,
+    RequestVehicleChange,
     SpaceBulkActionResult,
     SpaceBulkDisable,
     SpaceBulkResult,
@@ -3342,9 +3343,13 @@ def change_vehicle(
         data.new_vehicle_id
     ].plate_raw
     periods[-1].valid_to = data.effective_date - timedelta(days=1)
-    session.add(
-        _period(allocation, data.new_vehicle_id, data.effective_date, allocation.end_date, actor)
+    period = _period(
+        allocation, data.new_vehicle_id, data.effective_date, allocation.end_date, actor
     )
+    # DC-88: the request shows the change it led to from this row, not from a guess.
+    period.source_request_id = data.source_request_id
+    period.card_action = data.card_action
+    session.add(period)
     allocation.vehicle_id = data.new_vehicle_id
     try:
         session.flush()
@@ -3385,6 +3390,48 @@ def change_vehicle(
     )
     session.commit()
     return _change_read(session, tenant_id, allocation_id, data, already_saved=False)
+
+
+def list_request_vehicle_changes(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
+) -> list[RequestVehicleChange]:
+    """The vehicle changes staff approved from one service request (DC-88), oldest first.
+
+    Read from the vehicle history rows `change_vehicle` saved with the request's id, so a
+    change made in the admin portal (no request) is never shown on a request, and a voided
+    allocation's changes count nowhere. Reads only."""
+    rows = session.scalars(
+        select(AllocationVehicle)
+        .where(
+            AllocationVehicle.tenant_id == tenant_id,
+            AllocationVehicle.source_request_id == request_id,
+            AllocationVehicle.voided_at.is_(None),
+        )
+        .order_by(AllocationVehicle.created_at, AllocationVehicle.id)
+    ).all()
+    changes: list[RequestVehicleChange] = []
+    for row in rows:
+        periods = _periods(session, tenant_id, row.allocation_id)
+        index = next(i for i, p in enumerate(periods) if p.id == row.id)
+        if index == 0:
+            continue  # Not a change: nothing came before it (never written so).
+        old_vehicle_id = periods[index - 1].vehicle_id
+        summaries = _summaries(session, tenant_id, [old_vehicle_id, row.vehicle_id])
+        view = _view(session, tenant_id, row.allocation_id)
+        changes.append(
+            RequestVehicleChange(
+                allocation_id=row.allocation_id,
+                zone_name=view.zone_name,
+                space_number=view.space_number,
+                old_vehicle=summaries[old_vehicle_id],
+                new_vehicle=summaries[row.vehicle_id],
+                card_action=row.card_action or "keep",
+                effective_date=row.valid_from,
+                changed_by=row.changed_by,
+                changed_at=row.created_at,
+            )
+        )
+    return changes
 
 
 def _current_card(session: Session, tenant_id: uuid.UUID, allocation: Allocation) -> Card | None:

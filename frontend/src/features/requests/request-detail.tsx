@@ -289,7 +289,6 @@ export function RequestDetailPanel({
             requestId={detail.id}
             messages={detail.messages}
             extracted={detail.extracted}
-            since={detail.created_at}
             language={detail.language}
           />
         )}
