@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 from deeco.modules.channels.analysis import Extracted, PlateValue, RequestType
 from deeco.modules.directory.schemas import PermissionResult
 from deeco.modules.parking.schemas import (
+    ConfirmationDraft,
     MonthBasis,
     ParkedVehicle,
     RequestVehicleChange,
@@ -911,6 +912,18 @@ class OfferEmailPreview(BaseModel):
     hold_until: date
 
 
+RefusalReason = Literal["not_in_company", "not_allowed", "not_holders_vehicle", "other_type"]
+
+
+class VehicleChangeRefusal(BaseModel):
+    """#95: the change cannot be done, and the reply that tells the customer why. Written by
+    code (`vehicle_refusal.py`), the customer's language first; it never names another
+    member or company. Staff check it and send it with the usual staff reply."""
+
+    reason: RefusalReason
+    drafts: list[ConfirmationDraft]
+
+
 class VehicleChangeProposal(BaseModel):
     """What the AI's reading of a Change vehicle email proposes (US-10). Built by code from
     the request's checked details, Directory and Parking; it never changes data. Staff
@@ -938,6 +951,9 @@ class VehicleChangeProposal(BaseModel):
     # DC-88: the changes staff already approved from this request, as Parking saved them.
     # A change made in the admin portal is never listed here.
     done_changes: list[RequestVehicleChange] = []
+    # #95: set when code refuses the change (another company's plate, a member asking for a
+    # vehicle not theirs, another person's vehicle, another type), with the reply to send.
+    refusal: VehicleChangeRefusal | None = None
 
 
 # Defined above NewVehicleInput, which it refers to.

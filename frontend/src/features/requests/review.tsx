@@ -1,7 +1,7 @@
 "use client";
 
 import { formatPlate, normalizePlate } from "@/lib/plate";
-import { Alert, App, Button, Radio, Select, Spin } from "antd";
+import { Alert, App, Button, Input, Radio, Select, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { CancelSpacePanel } from "@/features/parking/space-cancel";
@@ -14,7 +14,7 @@ import {
   missingText,
 } from "@/features/parking/missing";
 import { SpaceSwapPanel } from "@/features/parking/space-swap";
-import { type ParkedVehicle, localToday } from "@/features/parking/types";
+import { type ConfirmationDraft, type ParkedVehicle, localToday } from "@/features/parking/types";
 import { type CardAction, type DoneChange, doneText } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { VehicleListItem } from "@/features/directory/types";
@@ -340,6 +340,38 @@ function ReviewChange(props: ScreenProps) {
     return { plate: v?.plate ?? null, model: v?.vehicle_model ?? null };
   };
   const changeStart = e?.start_date?.value ?? null;
+
+  // #95: what code says about the change on the space staff picked (the request's proposal,
+  // the same checks as Parking's): a refusal blocks Approve and comes with the reply to send.
+  // One vehicle only; for several, Parking still refuses each one when it is saved.
+  const single =
+    tab === "vehicle" && detail.type === "change_vehicle" && listed.length <= 1 && pickedRows.length === 1
+      ? pickedRows[0]
+      : null;
+  const checkKey = single ? `${single.allocation_id}:${reload}` : null;
+  const [checked, setChecked] = useState<{ key: string; blocked: string | null; refusal: Refusal | null } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!checkKey || !single) return;
+    let current = true;
+    tenantRequest<{ steps: { code: string; message: string }[]; refusal: Refusal | null }>(
+      tenantId,
+      `/v1/requests/${detail.id}/vehicle-change?allocation_id=${single.allocation_id}`,
+    )
+      .then((proposal) => {
+        if (!current) return;
+        const reasons = proposal.steps.filter((s) => BLOCKING_STEPS.has(s.code)).map((s) => s.message);
+        setChecked({ key: checkKey, blocked: reasons.length ? reasons.join(" ") : null, refusal: proposal.refusal });
+      })
+      // The space is not the holder's this request is about: Parking would refuse it too.
+      .catch((error) => current && setChecked({ key: checkKey, blocked: errorMessage(error, "Code could not check this change."), refusal: null }));
+    return () => {
+      current = false;
+    };
+  }, [checkKey, single, tenantId, detail.id]);
+  const codeSays = checked && checked.key === checkKey ? checked : null;
+
   /** One vehicle change: what it lacks, why it waits, and how to save it. */
   const changePlan = (row: Allocation | null, plate: PlateValue | null, model: string | null): ApprovalPlan => ({
     missing: [
@@ -350,9 +382,13 @@ function ReviewChange(props: ScreenProps) {
       !changeStart && "the effective date",
     ].filter((m): m is string => !!m),
     blocked:
-      changeStart && changeStart > localToday()
-        ? `The change starts on ${formatDate(changeStart)}: approve it on that day.`
-        : null,
+      row && single && row.allocation_id === single.allocation_id && codeSays?.blocked
+        ? codeSays.blocked
+        : row && single && row.allocation_id === single.allocation_id && !codeSays
+          ? CHECKING
+          : changeStart && changeStart > localToday()
+            ? `The change starts on ${formatDate(changeStart)}: approve it on that day.`
+            : null,
     run: async (confirm) => {
       if (!row || !plate || !changeStart) throw new Error("Not ready.");
       // The new plate may already be in Directory for the owner; else it is added (once).
@@ -694,6 +730,15 @@ function ReviewChange(props: ScreenProps) {
               }),
               "Approve vehicle change",
             )}
+          {codeSays?.refusal && (
+            <RefusePanel
+              key={checkKey}
+              tenantId={tenantId}
+              detail={detail}
+              refusal={codeSays.refusal}
+              onChanged={props.onChanged}
+            />
+          )}
         </Section>
       )}
 
@@ -804,5 +849,99 @@ function ReviewChange(props: ScreenProps) {
         </Section>
       )}
     </Frame>
+  );
+}
+
+/** #95: a refused change and the reply that tells the customer why, written by code. */
+type Refusal = { reason: string; drafts: ConfirmationDraft[] };
+
+/** Proposal steps that mean the change cannot be approved as it is. */
+const BLOCKING_STEPS = new Set(["blocked", "not_authorised", "owner_unknown", "no_allocation", "unknown_sender"]);
+
+const LANGUAGES: Record<string, string> = { vi: "Tiếng Việt", en: "English" };
+
+/**
+ * #95: refuse the change in one step. The reply is code's (`vehicle_refusal.py`), in the
+ * customer's language first; staff may edit it. It goes out through the usual staff send
+ * (one email per key) and closes the request as Sent. Nothing changes in Parking.
+ */
+function RefusePanel({
+  tenantId,
+  detail,
+  refusal,
+  onChanged,
+}: {
+  tenantId: string;
+  detail: RequestDetail;
+  refusal: Refusal;
+  onChanged: (next: RequestDetail) => void;
+}) {
+  const { message, modal } = App.useApp();
+  const drafts = [
+    ...refusal.drafts.filter((d) => d.language === detail.language),
+    ...refusal.drafts.filter((d) => d.language !== detail.language),
+  ];
+  const [language, setLanguage] = useState(drafts[0]?.language ?? "vi");
+  const [texts, setTexts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(refusal.drafts.map((d) => [d.language, d.body])),
+  );
+  const [key, setKey] = useState(() => `refuse-${crypto.randomUUID()}`);
+  const [sending, setSending] = useState(false);
+  const text = texts[language] ?? "";
+
+  const send = () =>
+    modal.confirm({
+      title: `Send this refusal to ${detail.sender_external_id}?`,
+      content:
+        "It goes out in the request's email thread and closes the request as Sent. Nothing changes in Parking. A sent email cannot be taken back.",
+      okText: "Refuse and send reply",
+      onOk: () => {
+        setSending(true);
+        return tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/reply`, "POST", {
+          body: text,
+          outcome: "sent",
+          idempotency_key: key,
+          draft_id: null,
+        })
+          .then((next) => {
+            setKey(`refuse-${crypto.randomUUID()}`);
+            message.success("Refusal sent: the request is closed as Sent.");
+            onChanged(next);
+          })
+          .catch((error) => message.error(errorMessage(error, "The reply was not sent.")))
+          .finally(() => setSending(false));
+      },
+    });
+
+  return (
+    <section className="sr-summary sr-mt" aria-label="Refuse">
+      <h3 className="sr-vehicle-h">Refuse</h3>
+      <p className="sr-note">
+        This change cannot be approved (see above). Send the customer this reply, written by code from the reason; it
+        never names another person or company.
+      </p>
+      {drafts.length > 1 && (
+        <Radio.Group
+          value={language}
+          onChange={(ev) => setLanguage(ev.target.value)}
+          options={drafts.map((d, i) => ({
+            value: d.language,
+            label: `${LANGUAGES[d.language] ?? d.language}${i === 0 ? " (customer's language)" : ""}`,
+          }))}
+        />
+      )}
+      <Input.TextArea
+        className="sr-mt"
+        aria-label="Refusal"
+        autoSize={{ minRows: 6 }}
+        value={text}
+        onChange={(ev) => setTexts((old) => ({ ...old, [language]: ev.target.value }))}
+      />
+      <div className="card-actions sr-mt">
+        <Button danger loading={sending} disabled={!text.trim()} onClick={send}>
+          Refuse and send reply
+        </Button>
+      </div>
+    </section>
   );
 }

@@ -389,3 +389,83 @@ def test_only_change_vehicle_requests_have_a_proposal(seeded: TestClient) -> Non
     response = propose(seeded, request_for(seeded, request_type="new_space"))
     assert response.status_code == 422
     assert propose(seeded, str(uuid.uuid4())).status_code == 404
+
+
+# --- #95: a refused change, and the reply that tells the customer why -------------------
+
+
+def refusal(client: TestClient, rid: str) -> dict:
+    body = propose(client, rid).json()
+    assert body["ready"] is False
+    return body["refusal"]
+
+
+def test_another_type_is_refused_with_a_reply(seeded: TestClient) -> None:
+    """#95: Giang's own car on scooter space S1-01: the reply says why, in code's words."""
+    add_vehicle(seeded, plate="51K-111.22", vehicle_type="car")
+    got = refusal(seeded, request_for(seeded, new_plate="51K-111.22"))
+    assert got["reason"] == "other_type"
+    vi, en = got["drafts"]
+    assert (vi["language"], en["language"]) == ("vi", "en")
+    assert vi["body"].startswith("Kính gửi anh/chị Đặng Hoàng Giang,")
+    for text in ("S1-01", "51K-111.22", "dành cho xe máy", "là ô tô", "điều chỉnh chỗ đậu"):
+        assert text in vi["body"]
+    assert "space S1-01 is for a scooter and 51K-111.22 is a car" in en["body"]
+
+
+def test_another_members_vehicle_is_refused_without_naming_them(seeded: TestClient) -> None:
+    """#95: Giang (a member) names Linh's scooter: a member asks only for their own vehicles,
+    which is what the customer hears first; Linh is never named."""
+    add_vehicle(seeded, member="linh")
+    got = refusal(seeded, request_for(seeded))
+    assert got["reason"] == "not_allowed"
+    for draft in got["drafts"]:
+        assert "Linh" not in draft["body"] and "59-K1 777.88" in draft["body"]
+
+
+def test_a_colleagues_vehicle_without_a_space_is_refused(seeded: TestClient) -> None:
+    """#95 with DC-84: the administrator names Em's car, and Em holds no space."""
+    add_vehicle(seeded, member="em", plate="51M-777.00", vehicle_type="car")
+    got = refusal(seeded, request_for(seeded, member="anh", new_plate="51M-777.00"))
+    assert got["reason"] == "not_holders_vehicle"
+    assert all("Em" not in d["body"].split(",", 1)[1] for d in got["drafts"])
+    assert got["drafts"][0]["body"].startswith("Kính gửi anh/chị Nguyễn Văn Anh,")
+
+
+def test_a_member_asking_for_a_colleagues_vehicle_is_refused(seeded: TestClient) -> None:
+    add_vehicle(seeded)  # Giang's; Bình is a plain member
+    got = refusal(seeded, request_for(seeded, member="binh"))
+    assert got["reason"] == "not_allowed"
+    assert "quản trị viên của công ty" in got["drafts"][0]["body"]
+    assert "company administrator" in got["drafts"][1]["body"]
+
+
+def test_another_companys_plate_is_refused_without_naming_it(seeded: TestClient) -> None:
+    """#95: Hoa's scooter (Lotus) named by Giang (Acme): not registered to the company."""
+    add_vehicle(seeded, member="hoa")
+    got = refusal(seeded, request_for(seeded))
+    assert got["reason"] == "not_in_company"
+    for draft in got["drafts"]:
+        assert "Lotus" not in draft["body"] and "Hoa" not in draft["body"]
+    assert "không được đăng ký cho công ty" in got["drafts"][0]["body"]
+
+
+def test_the_reply_comes_in_the_customers_language_first(seeded: TestClient) -> None:
+    add_vehicle(seeded, plate="51K-111.22", vehicle_type="car")
+    rid = request_for(seeded, new_plate="51K-111.22")
+    with Session(seeded.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        session.get(Request, uuid.UUID(rid)).language = "en"
+        session.commit()
+    drafts = refusal(seeded, rid)["drafts"]
+    assert [d["language"] for d in drafts] == ["en", "vi"]
+    assert drafts[0]["body"].startswith("Dear Đặng Hoàng Giang,")
+
+
+def test_staffs_own_problems_are_not_a_refusal(seeded: TestClient) -> None:
+    """A change that can go ahead, or waits on staff (a date to ask), is not refused."""
+    add_vehicle(seeded)
+    assert propose(seeded, request_for(seeded)).json()["refusal"] is None
+    missing = DateValue(text="", value=None, source=None)
+    body = propose(seeded, request_for(seeded, start=missing)).json()
+    assert body["ready"] is False and body["refusal"] is None

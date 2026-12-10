@@ -725,6 +725,8 @@ class VehicleChangePreview(BaseModel):
     stock_cards: list[StockCard]
     # Set when the change cannot be approved, with the reason staff see.
     blocked_reason: str | None
+    # Why, for code (#95): "other_owner", "other_type", "before_current", "vehicle_busy"...
+    blocked_code: str | None = None
     warnings: list[ChangeWarning]
 
 
