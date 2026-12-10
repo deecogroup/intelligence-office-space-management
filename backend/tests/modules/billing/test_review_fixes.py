@@ -1,0 +1,585 @@
+"""Fixes from the payment-notice review of 10 Dec 2026 (docs/reviews/payment-notices-review-
+2026-12-10.md). One test or more per defect; the defect number is in each test's name.
+
+Uses the parking seed (BeBee tenant, November 2026) and a FakeMailbox. PostgreSQL only
+(set TEST_DATABASE_URL): the migrations do not run on SQLite.
+"""
+
+from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from deeco.core.tenancy import set_tenant
+from deeco.modules.billing import service as billing
+from deeco.modules.billing.models import Notice, NoticeLine
+from deeco.modules.channels import service as channels_service
+from deeco.modules.channels.adapters.fake import FakeMailbox
+from deeco.modules.parking import seed as parking_seed
+
+BEBEE = parking_seed.BEBEE_TENANT_ID
+HEADERS = {"X-Tenant-Id": str(BEBEE)}
+API = "/api/v1/billing"
+NOVEMBER = {"period_year": 2026, "period_month": 11}
+RATES = [
+    ("scooter", "full_month", 250000),
+    ("scooter", "half_month", 125000),
+    ("car", "full_month", 1200000),
+    ("car", "half_month", 600000),
+]
+
+
+@pytest.fixture
+def priced(client: TestClient) -> TestClient:
+    with Session(client.app.state.engine) as session:
+        parking_seed.seed(session)
+    for vehicle_type, unit, amount in RATES:
+        r = client.put(
+            f"{API}/rate-cards",
+            json={"vehicle_type": vehicle_type, "billing_unit": unit, "amount": amount},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200, r.text
+    return client
+
+
+@pytest.fixture
+def mailbox(priced: TestClient) -> FakeMailbox:
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        channels_service.create_channel_account(
+            session,
+            BEBEE,
+            channel="email",
+            external_id="parking@bebee.example",
+            display_name="BeBee parking",
+            secret_ref=None,
+            actor="system",
+        )
+        session.commit()
+    box = FakeMailbox()
+    priced.app.state.mailboxes = lambda account: box
+    return box
+
+
+def _generate(client: TestClient) -> dict[str, dict]:
+    r = client.post(f"{API}/notices/generate", json=NOVEMBER, headers=HEADERS)
+    assert r.status_code == 201, r.text
+    return _notices(client)
+
+
+def _notices(client: TestClient) -> dict[str, dict]:
+    r = client.get(f"{API}/notices", params={"year": 2026, "month": 11}, headers=HEADERS)
+    assert r.status_code == 200, r.text
+    return {n["notice_number"]: n for n in r.json()}
+
+
+def _lotus(client: TestClient) -> dict:
+    return next(n for n in _notices(client).values() if "Lotus" in (n["company_name"] or ""))
+
+
+def _detail(client: TestClient, notice_id: str) -> dict:
+    r = client.get(f"{API}/notices/{notice_id}", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _approve_and_send(client: TestClient, notice_id: str) -> dict:
+    assert client.post(f"{API}/notices/{notice_id}/approve", json={}, headers=HEADERS).is_success
+    r = client.post(f"{API}/notices/{notice_id}/send", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.fixture
+def rendered(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict]]:
+    """What the PDF renderers were asked to draw (the PDF bytes are compressed)."""
+    from deeco.modules.billing import invoice_pdf
+
+    calls: dict[str, list[dict]] = {"invoice": [], "list": []}
+
+    def wrap(name, real):
+        def spy(**kwargs):
+            calls[name].append(kwargs)
+            return real(**kwargs)
+
+        return spy
+
+    monkeypatch.setattr(
+        invoice_pdf,
+        "render_payment_request_pdf",
+        wrap("invoice", invoice_pdf.render_payment_request_pdf),
+    )
+    monkeypatch.setattr(
+        invoice_pdf,
+        "render_parking_vehicle_list_pdf",
+        wrap("list", invoice_pdf.render_parking_vehicle_list_pdf),
+    )
+    return calls
+
+
+def _edit(client: TestClient, notice_id: str, lines: list[dict]):
+    return client.put(f"{API}/notices/{notice_id}/lines", json={"lines": lines}, headers=HEADERS)
+
+
+# --- 1. Invoice PDF and reprint --------------------------------------------------------------
+
+
+def test_1_1_invoice_date_is_fixed_at_first_send(priced: TestClient, mailbox, rendered) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    sent = _approve_and_send(priced, lotus["id"])
+    issued = sent["issue_date"]
+    assert issued == billing.vn_today().isoformat()
+    # Pretend the notice was sent ten days ago: the invoice keeps that date.
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        notice = session.get(Notice, lotus["id"])
+        notice.issued_on = date(2026, 12, 1)
+        notice.due_on = date(2026, 12, 10)
+        session.commit()
+    r = priced.get(f"{API}/notices/{lotus['id']}/invoice.pdf", headers=HEADERS)
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+    assert rendered["invoice"][-1]["invoice_date"] == "01/12/2026"
+    assert rendered["invoice"][-1]["due_date"] == "10/12/2026"
+    assert _notices(priced)[lotus["notice_number"]]["due_date"] == "2026-12-10"
+
+
+def test_1_1_vietnam_date_not_utc() -> None:
+    # 23:30 UTC on 30 Nov is already 1 Dec in Vietnam.
+    assert billing.vn_date(datetime(2026, 11, 30, 23, 30, tzinfo=UTC)) == date(2026, 12, 1)
+
+
+def test_1_2_pdfs_can_be_downloaded(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    for kind in ("invoice", "vehicle-list"):
+        r = priced.get(f"{API}/notices/{lotus['id']}/{kind}.pdf?download=true", headers=HEADERS)
+        assert r.status_code == 200, r.text
+        assert r.content.startswith(b"%PDF")
+        assert r.headers["content-disposition"].startswith("attachment;")
+
+
+def test_1_3_vehicle_list_comes_from_the_notice_not_parking(priced: TestClient, rendered) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    lines = _detail(priced, lotus["id"])["lines"]
+    parking = [line for line in lines if line["line_type"] == "allocation"]
+    assert len(parking) >= 2
+    # Delete one parking line by hand: the vehicle list must lose it too.
+    assert _edit(
+        priced, lotus["id"], [{"id": parking[0]["id"], "amount": 0, "delete": True}]
+    ).is_success
+    assert priced.get(f"{API}/notices/{lotus['id']}/vehicle-list.pdf", headers=HEADERS).is_success
+    plates = [row.plate for row in rendered["list"][-1]["rows"]]
+    assert parking[1]["details"]["plate"] in plates
+    assert parking[0]["details"]["plate"] not in plates
+    assert len(plates) == len(parking) - 1
+
+
+def test_1_4_card_status_is_the_frozen_one(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    line = next(x for x in _detail(priced, lotus["id"])["lines"] if x["line_type"] == "allocation")
+    assert "card_status" in line["details"]
+
+
+def test_1_5_and_1_6_invoice_groups_by_price_and_one_vat_row_per_rate() -> None:
+    def line(amount: int, rate: str, vat: int, unit: str = "full_month") -> NoticeLine:
+        return NoticeLine(
+            line_type="allocation",
+            vehicle_type="scooter",
+            billing_unit=unit,
+            amount=amount,
+            vat_rate=rate,
+            vat_amount=vat,
+            total=amount + vat,
+        )
+
+    lines, totals = billing._build_invoice_lines_from_notice(
+        [line(250000, "0.10", 25000), line(200000, "0.08", 16000), line(250000, "0.10", 25000)],
+        2026,
+        11,
+    )
+    # Two groups: 2 x 250,000 at 10% and 1 x 200,000 at 8%; each qty x unit = amount.
+    assert sorted((q, u, p) for _, q, u, p, *_ in lines) == [(1, 200000, 8), (2, 250000, 10)]
+    for _, qty, unit, _, amount, _, _ in lines:
+        assert qty * unit == amount
+    assert totals["vat_by_rate"] == {8: 16000, 10: 50000}
+    # A 0% notice no longer prints its VAT under 10%.
+    _, zero = billing._build_invoice_lines_from_notice([line(250000, "0", 0)], 2026, 11)
+    assert zero["vat_by_rate"] == {0: 0}
+
+
+def test_1_7_card_fee_text_is_vietnamese_on_the_invoice() -> None:
+    desc = billing.card_fee_description("lost", "0001", "0101")
+    assert billing._vietnamese_part(desc) == "Phí cấp lại thẻ xe (mất thẻ): 0001 → 0101"
+    # A line made before the bilingual text is put in Vietnamese too.
+    assert billing._vietnamese_part("Lost/damaged card: A → B").startswith("Phí cấp lại thẻ xe")
+
+
+def test_1_8_1_9_1_11_invoice_shows_number_whole_vnd_and_the_15th_rule() -> None:
+    import inspect
+
+    from deeco.modules.billing import invoice_pdf
+
+    source = inspect.getsource(invoice_pdf.render_payment_request_pdf)
+    assert "Notice No." in source
+    assert invoice_pdf._money_vnd(250000) == "250.000 VND"
+    rules = " ".join(invoice_pdf.RULES)
+    assert "từ ngày 15 trở đi" in rules and "sau ngày 15 của tháng được tính 0,5" not in rules
+
+
+def test_1_10_email_states_the_due_date(priced: TestClient, mailbox: FakeMailbox) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    sent = _approve_and_send(priced, lotus["id"])
+    body = mailbox.sent[-1][2].body
+    due = date.fromisoformat(sent["due_date"])
+    assert f"Hạn thanh toán: **{due:%d/%m/%Y}**" in body
+    assert f"Payment due: **{due:%d/%m/%Y}**" in body
+
+
+# --- 2. Excel export -------------------------------------------------------------------------
+
+
+def _export(client: TestClient) -> list[list]:
+    r = client.get(f"{API}/notices/export", params={"year": 2026, "month": 11}, headers=HEADERS)
+    assert r.status_code == 200, r.text
+    ws = load_workbook(BytesIO(r.content), data_only=True).worksheets[0]
+    return [list(row) for row in ws.iter_rows(values_only=True)]
+
+
+def test_2_1_to_2_4_export_follows_the_notices(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    line = next(x for x in _detail(priced, lotus["id"])["lines"] if x["line_type"] == "allocation")
+    # Hand edit: the export shows the edited amount, not today's rate.
+    assert _edit(
+        priced, lotus["id"], [{"id": line["id"], "amount": 111000, "vat_percent": 10}]
+    ).is_success
+    assert _edit(
+        priced,
+        lotus["id"],
+        [{"line_type": "other", "description": "Cleaning / Vệ sinh", "amount": 50000}],
+    ).is_success
+    rows = _export(priced)
+    header = rows[2]
+    assert header[1] == "Số phiếu" and header[2] == "Trạng thái" and header[19] == "Đã thanh toán"
+    assert header[17] == "Thuế (10%)"
+    data = [r for r in rows[4:] if isinstance(r[0], int)]
+    lotus_rows = [r for r in data if r[1] == lotus["notice_number"]]
+    assert any(r[15] == 111000 and r[20] == "Điều chỉnh thủ công" for r in lotus_rows)
+    assert any(r[4] == "Phí khác" and r[15] == 50000 for r in lotus_rows)
+    total = next(r for r in rows if r[0] == "TỔNG")
+    assert total[18] == sum(r[18] for r in data)
+
+
+def test_2_5_dead_monthly_pdf_is_gone() -> None:
+    assert not hasattr(billing, "export_monthly_list_pdf")
+    assert not hasattr(billing, "_build_invoice_lines")
+
+
+# --- 3. Resend -------------------------------------------------------------------------------
+
+
+def test_3_2_resend_refuses_a_bad_address(priced: TestClient, mailbox) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    r = priced.post(
+        f"{API}/notices/{lotus['id']}/resend", json={"to": ["not-an-email"]}, headers=HEADERS
+    )
+    assert r.status_code == 422
+
+
+def test_3_1_failed_resend_stays_in_the_history(priced: TestClient, mailbox: FakeMailbox) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    from deeco.modules.channels.adapters import SendError
+
+    mailbox.fail_next = SendError("mailbox down")
+    r = priced.post(f"{API}/notices/{lotus['id']}/resend", json={}, headers=HEADERS)
+    assert r.status_code == 422
+    sends = priced.get(f"{API}/notices/{lotus['id']}/sends", headers=HEADERS).json()
+    assert [s["kind"] for s in sends] == ["original", "resend"]
+    assert sends[-1]["status"] == "failed"
+
+
+def test_3_3_and_6_6_resend_attaches_the_same_invoice_and_counts_in_the_quota(
+    priced: TestClient, mailbox: FakeMailbox, rendered
+) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    assert priced.post(f"{API}/notices/{lotus['id']}/resend", json={}, headers=HEADERS).is_success
+    first, again = rendered["invoice"][-2:]
+    assert first == again
+    assert [a.filename for a in mailbox.sent[-1][2].attachments] == [
+        a.filename for a in mailbox.sent[-2][2].attachments
+    ]
+    with Session(priced.app.state.engine) as session:
+        assert billing.send_quota(session, BEBEE, 10).sent_last_24h == 2
+
+
+# --- 4. Sync, out of sync, corrections -------------------------------------------------------
+
+
+def test_4_1_a_sent_notice_that_matches_is_not_out_of_sync(priced: TestClient, mailbox) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    r = priced.get(
+        f"{API}/notices/out-of-sync", params={"year": 2026, "month": 11}, headers=HEADERS
+    )
+    assert r.json() == {"out_of_sync": [], "hand_edited": []}
+
+
+def test_4_1_and_4_2_hand_edited_notice_is_left_alone(priced: TestClient, mailbox) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    line = next(x for x in _detail(priced, lotus["id"])["lines"] if x["line_type"] == "allocation")
+    assert _edit(priced, lotus["id"], [{"id": line["id"], "amount": 200000}]).is_success
+    _approve_and_send(priced, lotus["id"])
+    drift = priced.get(
+        f"{API}/notices/out-of-sync", params={"year": 2026, "month": 11}, headers=HEADERS
+    ).json()
+    assert drift == {"out_of_sync": [], "hand_edited": [lotus["id"]]}
+    r = priced.post(f"{API}/notices/sync-from-parking", json=NOVEMBER, headers=HEADERS)
+    assert r.status_code == 200, r.text
+    assert r.json()["corrections_created"] == 0 and r.json()["skipped_manual"] == 1
+
+
+def test_4_2_sync_keeps_staffs_own_correction(priced: TestClient, mailbox) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    line = next(x for x in correction["lines"] if x["line_type"] == "allocation")
+    assert _edit(priced, correction["id"], [{"id": line["id"], "amount": 1000}]).is_success
+    # Parking changes, so the original no longer matches; the sync must not wipe the edit.
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        session.execute(
+            NoticeLine.__table__.update()
+            .where(NoticeLine.notice_id == lotus["id"])
+            .values(amount=1, vat_amount=0, total=1)
+        )
+        session.commit()
+    r = priced.post(f"{API}/notices/sync-from-parking", json=NOVEMBER, headers=HEADERS).json()
+    assert r["skipped_manual"] == 1
+    kept = _detail(priced, correction["id"])
+    assert any(int(x["amount"]) == 1000 for x in kept["lines"])
+    assert kept["notice_number"] == f"{lotus['notice_number']}-C1"
+
+
+def test_4_3_4_4_and_4_5_correction_links(priced: TestClient, mailbox) -> None:
+    settings = priced.app.state.settings
+    settings.billing_accounting_emails = "dev@example.com"
+    settings.billing_correction_self_approval = True
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    assert priced.post(
+        f"{API}/notices/{lotus['id']}/paid", json={"paid_on": "2026-12-05"}, headers=HEADERS
+    ).is_success
+    original_lines = _detail(priced, lotus["id"])["lines"]
+    correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    # 4.5: the copy keeps what each line was made from.
+    assert [x["details"] for x in correction["lines"]] == [x["details"] for x in original_lines]
+    assert [x["source_id"] for x in correction["lines"]] == [x["source_id"] for x in original_lines]
+    # 4.4: the correction shows the old total and that it was paid.
+    assert correction["replaces_notice_number"] == lotus["notice_number"]
+    assert correction["replaces_paid_at"] == "2026-12-05"
+    r = priced.post(f"{API}/corrections/{correction['id']}/approve", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    # 4.3: the old notice says its replacement is not sent yet.
+    old = _notices(priced)[lotus["notice_number"]]
+    assert old["status"] == "superseded" and old["replacement_sent"] is False
+
+
+def test_4_6_recheck_catches_a_full_month_charged_for_a_half(priced: TestClient) -> None:
+    _generate(priced)
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        # A full-month line whose space really started on the 20th: it should be half.
+        half = session.scalars(
+            select(NoticeLine).where(NoticeLine.billing_unit == "full_month")
+        ).first()
+        half.details = {**half.details, "start_date": "2026-11-20", "end_date": None}
+        session.commit()
+        result = billing.recheck_notice(session, BEBEE, half.notice_id)
+    assert result.outcome == "mismatch"
+    wrong = next(c for c in result.differing_lines if c.line_id == half.id)
+    assert wrong.computed_billing_unit == "half_month"
+
+
+def test_4_7_correction_of_a_correction_is_numbered_from_the_root(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        c1 = Notice(notice_number=f"{lotus['notice_number']}-C1")
+        assert billing._correction_number(session, BEBEE, c1) == f"{lotus['notice_number']}-C1"
+        root = session.get(Notice, lotus["id"])
+        root_number = root.notice_number
+        root.notice_number = f"{root_number}-C1"
+        session.flush()
+        assert billing._correction_number(session, BEBEE, root) == f"{root_number}-C2"
+        session.rollback()
+
+
+# --- 5. Hand edits ---------------------------------------------------------------------------
+
+
+def test_5_2_editing_an_approved_notice_sends_it_back_for_approval(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    assert priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS).is_success
+    line = _detail(priced, lotus["id"])["lines"][0]
+    r = _edit(
+        priced,
+        lotus["id"],
+        [
+            {
+                "id": line["id"],
+                "line_type": line["line_type"],
+                "vehicle_type": line["vehicle_type"],
+                "billing_unit": line["billing_unit"],
+                "amount": 1000,
+            }
+        ],
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "draft" and r.json()["approved_by"] is None
+
+
+def test_5_3_edit_without_vat_keeps_the_lines_rate(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    line = next(x for x in _detail(priced, lotus["id"])["lines"] if x["line_type"] == "allocation")
+    assert _edit(
+        priced,
+        lotus["id"],
+        [
+            {
+                "id": line["id"],
+                "amount": 100000,
+                "vat_percent": 0,
+            }
+        ],
+    ).is_success
+    assert _edit(
+        priced,
+        lotus["id"],
+        [
+            {
+                "id": line["id"],
+                "amount": 120000,
+            }
+        ],
+    ).is_success
+    edited = next(x for x in _detail(priced, lotus["id"])["lines"] if x["id"] == line["id"])
+    assert float(edited["vat_rate"]) == 0 and int(edited["total"]) == 120000
+    assert edited["details"]["manual"] is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"line_type": "allocation", "description": "x", "amount": 1},  # no vehicle type
+        {"line_type": "other", "vehicle_type": "car", "description": "x", "amount": 1},
+        {"line_type": "credit", "description": "x", "amount": 1},
+        {"line_type": "other", "description": "x", "amount": -5},
+        {"line_type": "other", "description": " ", "amount": 5},
+        {"line_type": "other", "description": "x", "amount": 5, "vat_percent": 150},
+    ],
+)
+def test_5_4_and_5_5_bad_lines_are_refused(priced: TestClient, bad: dict) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    assert _edit(priced, lotus["id"], [bad]).status_code == 422
+
+
+def test_5_4_any_kind_of_line_can_be_added(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    r = _edit(
+        priced,
+        lotus["id"],
+        [
+            {
+                "line_type": "allocation",
+                "vehicle_type": "car",
+                "billing_unit": "half_month",
+                "description": "51A-000.00 (Khách)",
+                "amount": 600000,
+            },
+            {"line_type": "other", "description": "Cleaning / Vệ sinh", "amount": 50000},
+            {"line_type": "office_service", "description": "Extra / Phụ phí", "amount": 10000},
+        ],
+    )
+    assert r.status_code == 200, r.text
+    added = r.json()["lines"][-3:]
+    assert [x["line_type"] for x in added] == ["allocation", "other", "office_service"]
+
+
+# --- 6. Other --------------------------------------------------------------------------------
+
+
+def test_6_1_numbers_ignore_corrections_and_never_repeat(priced: TestClient) -> None:
+    notices = _generate(priced)
+    numbers = sorted(notices)
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        root = session.get(Notice, notices[numbers[0]]["id"])
+        session.add(
+            Notice(
+                tenant_id=BEBEE,
+                company_id=root.company_id,
+                period_year=2026,
+                period_month=11,
+                notice_number=f"{numbers[0]}-C1",
+                status="proposed",
+                corrects_notice_id=root.id,
+                input_snapshot={},
+            )
+        )
+        session.flush()
+        last = int(numbers[-1].rsplit("-", 1)[1])
+        assert (
+            billing._next_notice_number(session, BEBEE, 2026, 11) == f"BEE-2026-11-{last + 1:03d}"
+        )
+        session.rollback()
+
+
+def test_6_2_lines_keep_their_order(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    first = [x["id"] for x in _detail(priced, lotus["id"])["lines"]]
+    assert first == [x["id"] for x in _detail(priced, lotus["id"])["lines"]]
+    with Session(priced.app.state.engine) as session:
+        positions = session.scalars(
+            select(NoticeLine.position)
+            .where(NoticeLine.notice_id == lotus["id"])
+            .order_by(NoticeLine.position)
+        ).all()
+    assert positions == list(range(1, len(positions) + 1))
+
+
+def test_6_5_overdue(priced: TestClient, mailbox) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    assert _notices(priced)[lotus["notice_number"]]["overdue"] is False
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        notice = session.get(Notice, lotus["id"])
+        notice.due_on = billing.vn_today() - timedelta(days=1)
+        session.commit()
+    assert _notices(priced)[lotus["notice_number"]]["overdue"] is True

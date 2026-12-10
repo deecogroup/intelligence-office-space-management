@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 
 class CalculatedLine(BaseModel):
@@ -64,6 +64,11 @@ class NoticeLineRead(BaseModel):
     vat_rate: Decimal
     vat_amount: Decimal
     total: Decimal
+    # The room lease (office lines) or card replacement (card fees) the line charges for.
+    source_id: uuid.UUID | None = None
+    # What the line was made from, frozen with the notice (plates, owner, card, dates);
+    # {"manual": true} on a line staff added or changed by hand. None on older lines.
+    details: dict | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +115,16 @@ class NoticeRead(BaseModel):
     paid_at: date | None = None
     # True when lines were manually adjusted via PUT /notices/{id}/lines (A2).
     manually_adjusted: bool = False
+    # Sent, not paid, and past the due date (Vietnam date).
+    overdue: bool = False
+    # Set on a correction (US-14 / B1): the notice it replaces, its total and paid date, so
+    # staff see the difference and whether the customer already paid the old amount.
+    replaces_notice_number: str | None = None
+    replaces_total: Decimal | None = None
+    replaces_paid_at: date | None = None
+    # Set on a notice an approved correction replaced while that correction is not sent
+    # yet: the customer still holds this notice until it goes out.
+    replacement_sent: bool | None = None
 
 
 class NoticeDetail(NoticeRead):
@@ -193,6 +208,8 @@ class RecheckLineComparison(BaseModel):
     computed_total: Decimal
     # True when stored and computed totals match exactly.
     matches: bool
+    # Full or half month worked out again from the line's frozen dates (when it has them).
+    computed_billing_unit: str | None = None
 
 
 class RecheckResult(BaseModel):
@@ -303,13 +320,38 @@ class EditNoticeLineItem(BaseModel):
     """
 
     id: uuid.UUID | None = None
-    line_type: str = "allocation"
-    vehicle_type: str | None = None
-    billing_unit: str | None = None
-    description: str | None = None
-    amount: int
-    vat_percent: int | None = None
+    # 'other' is a charge that is none of the others (e.g. a one-off service). A new line
+    # without one is a parking line; an edited line without one keeps its kind, vehicle type
+    # and unit.
+    line_type: (
+        Literal["allocation", "card_fee", "office_rent", "office_service", "other"] | None
+    ) = None
+    # Required on an allocation (parking) line, not allowed on any other.
+    vehicle_type: Literal["car", "scooter"] | None = None
+    billing_unit: Literal["full_month", "half_month"] | None = None
+    description: str | None = Field(default=None, max_length=500)
+    # Whole VND, not negative (a notice has no credit lines; correct the amount instead).
+    amount: int = Field(ge=0, le=10_000_000_000)
+    vat_percent: int | None = Field(default=None, ge=0, le=99)
     delete: bool = False
+
+    @model_validator(mode="after")
+    def _kind_fits(self) -> "EditNoticeLineItem":
+        if self.delete:
+            return self
+        if self.id is not None and self.line_type is None:
+            if self.vehicle_type is not None or self.billing_unit is not None:
+                raise ValueError("Give the line type with a vehicle type or billing unit.")
+            return self  # kind kept from the stored line
+        self.line_type = self.line_type or "allocation"
+        if self.line_type == "allocation":
+            if self.vehicle_type is None or self.billing_unit is None:
+                raise ValueError("A parking line needs a vehicle type and a billing unit.")
+        elif self.vehicle_type is not None or self.billing_unit is not None:
+            raise ValueError("Only a parking line has a vehicle type and a billing unit.")
+        if self.id is None and not (self.description or "").strip():
+            raise ValueError("A new line needs a description.")
+        return self
 
 
 class EditNoticeLinesRequest(BaseModel):
@@ -331,7 +373,7 @@ class ResendRequest(BaseModel):
     is used. The stored email_to is never overwritten by a resend.
     """
 
-    to: list[str] | None = None
+    to: list[EmailStr] | None = Field(default=None, min_length=1, max_length=20)
 
 
 class NoticeSendRecord(BaseModel):
@@ -362,6 +404,8 @@ class SyncFromParkingResult(BaseModel):
     corrections_updated: int
     # Sent/approved notices that still match parking exactly; left untouched.
     unchanged: int
+    # Hand-edited notices, and open corrections staff made, left alone (not compared).
+    skipped_manual: int = 0
 
 
 class NoticeDriftResult(BaseModel):
@@ -373,6 +417,9 @@ class NoticeDriftResult(BaseModel):
     """
 
     out_of_sync: list[uuid.UUID]
+    # Approved/sent/failed notices with hand-edited lines: not compared with parking (staff
+    # decide whether they still charge the right amount).
+    hand_edited: list[uuid.UUID] = []
 
 
 # ---------------------------------------------------------------------------

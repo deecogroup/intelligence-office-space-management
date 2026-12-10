@@ -180,8 +180,10 @@ def notices_out_of_sync(
 ):
     """Read-only: ids of sent/approved notices in the month that no longer match current data
     (parking, rates or VAT changed). The notices list uses this to flag "out of sync" rows."""
-    ids = service.notices_out_of_sync(session, tenant_id, year, month)
-    return NoticeDriftResult(out_of_sync=ids)
+    return NoticeDriftResult(
+        out_of_sync=service.notices_out_of_sync(session, tenant_id, year, month),
+        hand_edited=service.hand_edited_notices(session, tenant_id, year, month),
+    )
 
 
 @router.get("/notices/export")
@@ -353,17 +355,68 @@ def resend_notice(
     the recipient list for this resend only; the stored email_to is never changed.
     """
     account, adapter = _sender(request, session, tenant_id)
-    result = service.resend_notice(
-        session,
-        tenant_id,
-        notice_id,
-        to_override=data.to,
-        account=account,
-        adapter=adapter,
-        actor=user.id,
-    )
+    try:
+        result = service.resend_notice(
+            session,
+            tenant_id,
+            notice_id,
+            to_override=[str(address) for address in data.to] if data.to else None,
+            account=account,
+            adapter=adapter,
+            actor=user.id,
+        )
+    except service.ResendFailed:
+        # Keep the failed attempt in the send history (and its audit entry), then refuse.
+        session.commit()
+        raise
     session.commit()
     return result
+
+
+def _pdf(content: bytes, filename: str, download: bool) -> Response:
+    from urllib.parse import quote
+
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+@router.get("/notices/{notice_id}/invoice.pdf")
+def notice_invoice_pdf(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    download: bool = False,
+):
+    """The PAYMENT REQUEST invoice of a notice, as emailed: built from the stored lines with
+    the notice's own invoice and due dates, so it can be viewed or reprinted any time."""
+    notice = service.get_notice(session, tenant_id, notice_id)
+    _, name = service.notice_pdf_filenames(
+        notice.company_name, notice.period_year, notice.period_month
+    )
+    content = service.build_notice_invoice_pdf(session, tenant_id, notice_id)
+    return _pdf(content, f"{notice.notice_number or 'notice'} - {name}", download)
+
+
+@router.get("/notices/{notice_id}/vehicle-list.pdf")
+def notice_vehicle_list_pdf(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    download: bool = False,
+):
+    """The vehicle list of a notice, as emailed: the vehicles its stored lines charge."""
+    notice = service.get_notice(session, tenant_id, notice_id)
+    name, _ = service.notice_pdf_filenames(
+        notice.company_name, notice.period_year, notice.period_month
+    )
+    content = service.build_notice_vehicle_list_pdf(session, tenant_id, notice_id)
+    return _pdf(content, f"{notice.notice_number or 'notice'} - {name}", download)
 
 
 @router.get("/notices/{notice_id}/sends", response_model=list[NoticeSendRecord])

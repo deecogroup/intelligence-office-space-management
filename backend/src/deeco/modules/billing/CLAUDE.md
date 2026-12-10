@@ -9,11 +9,19 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   `billing_one_off_fees` (migrations 0008, 0022, 0024), `billing_dispute_escalations` (0026).
 - Payment notices (US-20): the list carries company name, line count and total
   (`_with_summary`). A line without a rate holds its draft (`input_snapshot["missing_rates"]`;
-  approve refuses it). Generating again makes every draft again from the source data (lines
-  are never edited by hand). VAT is rounded half up to a whole đồng per line. A failed
+  approve refuses it). Generating again makes every draft again from the source data, except a
+  hand-edited one (`update_notice_lines`; decision 13 as amended 10 Dec 2026: editing an
+  approved or failed notice sends it back for approval). VAT is rounded half up to a whole đồng per line. A failed
   notice is sent again with the same key. `send_ready` approves and sends a month's ready
   notices within `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per
   notice. Decisions: `docs/decisions/DC-61-us-20-payment-notices.md`.
+- Frozen documents (migration 0044): a notice's invoice and due dates are set at its first
+  send (`issued_on`, `due_on`, Vietnam dates) and lines carry `details` (plates, owner, card,
+  dates) and `position`. The invoice PDF, the vehicle list PDF (`GET /notices/{id}/invoice.pdf`,
+  `/vehicle-list.pdf`) and the XLSX export are built from the stored notice, never from
+  today's parking. Sync and Out of sync compare amounts (`_money_keys`), office lines included,
+  and leave hand-edited notices and staff's own corrections alone. Notice numbers are unique
+  per tenant; corrections are `<root>-C<n>`.
 - Office rent (DC-78, migration 0041): `generate_notices` adds, per room lease running in the
   month (`offices.leases.rent_lines`), an `office_rent` line and, where the lease has a service
   charge, an `office_service` line, each with 10% VAT (`calculate_line`). Amounts are worked

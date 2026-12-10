@@ -41,8 +41,8 @@ def _money(value: int) -> str:
 
 
 def _money_vnd(value: int) -> str:
-    """Invoice style: 2750000 → 2.750.000,0 VND."""
-    return f"{value:,}".replace(",", ".") + ",0 VND"
+    """Invoice style: 2750000 → 2.750.000 VND. VND has no sub-unit, so no ",0"."""
+    return f"{value:,}".replace(",", ".") + " VND"
 
 
 # ---------------------------------------------------------------------------
@@ -69,10 +69,11 @@ LIST_WIDTHS = [4, 7, 16, 11, 7, 10, 9, 9, 9, 7, 10, 11, 13]
 RULES_TITLE = "QUY ĐỊNH ĐĂNG KÝ / HUỶ THẺ XE"
 RULES = [
     "1. Đăng ký thẻ xe 01 ngày trước ngày bắt đầu.",
-    "2. Đăng ký trước ngày 15 của tháng được tính tròn 01 tháng. Đăng ký sau ngày 15 của "
-    "tháng được tính 0,5 tháng.",
-    "3. Huỷ xe trước ngày 15 của tháng sẽ được tính 0,5 tháng. Huỷ xe sau ngày 15 của tháng "
-    "sẽ được tính tròn 01 tháng.",
+    # Matches billing.service.fee_basis: the 15th itself is charged half on both sides.
+    "2. Bắt đầu gửi xe trước ngày 15 của tháng được tính tròn 01 tháng. Bắt đầu từ ngày 15 "
+    "trở đi được tính 0,5 tháng.",
+    "3. Huỷ xe (ngày kết thúc) từ ngày 15 trở về trước được tính 0,5 tháng. Huỷ xe sau ngày "
+    "15 của tháng được tính tròn 01 tháng.",
     "4. Tất cả thẻ mới được bảo hành 06 tháng đối với lỗi kỹ thuật của chip thẻ, áp dụng trong "
     "trường hợp chip không thể đọc được trên hệ thống và thẻ không có dấu hiệu nứt, gãy, cong, "
     "méo, biến dạng hoặc bị ảnh hưởng bởi các tác động từ môi trường như nước, độ ẩm, hoá chất "
@@ -360,11 +361,12 @@ def render_payment_request_pdf(
         buyer_address:  Customer billing address.
         buyer_tax:      Customer tax code.
         invoice_number: The notice's notice_number, used as the PDF document title.
-        invoice_date:   First day of the month after the billing month, pre-formatted.
-        due_date:       10th of that same month, pre-formatted.
+        invoice_date:   The notice's invoice date (fixed at its first send), pre-formatted.
+        due_date:       Invoice date + 9 days, pre-formatted.
         lines:          One tuple per invoice line; each is
                         (description, qty, unit_price, vat_pct, amount, vat_amount, total).
-        totals:         Aggregated totals dict; all values are integers (VND).
+        totals:         Aggregated totals dict; all values are integers (VND). VAT is
+                        `vat_by_rate` ({percent: amount}), or vat8 / vat10.
         issuer:         Fixed BeBee billing entity from config (RIGHT header block).
         bank:           Bank and payee details for the footer.
     """
@@ -430,8 +432,11 @@ def render_payment_request_pdf(
         Spacer(1, 6),
         Paragraph(left_html, block),
     ]
-    # MIDDLE = invoice date + due date only.
-    meta_html = f"<b>Invoice Date</b><br/>{invoice_date}<br/><br/><b>Due Date</b><br/>{due_date}"
+    # MIDDLE = notice number, invoice date and due date.
+    meta_html = (
+        f"<b>Notice No.</b><br/>{invoice_number}<br/><br/>"
+        f"<b>Invoice Date</b><br/>{invoice_date}<br/><br/><b>Due Date</b><br/>{due_date}"
+    )
     # RIGHT = BeBee's fixed billing entity from config.
     right_html = f"{issuer.name}<br/>{issuer.address}<br/>{issuer.city}<br/>{issuer.tax}"
     header = Table(
@@ -493,15 +498,23 @@ def render_payment_request_pdf(
         )
         return [Paragraph(label_text, s), Paragraph(_money_vnd(amt), s)]
 
+    # One VAT row per rate the lines use (`vat_by_rate`); older callers pass vat8 / vat10.
+    vat_by_rate = totals.get("vat_by_rate") or {
+        8: totals.get("vat8", 0),
+        10: totals.get("vat10", 0),
+    }
+    vat_rows = [_trow(f"TOTAL VAT {pct:.2f} %", amt) for pct, amt in sorted(vat_by_rate.items())]
+    if not vat_rows:
+        vat_rows = [_trow("TOTAL VAT", 0)]
     totals_rows = [
         _trow("Subtotal", totals["subtotal"]),
         _trow("Discount", totals["discount"]),
         _trow("Taxable Amount", totals["taxable"]),
-        _trow("TOTAL VAT 8.00 %", totals["vat8"]),
-        _trow("TOTAL VAT 10.00 %", totals["vat10"]),
+        *vat_rows,
         _trow("TOTAL VND", totals["total"], bold=True),
         _trow("Amount Due VND", totals["due"], bold=True),
     ]
+    total_row = 3 + len(vat_rows)
     totals_table = Table(totals_rows, colWidths=[usable * 0.34, usable * 0.28])
     totals_table.hAlign = "RIGHT"
     totals_table.setStyle(
@@ -511,7 +524,7 @@ def render_payment_request_pdf(
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 2),
                 ("LINEABOVE", (0, 3), (-1, 3), 0.5, colors.HexColor("#bbbbbb")),  # above VAT
-                ("LINEABOVE", (0, 5), (-1, 5), 0.8, colors.HexColor("#333333")),  # above TOTAL
+                ("LINEABOVE", (0, total_row), (-1, total_row), 0.8, colors.HexColor("#333333")),
             ]
         )
     )

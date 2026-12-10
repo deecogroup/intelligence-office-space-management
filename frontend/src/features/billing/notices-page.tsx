@@ -1,6 +1,6 @@
 "use client";
 
-import { Alert, App, Button, Input, InputNumber, Modal, Space, Spin, Table, Typography } from "antd";
+import { Alert, App, Button, Input, InputNumber, Modal, Select, Space, Spin, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -67,7 +67,7 @@ function rateLabel(key: string) {
 
 // --- Grouped line table helpers ---
 
-type GroupKey = "scooter_full" | "scooter_half" | "car_full" | "car_half" | "card_fee";
+type GroupKey = "scooter_full" | "scooter_half" | "car_full" | "car_half";
 
 interface GroupedLine {
   /** A group key, or the line id for an office line (each lease is its own row, DC-78). */
@@ -76,24 +76,22 @@ interface GroupedLine {
   qty: number;
   /** Sum of line.amount in the group (pre-VAT). */
   amount: number;
-  /** First line's vat_rate string, e.g. "0.10". */
+  /** The group's VAT rate string, e.g. "0.10" (lines of one group share price and rate). */
   vat_rate: string;
   /** Sum of line.total in the group (VAT-inclusive). */
   total: number;
 }
 
-const GROUP_ORDER: GroupKey[] = ["scooter_full", "scooter_half", "car_full", "car_half", "card_fee"];
+const GROUP_ORDER: GroupKey[] = ["scooter_full", "scooter_half", "car_full", "car_half"];
 
 const GROUP_LABELS: Record<GroupKey, string> = {
   scooter_full: "Scooter, full month",
   scooter_half: "Scooter, half month",
   car_full: "Car, full month",
   car_half: "Car, half month",
-  card_fee: "Card fee",
 };
 
 function getGroupKey(line: NoticeLine): GroupKey {
-  if (line.line_type === "card_fee") return "card_fee";
   const v = line.vehicle_type === "car" ? "car" : "scooter";
   const u = line.billing_unit === "half_month" ? "half" : "full";
   return `${v}_${u}` as GroupKey;
@@ -104,17 +102,17 @@ function englishPart(description: string | null) {
   return (description ?? "Office space").split(" / ")[0];
 }
 
-/** Group allocation lines by (vehicle_type, billing_unit) and all card-fee lines together;
- * office rent and service charge lines (DC-78) follow one by one, each lease its own row.
- * Result is ordered: scooter full, scooter half, car full, car half, card fee, office. */
+/** Group parking lines by (vehicle type, unit, price, VAT rate), like the PDF invoice, so a
+ * group's quantity x price is its amount; a hand-set parking line, card fees, office lines
+ * (DC-78) and other charges follow one by one. */
 function groupLines(lines: NoticeLine[]): GroupedLine[] {
-  const map = new Map<GroupKey, GroupedLine>();
+  const map = new Map<string, GroupedLine & { order: number }>();
   const office: GroupedLine[] = [];
   for (const line of lines) {
-    if (line.line_type === "office_rent" || line.line_type === "office_service") {
+    if (line.line_type !== "allocation" || line.details?.manual) {
       office.push({
         key: line.id,
-        label: englishPart(line.description),
+        label: line.line_type === "allocation" ? lineLabel(line) : englishPart(line.description),
         qty: 1,
         amount: Number(line.amount),
         vat_rate: line.vat_rate,
@@ -122,7 +120,8 @@ function groupLines(lines: NoticeLine[]): GroupedLine[] {
       });
       continue;
     }
-    const key = getGroupKey(line);
+    const group = getGroupKey(line);
+    const key = `${group}:${Number(line.amount)}:${Number(line.vat_rate)}`;
     const existing = map.get(key);
     if (existing) {
       existing.qty += 1;
@@ -131,15 +130,17 @@ function groupLines(lines: NoticeLine[]): GroupedLine[] {
     } else {
       map.set(key, {
         key,
-        label: GROUP_LABELS[key],
+        label: GROUP_LABELS[group],
         qty: 1,
         amount: Number(line.amount),
         vat_rate: line.vat_rate,
         total: Number(line.total),
+        order: GROUP_ORDER.indexOf(group),
       });
     }
   }
-  return [...GROUP_ORDER.filter((k) => map.has(k)).map((k) => map.get(k)!), ...office];
+  const groups = [...map.values()].sort((a, b) => a.order - b.order || b.amount / b.qty - a.amount / a.qty);
+  return [...groups, ...office];
 }
 
 /** A "YYYY-MM-DD" (or ISO) date as "03 Dec 2026"; the dash for an empty value. */
@@ -157,7 +158,7 @@ function paymentStatus(n: Notice) {
 }
 
 /** Columns, built with the set of "out of sync" notice ids so the Status cell can flag them. */
-function buildColumns(outOfSync: Set<string>): TableColumnsType<Notice> {
+function buildColumns(outOfSync: Set<string>, handEdited: Set<string>): TableColumnsType<Notice> {
   return [
     { title: "Notice", dataIndex: "notice_number", width: 170 },
     {
@@ -203,6 +204,21 @@ function buildColumns(outOfSync: Set<string>): TableColumnsType<Notice> {
               Out of sync
             </Chip>
           )}
+          {handEdited.has(n.id) && (
+            <Chip tone="info" title="Edited by hand: not compared with parking. Check it yourself if parking changed.">
+              Hand-edited
+            </Chip>
+          )}
+          {n.overdue && (
+            <Chip tone="danger" title={`Due ${formatDate(n.due_date)} and not marked paid.`}>
+              Overdue
+            </Chip>
+          )}
+          {n.status === "superseded" && n.replacement_sent === false && (
+            <Chip tone="warn" title="The correction is approved but not sent: the customer still holds this notice.">
+              Correction not sent
+            </Chip>
+          )}
         </Space>
       ),
     },
@@ -239,19 +255,23 @@ async function fetchNotices(tenantId: string, year: number, month: number) {
     tenantRequest<Notice[]>(tenantId, `/v1/billing/notices?${query}`),
     tenantRequest<RateCard[]>(tenantId, "/v1/billing/rate-cards"),
     tenantRequest<SendQuota>(tenantId, "/v1/billing/notices/send-quota"),
-    tenantRequest<{ out_of_sync: string[] }>(tenantId, `/v1/billing/notices/out-of-sync?${query}`),
+    tenantRequest<{ out_of_sync: string[]; hand_edited?: string[] }>(
+      tenantId,
+      `/v1/billing/notices/out-of-sync?${query}`,
+    ),
   ]);
   const notices = noticesResult.status === "fulfilled" ? noticesResult.value : null;
   const rates = ratesResult.status === "fulfilled" ? ratesResult.value : null;
   const quota = quotaResult.status === "fulfilled" ? quotaResult.value : null;
   // Drift is a non-critical hint; if it fails, just show no "out of sync" flags.
   const outOfSync = driftResult.status === "fulfilled" ? driftResult.value.out_of_sync : [];
+  const handEdited = driftResult.status === "fulfilled" ? (driftResult.value.hand_edited ?? []) : [];
   const rows = notices ? [...notices].sort((a, b) => (a.company_name ?? "").localeCompare(b.company_name ?? "")) : null;
   const errors: string[] = [];
   if (!notices) errors.push("notices");
   if (!rates) errors.push("rate cards");
   if (!quota) errors.push("send quota");
-  return { rows, rates, quota, errors, outOfSync };
+  return { rows, rates, quota, errors, outOfSync, handEdited };
 }
 
 /** Result of POST /notices/sync-from-parking. */
@@ -288,9 +308,10 @@ export function PaymentNoticesPage() {
   const [exporting, setExporting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [outOfSync, setOutOfSync] = useState<Set<string>>(new Set());
+  const [handEdited, setHandEdited] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [year, monthNumber] = month.split("-").map(Number);
-  const columns = useMemo(() => buildColumns(outOfSync), [outOfSync]);
+  const columns = useMemo(() => buildColumns(outOfSync, handEdited), [outOfSync, handEdited]);
 
   const fetchData = useCallback(
     () =>
@@ -300,6 +321,7 @@ export function PaymentNoticesPage() {
           setRates(data.rates);
           setQuota(data.quota);
           setOutOfSync(new Set(data.outOfSync ?? []));
+          setHandEdited(new Set(data.handEdited ?? []));
           if (data.errors.length > 0) {
             const msg = `Could not load: ${data.errors.join(", ")}. Other data loaded OK.`;
             setLoadError(msg);
@@ -446,12 +468,30 @@ export function PaymentNoticesPage() {
 
   // Sending all ready notices covers every company, so it counts them all.
   const readyRows = rows.filter(isReady);
+  const readyDrafts = readyRows.filter((n) => n.status === "draft");
+  const readyTotal = readyRows.reduce((sum, n) => sum + Number(n.total), 0);
+  const draftTotal = readyDrafts.reduce((sum, n) => sum + Number(n.total), 0);
   const sendAllReady = () =>
     modal.confirm({
       title: `Approve and send ${readyRows.length} notice(s) for ${monthName(year, monthNumber)}?`,
-      content: `Every draft that is not held is approved in your name and sent, with the approved and failed ones. ${
-        quota ? `Up to ${quota.remaining} can go out today; the rest wait for the next batch.` : ""
-      } Sent emails cannot be taken back.`,
+      content: (
+        <>
+          <p>
+            <strong>{readyDrafts.length}</strong> draft(s) that no one has approved yet will be approved in your name (
+            {formatVnd(draftTotal)}), then sent with {readyRows.length - readyDrafts.length} approved or failed
+            notice(s). Total {formatVnd(readyTotal)}.
+          </p>
+          {readyDrafts.length > 0 && (
+            <p className="ops-note">
+              Drafts: {readyDrafts.map((n) => n.notice_number ?? n.company_name).join(", ")}
+            </p>
+          )}
+          <p>
+            {quota ? `Up to ${quota.remaining} can go out today; the rest wait for the next batch. ` : ""}Sent
+            emails cannot be taken back.
+          </p>
+        </>
+      ),
       okText: "Approve and send all",
       onOk: async () => {
         setBusy(true);
@@ -569,7 +609,7 @@ export function PaymentNoticesPage() {
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message={`${outOfSync.size} sent/approved notice(s) no longer match current data (parking, rates or VAT).`}
+          message={`${outOfSync.size} approved/sent notice(s) charge something other than current data (parking, card fees, office rent, rates or VAT).`}
           description="Sync from parking raises a proposed correction for each; review and approve it to replace the sent notice."
           action={
             <Button size="small" loading={syncing} onClick={confirmSyncFromParking}>
@@ -703,7 +743,8 @@ function toEditLine(line: NoticeLine): EditLine {
     billing_unit: line.billing_unit,
     description: line.description,
     amount: Math.round(Number(line.amount)),
-    vat_percent: Math.round((Number(line.vat_rate) || 0.1) * 100),
+    // 0% is a rate too: `|| 0.1` turned a 0% line into 10%.
+    vat_percent: Math.round(Number(line.vat_rate ?? "0.1") * 100),
   };
 }
 
@@ -748,7 +789,10 @@ function NoticePanel({
 
   const held = isHeld(row);
   // A manual correction is a 'proposed' notice (B1), editable before accounting approves it.
-  const canEdit = row.status === "draft" || row.status === "approved" || row.status === "proposed";
+  const canEdit =
+    row.status === "draft" || row.status === "approved" || row.status === "proposed" || row.status === "failed";
+  // Saving edits on an approved (or failed) notice sends it back for approval.
+  const editResetsApproval = row.status === "approved" || row.status === "failed";
   const canCorrect = row.status === "sent";
   const canApproveCorrection = row.status === "proposed" && !!row.corrects_notice_id;
   const liveLines = editLines.filter((l) => !l._delete);
@@ -775,7 +819,7 @@ function NoticePanel({
       ...prev,
       {
         _key: `l${nextEditKey++}`,
-        line_type: "card_fee",
+        line_type: "other",
         vehicle_type: null,
         billing_unit: null,
         description: "",
@@ -913,7 +957,34 @@ function NoticePanel({
         />
       )}
       {row.status === "superseded" && row.replaced_by_notice_number && (
-        <Alert type="info" showIcon className="sr-mt" title={`Replaced by ${row.replaced_by_notice_number}.`} />
+        <Alert
+          type={row.replacement_sent ? "info" : "warning"}
+          showIcon
+          className="sr-mt"
+          title={
+            row.replacement_sent
+              ? `Replaced by ${row.replaced_by_notice_number}.`
+              : `Replaced by ${row.replaced_by_notice_number} (not sent yet).`
+          }
+          description={
+            row.replacement_sent ? undefined : "The customer still holds this notice until the correction is sent."
+          }
+        />
+      )}
+      {row.replaces_notice_number && (
+        <Alert
+          type="info"
+          showIcon
+          className="sr-mt"
+          title={`Corrects ${row.replaces_notice_number}: ${formatVnd(row.replaces_total ?? 0)} → ${formatVnd(
+            row.total,
+          )} (difference ${formatVnd(Number(row.total) - Number(row.replaces_total ?? 0))}).`}
+          description={
+            row.replaces_paid_at
+              ? `The customer paid ${row.replaces_notice_number} on ${formatDate(row.replaces_paid_at)}: settle only the difference.`
+              : `${row.replaces_notice_number} is not marked paid.`
+          }
+        />
       )}
 
       {failed ? (
@@ -950,16 +1021,66 @@ function NoticePanel({
                 ) : (
                   <tr key={line._key}>
                     <td>
-                      {line.line_type === "allocation" ? (
+                      {!line.id && (
+                        <Space size={4} wrap style={{ marginBottom: 4 }}>
+                          <Select
+                            aria-label="Line type"
+                            size="small"
+                            value={line.line_type}
+                            style={{ width: 150 }}
+                            options={LINE_TYPE_OPTIONS}
+                            onChange={(value: EditLine["line_type"]) =>
+                              patchLine(line._key, {
+                                line_type: value,
+                                vehicle_type: value === "allocation" ? (line.vehicle_type ?? "scooter") : null,
+                                billing_unit: value === "allocation" ? (line.billing_unit ?? "full_month") : null,
+                              })
+                            }
+                          />
+                          {line.line_type === "allocation" && (
+                            <>
+                              <Select
+                                aria-label="Vehicle type"
+                                size="small"
+                                value={line.vehicle_type ?? "scooter"}
+                                style={{ width: 100 }}
+                                options={[
+                                  { value: "scooter", label: "Scooter" },
+                                  { value: "car", label: "Car" },
+                                ]}
+                                onChange={(value: "car" | "scooter") => patchLine(line._key, { vehicle_type: value })}
+                              />
+                              <Select
+                                aria-label="Billing unit"
+                                size="small"
+                                value={line.billing_unit ?? "full_month"}
+                                style={{ width: 120 }}
+                                options={[
+                                  { value: "full_month", label: "Full month" },
+                                  { value: "half_month", label: "Half month" },
+                                ]}
+                                onChange={(value: "full_month" | "half_month") =>
+                                  patchLine(line._key, { billing_unit: value })
+                                }
+                              />
+                            </>
+                          )}
+                        </Space>
+                      )}
+                      {line.id && line.line_type === "allocation" ? (
                         lineLabel(line)
                       ) : (
                         <Input
                           aria-label="Line description"
                           size="small"
-                          placeholder="Description (e.g. card fee, credit)"
+                          placeholder={
+                            line.line_type === "allocation"
+                              ? "Plate and owner, e.g. 59-B1 234.56 (Đặng Hoàng Giang)"
+                              : "What it charges, English / Vietnamese"
+                          }
                           value={line.description ?? ""}
                           onChange={(e) => patchLine(line._key, { description: e.target.value })}
-                          style={{ minWidth: 180 }}
+                          style={{ minWidth: 220 }}
                         />
                       )}
                     </td>
@@ -982,7 +1103,7 @@ function NoticePanel({
                         size="small"
                         value={line.vat_percent}
                         min={0}
-                        max={100}
+                        max={99}
                         step={1}
                         precision={0}
                         style={{ width: 90 }}
@@ -1067,10 +1188,15 @@ function NoticePanel({
               <Button disabled={saving} onClick={addLine}>
                 Add a line
               </Button>
+              {editResetsApproval && (
+                <span className="ops-note">Saving sends this notice back for approval.</span>
+              )}
             </Space>
           ) : (
             <Space wrap>
               {canEdit && <Button onClick={enterEdit}>Edit lines</Button>}
+              <Button onClick={() => openPdf(tenantId, row.id, "invoice")}>Invoice PDF</Button>
+              <Button onClick={() => openPdf(tenantId, row.id, "vehicle-list")}>Vehicle list PDF</Button>
               {canCorrect && (
                 <Button loading={acting} onClick={createCorrection}>
                   Create correction
@@ -1135,6 +1261,29 @@ function NoticePanel({
       </p>
     </>
   );
+}
+
+const LINE_TYPE_OPTIONS = [
+  { value: "other", label: "Other charge" },
+  { value: "allocation", label: "Parking" },
+  { value: "card_fee", label: "Card fee" },
+  { value: "office_rent", label: "Office rent" },
+  { value: "office_service", label: "Service charge" },
+];
+
+/** Open a notice's invoice or vehicle list PDF (as emailed, from the stored notice). */
+async function openPdf(tenantId: string, noticeId: string, kind: "invoice" | "vehicle-list") {
+  const tab = window.open("", "_blank");
+  const res = await fetch(`/api/v1/billing/notices/${noticeId}/${kind}.pdf`, {
+    headers: { "X-Tenant-Id": tenantId },
+  });
+  if (!res.ok) {
+    tab?.close();
+    return;
+  }
+  const url = URL.createObjectURL(await res.blob());
+  if (tab) tab.location.href = url;
+  else window.location.href = url;
 }
 
 /** Today in the building's time zone as "YYYY-MM-DD", for the paid-on date default. */

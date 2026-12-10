@@ -131,7 +131,7 @@
   notice total stays the sum of the lines the customer sees. The recheck (US-13) uses the
   same function, so stored and recomputed lines agree.
 
-### 13. Lines are never edited by hand; a draft is made again from the source data
+### 13. Lines are never edited by hand; a draft is made again from the source data (amended 10 Dec 2026)
 
 - Context: question 3 and open point 5 ("Edit lines" in the mock).
 - Options: (A) no editing: fix the allocation, card fee or rate card and make the notice
@@ -144,6 +144,19 @@
 - Limit: a draft of a company that no longer has a space or card fee in the month is not
   revisited by "Make notices"; staff leave it unapproved. Removing such drafts is left for
   later.
+- Amended 10 Dec 2026 (payment-notice review, `docs/reviews/payment-notices-review-2026-12-10.md`
+  5.1 to 5.5): "Edit lines" (A2) was built after this decision and is kept, so the decision is
+  now B/C with these rules:
+  - Staff may edit, add and delete lines of a notice not sent yet (draft, approved, failed,
+    or a proposed correction). Each line is checked: a parking line has a vehicle type and a
+    unit, any other line has neither; amounts are whole VND, not negative (no credit lines:
+    correct the amount instead); VAT is 0 to 99%. A new line may be "other" (a one-off charge).
+  - Saving an edit on an approved or failed notice sends it back for approval (a notice to
+    draft, a correction to proposed): nothing is sent that no one approved.
+  - Edited lines carry `details.manual`; the notice is "Manually adjusted". "Make notices"
+    leaves such a draft alone, and Sync / Out of sync do not compare it with parking (it is
+    listed as "Hand-edited" for staff to check). Every save is audited with the status change.
+  - A sent notice is still never edited: create a correction and edit that.
 
 ## Open points for the backend phase
 

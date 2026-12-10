@@ -46,8 +46,16 @@ NOT_IN_FORCE = "status NOT IN ('proposed', 'superseded')"
 
 # Allowed values for notice line type.
 # DC-78: office rent and service charge from Office spaces' room leases.
-LINE_TYPES = ("allocation", "card_fee", "office_rent", "office_service")
+# "other": a charge staff add by hand that is none of the above (migration 0044).
+LINE_TYPES = ("allocation", "card_fee", "office_rent", "office_service", "other")
 OFFICE_LINE_TYPES = ("office_rent", "office_service")
+
+# What kind of line it is decides which of vehicle_type / billing_unit it has (migration 0044).
+LINE_KIND = (
+    "(line_type = 'allocation' AND vehicle_type IN ('car', 'scooter') "
+    "AND billing_unit IN ('full_month', 'half_month')) "
+    "OR (line_type <> 'allocation' AND vehicle_type IS NULL AND billing_unit IS NULL)"
+)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -110,6 +118,15 @@ class Notice(TenantRow, Base):
             postgresql_where=text(NOT_IN_FORCE),
             sqlite_where=text(NOT_IN_FORCE),
         ),
+        # Notice numbers are unique per tenant (migration 0044).
+        Index(
+            "uq_billing_notices_tenant_id_notice_number",
+            "tenant_id",
+            "notice_number",
+            unique=True,
+            postgresql_where=text("notice_number IS NOT NULL"),
+            sqlite_where=text("notice_number IS NOT NULL"),
+        ),
         # At most one open (proposed) correction per notice (US-14).
         Index(
             "uq_billing_notices_open_correction",
@@ -162,6 +179,11 @@ class Notice(TenantRow, Base):
     proposed_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Invoice date and due date (Vietnam dates), set once when the notice is first sent and
+    # never rebuilt, so a resend or reprint shows the same dates (migration 0044).
+    issued_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+
     # Date when the customer marked this notice as paid (C1); NULL if unpaid.
     paid_at: Mapped[date | None] = mapped_column(Date, nullable=True)
 
@@ -197,15 +219,9 @@ class NoticeLine(TenantRow, Base):
             ondelete="RESTRICT",
         ),
         CheckConstraint(_in("line_type", LINE_TYPES), name="ck_billing_notice_lines_line_type"),
-        # vehicle_type and billing_unit are required for allocation lines, NULL for card_fee.
-        CheckConstraint(
-            "line_type = 'card_fee' OR vehicle_type IN ('car', 'scooter')",
-            name="ck_billing_notice_lines_vehicle_type",
-        ),
-        CheckConstraint(
-            "line_type = 'card_fee' OR billing_unit IN ('full_month', 'half_month')",
-            name="ck_billing_notice_lines_billing_unit",
-        ),
+        # An allocation line has a vehicle type and a billing unit; any other line has neither
+        # (migration 0044, which replaced two overlapping pairs of checks that let NULL through).
+        CheckConstraint(LINE_KIND, name="line_kind"),
         CheckConstraint("amount >= 0", name="amount_non_negative"),
         CheckConstraint("vat_amount >= 0", name="vat_amount_non_negative"),
         CheckConstraint("total >= 0", name="total_non_negative"),
@@ -227,6 +243,14 @@ class NoticeLine(TenantRow, Base):
 
     # DC-78: the room lease an office line charges for (Office spaces); NULL otherwise.
     source_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
+
+    # What the line was made from, frozen with the notice (migration 0044): for an allocation
+    # line the plates, owner, brand, card, space and dates; for a card fee the old and new card;
+    # {"manual": true} on a line staff added or changed by hand. NULL on lines made before.
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    # Order of the line on its notice (lines of one notice share one created_at).
+    position: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Base charge before VAT (Thành tiền), in whole VND.
     amount: Mapped[int] = mapped_column(BigInteger)
