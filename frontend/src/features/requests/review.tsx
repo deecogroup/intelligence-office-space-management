@@ -521,7 +521,9 @@ function ReviewChange(props: ScreenProps) {
             ? n === 1
               ? `Found from the plate ${formatPlate(found.rows[0].plate)} in the email.`
               : `Found ${n} vehicles from the plates in the email: ${found.rows.map((r) => formatPlate(r.plate)).join(", ")}.`
-            : found.by === "owner"
+            : found.by === "space"
+              ? `Found from the space number${n === 1 ? "" : "s"} (${found.rows.map((r) => r.space_number).join(", ")}) in the email.`
+              : found.by === "owner"
               ? `Found from the owner's name${n === 1 ? "" : "s"} (${found.rows.map((r) => r.member_name).join(", ")}) in the email.`
               : found.by === "sender"
                 ? `The email names no vehicle; ${found.rows[0].member_name ?? "the sender"} has one space, so it is that one.`
