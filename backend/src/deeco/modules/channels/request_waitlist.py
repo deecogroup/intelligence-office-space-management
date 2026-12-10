@@ -52,6 +52,9 @@ VEHICLE_DROPPED_REASON = "Yêu cầu không còn xe này."
 # DC-80 withdrew a queued request that changed to several vehicles; such a request joins
 # again now, like one whose vehicle type changed or whose vehicle was dropped.
 SEVERAL_VEHICLES_REASON = "Yêu cầu đã đổi sang nhiều xe: nhân viên xử lý."
+# US-31: the customer no longer wants the request. Not automatic: a request that asks again
+# later is left to staff.
+CUSTOMER_WITHDREW_REASON = "Khách hàng không còn nhu cầu."
 _AUTOMATIC_REASONS = {
     VEHICLE_DROPPED_REASON,
     SEVERAL_VEHICLES_REASON,
@@ -339,6 +342,26 @@ def leave_approved(
             )
             done.append(entry.id)
     return done
+
+
+def leave_all(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, reason: str, actor: str
+) -> list[uuid.UUID]:
+    """Every entry of the request still in a queue leaves it as `withdrawn` (US-31: the
+    customer withdrew the request). An entry another request links too (the customer was
+    already on the queue from it) stays. Flushes; the caller commits."""
+    shared = set(
+        session.scalars(
+            select(RequestWaitlistEntry.entry_id).where(
+                RequestWaitlistEntry.tenant_id == tenant_id,
+                RequestWaitlistEntry.request_id != request_id,
+            )
+        )
+    )
+    found = [e for e in active(entries(session, tenant_id, request_id)) if e.id not in shared]
+    for entry in found:
+        _leave(session, tenant_id, request_id, entry, reason, actor)
+    return [e.id for e in found]
 
 
 # Helpers

@@ -350,6 +350,22 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   button once the customer confirmed, and Customer confirmed opens Approve allocation. `run_worker`: a friendly reminder 4 working
   hours before the end (`hold-reminder:`), Parking's `expire_holds` at the end, then
   `templates.hold_released` (`hold-released:`) and `closed_no_reply` if still `space_held`.
+- Customer withdraws (US-31 #91, `withdrawal.py`): `analyze_request.v6` returns
+  `withdrawn` (the latest email takes back what the thread asked for: "không cần nữa",
+  "please cancel my request"); `llm.analyze_request` drops it without a thread, so a first
+  email that says "cancel" stays `cancel_space`. It follows the latest email
+  (`Extracted.withdrawn`, not kept by `merge`). A hold `decline` (US-24) while spaces are
+  held counts too (`service.customer_withdrew`, `RequestRead.withdrawn`, open requests
+  only). Drafting writes no automatic draft for it and moves it to `needs_review` (history
+  reason `customer_withdrew`); staff may still draft by hand. Staff "Close as withdrawn"
+  (`POST /requests/{id}/withdraw`, `close_withdrawn`) sends `templates.request_withdrawn`
+  (thank you, closed, email the mailbox — the request's channel account address — to ask
+  again; key `withdrawn:<request>:<message>`), then in one transaction releases held spaces
+  (`declined`), takes the request's entries off the waitlist
+  (`request_waitlist.leave_all`, reason `CUSTOMER_WITHDREW_REASON`, not automatic: a
+  request that asks again is left to staff; an entry another request links stays) and
+  closes it (`closed`, `status_reason` `customer_withdrew`, audit `close_withdrawn`). A
+  failed send changes nothing; a closed request is refused.
 - Vehicle owner (DC-41, `analyze_request.v5`): the AI reads the owner's email
   (`owner_email`, grounded, lower case) and `owner_is_sender` (the email says the vehicle is
   the sender's own: "for me", "my car", "xe của tôi"), per vehicle too. New space needs the
@@ -430,7 +446,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   still a request. A new kind of staff email: add its key prefix there.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08), `service.space_held_email` (US-09) and `holds.py` (US-24
-  reminder and release), except the automatic AI reply (DC-41, `auto_reply.py`).
+  reminder and release), except the automatic AI reply (DC-41, `auto_reply.py`). The
+  closing email for a withdrawn request (US-31) is a fixed template too, sent when staff
+  close it.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
   one email per idempotency key (`outbound_messages`). The key is claimed and committed
   before the provider call; `sent` is final, `failed` may be sent again, `unknown` (answer
