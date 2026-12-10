@@ -272,8 +272,17 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   builds the proposal from the request's checked details, on request and never stored: new
   plate looked up in Directory (or the vehicle to create), the holder's space (staff choose
   with `allocation_id` when there are several), `check_permission`, and Parking's
-  `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
-  `change_vehicle`; the request status is not changed there (sending, US-17, does it).
+  `preview_vehicle_change`; `steps` lists what is left. Staff approve and send in one step
+  (#94, as New space does, US-07): `vehicle_change.approve_and_send`
+  (`POST /requests/{id}/vehicle-change/approve`) checks the space is one this request's
+  proposal offers, saves Parking's `change_vehicle` with `source_request_id`, then sends the
+  confirmation staff checked through `replying.send_staff_reply` (outcome `sent` by default,
+  one email per `idempotency_key`). A failed send keeps the change and returns `sent: false`
+  with `send_error`; approving again with the same key changes nothing twice and sends once.
+  The confirmation is Parking's `vehicle_change_draft`, built by code and shown before
+  approving (`preview_vehicle_change(...).drafts`), never written by the AI. The review page
+  approves each vehicle through Parking, then sends one reply with every confirmation.
+  A change from the admin portal (no request) sends nothing.
   A new plate not in Directory is for the owner the email names (`owner_email`, else the
   full name), when that is an active member of the sender's company: their space, and the
   vehicle to create under them (#85). The permission is checked on the vehicle now on that
