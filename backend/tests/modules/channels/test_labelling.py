@@ -114,7 +114,7 @@ def test_ai_result_is_stored_per_message_with_model_and_version(
     read = service.get_request(session, account.tenant_id, request_id)
     assert row.message_id == read.messages[0].id
     assert (row.status, row.trigger, row.type) == ("ok", "ingest", "new_space")
-    assert row.prompt_version == "analyze_request.v6"
+    assert row.prompt_version == "analyze_request.v7"
     assert row.model
     # The model's own answer, before the checks, and the checked details.
     assert row.output["plate_text"] == "59X1-123.45"

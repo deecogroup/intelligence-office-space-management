@@ -365,7 +365,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   email that says "cancel" stays `cancel_space`. It follows the latest email
   (`Extracted.withdrawn`, not kept by `merge`). A hold `decline` (US-24) while spaces are
   held counts too (`service.customer_withdrew`, `RequestRead.withdrawn`, open requests
-  only). Drafting writes no automatic draft for it and moves it to `needs_review` (history
+  only). On a Cancel space request, asking to cancel is the request itself (`analyze_request.v7`):
+  only keeping the space after all is a withdrawal, and code drops `withdrawn` when the reply
+  gives the date the space stops (`llm.analyze_request`). Drafting writes no automatic draft for it and moves it to `needs_review` (history
   reason `customer_withdrew`); staff may still draft by hand. Staff "Close as withdrawn"
   (`POST /requests/{id}/withdraw`, `close_withdrawn`) sends `templates.request_withdrawn`
   (thank you, closed, email the mailbox — the request's channel account address — to ask

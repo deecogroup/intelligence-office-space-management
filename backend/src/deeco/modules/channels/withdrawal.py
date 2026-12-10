@@ -1,8 +1,8 @@
 """US-31 (#91): close a request the customer no longer wants.
 
 The AI reads each customer reply for a withdrawal (`Extracted.withdrawn`,
-`analyze_request.v6`); a `decline` answer to spaces held for the request (US-24) counts
-too. Both are suggestions: drafting writes no reply for such a request
+`analyze_request.v6`, v7 for a cancellation's reply); a `decline` answer to spaces held for
+the request (US-24) counts too. Both are suggestions: drafting writes no reply for such a request
 (`drafting.draft_request`), so it waits with staff, and `RequestRead.withdrawn` tells them.
 
 Staff confirm with `close_withdrawn` (`POST /requests/{id}/withdraw`): code sends the fixed

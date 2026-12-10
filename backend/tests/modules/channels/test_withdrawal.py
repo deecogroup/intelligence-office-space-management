@@ -83,6 +83,48 @@ def test_withdrawn_is_read_only_on_a_reply(session: Session) -> None:
     assert reply.extracted.withdrawn is True
 
 
+def test_a_cancellation_reply_with_its_end_date_is_not_a_withdrawal(session: Session) -> None:
+    # "Dạ xe 51A-123.45, hủy giúp em từ 01/01/2027": the reply goes on with the
+    # cancellation, even when the model reads "hủy" as taking the request back.
+    thread = [llm.PriorMessage("in", "Em muốn hủy chỗ đỗ ô tô ạ.")]
+    body = "Dạ xe 51A-123.45, anh chị hủy giúp em từ 01/01/2027 ạ."
+    reply, _ = analyze(
+        session,
+        FixedTransport(
+            answer(
+                type="cancel_space",
+                plate_text="51A-123.45",
+                start_date_text=None,
+                end_date_text="01/01/2027",
+                withdrawn=True,
+            )
+        ),
+        body=body,
+        thread_context=thread,
+        fixed_type="cancel_space",
+    )
+    assert reply.extracted.withdrawn is False
+
+
+def test_a_cancellation_taken_back_is_still_a_withdrawal(session: Session) -> None:
+    reply, _ = analyze(
+        session,
+        FixedTransport(
+            answer(
+                type="cancel_space",
+                plate_text=None,
+                start_date_text=None,
+                end_date_text=None,
+                withdrawn=True,
+            )
+        ),
+        body="Sorry, please don't cancel it. We will keep the space after all.",
+        thread_context=[llm.PriorMessage("in", "Please cancel our car parking space.")],
+        fixed_type="cancel_space",
+    )
+    assert reply.extracted.withdrawn is True
+
+
 def test_mock_reads_a_withdrawal_only_in_a_thread() -> None:
     def withdrawn(body: str, thread: bool) -> bool:
         prior = [llm.PriorMessage("in", "Register a car space please.")] if thread else []

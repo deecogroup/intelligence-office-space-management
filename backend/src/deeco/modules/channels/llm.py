@@ -321,7 +321,7 @@ def _tool_input(response: Any, tool_name: str) -> tuple[dict, str | None]:
 # analyze_request (US-03, US-04, US-06)
 
 ANALYZE_TASK = "analyze_request"
-ANALYZE_PROMPT_VERSION = "analyze_request.v6"
+ANALYZE_PROMPT_VERSION = "analyze_request.v7"
 
 
 @cache
@@ -494,6 +494,14 @@ def analyze_request(
     if output.withdrawn and not thread_context:
         # US-31: only a reply can take a request back; a first email that says "cancel" is
         # a request of its own (`cancel_space`).
+        output = output.model_copy(update={"withdrawn": False})
+    if (
+        output.withdrawn
+        and output.type == "cancel_space"
+        and (output.end_date_text or output.relative_end_date)
+    ):
+        # A cancellation's reply that gives the date the space stops goes on with the
+        # cancellation; it does not take it back ("hủy giúp em từ 01/01" read as withdrawn).
         output = output.model_copy(update={"withdrawn": False})
     extracted = analysis.check(output, source_text, today)
     if result.log is not None:
