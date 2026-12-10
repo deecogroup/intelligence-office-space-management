@@ -26,6 +26,7 @@ from deeco.modules.channels import (
     service,
     stall_guide,
     vehicle_change,
+    withdrawal,
 )
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
 from deeco.modules.channels.analysis import REQUEST_TYPES
@@ -59,6 +60,8 @@ from deeco.modules.channels.schemas import (
     StaffRecipientsRead,
     StallGuide,
     UnblockResult,
+    VehicleChangeApproval,
+    VehicleChangeApproveInput,
     VehicleChangeProposal,
 )
 from deeco.modules.channels.statuses import STATUSES
@@ -429,9 +432,32 @@ def propose_vehicle_change(
 ) -> VehicleChangeProposal:
     """The vehicle change a Change vehicle email proposes (US-10): the new plate found in
     Directory, the customer's space, the card and what is left for staff. Saves nothing;
-    staff approve with `POST /parking/allocations/{allocation_id}/vehicle-change`."""
+    staff approve with `POST /requests/{request_id}/vehicle-change/approve`."""
     return vehicle_change.propose(
         session, tenant_id, request_id, allocation_id=allocation_id, card_action=card_action
+    )
+
+
+@router.post("/{request_id}/vehicle-change/approve")
+def approve_vehicle_change(
+    request_id: uuid.UUID,
+    data: VehicleChangeApproveInput,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> VehicleChangeApproval:
+    """Approve the vehicle change and send the confirmation (#94), as New space does. The
+    change is saved before the reply is sent; a failed send keeps it and says so (`sent`
+    false), and the same call again only sends. A past date or an unverified plate needs
+    its `confirm_*` flag (422 `confirmation_required`)."""
+    return vehicle_change.approve_and_send(
+        session,
+        tenant_id,
+        request_id,
+        data,
+        actor=user.id,
+        adapter_for=_mailboxes(request),
     )
 
 
@@ -484,6 +510,21 @@ def handle_manually(
 ) -> RequestRead:
     """Close a request dealt with outside the app (US-17); the note is required."""
     return replying.handle_manually(session, tenant_id, request_id, note=data.note, actor=user.id)
+
+
+@router.post("/{request_id}/withdraw")
+def close_withdrawn(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    request: Request,
+) -> RequestRead:
+    """The customer no longer wants the request (US-31): send the closing email (thank you,
+    write to the mailbox to ask again), release held spaces, leave the waitlist, close."""
+    return withdrawal.close_withdrawn(
+        session, tenant_id, request_id, actor=user.id, adapter_for=_mailboxes(request)
+    )
 
 
 @router.get("/{request_id}/approval")

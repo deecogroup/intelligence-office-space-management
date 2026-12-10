@@ -406,11 +406,13 @@ def preview_vehicle_change(
     effective_date: date,
     new_vehicle_id: uuid.UUID | None = None,
     card_action: CardAction = "keep",
+    new_card_id: uuid.UUID | None = None,
 ) -> VehicleChangePreview:
     """The review screen before staff approve a vehicle change (US-10): old and new
-    vehicle, the card and the cards in stock, and why it cannot be approved. Saves nothing."""
+    vehicle, the card and the cards in stock, why it cannot be approved, and the
+    confirmation approving would send (#94). Saves nothing."""
     return service.preview_vehicle_change(
-        session, tenant_id, allocation_id, new_vehicle_id, effective_date, card_action
+        session, tenant_id, allocation_id, new_vehicle_id, effective_date, card_action, new_card_id
     )
 
 

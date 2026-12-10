@@ -156,6 +156,9 @@ class AnalyzeOutput(BaseModel):
     vehicle_counts: list[VehicleCountOutput] = Field(default_factory=list)
     # analyze_request.v4: each vehicle's details when there are several. Empty before v4.
     vehicles: list[VehicleOutput] = Field(default_factory=list)
+    # analyze_request.v6 (US-31): the latest email takes back what the thread asked for.
+    # A suggestion: staff close the request. False before v6.
+    withdrawn: bool = False
 
 
 class VehicleCount(BaseModel):
@@ -229,6 +232,10 @@ class Extracted(BaseModel):
     # A reply gave other vehicles than the request asked for (one missing, or more than
     # asked): the draft asks the customer to confirm the number of vehicles.
     count_check: "CountCheck | None" = None
+    # US-31: the latest customer email says they no longer want the request (the AI's
+    # reading, only on a reply in a thread). No ordinary reply is written; staff close it.
+    # Follows the latest email: a later email that asks again clears it (`merge`).
+    withdrawn: bool = False
 
 
 class CountCheck(BaseModel):
@@ -429,6 +436,7 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
         unclear=output.unclear,
         not_found=list(dict.fromkeys(not_found)),
         vehicles=vehicles,
+        withdrawn=output.withdrawn,
     )
     # The union of the model's list and the code's table, so a forgetful model cannot hide
     # a gap. A field the model listed but the email has is not missing.

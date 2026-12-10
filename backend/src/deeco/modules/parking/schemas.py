@@ -728,6 +728,9 @@ class VehicleChangePreview(BaseModel):
     # Why, for code (#95): "other_owner", "other_type", "before_current", "vehicle_busy"...
     blocked_code: str | None = None
     warnings: list[ChangeWarning]
+    # The confirmation approving would send, the holder's language first (#94). Empty
+    # without a new vehicle or when the change is blocked.
+    drafts: list[ConfirmationDraft] = []
 
 
 class VehicleChangeRead(BaseModel):

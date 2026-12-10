@@ -359,6 +359,9 @@ export type RequestDetail = {
   assigned_group: AssignedGroup | null;
   assigned_at: string | null;
   handback_note: string | null;
+  /** US-31: the AI read the latest email as the customer no longer wanting the request
+   * (or declining the spaces held). No reply was sent; staff close it as withdrawn. */
+  withdrawn: boolean;
   ai_results: AiResult[];
   corrections: LabelCorrection[];
   drafts: ReplyDraft[];
