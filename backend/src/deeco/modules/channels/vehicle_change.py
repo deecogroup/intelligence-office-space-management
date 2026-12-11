@@ -41,6 +41,7 @@ from deeco.modules.channels.schemas import (
     VehicleChangeApproval,
     VehicleChangeApproveInput,
     VehicleChangeProposal,
+    VehicleChangeQuestion,
     VehicleChangeRefusal,
 )
 from deeco.modules.channels.vehicle_questions import (
@@ -48,8 +49,9 @@ from deeco.modules.channels.vehicle_questions import (
     _has_words,
     _plain,
     match_vehicles,
+    written_vehicles,
 )
-from deeco.modules.channels.vehicle_refusal import refusal_drafts
+from deeco.modules.channels.vehicle_refusal import refusal_drafts, same_vehicle_drafts
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import CardAction, VehicleChange, VehicleSummary
@@ -83,6 +85,11 @@ def propose(
     effective, effective_text, candidates = _effective_date(extracted, steps)
     # #95: why code refuses the change, the first reason found; the customer is told it.
     refusals: list[RefusalReason] = []
+    # #97: the space the customer named (or staff picked) that is not the holder's; the
+    # refusal names it, as the customer wrote it.
+    refused_space: str | None = None
+    # #97: the space the "new" plate is already on; the reply asks for the new plate.
+    same_space: str | None = None
 
     def proposal(**fields) -> VehicleChangeProposal:
         values = {
@@ -101,8 +108,21 @@ def propose(
             "done_changes": parking.list_request_vehicle_changes(session, tenant_id, request.id),
             **fields,
         }
-        refusal = _refusal(session, tenant_id, request, refusals, values) if refusals else None
-        return VehicleChangeProposal(**values, steps=steps, ready=not steps, refusal=refusal)
+        refusal = (
+            _refusal(session, tenant_id, request, refusals, values, space=refused_space)
+            if refusals
+            else None
+        )
+        question = None
+        if same_space and refusal is None and not values["done_changes"]:
+            # Not after this request's own change: then the plate is on the space because
+            # staff approved it, and the request shows it as done (DC-88).
+            question = _same_vehicle_question(
+                session, tenant_id, request, plate.text if plate else "", same_space
+            )
+        return VehicleChangeProposal(
+            **values, steps=steps, ready=not steps, refusal=refusal, question=question
+        )
 
     if request.member_id is None:
         steps.insert(
@@ -161,6 +181,25 @@ def propose(
         )
         refusals.append("not_holders_vehicle")
         return proposal(new_vehicle=_summary(new_vehicle), permission=permission)
+    if new_vehicle is not None and not refusals:
+        # #97: the vehicle is in Directory and its owner holds a space, but the email names
+        # (or staff picked) a space of someone else: putting it there would be a transfer,
+        # whoever asks, an administrator included. Refused; never "already on the space".
+        elsewhere = _space_elsewhere(session, request, allocations, allocation_id, extracted)
+        if elsewhere is not None:
+            refused_space = elsewhere.space_number
+            steps.append(
+                _step(
+                    "blocked",
+                    f"Email nói chỗ {elsewhere.space_number}, nhưng xe {new_vehicle.plate_raw} "
+                    f"thuộc {new_vehicle.member.full_name}, không phải người giữ chỗ này. Đổi "
+                    "sang xe của người khác là chuyển nhượng chỗ, chưa hỗ trợ.",
+                )
+            )
+            refusals.append("not_holders_vehicle")
+            return proposal(
+                new_vehicle=_summary(new_vehicle), permission=permission, allocations=allocations
+            )
     if allocation_id is None and len(allocations) > 1:
         named = match_vehicles(
             allocations, _customer_texts(session, request), extracted, new_plate_read=True
@@ -201,6 +240,7 @@ def propose(
         # DC-84: the "new" plate is the vehicle on the space now. Either the change was just
         # approved, or the email gave the plate in use: say which to check, not only that
         # Parking refuses it.
+        same_space = chosen.space_number
         steps.append(
             _step(
                 "same_vehicle",
@@ -283,8 +323,13 @@ def approve_and_send(
         raise BusinessRuleError("Chỉ yêu cầu Đổi xe mới duyệt đổi xe.")
     if request.status_group == statuses.GROUP_CLOSED:
         raise BusinessRuleError("This request is closed. A new customer message reopens it.")
-    # Raises when the space is not the holder's this request is about.
-    propose(session, tenant_id, request_id, allocation_id=data.allocation_id)
+    # Raises when the space is not one this request is about; a change code refuses (#95,
+    # #97: a space of someone else) is never saved, whatever Parking would say.
+    proposed = propose(session, tenant_id, request_id, allocation_id=data.allocation_id)
+    if proposed.refusal is not None:
+        raise BusinessRuleError(
+            "Code refuses this change: send the refusal to the customer instead of approving."
+        )
     change = parking.change_vehicle(
         session,
         tenant_id,
@@ -364,6 +409,47 @@ def _held_by(session: Session, tenant_id: uuid.UUID, member_id: uuid.UUID, today
     return [r for r in rows if r.member_id == member_id]
 
 
+def _space_elsewhere(
+    session: Session,
+    request: Request,
+    allocations,
+    allocation_id: uuid.UUID | None,
+    extracted: Extracted | None,
+):
+    """#97: the space of the sender's company, not the holder's, that staff picked or the
+    newest email that names spaces names (by number or by the plate on it), when it names
+    none of the holder's. None when the change is about the holder's own space."""
+    held = {a.allocation_id for a in allocations}
+    if allocation_id is not None:
+        if allocation_id in held:
+            return None
+        return next(
+            (r for r in _company_rows(session, request) if r.allocation_id == allocation_id),
+            None,
+        )
+    named = written_vehicles(
+        _company_rows(session, request),
+        _customer_texts(session, request),
+        extracted,
+        new_plate_read=True,
+    )
+    if not named or any(r.allocation_id in held for r in named):
+        return None
+    return named[0]
+
+
+def _company_rows(session: Session, request: Request):
+    """The spaces of the sender's company held now or later, from Parking's
+    `list_vehicles`."""
+    sender = directory.get_member(session, request.tenant_id, request.member_id)
+    if sender is None:
+        return []
+    rows = parking.list_vehicles(
+        session, request.tenant_id, on_date=parking.tenant_today(), limit=10_000
+    )
+    return [r for r in rows if r.company_id == sender.company_id]
+
+
 def _choose(allocations, allocation_id: uuid.UUID | None, steps: list[ProposalStep]):
     if allocation_id is not None:
         chosen = next((a for a in allocations if a.allocation_id == allocation_id), None)
@@ -395,13 +481,22 @@ _CUSTOMER_REFUSALS: dict[str, RefusalReason] = {
 
 
 def _refusal(
-    session: Session, tenant_id: uuid.UUID, request: Request, refusals, values
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: Request,
+    refusals,
+    values,
+    *,
+    space: str | None = None,
 ) -> VehicleChangeRefusal:
-    """The first refusal, with the reply to the sender drafted by code (#95)."""
+    """The first refusal, with the reply to the sender drafted by code (#95). `space`: the
+    space the refusal is about when it is not one of the holder's (#97)."""
     reason = refusals[0]
     chosen = next(
         (a for a in values["allocations"] if a.allocation_id == values["allocation_id"]), None
     )
+    if space is None and chosen is not None:
+        space = chosen.space_number
     review = values["review"]
     new_vehicle = values["new_vehicle"]
     plate = values["plate"].text if values["plate"] else (new_vehicle.plate if new_vehicle else "")
@@ -413,11 +508,27 @@ def _refusal(
             language=request.language,
             name=sender.full_name if sender else "",
             plate=plate,
-            space=chosen.space_number if chosen else None,
+            space=space,
             space_type=_value(review.allocation.vehicle_type) if review else None,
             vehicle_type=_value(review.new_vehicle.vehicle_type)
             if review and review.new_vehicle
             else None,
+        ),
+    )
+
+
+def _same_vehicle_question(
+    session: Session, tenant_id: uuid.UUID, request: Request, plate: str, space: str
+) -> VehicleChangeQuestion:
+    """#97: the reply that asks for the new plate, drafted by code."""
+    sender = directory.get_members(session, tenant_id, [request.member_id]).get(request.member_id)
+    return VehicleChangeQuestion(
+        reason="same_vehicle",
+        drafts=same_vehicle_drafts(
+            language=request.language,
+            name=sender.full_name if sender else "",
+            plate=plate,
+            space=space,
         ),
     )
 
