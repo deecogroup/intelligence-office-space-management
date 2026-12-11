@@ -66,6 +66,8 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   spans the allocation's dates (create, date fixes, end and void keep it in step). Since 0017
   an allocation may hold one active card plus locked ones of earlier vehicles: an active card
   always carries the allocation's current vehicle. Effective date: today or earlier only.
+  `preview_vehicle_change` gives `blocked_code` with `blocked_reason` (#95), so Channels
+  tells the customer why without reading staff's text.
   The new history row keeps `source_request_id` (the request staff approved it from, NULL
   from the admin portal) and `card_action` (0043, DC-88); `list_request_vehicle_changes`
   (read only) gives Channels the changes of one request, voided allocations left out.

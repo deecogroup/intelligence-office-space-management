@@ -37,9 +37,11 @@ from deeco.modules.channels.schemas import (
     ChannelAccountRead,
     NewVehicleSuggestion,
     ProposalStep,
+    RefusalReason,
     VehicleChangeApproval,
     VehicleChangeApproveInput,
     VehicleChangeProposal,
+    VehicleChangeRefusal,
 )
 from deeco.modules.channels.vehicle_questions import (
     _customer_texts,
@@ -47,6 +49,7 @@ from deeco.modules.channels.vehicle_questions import (
     _plain,
     match_vehicles,
 )
+from deeco.modules.channels.vehicle_refusal import refusal_drafts
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import CardAction, VehicleChange, VehicleSummary
@@ -78,6 +81,8 @@ def propose(
     plate = extracted.plate if extracted else None
     brand_model = extracted.vehicle_model if extracted else None
     effective, effective_text, candidates = _effective_date(extracted, steps)
+    # #95: why code refuses the change, the first reason found; the customer is told it.
+    refusals: list[RefusalReason] = []
 
     def proposal(**fields) -> VehicleChangeProposal:
         values = {
@@ -96,7 +101,8 @@ def propose(
             "done_changes": parking.list_request_vehicle_changes(session, tenant_id, request.id),
             **fields,
         }
-        return VehicleChangeProposal(**values, steps=steps, ready=not steps)
+        refusal = _refusal(session, tenant_id, request, refusals, values) if refusals else None
+        return VehicleChangeProposal(**values, steps=steps, ready=not steps, refusal=refusal)
 
     if request.member_id is None:
         steps.insert(
@@ -123,6 +129,9 @@ def propose(
         )
         if not permission.allowed:
             steps.append(_step("not_authorised", permission.reason or "Không được phép."))
+            refusals.append(
+                "not_in_company" if permission.code == "vehicle_not_in_company" else "not_allowed"
+            )
 
     # Whose space: the new vehicle's owner when the sender may ask for that vehicle (their
     # own, or any of the company's for an administrator); otherwise the sender's own, and
@@ -150,6 +159,7 @@ def propose(
                 "chỗ, chưa hỗ trợ.",
             )
         )
+        refusals.append("not_holders_vehicle")
         return proposal(new_vehicle=_summary(new_vehicle), permission=permission)
     if allocation_id is None and len(allocations) > 1:
         named = match_vehicles(
@@ -168,6 +178,7 @@ def propose(
         )
         if not permission.allowed:
             steps.append(_step("not_authorised", permission.reason or "Không được phép."))
+            refusals.append("not_allowed")
 
     to_create = None
     if plate is not None and new_vehicle is None:
@@ -209,6 +220,8 @@ def propose(
         )
         if review.blocked_reason and new_vehicle is not None:
             steps.append(_step("blocked", review.blocked_reason))
+            if review.blocked_code in _CUSTOMER_REFUSALS:
+                refusals.append(_CUSTOMER_REFUSALS[review.blocked_code])
         for warning in review.warnings:
             if warning.code != "unverified_plate":  # already a step from the email's plate
                 steps.append(_step("confirm", warning.message))
@@ -371,6 +384,46 @@ def _choose(allocations, allocation_id: uuid.UUID | None, steps: list[ProposalSt
         )
         return None
     return allocations[0]
+
+
+# Parking's reasons that are the customer's to hear (#95); the others (a date, the card
+# stock, a vehicle already on another space) are staff's to sort out first.
+_CUSTOMER_REFUSALS: dict[str, RefusalReason] = {
+    "other_owner": "not_holders_vehicle",
+    "other_type": "other_type",
+}
+
+
+def _refusal(
+    session: Session, tenant_id: uuid.UUID, request: Request, refusals, values
+) -> VehicleChangeRefusal:
+    """The first refusal, with the reply to the sender drafted by code (#95)."""
+    reason = refusals[0]
+    chosen = next(
+        (a for a in values["allocations"] if a.allocation_id == values["allocation_id"]), None
+    )
+    review = values["review"]
+    new_vehicle = values["new_vehicle"]
+    plate = values["plate"].text if values["plate"] else (new_vehicle.plate if new_vehicle else "")
+    sender = directory.get_members(session, tenant_id, [request.member_id]).get(request.member_id)
+    return VehicleChangeRefusal(
+        reason=reason,
+        drafts=refusal_drafts(
+            reason,
+            language=request.language,
+            name=sender.full_name if sender else "",
+            plate=plate,
+            space=chosen.space_number if chosen else None,
+            space_type=_value(review.allocation.vehicle_type) if review else None,
+            vehicle_type=_value(review.new_vehicle.vehicle_type)
+            if review and review.new_vehicle
+            else None,
+        ),
+    )
+
+
+def _value(kind) -> str:
+    return getattr(kind, "value", kind)
 
 
 def _summary(vehicle) -> VehicleSummary:

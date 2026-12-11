@@ -295,6 +295,14 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`parking.list_request_vehicle_changes`) lists what was approved from this request (space,
   old and new vehicle, card action, date, who, when). The staff app shows those as done; a
   change made in the admin portal or from another request is never listed.
+  A refused change (#95) carries `refusal`: the first reason the customer must hear
+  (`not_in_company` from the permission check, `not_allowed`, `not_holders_vehicle` from the
+  DC-84 transfer step or Parking's `other_owner`, `other_type` from Parking's `blocked_code`)
+  and a reply in both languages from `vehicle_refusal.py`, the customer's first. It names
+  only the customer's plate and space, never the other member or company (PDPL). Staff's
+  own blocks (a date, card stock, a vehicle on another space) are not a refusal. The review
+  page reads the proposal for the space staff picked (one vehicle only): its red steps block
+  Approve, and "Refuse and send reply" sends the edited reply (`/reply`, outcome `sent`).
 - Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now and
   the space numbers (#87: "C1-02", "c1 02" or "C102"; a number with no letter is not looked
   for) in the emails, else an owner's name, else, for a sender who is a member (not an

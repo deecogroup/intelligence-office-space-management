@@ -3306,6 +3306,7 @@ def preview_vehicle_change(
         suggested_card=stock_cards[0] if stock_cards else None,
         stock_cards=stock_cards,
         blocked_reason=blocked[1] if blocked else None,
+        blocked_code=blocked[0] if blocked else None,
         warnings=warnings,
         drafts=drafts,
     )
