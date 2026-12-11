@@ -414,24 +414,32 @@ function ReviewChange(props: ScreenProps) {
     };
   }, [checkKey, single, tenantId, detail.id]);
   const codeSays = checked && checked.key === checkKey ? checked : null;
+  // Code refuses the change on this row (#95, #97): its reason is the answer, not what the
+  // email lacks. A colleague's plate is parked on their own space, so it is not "missing".
+  const refusedRow = (row: Allocation | null) =>
+    !!row && !!single && row.allocation_id === single.allocation_id && !!codeSays?.refusal;
 
   /** One vehicle change: what it lacks, why it waits, and how to save it. */
   const changePlan = (row: Allocation | null, plate: PlateValue | null, model: string | null): ApprovalPlan => ({
-    missing: [
-      !row && "the vehicle to replace",
-      // A plate parked now is a vehicle being replaced, never the new one.
-      (!plate || parkedPlates.has(plate.normalized)) && "the new plate",
-      !model && "the new brand and model",
-      !changeStart && "the effective date",
-    ].filter((m): m is string => !!m),
+    missing: refusedRow(row)
+      ? []
+      : [
+          !row && "the vehicle to replace",
+          // A plate parked now is a vehicle being replaced, never the new one.
+          (!plate || parkedPlates.has(plate.normalized)) && "the new plate",
+          !model && "the new brand and model",
+          !changeStart && "the effective date",
+        ].filter((m): m is string => !!m),
     blocked:
       row && single && row.allocation_id === single.allocation_id && codeSays?.blocked
         ? codeSays.blocked
-        : row && single && row.allocation_id === single.allocation_id && !codeSays
-          ? CHECKING
-          : changeStart && changeStart > localToday()
-            ? `The change starts on ${formatDate(changeStart)}: approve it on that day.`
-            : null,
+        : refusedRow(row)
+          ? "Code refuses this change: send the reply below instead of approving."
+          : row && single && row.allocation_id === single.allocation_id && !codeSays
+            ? CHECKING
+            : changeStart && changeStart > localToday()
+              ? `The change starts on ${formatDate(changeStart)}: approve it on that day.`
+              : null,
     run: async (confirm) => {
       if (!row || !plate || !changeStart) throw new Error("Not ready.");
       // The new plate may already be in Directory for the owner; else it is added (once).
@@ -827,7 +835,8 @@ function ReviewChange(props: ScreenProps) {
             pickedRows.map((row, i) => {
               const { plate, model } = newFor(row, i);
               if (plate && doneEarlier[plate.normalized]) return null;
-              const plateIsParked = !!plate && parkedPlates.has(plate.normalized);
+              // Refused: the plate is someone else's, parked on their own space, so show it.
+              const plateIsParked = !!plate && parkedPlates.has(plate.normalized) && !refusedRow(row);
               return vehicleBlock(
                 row,
                 i,
