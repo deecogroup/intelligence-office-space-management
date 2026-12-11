@@ -303,6 +303,18 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   own blocks (a date, card stock, a vehicle on another space) are not a refusal. The review
   page reads the proposal for the space staff picked (one vehicle only): its red steps block
   Approve, and "Refuse and send reply" sends the edited reply (`/reply`, outcome `sent`).
+  A vehicle in Directory never moves to someone else's space (#97, decided 2026-12-11),
+  whoever asks, an administrator included: when the newest email that names spaces names
+  only spaces of the sender's company that are not the holder's (by number or by the plate
+  on them, `vehicle_questions.written_vehicles`), or staff pick such a space, the proposal
+  is a `blocked` step with the `not_holders_vehicle` refusal naming that space, never
+  `same_vehicle`. `approve_and_send` refuses any proposal that carries a refusal.
+  When the "new" plate is the vehicle on the holder's space now (`same_vehicle`) and this
+  request has no change of its own (`done_changes` empty), the proposal carries `question`
+  (#97): a reply by code, both languages, customer's first, that says so and asks for the
+  new vehicle's plate, brand and model (`vehicle_refusal.same_vehicle_drafts`). The review
+  page's "Ask and send reply" sends it with outcome `waiting_for_reply`; the box shows only
+  while the request needs staff, and a note replaces it after.
 - Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now and
   the space numbers (#87: "C1-02", "c1 02" or "C102"; a number with no letter is not looked
   for) in the emails, else an owner's name, else, for a sender who is a member (not an

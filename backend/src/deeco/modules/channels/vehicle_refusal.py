@@ -1,4 +1,5 @@
-"""#95: the reply that tells a customer why a vehicle change cannot be done.
+"""#95: the reply that tells a customer why a vehicle change cannot be done; #97: the reply
+that asks for the new plate when the plate given is the one on the space already.
 
 Written by code from the refusal's reason, never by the AI, in Vietnamese and English. It
 names only the customer's own plate and space: never the member or company another plate
@@ -96,3 +97,33 @@ def _en(reason, name, plate, space, space_type, vehicle_type) -> ConfirmationDra
     body = f"Dear {name},\n\n{text}\n\nBest regards,\nBeBee Building Management"
     subject = "About your vehicle change request" + (f" for space {space}" if space else "")
     return ConfirmationDraft(language="en", subject=subject, body=body)
+
+
+def same_vehicle_drafts(
+    *, language: str | None, name: str, plate: str, space: str
+) -> list[ConfirmationDraft]:
+    """#97: the "new" plate is already the vehicle on the space. The reply says so and asks
+    for the new vehicle's plate, brand and model; nothing else. Customer's language first."""
+    vi = ConfirmationDraft(
+        language="vi",
+        subject=f"Về yêu cầu đổi xe cho chỗ {space}",
+        body=(
+            f"Kính gửi anh/chị {name},\n\n"
+            f"Xe biển {plate} hiện đã là xe đang sử dụng chỗ {space}, nên BeBee chưa có thay "
+            "đổi nào cần thực hiện. Nếu anh/chị muốn đổi sang một xe khác, vui lòng trả lời "
+            "email này với biển số, hãng và dòng xe của xe mới.\n\n"
+            "Trân trọng,\nBan quản lý BeBee"
+        ),
+    )
+    en = ConfirmationDraft(
+        language="en",
+        subject=f"About your vehicle change request for space {space}",
+        body=(
+            f"Dear {name},\n\n"
+            f"{plate} is already the vehicle using parking space {space}, so there is nothing "
+            "for us to change yet. If you would like to change to another vehicle, please "
+            "reply to this email with the new vehicle's plate number, brand and model.\n\n"
+            "Best regards,\nBeBee Building Management"
+        ),
+    )
+    return [en, vi] if language == "en" else [vi, en]

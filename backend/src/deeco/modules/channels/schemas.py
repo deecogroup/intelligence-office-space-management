@@ -961,6 +961,16 @@ class VehicleChangeRefusal(BaseModel):
     drafts: list[ConfirmationDraft]
 
 
+class VehicleChangeQuestion(BaseModel):
+    """#97: the change needs an answer from the customer first, and the reply that asks it.
+    `same_vehicle`: the "new" plate is already the vehicle on the space, so the reply asks
+    for the new vehicle's plate. Written by code like a refusal; staff send it and the
+    request waits for the customer's answer."""
+
+    reason: Literal["same_vehicle"]
+    drafts: list[ConfirmationDraft]
+
+
 class VehicleChangeProposal(BaseModel):
     """What the AI's reading of a Change vehicle email proposes (US-10). Built by code from
     the request's checked details, Directory and Parking; it never changes data. Staff
@@ -991,6 +1001,9 @@ class VehicleChangeProposal(BaseModel):
     # #95: set when code refuses the change (another company's plate, a member asking for a
     # vehicle not theirs, another person's vehicle, another type), with the reply to send.
     refusal: VehicleChangeRefusal | None = None
+    # #97: set when the customer must answer first (the plate is the one on the space now),
+    # with the reply that asks; never with a refusal or after this request's change.
+    question: VehicleChangeQuestion | None = None
 
 
 # Defined above NewVehicleInput, which it refers to.

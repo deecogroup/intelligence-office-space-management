@@ -205,26 +205,9 @@ def match_vehicles(
     `new_plate_read`: Change vehicle, where the plates the AI read are the new vehicles."""
     if len(rows) == 1:
         return [rows[0]]
-    new_plates = set()
-    if new_plate_read and extracted:
-        new_plates = {
-            p.normalized
-            for p in [extracted.plate, *(v.plate for v in extracted.vehicles)]
-            if p is not None
-        }
-    for text in texts:
-        flat = re.sub(r"[^A-Z0-9]", "", directory.normalize_plate(text))
-        hits = [
-            (flat.index(plate), r)
-            for r in rows
-            if (plate := directory.normalize_plate(r.plate)) not in new_plates
-            and len(plate) >= _MIN_PLATE
-            and plate in flat
-        ]
-        found = [r for _, r in sorted(hits, key=lambda hit: hit[0])]
-        found += _spaces_named(text, [r for r in rows if r not in found])
-        if found:
-            return found
+    found = written_vehicles(rows, texts, extracted, new_plate_read=new_plate_read)
+    if found:
+        return found
 
     owners = [extracted.vehicle_owner] if extracted and extracted.vehicle_owner else []
     owners += [
@@ -247,6 +230,40 @@ def match_vehicles(
         return found
     own = [r for r in rows if r.member_id == sender_member_id]
     return own if len(own) == 1 else []
+
+
+def written_vehicles(
+    rows: Sequence[ParkedVehicle],
+    texts: Sequence[str],
+    extracted: Extracted | None,
+    *,
+    new_plate_read: bool = False,
+) -> list[ParkedVehicle]:
+    """The rows the newest email that writes any names by the plate parked on them or by
+    their space number (#87), plates first, each in the order written. Names and the
+    sender's own space are not looked at. `new_plate_read`: Change vehicle, where the
+    plates the AI read are the new vehicles, not the ones on the spaces."""
+    new_plates = set()
+    if new_plate_read and extracted:
+        new_plates = {
+            p.normalized
+            for p in [extracted.plate, *(v.plate for v in extracted.vehicles)]
+            if p is not None
+        }
+    for text in texts:
+        flat = re.sub(r"[^A-Z0-9]", "", directory.normalize_plate(text))
+        hits = [
+            (flat.index(plate), r)
+            for r in rows
+            if (plate := directory.normalize_plate(r.plate)) not in new_plates
+            and len(plate) >= _MIN_PLATE
+            and plate in flat
+        ]
+        found = [r for _, r in sorted(hits, key=lambda hit: hit[0])]
+        found += _spaces_named(text, [r for r in rows if r not in found])
+        if found:
+            return found
+    return []
 
 
 def named_without_space(

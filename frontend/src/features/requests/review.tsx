@@ -358,23 +358,40 @@ function ReviewChange(props: ScreenProps) {
       ? pickedRows[0]
       : null;
   const checkKey = single ? `${single.allocation_id}:${reload}` : null;
-  const [checked, setChecked] = useState<{ key: string; blocked: string | null; refusal: Refusal | null } | null>(
-    null,
-  );
+  const [checked, setChecked] = useState<{
+    key: string;
+    blocked: string | null;
+    refusal: CodeReply | null;
+    question: CodeReply | null;
+  } | null>(null);
   useEffect(() => {
     if (!checkKey || !single) return;
     let current = true;
-    tenantRequest<{ steps: { code: string; message: string }[]; refusal: Refusal | null }>(
+    tenantRequest<{ steps: { code: string; message: string }[]; refusal: CodeReply | null; question: CodeReply | null }>(
       tenantId,
       `/v1/requests/${detail.id}/vehicle-change?allocation_id=${single.allocation_id}`,
     )
       .then((proposal) => {
         if (!current) return;
         const reasons = proposal.steps.filter((s) => BLOCKING_STEPS.has(s.code)).map((s) => s.message);
-        setChecked({ key: checkKey, blocked: reasons.length ? reasons.join(" ") : null, refusal: proposal.refusal });
+        setChecked({
+          key: checkKey,
+          blocked: reasons.length ? reasons.join(" ") : null,
+          refusal: proposal.refusal,
+          question: proposal.question,
+        });
       })
       // The space is not the holder's this request is about: Parking would refuse it too.
-      .catch((error) => current && setChecked({ key: checkKey, blocked: errorMessage(error, "Code could not check this change."), refusal: null }));
+      .catch(
+        (error) =>
+          current &&
+          setChecked({
+            key: checkKey,
+            blocked: errorMessage(error, "Code could not check this change."),
+            refusal: null,
+            question: null,
+          }),
+      );
     return () => {
       current = false;
     };
@@ -820,15 +837,27 @@ function ReviewChange(props: ScreenProps) {
             )}
           {/* Once the request is closed (the refusal went out, or staff closed it another way),
               there is nothing left to refuse: hide the panel so the reply cannot go twice. */}
-          {codeSays?.refusal && detail.status_group === "closed" && (
-            <RefusedNote detail={detail} />
-          )}
+          {codeSays?.refusal && detail.status_group === "closed" && <CodeReplyNote kind="refuse" detail={detail} />}
           {codeSays?.refusal && detail.status_group !== "closed" && (
-            <RefusePanel
+            <CodeReplyPanel
               key={checkKey}
+              kind="refuse"
               tenantId={tenantId}
               detail={detail}
-              refusal={codeSays.refusal}
+              reply={codeSays.refusal}
+              onChanged={props.onChanged}
+            />
+          )}
+          {/* #97: the plate given is the one on the space now: ask for the new vehicle, once.
+              After sending, the request waits for the customer (or is closed): a note instead. */}
+          {codeSays?.question && detail.status_group !== "needs_staff" && <CodeReplyNote kind="ask" detail={detail} />}
+          {codeSays?.question && detail.status_group === "needs_staff" && (
+            <CodeReplyPanel
+              key={checkKey}
+              kind="ask"
+              tenantId={tenantId}
+              detail={detail}
+              reply={codeSays.question}
               onChanged={props.onChanged}
             />
           )}
@@ -945,100 +974,158 @@ function ReviewChange(props: ScreenProps) {
   );
 }
 
-/** #95: a refused change and the reply that tells the customer why, written by code. */
-type Refusal = { reason: string; drafts: ConfirmationDraft[] };
+/**
+ * A reply written by code from the proposal, with its reason (#95 a refusal, #97 a question:
+ * the plate given is the one on the space now), in both languages.
+ */
+type CodeReply = { reason: string; drafts: ConfirmationDraft[] };
 
 /** Proposal steps that mean the change cannot be approved as it is. */
-const BLOCKING_STEPS = new Set(["blocked", "not_authorised", "owner_unknown", "no_allocation", "unknown_sender"]);
+const BLOCKING_STEPS = new Set([
+  "blocked",
+  "not_authorised",
+  "owner_unknown",
+  "no_allocation",
+  "unknown_sender",
+]);
 
 const LANGUAGES: Record<string, string> = { vi: "Tiếng Việt", en: "English" };
 
+/** What each kind of code reply says and does. */
+const CODE_REPLY = {
+  refuse: {
+    title: "Refuse",
+    note: "This change cannot be approved (see above). Send the customer this reply, written by code from the reason; it never names another person or company.",
+    confirmTitle: "Send this refusal to",
+    confirmText:
+      "It goes out in the request's email thread and closes the request as Sent. Nothing changes in Parking. A sent email cannot be taken back.",
+    button: "Refuse and send reply",
+    outcome: "sent",
+    sent: "Refusal sent: the request is closed as Sent.",
+    danger: true,
+  },
+  ask: {
+    title: "Ask the customer",
+    note: "The plate in the email is the vehicle on this space now, so there is nothing to change yet. Send this reply, written by code, to ask for the new vehicle; the request then waits for the customer, and their answer is read automatically.",
+    confirmTitle: "Send this question to",
+    confirmText:
+      "It goes out in the request's email thread, and the request waits for the customer's reply. Nothing changes in Parking. A sent email cannot be taken back.",
+    button: "Ask and send reply",
+    outcome: "waiting_for_reply",
+    sent: "Question sent: waiting for the customer's reply.",
+    danger: false,
+  },
+} as const;
+
+type CodeReplyKind = keyof typeof CODE_REPLY;
+
 /**
- * #95: in place of the Refuse box once the request is closed: when, how, and the last reply
- * staff sent, so nobody refuses it again.
+ * In place of a code reply's box once it went out (or staff moved the request on another
+ * way): the status, when, and the last reply staff sent, so nobody sends it again.
  */
-function RefusedNote({ detail }: { detail: RequestDetail }) {
-  const reply = [...detail.messages].reverse().find((m) => m.direction === "out" && m.sent_by !== "system");
+function CodeReplyNote({
+  kind,
+  detail,
+}: {
+  kind: CodeReplyKind;
+  detail: RequestDetail;
+}) {
+  const reply = [...detail.messages]
+    .reverse()
+    .find((m) => m.direction === "out" && m.sent_by !== "system");
   const status = STATUS_NAMES[detail.status] ?? detail.status;
-  const when = detail.closed_at ? `, ${formatDateTime(detail.closed_at)}` : "";
+  const closed = detail.status_group === "closed";
+  const when =
+    closed && detail.closed_at ? `, ${formatDateTime(detail.closed_at)}` : "";
+  const what =
+    kind === "refuse"
+      ? "The change was not approved and nothing changed in Parking."
+      : "Nothing changed in Parking. The customer was asked for the new vehicle; their answer is read automatically.";
   return (
     <Alert
       className="sr-mt"
       type="info"
       showIcon
-      title={`Closed: ${status}${when}`}
+      title={`${closed ? "Closed" : "Waiting for the customer"}: ${status}${when}`}
       description={
         reply
-          ? `The change was not approved and nothing changed in Parking. The reply to ${detail.sender_external_id} went out ${formatDateTime(reply.received_at)}${reply.sent_by ? ` (sent by ${reply.sent_by})` : ""}; it is in the conversation.`
-          : "The change was not approved and nothing changed in Parking."
+          ? `${what} The reply to ${detail.sender_external_id} went out ${formatDateTime(reply.received_at)}${reply.sent_by ? ` (sent by ${reply.sent_by})` : ""}; it is in the conversation.`
+          : what
       }
     />
   );
 }
 
 /**
- * #95: refuse the change in one step. The reply is code's (`vehicle_refusal.py`), in the
- * customer's language first; staff may edit it. It goes out through the usual staff send
- * (one email per key) and closes the request as Sent. Nothing changes in Parking.
+ * Send code's reply in one step (#95 refuse, #97 ask for the new vehicle). The reply is
+ * code's (`vehicle_refusal.py`), in the customer's language first; staff may edit it. It goes
+ * out through the usual staff send (one email per key): a refusal closes the request as Sent,
+ * a question waits for the customer. Nothing changes in Parking.
  */
-function RefusePanel({
+function CodeReplyPanel({
+  kind,
   tenantId,
   detail,
-  refusal,
+  reply,
   onChanged,
 }: {
+  kind: CodeReplyKind;
   tenantId: string;
   detail: RequestDetail;
-  refusal: Refusal;
+  reply: CodeReply;
   onChanged: (next: RequestDetail) => void;
 }) {
   const { message, modal } = App.useApp();
+  const say = CODE_REPLY[kind];
   const drafts = [
-    ...refusal.drafts.filter((d) => d.language === detail.language),
-    ...refusal.drafts.filter((d) => d.language !== detail.language),
+    ...reply.drafts.filter((d) => d.language === detail.language),
+    ...reply.drafts.filter((d) => d.language !== detail.language),
   ];
   const [language, setLanguage] = useState(drafts[0]?.language ?? "vi");
   const [texts, setTexts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(refusal.drafts.map((d) => [d.language, d.body])),
+    Object.fromEntries(reply.drafts.map((d) => [d.language, d.body])),
   );
   // One key for the life of the panel: a second send (double click, retry after a timeout)
-  // reuses it, so the server sends the refusal once.
-  const [key] = useState(() => `refuse-${crypto.randomUUID()}`);
+  // reuses it, so the server sends the reply once.
+  const [key] = useState(() => `${kind}-${crypto.randomUUID()}`);
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const text = texts[language] ?? "";
 
   const send = () =>
     modal.confirm({
-      title: `Send this refusal to ${detail.sender_external_id}?`,
-      content:
-        "It goes out in the request's email thread and closes the request as Sent. Nothing changes in Parking. A sent email cannot be taken back.",
-      okText: "Refuse and send reply",
+      title: `${say.confirmTitle} ${detail.sender_external_id}?`,
+      content: say.confirmText,
+      okText: say.button,
       onOk: () => {
         setSending(true);
-        return tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/reply`, "POST", {
-          body: text,
-          outcome: "sent",
-          idempotency_key: key,
-          draft_id: null,
-        })
+        return tenantRequest<RequestDetail>(
+          tenantId,
+          `/v1/requests/${detail.id}/reply`,
+          "POST",
+          {
+            body: text,
+            outcome: say.outcome,
+            idempotency_key: key,
+            draft_id: null,
+          },
+        )
           .then((next) => {
             setSent(true);
-            message.success("Refusal sent: the request is closed as Sent.");
+            message.success(say.sent);
             onChanged(next);
           })
-          .catch((error) => message.error(errorMessage(error, "The reply was not sent.")))
+          .catch((error) =>
+            message.error(errorMessage(error, "The reply was not sent.")),
+          )
           .finally(() => setSending(false));
       },
     });
 
   return (
-    <section className="sr-summary sr-mt" aria-label="Refuse">
-      <h3 className="sr-vehicle-h">Refuse</h3>
-      <p className="sr-note">
-        This change cannot be approved (see above). Send the customer this reply, written by code from the reason; it
-        never names another person or company.
-      </p>
+    <section className="sr-summary sr-mt" aria-label={say.title}>
+      <h3 className="sr-vehicle-h">{say.title}</h3>
+      <p className="sr-note">{say.note}</p>
       {drafts.length > 1 && (
         <Radio.Group
           value={language}
@@ -1051,14 +1138,22 @@ function RefusePanel({
       )}
       <Input.TextArea
         className="sr-mt"
-        aria-label="Refusal"
+        aria-label={`${say.title}: reply`}
         autoSize={{ minRows: 6 }}
         value={text}
-        onChange={(ev) => setTexts((old) => ({ ...old, [language]: ev.target.value }))}
+        onChange={(ev) =>
+          setTexts((old) => ({ ...old, [language]: ev.target.value }))
+        }
       />
       <div className="card-actions sr-mt">
-        <Button danger loading={sending} disabled={sent || !text.trim()} onClick={send}>
-          Refuse and send reply
+        <Button
+          danger={say.danger}
+          type={say.danger ? "default" : "primary"}
+          loading={sending}
+          disabled={sent || !text.trim()}
+          onClick={send}
+        >
+          {say.button}
         </Button>
       </div>
     </section>

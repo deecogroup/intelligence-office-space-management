@@ -469,3 +469,110 @@ def test_staffs_own_problems_are_not_a_refusal(seeded: TestClient) -> None:
     missing = DateValue(text="", value=None, source=None)
     body = propose(seeded, request_for(seeded, start=missing)).json()
     assert body["ready"] is False and body["refusal"] is None
+
+
+# --- #97: a vehicle that already has its own space, asked for on someone else's ---------
+# Giang's scooter 59-B1 234.56 is on Giang's S1-01; S1-04 is Linh's (59-E4 567.89).
+
+GIANGS = "59-B1 234.56"
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f"Chào BeBee, đổi xe ở chỗ S1-04 sang xe máy biển {GIANGS} từ hôm nay.",
+        f"Chào BeBee, đổi xe 59-E4 567.89 sang xe máy biển {GIANGS} từ hôm nay.",
+    ],
+)
+def test_an_administrator_naming_another_space_is_refused(seeded: TestClient, written) -> None:
+    """#97 (staging request 42): Anh (administrator) asks for Giang's scooter on Linh's space,
+    by its number or by the plate on it: a transfer, refused, never "already on S1-01"."""
+    rid = request_for(seeded, member="anh", new_plate=GIANGS)
+    add_message(seeded, rid, written)
+    body = propose(seeded, rid).json()
+    assert codes(body) == ["blocked"] and "chuyển nhượng" in body["steps"][0]["message"]
+    assert body["ready"] is False and body["review"] is None
+    assert body["allocation_id"] is None
+    got = body["refusal"]
+    assert got["reason"] == "not_holders_vehicle"
+    for draft in got["drafts"]:
+        # The space the customer named; never Giang or Linh (PDPL).
+        assert "S1-04" in draft["body"] and GIANGS in draft["body"]
+        for name in ("Giang", "Linh", "S1-01"):
+            assert name not in draft["body"]
+
+
+def test_the_owner_naming_another_space_is_refused(seeded: TestClient) -> None:
+    """#97: Giang's own scooter, asked for on Linh's S1-04: also a transfer."""
+    rid = request_for(seeded, new_plate=GIANGS)
+    add_message(seeded, rid, f"Em đổi xe ở chỗ S1-04 sang xe máy biển {GIANGS} từ hôm nay.")
+    assert refusal(seeded, rid)["reason"] == "not_holders_vehicle"
+
+
+def test_staff_picking_another_space_get_the_refusal(seeded: TestClient) -> None:
+    """#97: staff pick Linh's S1-04 by hand: the refusal, not only an error."""
+    rid = request_for(seeded, member="anh", new_plate=GIANGS)
+    response = propose(seeded, rid, allocation_id=sid("allocation:s1-04"))
+    assert response.status_code == 200, response.text
+    got = response.json()["refusal"]
+    assert got["reason"] == "not_holders_vehicle" and "S1-04" in got["drafts"][0]["body"]
+    # A space of another company is still not this request's.
+    other = propose(seeded, rid, allocation_id=sid("allocation:s1-02"))
+    assert other.status_code == 422
+
+
+def test_the_holders_own_space_is_unchanged(seeded: TestClient) -> None:
+    """#97 leaves alone: the email names the holder's own space, or no space (the plate is
+    on it already), and a colleague's vehicle asked for on that colleague's space (#85)."""
+    for written in (f"đổi xe ở chỗ S1-01 sang {GIANGS}", f"đổi xe sang {GIANGS}"):
+        rid = request_for(seeded, member="anh", new_plate=GIANGS)
+        add_message(seeded, rid, written)
+        body = propose(seeded, rid).json()
+        assert codes(body) == ["same_vehicle"], written
+        assert body["refusal"] is None
+    add_vehicle(seeded)  # Giang's new Honda Lead
+    rid = request_for(seeded, member="anh")
+    add_message(seeded, rid, "đổi xe ở chỗ S1-01 sang 59-K1 777.88")
+    body = propose(seeded, rid).json()
+    assert body["ready"] is True and body["allocation_id"] == sid("allocation:s1-01")
+
+
+def test_the_plate_on_the_space_comes_with_a_question(seeded: TestClient) -> None:
+    """#97: the "new" plate is the one on S1-01 now: code drafts the reply that asks for the
+    new vehicle, the customer's language first; no refusal."""
+    body = propose(seeded, request_for(seeded, new_plate=GIANGS)).json()
+    assert codes(body) == ["same_vehicle"] and body["refusal"] is None
+    question = body["question"]
+    assert question["reason"] == "same_vehicle"
+    vi, en = question["drafts"]
+    assert (vi["language"], en["language"]) == ("vi", "en")
+    assert vi["body"].startswith("Kính gửi anh/chị Đặng Hoàng Giang,")
+    for draft in (vi, en):
+        assert GIANGS in draft["body"] and "S1-01" in draft["body"]
+    assert "biển số, hãng và dòng xe của xe mới" in vi["body"]
+    assert "new vehicle's plate number, brand and model" in en["body"]
+
+
+def test_no_question_after_this_requests_change_or_with_a_refusal(seeded: TestClient) -> None:
+    """#97: once staff approved this request's change the plate is on the space because of
+    it (DC-88): nothing to ask. A refused change has no question either."""
+    new = add_vehicle(seeded)
+    rid = request_for(seeded)
+    body = propose(seeded, rid).json()
+    assert body["question"] is None
+    approved = seeded.post(
+        f"/api/v1/parking/allocations/{body['allocation_id']}/vehicle-change",
+        json={
+            "new_vehicle_id": new,
+            "effective_date": body["effective_date"],
+            "source_request_id": rid,
+        },
+        headers=HEADERS,
+    )
+    assert approved.status_code == 200, approved.text
+    after = propose(seeded, rid).json()
+    assert codes(after) == ["same_vehicle"] and after["done_changes"]
+    assert after["question"] is None
+    refused = request_for(seeded, member="anh", new_plate=GIANGS)
+    add_message(seeded, refused, f"đổi xe ở chỗ S1-04 sang {GIANGS}")
+    assert propose(seeded, refused).json()["question"] is None
