@@ -25,8 +25,10 @@ import { RichText } from "./rich-text";
 import {
   type PlateValue,
   type RequestDetail,
+  STATUS_NAMES,
   formatAge,
   formatDate,
+  formatDateTime,
 } from "./types";
 import { matchVehicles, namedWithoutSpace, plainName } from "./vehicle-match";
 
@@ -816,7 +818,12 @@ function ReviewChange(props: ScreenProps) {
               }),
               "Approve and send reply",
             )}
-          {codeSays?.refusal && (
+          {/* Once the request is closed (the refusal went out, or staff closed it another way),
+              there is nothing left to refuse: hide the panel so the reply cannot go twice. */}
+          {codeSays?.refusal && detail.status_group === "closed" && (
+            <RefusedNote detail={detail} />
+          )}
+          {codeSays?.refusal && detail.status_group !== "closed" && (
             <RefusePanel
               key={checkKey}
               tenantId={tenantId}
@@ -947,6 +954,29 @@ const BLOCKING_STEPS = new Set(["blocked", "not_authorised", "owner_unknown", "n
 const LANGUAGES: Record<string, string> = { vi: "Tiếng Việt", en: "English" };
 
 /**
+ * #95: in place of the Refuse box once the request is closed: when, how, and the last reply
+ * staff sent, so nobody refuses it again.
+ */
+function RefusedNote({ detail }: { detail: RequestDetail }) {
+  const reply = [...detail.messages].reverse().find((m) => m.direction === "out" && m.sent_by !== "system");
+  const status = STATUS_NAMES[detail.status] ?? detail.status;
+  const when = detail.closed_at ? `, ${formatDateTime(detail.closed_at)}` : "";
+  return (
+    <Alert
+      className="sr-mt"
+      type="info"
+      showIcon
+      title={`Closed: ${status}${when}`}
+      description={
+        reply
+          ? `The change was not approved and nothing changed in Parking. The reply to ${detail.sender_external_id} went out ${formatDateTime(reply.received_at)}${reply.sent_by ? ` (sent by ${reply.sent_by})` : ""}; it is in the conversation.`
+          : "The change was not approved and nothing changed in Parking."
+      }
+    />
+  );
+}
+
+/**
  * #95: refuse the change in one step. The reply is code's (`vehicle_refusal.py`), in the
  * customer's language first; staff may edit it. It goes out through the usual staff send
  * (one email per key) and closes the request as Sent. Nothing changes in Parking.
@@ -971,8 +1001,11 @@ function RefusePanel({
   const [texts, setTexts] = useState<Record<string, string>>(() =>
     Object.fromEntries(refusal.drafts.map((d) => [d.language, d.body])),
   );
-  const [key, setKey] = useState(() => `refuse-${crypto.randomUUID()}`);
+  // One key for the life of the panel: a second send (double click, retry after a timeout)
+  // reuses it, so the server sends the refusal once.
+  const [key] = useState(() => `refuse-${crypto.randomUUID()}`);
   const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
   const text = texts[language] ?? "";
 
   const send = () =>
@@ -990,7 +1023,7 @@ function RefusePanel({
           draft_id: null,
         })
           .then((next) => {
-            setKey(`refuse-${crypto.randomUUID()}`);
+            setSent(true);
             message.success("Refusal sent: the request is closed as Sent.");
             onChanged(next);
           })
@@ -1024,7 +1057,7 @@ function RefusePanel({
         onChange={(ev) => setTexts((old) => ({ ...old, [language]: ev.target.value }))}
       />
       <div className="card-actions sr-mt">
-        <Button danger loading={sending} disabled={!text.trim()} onClick={send}>
+        <Button danger loading={sending} disabled={sent || !text.trim()} onClick={send}>
           Refuse and send reply
         </Button>
       </div>
