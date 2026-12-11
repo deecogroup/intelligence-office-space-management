@@ -219,6 +219,7 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-menu-opts { max-height: 300px; overflow-y: auto; padding: 0 12px 6px; }
 .sr-menu-opts label { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; cursor: pointer; }
 .sr-menu-opts input, .sr-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--ops-accent); }
+.sr-menu-opts .sr-menu-all { margin-bottom: 2px; border-bottom: 1px solid var(--ops-border); font-weight: 600; }
 .sr-menu-chip { flex: 1; min-width: 0; }
 .sr-n { margin-left: auto; color: var(--ops-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .sr-menu-foot { padding: 8px 12px; border-top: 1px solid var(--ops-border); text-align: right; }
