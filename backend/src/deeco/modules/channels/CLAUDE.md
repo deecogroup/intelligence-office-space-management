@@ -283,6 +283,15 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   approving (`preview_vehicle_change(...).drafts`), never written by the AI. The review page
   approves each vehicle through Parking, then sends one reply with every confirmation.
   A change from the admin portal (no request) sends nothing.
+- Adjust space and Cancel space (US-11, US-12, #96) send the same way on the review page:
+  "Approve and send reply" saves each vehicle through Parking (`swap`, `cancel`, which return
+  the confirmation drafts, written by code), then sends one reply with every confirmation in
+  the language staff pick beside the button ("Reply in", the request's language by default:
+  `vi`, else `en`; all three change tabs) through `POST /requests/{id}/reply` (outcome
+  `sent`, one key per send). A failed send keeps the changes and shows the confirmation,
+  editable, with the language choice (switching writes it again) and "Send reply" (same
+  key, so it sends once). Joining or leaving the waitlist
+  from the Adjust panel sends nothing (staff reply as before), nor does the admin portal.
   A new plate not in Directory is for the owner the email names (`owner_email`, else the
   full name), when that is an active member of the sender's company: their space, and the
   vehicle to create under them (#85). The permission is checked on the vehicle now on that
