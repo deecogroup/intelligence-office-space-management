@@ -200,6 +200,15 @@ def propose(
             return proposal(
                 new_vehicle=_summary(new_vehicle), permission=permission, allocations=allocations
             )
+    if refusals:
+        # The sender may not ask for this vehicle (a member, or another company's): that is
+        # the answer, whichever space the email names or staff picked (#84 S8, staging
+        # request 54). Choosing a space would only add "not the holder's space" or "no space".
+        return proposal(
+            new_vehicle=_summary(new_vehicle) if new_vehicle else None,
+            permission=permission,
+            allocations=allocations,
+        )
     if allocation_id is None and len(allocations) > 1:
         named = match_vehicles(
             allocations, _customer_texts(session, request), extracted, new_plate_read=True
