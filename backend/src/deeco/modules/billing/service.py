@@ -2971,11 +2971,6 @@ def _log_notice_send(
 # ---------------------------------------------------------------------------
 
 
-# Lines that are never marked hand-set, even when staff change their amount (BeBee,
-# 12 Dec 2026): parking and card replacement fees.
-_NEVER_MANUAL = ("allocation", "card_fee")
-
-
 def update_notice_lines(
     session: Session,
     tenant_id: uuid.UUID,
@@ -3042,11 +3037,10 @@ def update_notice_lines(
             # Update an existing line.
             line = existing_lines[item.id]
             # Save sends every line of the notice, changed or not. Only a new amount makes a
-            # line hand-set (`details["manual"]`): the recheck then takes that amount as
-            # staff's. A new VAT rate or text alone does not, and a parking or card fee line
-            # never does (BeBee, 12 Dec 2026): it stays a parking or card line, grouped on the
-            # invoice by its price.
-            amount_changed = int(line.amount) != item.amount and line.line_type not in _NEVER_MANUAL
+            # line hand-set (`details["manual"]`), parking and card lines included: the
+            # recheck then takes that amount as staff's. A new VAT rate or text alone does
+            # not. The invoice groups lines whether hand-set or not.
+            amount_changed = int(line.amount) != item.amount
             if item.line_type is not None:
                 line.line_type = item.line_type
                 line.vehicle_type = item.vehicle_type
@@ -3070,7 +3064,7 @@ def update_notice_lines(
                     vehicle_type=item.vehicle_type,
                     billing_unit=item.billing_unit,
                     description=item.description,
-                    details={} if item.line_type in _NEVER_MANUAL else {"manual": True},
+                    details={"manual": True},
                     position=_next_position(session, tenant_id, notice_id),
                     amount=item.amount,
                     vat_rate=rate,
