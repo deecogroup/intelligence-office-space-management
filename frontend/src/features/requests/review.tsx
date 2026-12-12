@@ -14,7 +14,7 @@ import {
   missingText,
 } from "@/features/parking/missing";
 import { SpaceSwapPanel } from "@/features/parking/space-swap";
-import { type ConfirmationDraft, type ParkedVehicle } from "@/features/parking/types";
+import { type ConfirmationDraft, type ParkedVehicle, localToday } from "@/features/parking/types";
 import { type CardAction, type DoneChange, doneText } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { VehicleListItem } from "@/features/directory/types";
@@ -414,10 +414,31 @@ function ReviewChange(props: ScreenProps) {
     };
   }, [checkKey, single, tenantId, detail.id]);
   const codeSays = checked && checked.key === checkKey ? checked : null;
+  // The card Replace would take and how many are in stock, from Parking's preview (the same
+  // the Review and approve dialog shows), so staff see the cards before approving.
+  const [stock, setStock] = useState<{ suggested: string | null; inStock: number } | null>(null);
+  const stockRow = tab === "vehicle" ? (pickedRows.find((r) => r)?.allocation_id ?? null) : null;
+  useEffect(() => {
+    if (!stockRow) return;
+    let current = true;
+    const query = new URLSearchParams({ effective_date: localToday(), card_action: "replace" });
+    tenantRequest<{ in_stock: number; suggested_card: { code: string } | null }>(
+      tenantId,
+      `/v1/parking/allocations/${stockRow}/vehicle-change?${query}`,
+    )
+      .then((shown) => current && setStock({ suggested: shown.suggested_card?.code ?? null, inStock: shown.in_stock }))
+      .catch(() => current && setStock(null));
+    return () => {
+      current = false;
+    };
+  }, [stockRow, tenantId, reload]);
   // Code refuses the change on this row (#95, #97): its reason is the answer, not what the
   // email lacks. A colleague's plate is parked on their own space, so it is not "missing".
   const refusedRow = (row: Allocation | null) =>
     !!row && !!single && row.allocation_id === single.allocation_id && !!codeSays?.refusal;
+
+  // #84: a later date is booked; the daily pass applies it, and takes the card, on that date.
+  const later = !!changeStart && changeStart > localToday();
 
   /** One vehicle change: what it lacks, why it waits, and how to save it. */
   const changePlan = (row: Allocation | null, plate: PlateValue | null, model: string | null): ApprovalPlan => ({
@@ -435,9 +456,11 @@ function ReviewChange(props: ScreenProps) {
         ? codeSays.blocked
         : refusedRow(row)
           ? "Code refuses this change: send the reply below instead of approving."
-          : row && single && row.allocation_id === single.allocation_id && !codeSays
-            ? CHECKING
-            : null,
+          : row && cards[row.allocation_id] === "replace" && stock?.inStock === 0 && !later
+            ? "No card in stock: keep the card, or add cards to stock first."
+            : row && single && row.allocation_id === single.allocation_id && !codeSays
+              ? CHECKING
+              : null,
     run: async (confirm) => {
       if (!row || !plate || !changeStart) throw new Error("Not ready.");
       // The new plate may already be in Directory for the owner; else it is added (once).
@@ -866,8 +889,27 @@ function ReviewChange(props: ScreenProps) {
                           value={cards[row.allocation_id] ?? "keep"}
                           onChange={(ev) => setCards({ ...cards, [row.allocation_id]: ev.target.value })}
                         >
-                          <Radio value="keep">Keep{row.card_code ? ` card ${row.card_code}` : " the card"}</Radio>
-                          <Radio value="replace">Replace with a card from stock</Radio>
+                          <Radio value="keep">
+                            Keep{row.card_code ? ` card ${row.card_code}` : " the card"}
+                            <span className="sr-note">
+                              {row.card_code ? " · moves to the new plate" : " · no card to move"}
+                            </span>
+                          </Radio>
+                          <Radio value="replace" disabled={stock?.inStock === 0 && !later}>
+                            Replace with a card from stock
+                            <span className="sr-note">
+                              {" · "}
+                              {later && changeStart
+                                ? `${row.card_code ? `card ${row.card_code} is locked and ` : ""}a new card comes from stock on ${formatDate(changeStart)}`
+                                : `${row.card_code ? `card ${row.card_code} is locked, ` : ""}${
+                                    !stock
+                                      ? "checking stock…"
+                                      : stock.inStock === 0
+                                        ? "no card in stock"
+                                        : `new card ${stock.suggested} (${stock.inStock} in stock)`
+                                  }`}
+                            </span>
+                          </Radio>
                         </Radio.Group>
                       </dd>
                     </>
