@@ -2189,31 +2189,93 @@ _LINE_TYPE_VI = {
 }
 
 
+# The notice list's status filter (US-20): the same keys on the screen and in the export,
+# so the file holds exactly the notices staff see. "all" is every notice in force; a pending
+# correction and the notice it replaced are chosen on their own, so no total counts twice.
+EXPORT_STATUS_FILTERS: dict[str, str] = {
+    "all": "Tất cả phiếu đang hiệu lực",
+    "ready": "Chờ duyệt",
+    "held": "Tạm giữ: thiếu giá",
+    "approved": "Đã duyệt, chưa gửi",
+    "sent_unpaid": "Đã gửi, chưa thanh toán",
+    "paid": "Đã thanh toán",
+    "failed": "Gửi lỗi",
+    "proposed": "Điều chỉnh chờ duyệt",
+    "superseded": "Đã thay thế",
+}
+
+
+def notice_matches_filter(notice: Notice, status: str) -> bool:
+    """Whether a notice falls under a status filter key (`EXPORT_STATUS_FILTERS`)."""
+    held = bool((notice.input_snapshot or {}).get("missing_rates"))
+    return {
+        "all": notice.status not in ("proposed", "superseded"),
+        "ready": notice.status == "draft" and not held,
+        "held": notice.status == "draft" and held,
+        "approved": notice.status == "approved",
+        "sent_unpaid": notice.status == "sent" and notice.paid_at is None,
+        "paid": notice.paid_at is not None and notice.status not in ("proposed", "superseded"),
+        "failed": notice.status == "failed",
+        "proposed": notice.status == "proposed",
+        "superseded": notice.status == "superseded",
+    }.get(status, False)
+
+
+def _matches_search(search: str | None, *texts: str | None) -> bool:
+    """Search by company name or notice number: every word, any case."""
+    words = (search or "").lower().split()
+    haystack = " ".join(t or "" for t in texts).lower()
+    return all(w in haystack for w in words)
+
+
+def _status_group(notice: Notice) -> str:
+    """The status a notice counts under in the export's totals by status."""
+    if notice.paid_at is not None:
+        return "Đã thanh toán"
+    if notice.status == "sent":
+        return "Đã gửi, chưa thanh toán"
+    if notice.status == "draft" and (notice.input_snapshot or {}).get("missing_rates"):
+        return "Tạm giữ: thiếu giá"
+    return _STATUS_VI.get(notice.status, notice.status)
+
+
 def _export_rows(
     session: Session,
     tenant_id: uuid.UUID,
     year: int,
     month: int,
     company_id: uuid.UUID | None,
+    status: str = "all",
+    search: str | None = None,
 ) -> list[dict]:
-    """One row per line of the month's notices in force (draft, approved, sent, failed):
-    what the notices charge, card fees and office lines included, with the notice number,
-    status and payment. A company that has no notice yet is listed from parking, priced
-    from today's rates, marked "Chưa lập phiếu"."""
+    """One row per line of the month's notices under the status filter (`status`, default
+    every notice in force) and the search (company name or notice number): what the notices
+    charge, card fees and office lines included, with the notice number, status and payment.
+    With no filter and no search, a company that has no notice yet is listed from parking,
+    priced from today's rates, marked "Chưa lập phiếu"."""
     import deeco.modules.directory.service as directory
 
     query = select(Notice).where(
         Notice.tenant_id == tenant_id,
         Notice.period_year == year,
         Notice.period_month == month,
-        Notice.status.not_in(("proposed", "superseded")),
     )
     if company_id is not None:
         query = query.where(Notice.company_id == company_id)
-    notices = session.scalars(query).all()
+    in_month = session.scalars(query).all()
     companies = directory.get_companies(
-        session, tenant_id, {n.company_id for n in notices if n.company_id}
+        session, tenant_id, {n.company_id for n in in_month if n.company_id}
     )
+    notices = [
+        n
+        for n in in_month
+        if notice_matches_filter(n, status)
+        and _matches_search(
+            search,
+            companies[n.company_id].name if n.company_id in companies else "",
+            n.notice_number,
+        )
+    ]
     notices = sorted(
         notices,
         key=lambda n: (
@@ -2224,9 +2286,9 @@ def _export_rows(
     rows: list[dict] = []
     for notice in notices:
         company = companies.get(notice.company_id)
-        status = _STATUS_VI.get(notice.status, notice.status)
+        label = _STATUS_VI.get(notice.status, notice.status)
         if notice.status == "sent":
-            status += f" {_issue_dates(notice)[0]:%d/%m/%Y}" if _issue_dates(notice)[0] else ""
+            label += f" {_issue_dates(notice)[0]:%d/%m/%Y}" if _issue_dates(notice)[0] else ""
         paid = f"{notice.paid_at:%d/%m/%Y}" if notice.paid_at else ""
         for line in _ordered_lines(session, tenant_id, notice.id):
             d = line.details or {}
@@ -2250,7 +2312,8 @@ def _export_rows(
             rows.append(
                 {
                     "number": notice.notice_number or "",
-                    "status": status,
+                    "group": _status_group(notice),
+                    "status": label,
                     "company": company.name if company else "",
                     "kind": "Gửi xe" if is_parking else _LINE_TYPE_VI.get(line.line_type, ""),
                     "card": d.get("card_code") or "",
@@ -2271,7 +2334,9 @@ def _export_rows(
                     "note": "; ".join(notes),
                 }
             )
-    billed = {n.company_id for n in notices}
+    if status != "all" or (search or "").strip():
+        return rows  # the filter asks for notices: companies without one are not listed
+    billed = {n.company_id for n in in_month if n.status not in ("proposed", "superseded")}
     _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
     for v, basis, amt, vat_amt, line_total, rate_missing in priced:
         if v.company_id in billed:
@@ -2279,6 +2344,7 @@ def _export_rows(
         rows.append(
             {
                 "number": "",
+                "group": "Chưa lập phiếu",
                 "status": "Chưa lập phiếu",
                 "company": v.company_name,
                 "kind": "Gửi xe",
@@ -2309,8 +2375,15 @@ def export_monthly_list(
     year: int,
     month: int,
     company_id: uuid.UUID | None = None,
+    status: str = "all",
+    search: str | None = None,
 ) -> bytes:
     """Export the month's billing list as an XLSX file in BeBee's template (US-20).
+
+    It holds what the notice list shows: the month, the status filter (`status`, a key of
+    `EXPORT_STATUS_FILTERS`) and the search, all written under the title so the file says
+    which notices it holds. Each notice ends with its own total ("Cộng <number>"), and the
+    file with TỔNG and, when it holds more than one status, a total per status.
 
     Built from the month's notices in force, line by line, so it charges exactly what the
     notices charge: hand edits, card fees and office rent included, frozen when the notice
@@ -2325,7 +2398,7 @@ def export_monthly_list(
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
-    rows = _export_rows(session, tenant_id, year, month, company_id)
+    rows = _export_rows(session, tenant_id, year, month, company_id, status, search)
     rates_used = {r["vat_pct"] for r in rows} or {int(_billing_vat_rate(session, tenant_id) * 100)}
     vat_header = f"Thuế ({rates_used.pop()}%)" if len(rates_used) == 1 else "Thuế (VAT)"
 
@@ -2365,9 +2438,21 @@ def export_monthly_list(
     ncols = len(headers)
     last_col = get_column_letter(ncols)
     ws.merge_cells(f"A1:{last_col}1")
-    ws["A1"] = f"DANH SÁCH ĐĂNG KÝ ĐẬU XE THÁNG {month:02d}/{year}"
+    ws["A1"] = f"BẢNG KÊ PHÍ THÁNG {month:02d}/{year}"
     ws["A1"].font = Font(bold=True, size=14)
     ws["A1"].alignment = Alignment(horizontal="center")
+    scope = [f"Trạng thái: {EXPORT_STATUS_FILTERS.get(status, status)}"]
+    if company_id is not None:
+        import deeco.modules.directory.service as directory
+
+        company = directory.get_companies(session, tenant_id, {company_id}).get(company_id)
+        scope.append(f"Công ty: {company.name if company else company_id}")
+    if (search or "").strip():
+        scope.append(f"Tìm: “{search.strip()}”")
+    ws.merge_cells(f"A2:{last_col}2")
+    ws["A2"] = " · ".join(scope)
+    ws["A2"].font = Font(italic=True, size=10)
+    ws["A2"].alignment = Alignment(horizontal="center")
     sub_headers = {14: "1 Tháng", 15: "1/2 Tháng"}
     for col_idx, text in enumerate(headers, 1):
         cell = ws.cell(row=3, column=col_idx, value=text)
@@ -2384,12 +2469,32 @@ def export_monthly_list(
     def _d(iso: str | None) -> str:
         return date.fromisoformat(iso).strftime("%d/%m/%Y") if iso else ""
 
+    sub_fill = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
+
+    def _total_row(row: int, label: str, amounts: list[int], start_col: int = 1) -> None:
+        ws.cell(row=row, column=start_col, value=label).font = header_font
+        ws.merge_cells(start_row=row, start_column=start_col, end_row=row, end_column=15)
+        for col_idx, val in [(16, amounts[0]), (18, amounts[1]), (19, amounts[2])]:
+            cell = ws.cell(row=row, column=col_idx, value=val)
+            cell.font, cell.alignment, cell.number_format = header_font, right_align, "#,##0"
+        for col_idx in range(1, ncols + 1):
+            ws.cell(row=row, column=col_idx).border = border
+
     row_num = 5
     sums = [0, 0, 0]
+    by_status: dict[str, list[int]] = {}
+    group_sums = [0, 0, 0]
     for idx, r in enumerate(rows, 1):
         sums[0] += r["amount"]
         sums[1] += r["vat"]
         sums[2] += r["total"]
+        g = by_status.setdefault(r["group"], [0, 0, 0])
+        g[0], g[1], g[2] = g[0] + r["amount"], g[1] + r["vat"], g[2] + r["total"]
+        group_sums = [
+            group_sums[0] + r["amount"],
+            group_sums[1] + r["vat"],
+            group_sums[2] + r["total"],
+        ]
         values = [
             idx,
             r["number"],
@@ -2422,14 +2527,35 @@ def export_monthly_list(
             elif col_idx in (10, 11, 14, 15, 17):
                 cell.alignment = center
         row_num += 1
+        # The notice (or, before a notice is made, the company) ends here: its own total.
+        nxt = rows[idx] if idx < len(rows) else None
+        key = (r["number"], r["company"])
+        if nxt is None or (nxt["number"], nxt["company"]) != key:
+            label = (
+                f"Cộng {r['number']} · {r['company']}" if r["number"] else f"Cộng {r['company']}"
+            )
+            _total_row(row_num, label, group_sums, start_col=2)
+            for col_idx in range(1, ncols + 1):
+                ws.cell(row=row_num, column=col_idx).fill = sub_fill
+            row_num += 1
+            group_sums = [0, 0, 0]
 
-    ws.cell(row=row_num, column=1, value="TỔNG").font = header_font
-    ws.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=15)
-    for col_idx, val in [(16, sums[0]), (18, sums[1]), (19, sums[2])]:
-        cell = ws.cell(row=row_num, column=col_idx, value=val)
-        cell.font, cell.alignment, cell.number_format = header_font, right_align, "#,##0"
-    for col_idx in range(1, ncols + 1):
-        ws.cell(row=row_num, column=col_idx).border = border
+    _total_row(row_num, "TỔNG", sums)
+    if len(by_status) > 1:
+        for name in (
+            "Chưa lập phiếu",
+            "Tạm giữ: thiếu giá",
+            "Nháp",
+            "Đã duyệt, chưa gửi",
+            "Gửi lỗi",
+            "Đã gửi, chưa thanh toán",
+            "Đã thanh toán",
+            "Điều chỉnh chờ duyệt",
+            "Đã thay thế",
+        ):
+            if name in by_status:
+                row_num += 1
+                _total_row(row_num, f"Trong đó — {name}", by_status[name])
 
     widths = [5, 18, 16, 22, 14, 12, 18, 16, 26, 8, 8, 12, 12, 8, 8, 14, 7, 13, 14, 13, 18]
     for i, w in enumerate(widths, 1):

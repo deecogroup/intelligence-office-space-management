@@ -194,10 +194,17 @@ def export_notices(
     year: Annotated[int, Query(ge=2000, le=9999)],
     month: Annotated[int, Query(ge=1, le=12)],
     company_id: Annotated[uuid.UUID | None, Query()] = None,
+    status: Annotated[
+        str, Query(pattern="^(" + "|".join(service.EXPORT_STATUS_FILTERS) + ")$")
+    ] = "all",
+    q: Annotated[str | None, Query(max_length=100)] = None,
 ):
-    """Export the monthly parking registration list as an XLSX file in BeBee's template."""
-    content = service.export_monthly_list(session, tenant_id, year, month, company_id)
-    filename = f"danh_sach_dang_ky_dau_xe_thang_{month:02d}_{year}.xlsx"
+    """Export the month's notices as an XLSX file in BeBee's template: the notices the list
+    shows for the same month, status filter, search and company."""
+    content = service.export_monthly_list(session, tenant_id, year, month, company_id, status, q)
+    filename = (
+        f"bang_ke_phi_{year}_{month:02d}" + ("" if status == "all" else f"_{status}") + ".xlsx"
+    )
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -81,6 +81,43 @@ function chip(n: Notice) {
   return isHeld(n) ? { label: "Held: rate missing", tone: "danger" as Tone } : STATUS[n.status];
 }
 
+/** The status filter of the list; the export takes the same key (backend
+ * `EXPORT_STATUS_FILTERS`), so the file holds the notices the list shows. "All in force"
+ * leaves out pending corrections and replaced notices, which have their own choice, so a
+ * total never counts a notice twice. */
+const STATUS_FILTERS = [
+  { key: "all", label: "All in force", test: (n: Notice) => n.status !== "proposed" && n.status !== "superseded" },
+  { key: "ready", label: "Ready to approve", test: (n: Notice) => n.status === "draft" && !isHeld(n) },
+  { key: "held", label: "Held: rate missing", test: isHeld },
+  { key: "approved", label: "Approved, not sent", test: (n: Notice) => n.status === "approved" },
+  { key: "sent_unpaid", label: "Sent, not paid", test: (n: Notice) => n.status === "sent" && !n.paid_at },
+  {
+    key: "paid",
+    label: "Paid",
+    test: (n: Notice) => !!n.paid_at && n.status !== "proposed" && n.status !== "superseded",
+  },
+  { key: "failed", label: "Send failed", test: (n: Notice) => n.status === "failed" },
+  { key: "proposed", label: "Correction waiting for accounting", test: (n: Notice) => n.status === "proposed" },
+  { key: "superseded", label: "Replaced", test: (n: Notice) => n.status === "superseded" },
+] as const;
+type StatusFilter = (typeof STATUS_FILTERS)[number]["key"];
+const isStatusFilter = (v: string | null): v is StatusFilter => STATUS_FILTERS.some((f) => f.key === v);
+
+/** Search by company name or notice number: every word, any case (the backend does the same). */
+function matchesSearch(n: Notice, search: string) {
+  const text = `${n.company_name ?? ""} ${n.notice_number ?? ""}`.toLowerCase();
+  return search.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w));
+}
+
+/** Write a list setting to the URL, so a reload keeps it and the link can be shared. */
+function setUrlParam(name: string, value: string | null) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  if (value) url.searchParams.set(name, value);
+  else url.searchParams.delete(name);
+  window.history.replaceState(window.history.state, "", url);
+}
+
 /** "car_full_month" -> "car, full month". */
 function rateLabel(key: string) {
   const [vehicle, ...unit] = key.split("_");
@@ -323,6 +360,21 @@ export function PaymentNoticesPage() {
       window.history.replaceState(window.history.state, "", url);
     }
   }, []);
+  const [statusFilter, setStatusFilterState] = useState<StatusFilter>(() => {
+    const v = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("status");
+    return isStatusFilter(v) ? v : "all";
+  });
+  const setStatusFilter = (next: StatusFilter) => {
+    setStatusFilterState(next);
+    setUrlParam("status", next === "all" ? null : next);
+  };
+  const [search, setSearchState] = useState(() =>
+    typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("q") ?? ""),
+  );
+  const setSearch = (next: string) => {
+    setSearchState(next);
+    setUrlParam("q", next.trim() || null);
+  };
   const [rows, setRows] = useState<Notice[]>([]);
   const [rates, setRates] = useState<RateCard[] | null>(null);
   const [quota, setQuota] = useState<SendQuota | null>(null);
@@ -470,10 +522,13 @@ export function PaymentNoticesPage() {
     }
   };
 
+  // Export what the list shows: the same month, status filter, search and company.
   const exportList = async () => {
     setExporting(true);
     try {
-      const query = new URLSearchParams({ year: String(year), month: String(monthNumber) });
+      const query = new URLSearchParams({ year: String(year), month: String(monthNumber), status: statusFilter });
+      if (search.trim()) query.set("q", search.trim());
+      if (company) query.set("company_id", company.id);
       const res = await fetch(`/api/v1/billing/notices/export?${query}`, {
         headers: { "X-Tenant-Id": tenantId },
       });
@@ -482,11 +537,13 @@ export function PaymentNoticesPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `danh_sach_dang_ky_dau_xe_thang_${String(monthNumber).padStart(2, "0")}_${year}.xlsx`;
+      a.download =
+        /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ??
+        `bang_ke_phi_${year}_${String(monthNumber).padStart(2, "0")}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
     } catch {
-      message.error("Could not export the parking list.");
+      message.error("Could not export the notices.");
     } finally {
       setExporting(false);
     }
@@ -538,8 +595,14 @@ export function PaymentNoticesPage() {
     });
 
   // The company chosen in the Ops Hub sidebar narrows the tiles and the table only.
-  const shown = company ? rows.filter((n) => n.company_id === company.id) : rows;
-  const count = (test: (n: Notice) => boolean) => shown.filter(test).length;
+  const inCompany = company ? rows.filter((n) => n.company_id === company.id) : rows;
+  const count = (test: (n: Notice) => boolean) => inCompany.filter(test).length;
+  // The table and the export: the status filter and the search on top of the company.
+  const filterTest = STATUS_FILTERS.find((f) => f.key === statusFilter)?.test ?? STATUS_FILTERS[0].test;
+  const shown = inCompany.filter((n) => filterTest(n) && matchesSearch(n, search));
+  const pendingCorrections = count((n) => n.status === "proposed");
+  // With no filter, the export also lists companies parked this month that have no notice yet.
+  const exportBlocked = shown.length === 0 && (statusFilter !== "all" || search.trim() !== "");
   const missingCarRate =
     rates !== null && !["full_month", "half_month"].every((u) => rates.some((r) => r.vehicle_type === "car" && r.billing_unit === u));
   const selected = rows.find((r) => r.id === selectedId) ?? null;
@@ -601,9 +664,37 @@ export function PaymentNoticesPage() {
             }}
           />
         </label>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Status</Typography.Text>
+          <Select<StatusFilter>
+            aria-label="Status"
+            style={{ width: 260 }}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={STATUS_FILTERS.map((f) => ({ value: f.key, label: `${f.label} (${count(f.test)})` }))}
+          />
+        </label>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Search</Typography.Text>
+          <Input.Search
+            aria-label="Search notices"
+            allowClear
+            placeholder="Company or notice number"
+            style={{ width: 240 }}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
         <Button onClick={reload}>Reload</Button>
         <Button loading={syncing} onClick={confirmSyncFromParking}>Sync from parking</Button>
-        <Button loading={exporting} onClick={exportList}>Export</Button>
+        <Button
+          loading={exporting}
+          disabled={exportBlocked}
+          title={exportBlocked ? "No notice matches the filter." : undefined}
+          onClick={exportList}
+        >
+          Export {shown.length} notice(s) · Excel
+        </Button>
         {quota && (
           <span className="ops-note">
             {quota.remaining} more notice(s) can be sent in the next 24 hours ({quota.sent_last_24h} of {quota.limit}{" "}
@@ -646,7 +737,27 @@ export function PaymentNoticesPage() {
       )}
       {batch && <BatchResult result={batch} onClose={() => setBatch(null)} />}
 
-      <ListCard title="Notices" toolbar={<span className="ops-note">{shown.length} shown</span>}>
+      {statusFilter === "all" && pendingCorrections > 0 && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`${pendingCorrections} correction(s) waiting for accounting are not in this list.`}
+          action={
+            <Button size="small" onClick={() => setStatusFilter("proposed")}>
+              Show them
+            </Button>
+          }
+        />
+      )}
+      <ListCard
+        title="Notices"
+        toolbar={
+          <span className="ops-note">
+            {shown.length} of {inCompany.length} shown
+          </span>
+        }
+      >
         <Table<Notice>
           className="cards-table"
           rowKey="id"
@@ -655,7 +766,12 @@ export function PaymentNoticesPage() {
           columns={columns}
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           scroll={{ x: 980 }}
-          locale={{ emptyText: `No notices for ${monthName(year, monthNumber)} yet.` }}
+          locale={{
+            emptyText:
+              inCompany.length > 0
+                ? "No notice matches the filter."
+                : `No notices for ${monthName(year, monthNumber)} yet.`,
+          }}
           rowClassName={(row) => (row.id === selectedId ? "card-row-selected" : "card-row")}
           onRow={(row) => ({
             onClick: () => setSelectedId(row.id),

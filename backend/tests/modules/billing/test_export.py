@@ -64,11 +64,12 @@ class TestExportEndpoint:
         assert r.status_code == 200
         assert "spreadsheetml" in r.headers["content-type"]
         assert "attachment" in r.headers["content-disposition"]
-        assert "danh_sach_dang_ky_dau_xe_thang_11_2026.xlsx" in r.headers["content-disposition"]
+        assert "bang_ke_phi_2026_11.xlsx" in r.headers["content-disposition"]
 
     def test_title_row(self, priced: TestClient):
         rows = _load(_export(priced))
-        assert "DANH SÁCH ĐĂNG KÝ ĐẬU XE THÁNG 11/2026" in str(rows[0][0])
+        assert "BẢNG KÊ PHÍ THÁNG 11/2026" in str(rows[0][0])
+        assert "Trạng thái: Tất cả phiếu đang hiệu lực" in str(rows[1][0])
 
     def test_header_columns(self, priced: TestClient):
         rows = _load(_export(priced))
@@ -151,3 +152,63 @@ class TestExportEndpoint:
     def test_requires_auth(self, seeded: TestClient):
         r = seeded.get(f"{API}/notices/export", params={"year": 2026, "month": 11})
         assert r.status_code in (401, 422)
+
+
+class TestExportFilters:
+    """The export holds what the notice list shows: status filter and search (US-20)."""
+
+    def _generate(self, client: TestClient) -> None:
+        r = client.post(
+            f"{API}/notices/generate",
+            json={"period_year": 2026, "period_month": 11},
+            headers=HEADERS,
+        )
+        assert r.is_success
+
+    def test_status_filter_names_the_file_and_the_scope(self, priced: TestClient):
+        self._generate(priced)
+        r = priced.get(
+            f"{API}/notices/export",
+            params={"year": 2026, "month": 11, "status": "sent_unpaid"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert "bang_ke_phi_2026_11_sent_unpaid.xlsx" in r.headers["content-disposition"]
+        rows = _load(r)
+        assert "Đã gửi, chưa thanh toán" in str(rows[1][0])
+        assert not [x for x in rows[4:] if isinstance(x[0], int)]  # nothing sent yet
+
+    def test_drafts_end_with_a_total_per_notice(self, priced: TestClient):
+        self._generate(priced)
+        rows = _load(
+            priced.get(
+                f"{API}/notices/export",
+                params={"year": 2026, "month": 11, "status": "ready"},
+                headers=HEADERS,
+            )
+        )
+        data = [x for x in rows[4:] if isinstance(x[0], int)]
+        assert data and all(x[2] == "Nháp" for x in data)
+        subtotals = [x for x in rows if str(x[1] or "").startswith("Cộng ")]
+        assert len(subtotals) == len({x[1] for x in data})
+        assert sum(x[18] for x in subtotals) == next(x for x in rows if x[0] == "TỔNG")[18]
+
+    def test_search_keeps_matching_notices_only(self, priced: TestClient):
+        self._generate(priced)
+        rows = _load(
+            priced.get(
+                f"{API}/notices/export",
+                params={"year": 2026, "month": 11, "q": "no such company"},
+                headers=HEADERS,
+            )
+        )
+        assert "Tìm:" in str(rows[1][0])
+        assert not [x for x in rows[4:] if isinstance(x[0], int)]
+
+    def test_unknown_status_is_refused(self, priced: TestClient):
+        r = priced.get(
+            f"{API}/notices/export",
+            params={"year": 2026, "month": 11, "status": "everything"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 422
