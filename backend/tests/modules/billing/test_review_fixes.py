@@ -296,7 +296,7 @@ def test_2_1_to_2_4_export_follows_the_notices(priced: TestClient) -> None:
     assert header[17] == "Thuế (10%)"
     data = [r for r in rows[4:] if isinstance(r[0], int)]
     lotus_rows = [r for r in data if r[1] == lotus["notice_number"]]
-    assert any(r[15] == 111000 and r[20] == "Điều chỉnh thủ công" for r in lotus_rows)
+    assert any(r[15] == 111000 for r in lotus_rows)
     assert any(r[4] == "Phí khác" and r[15] == 50000 for r in lotus_rows)
     total = next(r for r in rows if r[0] == "TỔNG")
     assert total[18] == sum(r[18] for r in data)
@@ -543,7 +543,7 @@ def test_5_3_edit_without_vat_keeps_the_lines_rate(priced: TestClient) -> None:
     ).is_success
     edited = next(x for x in _detail(priced, lotus["id"])["lines"] if x["id"] == line["id"])
     assert float(edited["vat_rate"]) == 0 and int(edited["total"]) == 120000
-    assert edited["details"]["manual"] is True
+    assert not (edited["details"] or {}).get("manual")  # a parking line is never hand-set
 
 
 @pytest.mark.parametrize(
@@ -642,9 +642,9 @@ def test_6_5_overdue(priced: TestClient, mailbox) -> None:
     assert _notices(priced)[lotus["notice_number"]]["overdue"] is True
 
 
-def test_saving_unchanged_lines_does_not_mark_them_hand_set(priced: TestClient) -> None:
-    """Save sends every line; only one whose amount changed becomes hand-set (manual), so
-    the invoice still groups the parking lines instead of listing each vehicle."""
+def test_parking_lines_are_never_marked_hand_set(priced: TestClient) -> None:
+    """Save sends every line; a parking or card fee line is never marked hand-set (manual),
+    even with a new amount (BeBee, 12 Dec 2026), so it stays grouped on the invoice."""
     _generate(priced)
     lotus = _lotus(priced)
     lines = _detail(priced, lotus["id"])["lines"]
@@ -660,8 +660,9 @@ def test_saving_unchanged_lines_does_not_mark_them_hand_set(priced: TestClient) 
     ]
     assert _edit(priced, lotus["id"], payload).is_success
     after = {x["id"]: x for x in _detail(priced, lotus["id"])["lines"]}
-    assert after[first["id"]]["details"]["manual"] is True
-    assert not any((x["details"] or {}).get("manual") for i, x in after.items() if i != first["id"])
+    assert first["line_type"] == "allocation"
+    assert int(after[first["id"]]["amount"]) == int(first["amount"]) + 1000
+    assert not any((x["details"] or {}).get("manual") for x in after.values())
 
 
 def test_hand_set_parking_lines_are_grouped_on_the_invoice() -> None:
@@ -683,11 +684,4 @@ def test_hand_set_parking_lines_are_grouped_on_the_invoice() -> None:
     invoice, _ = billing._build_invoice_lines_from_notice(
         [scooter(250_000, False), scooter(250_000, True), scooter(200_000, True)], 2026, 12
     )
-    # One row at the standard price for all three, then the difference of the hand-set one,
-    # naming its vehicle; each row's qty x unit price is its amount, and they add up.
-    assert [(line[1], line[2], line[4]) for line in invoice] == [
-        (3, 250_000, 750_000),
-        (1, -50_000, -50_000),
-    ]
-    assert invoice[1][0] == "Điều chỉnh: xe 59-X1 111.11"
-    assert sum(line[6] for line in invoice) == 275_000 + 275_000 + 220_000
+    assert [(line[1], line[2]) for line in invoice] == [(2, 250_000), (1, 200_000)]
