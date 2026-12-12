@@ -291,6 +291,7 @@ export function RequestDetailPanel({
             messages={detail.messages}
             extracted={detail.extracted}
             language={detail.language}
+            greeting={detail.greeting_name}
           />
         )}
         <RelabelPanel tenantId={tenantId} detail={detail} onChanged={changed} />
@@ -1688,16 +1689,46 @@ function WithdrawnPanel({
   if (!detail.withdrawn) return null;
   const queued = detail.waitlist.some((e) => e.position !== null);
 
-  const close = () =>
+  const close = async () => {
+    // The email as it will be sent (greeting with the sender's name), read before closing.
+    setBusy(true);
+    let email: { subject: string; body: string } | null = null;
+    try {
+      email = await tenantRequest<{ subject: string; body: string }>(
+        tenantId,
+        `/v1/requests/${detail.id}/withdraw`,
+      );
+    } catch {
+      email = null; // the dialog still describes it
+    } finally {
+      setBusy(false);
+    }
     modal.confirm({
       title: "Close as withdrawn?",
+      width: 640,
       content: (
         <>
-          <p>
-            The customer gets an email in their language: thank you for the
-            request, it is now closed, and to ask again they can email the
-            parking mailbox.
-          </p>
+          {email ? (
+            <>
+              <p>The customer gets this email:</p>
+              <div className="sr-draft">
+                {email.subject && (
+                  <p>
+                    <b>Subject:</b> {email.subject}
+                  </p>
+                )}
+                <p className="sr-body">
+                  <RichText text={email.body} />
+                </p>
+              </div>
+            </>
+          ) : (
+            <p>
+              The customer gets an email in their language: thank you for the
+              request, it is now closed, and to ask again they can email the
+              parking mailbox.
+            </p>
+          )}
           {detail.hold && (
             <p>
               The {detail.hold.spaces.length === 1 ? "space" : "spaces"} held
@@ -1727,6 +1758,7 @@ function WithdrawnPanel({
           .finally(() => setBusy(false));
       },
     });
+  };
 
   return (
     <div className="ap-banner ap-amber" role="status">
@@ -1737,7 +1769,7 @@ function WithdrawnPanel({
       No reply was sent. Check the email, then close it: the customer is
       thanked and told how to ask again.
       <div className="sr-mt">
-        <Button type="primary" loading={busy} onClick={close}>
+        <Button type="primary" loading={busy} onClick={() => void close()}>
           Close as withdrawn
         </Button>
       </div>

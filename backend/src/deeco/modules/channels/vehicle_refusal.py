@@ -4,6 +4,7 @@ that asks for the new plate when the plate given is the one on the space already
 Written by code from the refusal's reason, never by the AI, in Vietnamese and English. It
 names only the customer's own plate and space: never the member or company another plate
 belongs to (PDPL). Staff check it, may edit it, and send it with the usual staff reply.
+It opens with the generic greeting; `vehicle_change` makes it the sender's (`greeting`).
 """
 
 from deeco.modules.channels.schemas import RefusalReason
@@ -16,7 +17,6 @@ def refusal_drafts(
     reason: RefusalReason,
     *,
     language: str | None,
-    name: str,
     plate: str,
     space: str | None = None,
     space_type: str | None = None,
@@ -25,11 +25,11 @@ def refusal_drafts(
     """Both languages, the customer's first (Vietnamese when unknown)."""
     first = "en" if language == "en" else "vi"
     second = "vi" if first == "en" else "en"
-    facts = (reason, name, plate, space, space_type, vehicle_type)
+    facts = (reason, plate, space, space_type, vehicle_type)
     return [_vi(*facts) if lang == "vi" else _en(*facts) for lang in (first, second)]
 
 
-def _vi(reason, name, plate, space, space_type, vehicle_type) -> ConfirmationDraft:
+def _vi(reason, plate, space, space_type, vehicle_type) -> ConfirmationDraft:
     at = f" ở chỗ {space}" if space else ""
     if reason == "not_in_company":
         text = (
@@ -59,12 +59,12 @@ def _vi(reason, name, plate, space, space_type, vehicle_type) -> ConfirmationDra
             f"{types.get(vehicle_type, vehicle_type)}. Đổi loại xe cần một chỗ đậu khác "
             "loại: vui lòng gửi yêu cầu điều chỉnh chỗ đậu."
         )
-    body = f"Kính gửi anh/chị {name},\n\n{text}\n\nTrân trọng,\nBan quản lý BeBee"
+    body = f"Kính gửi Quý khách,\n\n{text}\n\nTrân trọng,\nBan quản lý BeBee"
     subject = "Về yêu cầu đổi xe" + (f" cho chỗ {space}" if space else "")
     return ConfirmationDraft(language="vi", subject=subject, body=body)
 
 
-def _en(reason, name, plate, space, space_type, vehicle_type) -> ConfirmationDraft:
+def _en(reason, plate, space, space_type, vehicle_type) -> ConfirmationDraft:
     on = f" on parking space {space}" if space else ""
     if reason == "not_in_company":
         text = (
@@ -94,21 +94,19 @@ def _en(reason, name, plate, space, space_type, vehicle_type) -> ConfirmationDra
             f"{types.get(vehicle_type, vehicle_type)}. A different vehicle type needs a "
             "different space: please send us a request to adjust your parking space."
         )
-    body = f"Dear {name},\n\n{text}\n\nBest regards,\nBeBee Building Management"
+    body = f"Dear Customer,\n\n{text}\n\nBest regards,\nBeBee Building Management"
     subject = "About your vehicle change request" + (f" for space {space}" if space else "")
     return ConfirmationDraft(language="en", subject=subject, body=body)
 
 
-def same_vehicle_drafts(
-    *, language: str | None, name: str, plate: str, space: str
-) -> list[ConfirmationDraft]:
+def same_vehicle_drafts(*, language: str | None, plate: str, space: str) -> list[ConfirmationDraft]:
     """#97: the "new" plate is already the vehicle on the space. The reply says so and asks
     for the new vehicle's plate, brand and model; nothing else. Customer's language first."""
     vi = ConfirmationDraft(
         language="vi",
         subject=f"Về yêu cầu đổi xe cho chỗ {space}",
         body=(
-            f"Kính gửi anh/chị {name},\n\n"
+            "Kính gửi Quý khách,\n\n"
             f"Xe biển {plate} hiện đã là xe đang sử dụng chỗ {space}, nên BeBee chưa có thay "
             "đổi nào cần thực hiện. Nếu anh/chị muốn đổi sang một xe khác, vui lòng trả lời "
             "email này với biển số, hãng và dòng xe của xe mới.\n\n"
@@ -119,7 +117,7 @@ def same_vehicle_drafts(
         language="en",
         subject=f"About your vehicle change request for space {space}",
         body=(
-            f"Dear {name},\n\n"
+            "Dear Customer,\n\n"
             f"{plate} is already the vehicle using parking space {space}, so there is nothing "
             "for us to change yet. If you would like to change to another vehicle, please "
             "reply to this email with the new vehicle's plate number, brand and model.\n\n"

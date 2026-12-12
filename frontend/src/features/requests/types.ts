@@ -335,6 +335,8 @@ export type RequestDetail = {
   member_role?: "administrator" | "member" | null;
   company_id: string | null;
   company_name: string | null;
+  /** Who a reply greets ("<sender name> - <company>"); null when it stays "Dear Customer,". */
+  greeting_name?: string | null;
   created_at: string;
   closed_at: string | null;
   /** US-17: why staff closed it without a reply from the app. */

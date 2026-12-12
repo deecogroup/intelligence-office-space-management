@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
-from deeco.modules.channels import replying, service, statuses
+from deeco.modules.channels import greeting, replying, service, statuses
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import Request
@@ -54,7 +54,12 @@ from deeco.modules.channels.vehicle_questions import (
 from deeco.modules.channels.vehicle_refusal import refusal_drafts, same_vehicle_drafts
 from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import CardAction, VehicleChange, VehicleSummary
+from deeco.modules.parking.schemas import (
+    CardAction,
+    ConfirmationDraft,
+    VehicleChange,
+    VehicleSummary,
+)
 
 PROPOSED_TYPE = "change_vehicle"
 
@@ -509,19 +514,22 @@ def _refusal(
     review = values["review"]
     new_vehicle = values["new_vehicle"]
     plate = values["plate"].text if values["plate"] else (new_vehicle.plate if new_vehicle else "")
-    sender = directory.get_members(session, tenant_id, [request.member_id]).get(request.member_id)
     return VehicleChangeRefusal(
         reason=reason,
-        drafts=refusal_drafts(
-            reason,
-            language=request.language,
-            name=sender.full_name if sender else "",
-            plate=plate,
-            space=space,
-            space_type=_value(review.allocation.vehicle_type) if review else None,
-            vehicle_type=_value(review.new_vehicle.vehicle_type)
-            if review and review.new_vehicle
-            else None,
+        drafts=_greeted(
+            session,
+            tenant_id,
+            request,
+            refusal_drafts(
+                reason,
+                language=request.language,
+                plate=plate,
+                space=space,
+                space_type=_value(review.allocation.vehicle_type) if review else None,
+                vehicle_type=_value(review.new_vehicle.vehicle_type)
+                if review and review.new_vehicle
+                else None,
+            ),
         ),
     )
 
@@ -530,16 +538,26 @@ def _same_vehicle_question(
     session: Session, tenant_id: uuid.UUID, request: Request, plate: str, space: str
 ) -> VehicleChangeQuestion:
     """#97: the reply that asks for the new plate, drafted by code."""
-    sender = directory.get_members(session, tenant_id, [request.member_id]).get(request.member_id)
     return VehicleChangeQuestion(
         reason="same_vehicle",
-        drafts=same_vehicle_drafts(
-            language=request.language,
-            name=sender.full_name if sender else "",
-            plate=plate,
-            space=space,
+        drafts=_greeted(
+            session,
+            tenant_id,
+            request,
+            same_vehicle_drafts(language=request.language, plate=plate, space=space),
         ),
     )
+
+
+def _greeted(
+    session: Session, tenant_id: uuid.UUID, request: Request, drafts: list[ConfirmationDraft]
+) -> list[ConfirmationDraft]:
+    """The drafts greeting whoever wrote the request ("Dear <sender> - <company>,"), as the
+    send will, so staff check the email that goes out."""
+    return [
+        d.model_copy(update={"body": greeting.for_request(session, tenant_id, request.id, d.body)})
+        for d in drafts
+    ]
 
 
 def _value(kind) -> str:

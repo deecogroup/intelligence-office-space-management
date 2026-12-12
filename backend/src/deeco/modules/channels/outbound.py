@@ -120,7 +120,8 @@ def send_reply(
         actor=actor,
         reply_draft_id=reply_draft_id,
         send=lambda: adapter.send_reply(account, reply),
-        stored=lambda sent: _StoredReply(original.subject, body, sent),
+        # The thread keeps what was sent: the personal greeting, not "Dear Customer,".
+        stored=lambda sent: _StoredReply(original.subject, reply.body, sent),
     )
 
 

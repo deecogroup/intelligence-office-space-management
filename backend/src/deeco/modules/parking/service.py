@@ -1766,7 +1766,9 @@ def cancel_allocation(
 
 
 def cancel_draft(view: ParkedVehicle, member_name: str, language: Language) -> ConfirmationDraft:
-    """The cancel confirmation, built from the saved allocation; the AI sets no date or fee."""
+    """The cancel confirmation, built from the saved allocation; the AI sets no date or fee.
+    `member_name` is the vehicle's owner, named in the text; the greeting is the generic one,
+    which Channels makes the sender's name when it sends (the sender may not be the owner)."""
     last = view.end_date
     assert last is not None  # A cancelled allocation always has its last day.
     locked = last + timedelta(days=1)
@@ -1775,9 +1777,10 @@ def cancel_draft(view: ParkedVehicle, member_name: str, language: Language) -> C
     if language == "vi":
         month = "nửa tháng" if view.last_month == "half" else "trọn tháng"
         body = (
-            f"Kính gửi anh/chị {member_name},\n\n"
+            f"{GENERIC_GREETING['vi']}\n\n"
             f"Ban quản lý đã hủy chỗ đậu {view.space_number} ({view.zone_name}) của xe "
-            f"{view.plate}. Ngày sử dụng cuối cùng là {last:%d/%m/%Y}; {card_vi} dùng được đến "
+            f"{view.plate} (chủ xe: {member_name}). Ngày sử dụng cuối cùng là "
+            f"{last:%d/%m/%Y}; {card_vi} dùng được đến "
             f"hết ngày này và bị khóa từ ngày {locked:%d/%m/%Y}.\n\n"
             f"Phí tháng cuối được tính {month}. Vui lòng trả thẻ tại quầy quản lý.\n\n"
             "Trân trọng,\nBan quản lý BeBee"
@@ -1787,10 +1790,11 @@ def cancel_draft(view: ParkedVehicle, member_name: str, language: Language) -> C
         )
     month = "half a month" if view.last_month == "half" else "a full month"
     body = (
-        f"Dear {member_name},\n\n"
+        f"{GENERIC_GREETING['en']}\n\n"
         f"We have cancelled parking space {view.space_number} ({view.zone_name}) for vehicle "
-        f"{view.plate}. Your last day of use is {last.day} {_MONTHS_EN[last.month - 1]} "
-        f"{last.year}; {card_en} works until the end of that day and is locked from "
+        f"{view.plate} (owner: {member_name}). The last day of use is {last.day} "
+        f"{_MONTHS_EN[last.month - 1]} {last.year}; {card_en} works until the end of that "
+        "day and is locked from "
         f"{locked.day} {_MONTHS_EN[locked.month - 1]} {locked.year}.\n\n"
         f"The final month is charged as {month}. Please return the card to the management "
         "desk.\n\nBest regards,\nBeBee Building Management"
@@ -3118,6 +3122,12 @@ _MONTHS_EN = (
     "January February March April May June July August September October November December"
 ).split()
 
+# The greeting of a confirmation a customer's request is answered with (cancel, space type
+# swap, vehicle change). Channels' `greeting.personal` makes it "Dear <sender> - <company>,"
+# when it sends: whoever wrote the request, who may not be the vehicle's owner, so the owner
+# is named in the text instead. Same words as Channels' templates (`templates.GREETING`).
+GENERIC_GREETING = {"en": "Dear Customer,", "vi": "Kính gửi Quý khách,"}
+
 
 def _vnd(amount: int, language: str) -> str:
     text_ = f"{amount:,}"
@@ -3908,7 +3918,7 @@ def _change_drafts(
         (lang for lang in (member.language, company.language) if lang in ("vi", "en")), "vi"
     )
     facts = _ChangeFacts(
-        member_name=member.full_name,
+        member_name=new_vehicle.member_name,  # the owner named in the text, not the greeting
         zone_name=view.zone_name,
         space_number=view.space_number,
         old_plate=old_vehicle.plate,
@@ -3962,9 +3972,10 @@ def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> Confirmatio
         else:
             card = ""
         body = (
-            f"Kính gửi anh/chị {facts.member_name},\n\n"
+            f"{GENERIC_GREETING['vi']}\n\n"
             f"Ban quản lý đã cập nhật chỗ đậu {facts.space_number} ({facts.zone_name}): từ ngày "
-            f"{day:%d/%m/%Y}, xe {vehicle} thay cho xe {facts.old_plate}."
+            f"{day:%d/%m/%Y}, xe {vehicle} (chủ xe: {facts.member_name}) thay cho xe "
+            f"{facts.old_plate}."
             + (f" {card}" if card else "")
             + "\n\nPhí giữ xe hằng tháng không thay đổi.\n\n"
             "Trân trọng,\nBan quản lý BeBee"
@@ -3984,10 +3995,10 @@ def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> Confirmatio
     else:
         card = ""
     body = (
-        f"Dear {facts.member_name},\n\n"
+        f"{GENERIC_GREETING['en']}\n\n"
         f"We have updated parking space {facts.space_number} ({facts.zone_name}): from "
-        f"{day.day} {_MONTHS_EN[day.month - 1]} {day.year}, vehicle {vehicle} replaces "
-        f"vehicle {facts.old_plate}."
+        f"{day.day} {_MONTHS_EN[day.month - 1]} {day.year}, vehicle {vehicle} "
+        f"(owner: {facts.member_name}) replaces vehicle {facts.old_plate}."
         + (f" {card}" if card else "")
         + "\n\nYour monthly parking fee does not change.\n\n"
         "Best regards,\nBeBee Building Management"
@@ -4094,8 +4105,9 @@ def _swap_draft(
     new_type = _TYPE_NAMES[new.vehicle_type]
     if language == "vi":
         body = (
-            f"Kính gửi anh/chị {old.member_name},\n\n"
-            f"Ban quản lý đã duyệt đổi chỗ đậu cho {old_type} {old.plate} sang "
+            f"{GENERIC_GREETING['vi']}\n\n"
+            f"Ban quản lý đã duyệt đổi chỗ đậu cho {old_type} {old.plate} "
+            f"(chủ xe: {old.member_name}) sang "
             f"chỗ {new.space_number} ({new.zone_name}) dành cho {new_type}, "
             f"hiệu lực từ ngày {day:%d/%m/%Y}.\n\n"
             f"Chỗ cũ: {old.space_number} ({old.zone_name}) — kết thúc ngày "
@@ -4111,9 +4123,9 @@ def _swap_draft(
     old_type_en = "scooter" if old.vehicle_type == "scooter" else "car"
     new_type_en = "scooter" if new.vehicle_type == "scooter" else "car"
     body = (
-        f"Dear {old.member_name},\n\n"
+        f"{GENERIC_GREETING['en']}\n\n"
         f"We have approved your request to change parking space type for vehicle {old.plate} "
-        f"from {old_type_en} to {new_type_en}, effective {day.day} "
+        f"(owner: {old.member_name}) from {old_type_en} to {new_type_en}, effective {day.day} "
         f"{_MONTHS_EN[day.month - 1]} {day.year}.\n\n"
         f"Old space: {old.space_number} ({old.zone_name}) — ended "
         f"{(day - timedelta(days=1)).day} {_MONTHS_EN[(day - timedelta(days=1)).month - 1]} "

@@ -227,6 +227,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   matched member's. Done when a draft is stored, on the approval screens and
   offer preview, and in `outbound.send_reply` for every customer reply (templates too). A
   sender who is not a member, or a greeting staff wrote themselves, is left as it is.
+  Previews show the same greeting: the Change vehicle refusal and question replies
+  (`vehicle_change._greeted`), and `RequestRead.greeting_name` for the staff app to put in
+  Parking's confirmations (`frontend/src/lib/greeting.ts`).
 - Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
   the staff app shows a notice and the file names. Files are not downloaded or read.
 - The draft tells the customer about free spaces (New space with a known type): drafting
@@ -290,7 +293,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `vi`, else `en`; all three change tabs) through `POST /requests/{id}/reply` (outcome
   `sent`, one key per send). A failed send keeps the changes and shows the confirmation,
   editable, with the language choice (switching writes it again) and "Send reply" (same
-  key, so it sends once). Joining or leaving the waitlist
+  key, so it sends once). Parking's confirmations start with the generic greeting, so the
+  send greets the sender, not the vehicle's owner (named in the text); with several
+  vehicles the page keeps one greeting and one sign-off around each one's text. Joining or
+  leaving the waitlist
   from the Adjust panel sends nothing (staff reply as before), nor does the admin portal.
   A new plate not in Directory is for the owner the email names (`owner_email`, else the
   full name), when that is an active member of the sender's company: their space, and the
@@ -398,7 +404,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   only keeping the space after all is a withdrawal, and code drops `withdrawn` when the reply
   gives the date the space stops (`llm.analyze_request`). Drafting writes no automatic draft for it and moves it to `needs_review` (history
   reason `customer_withdrew`); staff may still draft by hand. Staff "Close as withdrawn"
-  (`POST /requests/{id}/withdraw`, `close_withdrawn`) sends `templates.request_withdrawn`
+  (`POST /requests/{id}/withdraw`, `close_withdrawn`; `GET` the same path,
+  `preview_withdrawn`, gives the email as sent for the confirm dialog) sends `templates.request_withdrawn`
   (thank you, closed, email the mailbox — the request's channel account address — to ask
   again; key `withdrawn:<request>:<message>`), then in one transaction releases held spaces
   (`declined`), takes the request's entries off the waitlist

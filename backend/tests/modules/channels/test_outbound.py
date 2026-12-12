@@ -86,7 +86,10 @@ def test_sent_reply_is_stored_in_the_thread_as_out(account, session, mailbox, in
     stored = session.get(RequestMessage, result.message_id)
     assert (stored.sent_by, stored.outbound_message_id) == ("staff-1", result.outbound_id)
     assert stored.sender_external_id == MAILBOX
-    assert stored.body_text == BODY
+    # The thread keeps the email as sent: the greeting has the sender's name.
+    [(_, _, reply, _)] = mailbox.sent
+    assert stored.body_text == reply.body != BODY
+    assert stored.body_text.startswith("Kính gửi Customer")
 
 
 def test_same_key_twice_sends_one_email(account, session, mailbox, inbound) -> None:

@@ -38,8 +38,11 @@ def mailbox(client: TestClient) -> FakeMailbox:
     return box
 
 
-def _request(client: TestClient, kind: str, body: str, *, free_spaces: bool = False) -> str:
-    """A request from Anh (Acme, C1-01 51A-123.45), in Vietnamese, waiting with staff."""
+def _request(
+    client: TestClient, kind: str, body: str, *, free_spaces: bool = False, sender: str = "Anh"
+) -> str:
+    """A request from Anh's address (Acme, C1-01 51A-123.45), in Vietnamese, waiting with
+    staff; `sender` is the From display name (someone else may write from it)."""
     with Session(client.app.state.engine) as session:
         parking_seed.seed(session, free_spaces=free_spaces)
         set_tenant(session, BEBEE)
@@ -61,7 +64,7 @@ def _request(client: TestClient, kind: str, body: str, *, free_spaces: bool = Fa
                 external_thread_id=f"thread-{kind}",
                 direction="in",
                 sender_external_id="anh@acme.example",
-                sender_name="Anh",
+                sender_name=sender,
                 received_at=datetime.now(UTC),
                 subject="Yêu cầu",
                 body_text=body,
@@ -119,6 +122,29 @@ def test_cancel_gives_a_confirmation_and_sending_it_closes_the_request(
     assert len(mailbox.sent) == 1
     _, kind, reply, _ = mailbox.sent[0]
     assert kind == "reply" and "51A-123.45" in reply.body
+
+
+def test_the_confirmation_greets_the_sender_and_names_the_owner(client, mailbox) -> None:
+    """The reply greets whoever wrote the request (here a colleague writing from Anh's
+    address), not the vehicle's owner; the owner is named in the text, in both languages."""
+    request_id = _request(
+        client, "cancel_space", "Hủy giúp chỗ xe 51A-123.45 ạ.", sender="Trần Quốc Bảo"
+    )
+    # The page shows the confirmation as it will be sent, with this name in the greeting.
+    shown = client.get(f"/api/v1/requests/{request_id}", headers=HEADERS).json()
+    assert shown["greeting_name"] == "Trần Quốc Bảo - Công ty TNHH Acme"
+    drafts = {d["language"]: d["body"] for d in _cancel(client)["drafts"]}
+    assert drafts["vi"].startswith("Kính gửi Quý khách,")
+    assert drafts["en"].startswith("Dear Customer,")
+    assert "(chủ xe: Nguyễn Văn Anh)" in drafts["vi"]
+    assert "(owner: Nguyễn Văn Anh)" in drafts["en"]
+
+    response = _send(client, request_id, drafts["vi"], f"change-confirm-{uuid.uuid4()}")
+
+    assert response.status_code == 200, response.text
+    sent = mailbox.sent[0][2].body
+    assert sent.startswith("Kính gửi Trần Quốc Bảo - Công ty TNHH Acme,")
+    assert "Kính gửi Nguyễn Văn Anh" not in sent and "(chủ xe: Nguyễn Văn Anh)" in sent
 
 
 def test_a_failed_send_keeps_the_cancel_and_the_retry_sends_once(
@@ -179,9 +205,11 @@ def test_an_adjustment_gives_a_confirmation_and_sending_it_closes_the_request(
     )
     assert swapped.status_code == 201, swapped.text
     body = _vietnamese(swapped.json()["drafts"])
+    assert body.startswith("Kính gửi Quý khách,") and "(chủ xe: Nguyễn Văn Anh)" in body
 
     response = _send(client, request_id, body, f"change-confirm-{uuid.uuid4()}")
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == statuses.SENT
     assert len(mailbox.sent) == 1 and "S2-01" in mailbox.sent[0][2].body
+    assert mailbox.sent[0][2].body.startswith("Kính gửi Anh - Công ty TNHH Acme,")

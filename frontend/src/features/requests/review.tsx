@@ -17,6 +17,7 @@ import { SpaceSwapPanel } from "@/features/parking/space-swap";
 import { type ConfirmationDraft, type ParkedVehicle, localToday } from "@/features/parking/types";
 import { type CardAction, type DoneChange, doneText } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
+import { personalGreeting } from "@/lib/greeting";
 import type { VehicleListItem } from "@/features/directory/types";
 import { HowToFix } from "@/features/help/help-panel";
 import { StatusChip } from "./chips";
@@ -201,12 +202,27 @@ function ReplyAndDecision({
 type Tab = "vehicle" | "adjust" | "cancel";
 type ReplyLanguage = "vi" | "en";
 
-/** One email from each vehicle's confirmation, in the chosen language. */
-function confirmationBody(drafts: ConfirmationDraft[][], language: ReplyLanguage) {
-  return drafts
+/**
+ * One email from each vehicle's confirmation, in the chosen language. Each confirmation is
+ * "greeting, text, sign-off"; with several that share them, the email has the greeting once
+ * (with the sender's name, `who`, as the send writes it) and the sign-off once, each
+ * vehicle's text between.
+ */
+function confirmationBody(drafts: ConfirmationDraft[][], language: ReplyLanguage, who: string | null | undefined) {
+  return personalGreeting(joinConfirmations(drafts, language), who);
+}
+
+function joinConfirmations(drafts: ConfirmationDraft[][], language: ReplyLanguage) {
+  const bodies = drafts
     .map((list) => (list.find((d) => d.language === language) ?? list[0])?.body.trim())
-    .filter((b): b is string => !!b)
-    .join("\n\n");
+    .filter((b): b is string => !!b);
+  const parts = bodies.map((b) => b.split(/\n\s*\n/));
+  const [first] = parts;
+  const shared =
+    parts.length > 1 &&
+    parts.every((p) => p.length > 2 && p[0] === first[0] && p[p.length - 1] === first[first.length - 1]);
+  if (!shared) return bodies.join("\n\n");
+  return [first[0], ...parts.flatMap((p) => p.slice(1, -1)), first[first.length - 1]].join("\n\n");
 }
 const TABS: { key: Tab; label: string; type: string }[] = [
   { key: "vehicle", label: "Change vehicle", type: "change_vehicle" },
@@ -590,7 +606,7 @@ function ReviewChange(props: ScreenProps) {
     if (todo.length > 0 && todo.every((item) => saved[item.key])) {
       const all = { ...approvedBy[tab], ...saved };
       const drafts = items.map((item) => all[item.key]?.drafts ?? []);
-      const body = confirmationBody(drafts, replyLanguage);
+      const body = confirmationBody(drafts, replyLanguage, detail.greeting_name);
       if (body) {
         setBusy(true);
         await sendConfirmation(drafts, replyLanguage, body);
@@ -669,7 +685,7 @@ function ReviewChange(props: ScreenProps) {
               <div className="sr-mt">
                 {languagePicker(confirmation.language, (language) =>
                   // Switching the language writes the confirmation again in it.
-                  setConfirmation({ ...confirmation, language, body: confirmationBody(confirmation.drafts, language) }),
+                  setConfirmation({ ...confirmation, language, body: confirmationBody(confirmation.drafts, language, detail.greeting_name) }),
                 )}
               </div>
               <Input.TextArea
@@ -704,7 +720,7 @@ function ReviewChange(props: ScreenProps) {
                 <p className="sr-note">
                   Confirmation for {item.label}: it is sent once every vehicle is approved.
                 </p>
-                <DraftTabs drafts={done[item.key].drafts} language={detail.language} />
+                <DraftTabs drafts={done[item.key].drafts} language={detail.language} greeting={detail.greeting_name} />
               </div>
             ))
         )}

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from deeco.core import audit
 from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
 from deeco.modules.channels import (
+    greeting,
     outbound,
     replying,
     request_waitlist,
@@ -34,6 +35,7 @@ from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.models import Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelAccountRead, RequestRead
 from deeco.modules.parking import service as parking
+from deeco.modules.parking.schemas import ConfirmationDraft
 
 HOLD_REASON = "The customer withdrew the request."
 
@@ -56,18 +58,7 @@ def close_withdrawn(
     if statuses.STATUS_GROUP[request.status] == statuses.GROUP_CLOSED:
         session.rollback()
         raise BusinessRuleError("This request is already closed.")
-    latest = session.scalar(
-        select(RequestMessage)
-        .where(
-            RequestMessage.tenant_id == tenant_id,
-            RequestMessage.request_id == request_id,
-            RequestMessage.direction == "in",
-        )
-        .order_by(RequestMessage.received_at.desc(), RequestMessage.created_at.desc())
-        .limit(1)
-    )
-    if latest is None:
-        raise BusinessRuleError("There is no customer email to reply to.")
+    latest = _latest_in(session, tenant_id, request_id)
     account = replying._account(session, latest.channel_account_id)
     adapter = adapter_for(account)
     if adapter is None:
@@ -100,6 +91,40 @@ def close_withdrawn(
         )
     _close(session, tenant_id, request_id, actor, result.outbound_id)
     return service.get_request(session, tenant_id, request_id)
+
+
+def preview_withdrawn(
+    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID
+) -> ConfirmationDraft:
+    """The closing email as `close_withdrawn` will send it: the customer's language, the
+    request's subject, and the greeting with the sender's name. Nothing is saved."""
+    request = _request(session, tenant_id, request_id)
+    latest = _latest_in(session, tenant_id, request_id)
+    account = replying._account(session, latest.channel_account_id)
+    language = service.reply_language(request.language)
+    email = templates.request_withdrawn(language, mailbox=account.external_id)
+    return ConfirmationDraft(
+        language=language,
+        subject=latest.subject or "",
+        body=greeting.for_request(session, tenant_id, request_id, email.body),
+    )
+
+
+def _latest_in(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> RequestMessage:
+    """The customer email the closing email answers: the request's latest inbound one."""
+    latest = session.scalar(
+        select(RequestMessage)
+        .where(
+            RequestMessage.tenant_id == tenant_id,
+            RequestMessage.request_id == request_id,
+            RequestMessage.direction == "in",
+        )
+        .order_by(RequestMessage.received_at.desc(), RequestMessage.created_at.desc())
+        .limit(1)
+    )
+    if latest is None:
+        raise BusinessRuleError("There is no customer email to reply to.")
+    return latest
 
 
 def _close(

@@ -212,6 +212,7 @@ def test_close_sends_the_email_releases_the_spaces_and_closes(
 ) -> None:
     request_id = _held_request(session, account, make_message, mailbox)
     _reply(session, account, make_message, request_id, "No thanks, we found another place.")
+    shown = withdrawal.preview_withdrawn(session, account.tenant_id, request_id)
 
     read = _close(session, account, request_id, mailbox)
 
@@ -223,8 +224,13 @@ def test_close_sends_the_email_releases_the_spaces_and_closes(
     [email] = _closing_emails(mailbox)
     assert email.to == CUSTOMER
     assert f"please email us at **{MAILBOX}**" in email.body
-    # The greeting is made personal by code, as for every customer reply.
-    assert email.body.startswith("Dear ")
+    # The greeting is made personal by code, as for every customer reply: the sender's
+    # display name ("Customer") and company, in the email and in the thread staff see.
+    assert email.body.startswith("Dear Customer - Tenant Co,")
+    stored = [m for m in read.messages if m.direction == "out"][-1]
+    assert stored.body_text == email.body
+    # Staff read the same email before closing.
+    assert shown.body == email.body
 
     with pytest.raises(BusinessRuleError, match="already closed"):
         _close(session, account, request_id, mailbox)

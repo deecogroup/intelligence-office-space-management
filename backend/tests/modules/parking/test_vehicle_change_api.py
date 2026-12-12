@@ -701,8 +701,12 @@ def test_confirmation_drafts_in_both_languages(seeded: TestClient) -> None:
         assert text in vi["body"]
     assert "không thay đổi" in vi["body"]
     assert en["subject"] == "Vehicle change confirmed for space S1-01"
-    assert "59-K1 777.88 (Honda Lead) replaces vehicle 59-B1 234.56" in en["body"]
+    replaced = "59-K1 777.88 (Honda Lead) (owner: Đặng Hoàng Giang) replaces vehicle 59-B1 234.56"
+    assert replaced in en["body"]
     assert "does not change" in en["body"]
+    # The greeting is the generic one: Channels makes it the sender's name when it sends.
+    assert vi["body"].startswith("Kính gửi Quý khách,")
+    assert en["body"].startswith("Dear Customer,")
 
 
 def test_confirmation_after_replace_names_both_cards(seeded: TestClient) -> None:

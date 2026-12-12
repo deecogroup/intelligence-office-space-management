@@ -343,6 +343,9 @@ class RequestRead(BaseModel):
     member_role: str | None = None
     company_id: uuid.UUID | None
     company_name: str | None = None
+    # Who a reply greets ("<sender name> - <company>", `greeting.addressee`): the staff app
+    # puts it in a confirmation's "Dear Customer," so it shows what will be sent.
+    greeting_name: str | None = None
     created_at: datetime
     closed_at: datetime | None
     # US-17: why staff closed it without a reply from the app.

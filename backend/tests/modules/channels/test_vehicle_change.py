@@ -410,7 +410,7 @@ def test_another_type_is_refused_with_a_reply(seeded: TestClient) -> None:
     assert got["reason"] == "other_type"
     vi, en = got["drafts"]
     assert (vi["language"], en["language"]) == ("vi", "en")
-    assert vi["body"].startswith("Kính gửi anh/chị Đặng Hoàng Giang,")
+    assert vi["body"].startswith("Kính gửi Đặng Hoàng Giang - Công ty TNHH Acme,")
     for text in ("S1-01", "51K-111.22", "dành cho xe máy", "là ô tô", "điều chỉnh chỗ đậu"):
         assert text in vi["body"]
     assert "space S1-01 is for a scooter and 51K-111.22 is a car" in en["body"]
@@ -455,7 +455,7 @@ def test_a_colleagues_vehicle_without_a_space_is_refused(seeded: TestClient) -> 
     got = refusal(seeded, request_for(seeded, member="anh", new_plate="51M-777.00"))
     assert got["reason"] == "not_holders_vehicle"
     assert all("Em" not in d["body"].split(",", 1)[1] for d in got["drafts"])
-    assert got["drafts"][0]["body"].startswith("Kính gửi anh/chị Nguyễn Văn Anh,")
+    assert got["drafts"][0]["body"].startswith("Kính gửi Nguyễn Văn Anh - Công ty TNHH Acme,")
 
 
 def test_a_member_asking_for_a_colleagues_vehicle_is_refused(seeded: TestClient) -> None:
@@ -485,7 +485,7 @@ def test_the_reply_comes_in_the_customers_language_first(seeded: TestClient) -> 
         session.commit()
     drafts = refusal(seeded, rid)["drafts"]
     assert [d["language"] for d in drafts] == ["en", "vi"]
-    assert drafts[0]["body"].startswith("Dear Đặng Hoàng Giang,")
+    assert drafts[0]["body"].startswith("Dear Đặng Hoàng Giang - Công ty TNHH Acme,")
 
 
 def test_staffs_own_problems_are_not_a_refusal(seeded: TestClient) -> None:
@@ -572,7 +572,7 @@ def test_the_plate_on_the_space_comes_with_a_question(seeded: TestClient) -> Non
     assert question["reason"] == "same_vehicle"
     vi, en = question["drafts"]
     assert (vi["language"], en["language"]) == ("vi", "en")
-    assert vi["body"].startswith("Kính gửi anh/chị Đặng Hoàng Giang,")
+    assert vi["body"].startswith("Kính gửi Đặng Hoàng Giang - Công ty TNHH Acme,")
     for draft in (vi, en):
         assert GIANGS in draft["body"] and "S1-01" in draft["body"]
     assert "biển số, hãng và dòng xe của xe mới" in vi["body"]
