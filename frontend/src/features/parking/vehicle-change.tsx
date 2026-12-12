@@ -194,13 +194,20 @@ export function ChangeVehicleModal({
 }) {
   const [result, setResult] = useState<VehicleChangeResult | null>(null);
   const [sending, setSending] = useState<Sending | null>(null);
+  // The modal stays mounted between rows: forget the last result, or reopening shows it
+  // again instead of the form (#84: no Cancel booking after booking a change).
+  const close = () => {
+    setResult(null);
+    setSending(null);
+    onClose();
+  };
   return (
     <Modal
       title={row ? `Change vehicle · space ${row.space_number}` : ""}
       open={row !== null}
       width={720}
       footer={null}
-      onCancel={onClose}
+      onCancel={close}
       destroyOnHidden
       mask={{ closable: false }}
     >
@@ -211,7 +218,7 @@ export function ChangeVehicleModal({
               result={result}
               sending={sending}
               language={prefill?.language ?? null}
-              onClose={onClose}
+              onClose={close}
               onSent={() => {
                 setSending((old) => old && { ...old, sent: true, error: null });
                 onSaved();
@@ -222,7 +229,7 @@ export function ChangeVehicleModal({
               tenantId={tenantId}
               row={row}
               prefill={prefill}
-              onCancel={onClose}
+              onCancel={close}
               onDone={(done, sent) => {
                 setResult(done);
                 setSending(sent ?? null);
@@ -237,7 +244,10 @@ export function ChangeVehicleModal({
                 <li>The registration goes on with the new vehicle: same space, same monthly fee.</li>
                 <li>The new vehicle must belong to the same owner and be of the same type as the space.</li>
                 <li>A different vehicle type is an Adjust space request, not a vehicle change.</li>
-                <li>Effective date: today or earlier. Record a later change on that day.</li>
+                <li>
+                  Effective date: today, earlier, or later. A later date is booked: the space keeps its vehicle and card
+                  until that day, then the daily pass makes the change. Cancel a booking in the vehicle history.
+                </li>
                 <li>Keep: the card moves to the new plate. Replace: the old card is locked, a new one comes from stock.</li>
               </ul>
             </details>
