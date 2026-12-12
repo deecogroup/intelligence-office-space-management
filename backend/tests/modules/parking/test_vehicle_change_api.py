@@ -257,6 +257,25 @@ def test_a_vehicle_of_another_type_is_refused(seeded: TestClient) -> None:
     assert "Điều chỉnh chỗ" in response.json()["detail"]
 
 
+def test_another_type_is_said_before_a_date_problem(seeded: TestClient) -> None:
+    """#84 (staging request 49): the car can never go on a scooter space, so that is the
+    reason staff see, not the date that is too early or not here yet."""
+    car = add_vehicle(seeded, plate="51K-111.22", vehicle_type="car", brand_model="Kia Morning")
+    tomorrow = (tenant_today() + timedelta(days=1)).isoformat()
+    for when in (tomorrow, "2026-05-01"):
+        shown = preview(seeded, S1_01, new_vehicle_id=car, effective_date=when).json()
+        assert shown["blocked_code"] == "other_type", when
+        response = change(seeded, S1_01, car, effective_date=when, confirm_past_date=True)
+        assert response.status_code == 422 and "Điều chỉnh chỗ" in response.json()["detail"]
+
+
+def test_another_owner_is_said_before_a_date_problem(seeded: TestClient) -> None:
+    linh = add_vehicle(seeded, member=sid("member:linh"))
+    tomorrow = (tenant_today() + timedelta(days=1)).isoformat()
+    shown = preview(seeded, S1_01, new_vehicle_id=linh, effective_date=tomorrow).json()
+    assert shown["blocked_code"] == "other_owner"
+
+
 def test_a_vehicle_of_another_member_is_refused(seeded: TestClient) -> None:
     linh = add_vehicle(seeded, member=sid("member:linh"))
     response = change(seeded, S1_01, linh)

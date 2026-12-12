@@ -413,6 +413,15 @@ def test_another_type_is_refused_with_a_reply(seeded: TestClient) -> None:
     assert "space S1-01 is for a scooter and 51K-111.22 is a car" in en["body"]
 
 
+def test_another_type_is_refused_even_with_a_date_too_early(seeded: TestClient) -> None:
+    """#84 (staging request 49): S1-01's vehicle started on the date asked, so the date is
+    too early; the car still gets the other-type refusal, which is what the customer needs."""
+    add_vehicle(seeded, plate="51K-111.22", vehicle_type="car")
+    early = DateValue(text="01/05/2026", value=date(2026, 5, 1), source="text")
+    got = refusal(seeded, request_for(seeded, new_plate="51K-111.22", start=early))
+    assert got["reason"] == "other_type"
+
+
 def test_another_members_vehicle_is_refused_without_naming_them(seeded: TestClient) -> None:
     """#95: Giang (a member) names Linh's scooter: a member asks only for their own vehicles,
     which is what the customer hears first; Linh is never named."""
