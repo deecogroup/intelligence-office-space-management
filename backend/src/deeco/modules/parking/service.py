@@ -21,7 +21,7 @@ from deeco.core.exceptions import (
     NotFoundError,
 )
 from deeco.modules.directory import service as directory
-from deeco.modules.directory.schemas import CompanyRead
+from deeco.modules.directory.schemas import CompanyRead, VehicleDetail
 from deeco.modules.parking.models import (
     CARD_STATUSES,
     DEFAULT_OFFER_HOLD_DAYS,
@@ -3475,6 +3475,37 @@ def _current_card(session: Session, tenant_id: uuid.UUID, allocation: Allocation
     return next((c for c in cards if c.status == "active"), cards[0] if cards else None)
 
 
+def _refused_vehicle(
+    session: Session, tenant_id: uuid.UUID, allocation: Allocation, new: VehicleDetail | None
+) -> tuple[str, str] | None:
+    """Why the new vehicle can never go on this allocation's space, whatever the date: it
+    belongs to someone else (a transfer) or is of another type (Adjust space). Reads only."""
+    if new is None or new.id == allocation.vehicle_id:
+        return None
+    if new.member_id != allocation.member_id:
+        holder = directory.get_members(session, tenant_id, [allocation.member_id])[
+            allocation.member_id
+        ]
+        return (
+            "other_owner",
+            f"Xe {new.plate_raw} thuộc {new.member.full_name}, không phải người giữ chỗ "
+            f"({holder.full_name}). Đổi sang xe của người khác là chuyển nhượng chỗ, "
+            "chưa hỗ trợ.",
+        )
+    space, zone = session.execute(
+        select(Space, Zone)
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
+    ).one()
+    if new.vehicle_type != zone.vehicle_type:
+        return (
+            "other_type",
+            f"Chỗ {space.number} dành cho {_TYPE_NAMES[zone.vehicle_type]}, nhưng xe mới là "
+            f"{_TYPE_NAMES[new.vehicle_type]}. Đổi loại xe là yêu cầu Điều chỉnh chỗ (US-11).",
+        )
+    return None
+
+
 def _change_problems(
     session: Session,
     tenant_id: uuid.UUID,
@@ -3499,6 +3530,12 @@ def _change_problems(
         allocation.end_date is not None and allocation.end_date < today
     ):
         return blocked("ended", "Đăng ký này đã kết thúc, không đổi xe được.")
+    new = directory.get_vehicle(session, tenant_id, new_vehicle_id) if new_vehicle_id else None
+    # #84: another owner's or another type's vehicle can never go on this space, whatever
+    # the date: say so first, so staff send that reason instead of asking about the date.
+    refused = _refused_vehicle(session, tenant_id, allocation, new)
+    if refused is not None:
+        return blocked(*refused)
     # DC-51 decision 2: no future-dated changes in version 1; staff record them on the day.
     # CONFIRM(#51, team): a daily job for future dates, if BeBee needs it.
     if effective_date > today:
@@ -3515,7 +3552,6 @@ def _change_problems(
             f"Ngày hiệu lực phải sau ngày {current_from:%d/%m/%Y}, ngày xe hiện tại bắt đầu "
             "dùng chỗ này. Nếu đăng ký sai xe ngay từ đầu, hãy hủy đăng ký và duyệt lại.",
         )
-    new = directory.get_vehicle(session, tenant_id, new_vehicle_id) if new_vehicle_id else None
     if new is None:
         return blocked(
             "vehicle_not_found",
@@ -3525,27 +3561,6 @@ def _change_problems(
         return blocked("same_vehicle", "Xe này đang dùng chỗ này rồi.")
     if new.deactivated_at or new.member.deactivated_at or new.company.deactivated_at:
         return blocked("inactive", "Xe mới, chủ xe hoặc công ty đã ngưng dùng.")
-    if new.member_id != allocation.member_id:
-        holder = directory.get_members(session, tenant_id, [allocation.member_id])[
-            allocation.member_id
-        ]
-        return blocked(
-            "other_owner",
-            f"Xe {new.plate_raw} thuộc {new.member.full_name}, không phải người giữ chỗ "
-            f"({holder.full_name}). Đổi sang xe của người khác là chuyển nhượng chỗ, "
-            "chưa hỗ trợ.",
-        )
-    space, zone = session.execute(
-        select(Space, Zone)
-        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
-        .where(Space.tenant_id == tenant_id, Space.id == allocation.space_id)
-    ).one()
-    if new.vehicle_type != zone.vehicle_type:
-        return blocked(
-            "other_type",
-            f"Chỗ {space.number} dành cho {_TYPE_NAMES[zone.vehicle_type]}, nhưng xe mới là "
-            f"{_TYPE_NAMES[new.vehicle_type]}. Đổi loại xe là yêu cầu Điều chỉnh chỗ (US-11).",
-        )
     # The allocations constraint covers the new vehicle over the whole allocation, the
     # history one from the effective date; check both so staff see a clear reason.
     taken = _other_space_of(session, tenant_id, new.id, allocation)
