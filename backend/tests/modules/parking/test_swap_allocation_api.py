@@ -339,3 +339,30 @@ def test_unknown_allocation_or_vehicle(seeded_free: TestClient) -> None:
     assert swap(seeded_free, unknown, add_vehicle(seeded_free)).status_code == 404
     assert swap(seeded_free, C1_01, sid("vehicle:nope")).status_code == 404
     assert waitlist(seeded_free, unknown).status_code == 404
+
+
+def confirmation(client: TestClient, allocation_id: str, space: str, **params):
+    params = {
+        "new_vehicle_type": "scooter",
+        "effective_date": str(SOON),
+        "space_id": sid(f"space:{space}"),
+    } | params
+    return client.get(
+        f"{API}/allocations/{allocation_id}/swap/confirmation", params=params, headers=HEADERS
+    )
+
+
+def test_the_confirmation_shown_before_approving_is_the_one_the_swap_gives(
+    seeded_free: TestClient,
+) -> None:
+    shown = confirmation(seeded_free, C1_01, "S2-01")
+    assert shown.status_code == 200, shown.text
+    assert {d["language"] for d in shown.json()} == {"vi", "en"}
+    assert "S2-01" in shown.json()[0]["body"]
+    done = swap(seeded_free, C1_01, add_vehicle(seeded_free))
+    assert done.status_code == 201, done.text
+    assert shown.json() == done.json()["drafts"]
+
+
+def test_no_confirmation_for_a_space_of_another_type(seeded_free: TestClient) -> None:
+    assert confirmation(seeded_free, C1_01, "C2-01").status_code == 422

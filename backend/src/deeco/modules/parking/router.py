@@ -31,6 +31,7 @@ from deeco.modules.parking.schemas import (
     CardSummary,
     CompanySpacesHeld,
     CompanyVehicles,
+    ConfirmationDraft,
     HoldDecline,
     OfferFreeSpace,
     ParkedVehicle,
@@ -462,6 +463,22 @@ def preview_swap(
     and an open swap waitlist entry. Saves nothing."""
     start = effective_date or service.earliest_start_date(_today())
     return service.preview_swap(session, tenant_id, allocation_id, new_vehicle_type, start)
+
+
+@router.get("/allocations/{allocation_id}/swap/confirmation")
+def preview_swap_confirmation(
+    allocation_id: uuid.UUID,
+    new_vehicle_type: VehicleType,
+    effective_date: date,
+    space_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+) -> list[ConfirmationDraft]:
+    """The confirmation approving the swap onto `space_id` would send (US-11), the
+    customer's language first. Saves nothing; approval checks everything again."""
+    return service.preview_swap_confirmation(
+        session, tenant_id, allocation_id, new_vehicle_type, effective_date, space_id
+    )
 
 
 @router.post("/allocations/{allocation_id}/swap", response_model=SwapResult, status_code=201)
