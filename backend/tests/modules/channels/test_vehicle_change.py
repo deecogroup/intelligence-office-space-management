@@ -287,18 +287,21 @@ def test_a_past_date_is_a_warning(seeded: TestClient) -> None:
 
 
 @pytest.mark.parametrize(
-    ("vehicle", "reason"),
+    ("vehicle", "code", "reason"),
     [
-        ({"plate": "51K-111.22", "vehicle_type": "car"}, "Điều chỉnh chỗ"),
-        ({"member": "linh"}, "chuyển nhượng"),
+        ({"plate": "51K-111.22", "vehicle_type": "car"}, "blocked", "Điều chỉnh chỗ"),
+        # Giang is a member: not allowed is the reason, before any space is looked at (#84).
+        ({"member": "linh"}, "not_authorised", "only for their own vehicles"),
     ],
 )
-def test_a_refused_change_says_why(seeded: TestClient, vehicle: dict, reason: str) -> None:
+def test_a_refused_change_says_why(
+    seeded: TestClient, vehicle: dict, code: str, reason: str
+) -> None:
     """Scenario 6 through the proposal: other type, or another member's vehicle."""
     add_vehicle(seeded, **vehicle)
     body = propose(seeded, request_for(seeded, new_plate=vehicle.get("plate", "59-K1 777.88")))
     steps = body.json()["steps"]
-    assert any(s["code"] == "blocked" and reason in s["message"] for s in steps)
+    assert any(s["code"] == code and reason in s["message"] for s in steps)
 
 
 def test_a_member_cannot_change_a_colleagues_vehicle(seeded: TestClient) -> None:
@@ -430,6 +433,20 @@ def test_another_members_vehicle_is_refused_without_naming_them(seeded: TestClie
     assert got["reason"] == "not_allowed"
     for draft in got["drafts"]:
         assert "Linh" not in draft["body"] and "59-K1 777.88" in draft["body"]
+
+
+def test_a_member_without_a_space_is_refused_on_any_space(seeded: TestClient) -> None:
+    """#84 S8 (staging request 54): Em, a member with no space, names Giang's scooter. The
+    Review page asks with the space it picked (S1-01, Giang's): still the refusal, not "not
+    the holder's space", and no "no space" step beside it."""
+    rid = request_for(seeded, member="em", new_plate="59-B1 234.56")
+    for params in ({}, {"allocation_id": sid("allocation:s1-01")}):
+        response = propose(seeded, rid, **params)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert codes(body) == ["not_authorised"], params
+        assert body["refusal"]["reason"] == "not_allowed"
+        assert "Giang" not in body["refusal"]["drafts"][0]["body"]
 
 
 def test_a_colleagues_vehicle_without_a_space_is_refused(seeded: TestClient) -> None:
