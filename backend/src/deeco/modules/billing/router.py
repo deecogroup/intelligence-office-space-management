@@ -197,11 +197,13 @@ def export_notices(
     status: Annotated[
         str, Query(pattern="^(" + "|".join(service.EXPORT_STATUS_FILTERS) + ")$")
     ] = "all",
-    q: Annotated[str | None, Query(max_length=100)] = None,
+    number: Annotated[str | None, Query(max_length=40)] = None,
 ):
     """Export the month's notices as an XLSX file in BeBee's template: the notices the list
     shows for the same month, status filter, search and company."""
-    content = service.export_monthly_list(session, tenant_id, year, month, company_id, status, q)
+    content = service.export_monthly_list(
+        session, tenant_id, year, month, company_id, status, number
+    )
     filename = (
         f"bang_ke_phi_{year}_{month:02d}" + ("" if status == "all" else f"_{status}") + ".xlsx"
     )

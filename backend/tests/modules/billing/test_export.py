@@ -193,16 +193,16 @@ class TestExportFilters:
         assert len(subtotals) == len({x[1] for x in data})
         assert sum(x[18] for x in subtotals) == next(x for x in rows if x[0] == "TỔNG")[18]
 
-    def test_search_keeps_matching_notices_only(self, priced: TestClient):
+    def test_number_search_keeps_matching_notices_only(self, priced: TestClient):
         self._generate(priced)
         rows = _load(
             priced.get(
                 f"{API}/notices/export",
-                params={"year": 2026, "month": 11, "q": "no such company"},
+                params={"year": 2026, "month": 11, "number": "BEE-1999"},
                 headers=HEADERS,
             )
         )
-        assert "Tìm:" in str(rows[1][0])
+        assert "Số phiếu:" in str(rows[1][0])
         assert not [x for x in rows[4:] if isinstance(x[0], int)]
 
     def test_unknown_status_is_refused(self, priced: TestClient):

@@ -103,10 +103,9 @@ const STATUS_FILTERS = [
 type StatusFilter = (typeof STATUS_FILTERS)[number]["key"];
 const isStatusFilter = (v: string | null): v is StatusFilter => STATUS_FILTERS.some((f) => f.key === v);
 
-/** Search by company name or notice number: every word, any case (the backend does the same). */
-function matchesSearch(n: Notice, search: string) {
-  const text = `${n.company_name ?? ""} ${n.notice_number ?? ""}`.toLowerCase();
-  return search.toLowerCase().split(/\s+/).filter(Boolean).every((w) => text.includes(w));
+/** Notice number search: part of the number, any case (the backend does the same). */
+function matchesNumber(n: Notice, search: string) {
+  return (n.notice_number ?? "").toLowerCase().includes(search.trim().toLowerCase());
 }
 
 /** Write a list setting to the URL, so a reload keeps it and the link can be shared. */
@@ -348,7 +347,8 @@ export function PaymentNoticesPage() {
   const { message, modal } = App.useApp();
   // BeBee's sample tenant until sign-in gives the tenant (the tenant box left in #64).
   const [tenantId] = useDevTenant();
-  const { company } = useOpsCompany();
+  // The company is the one chosen in the sidebar: the Company filter here sets the same one.
+  const { company, companies, setCompanyId } = useOpsCompany();
   // Start from the ?month= in the URL (if valid), else this month. setMonth writes the
   // choice back to the URL, so a reload keeps the month and the link is shareable.
   const [month, setMonthState] = useState(() => monthFromUrl() ?? thisMonth());
@@ -369,11 +369,11 @@ export function PaymentNoticesPage() {
     setUrlParam("status", next === "all" ? null : next);
   };
   const [search, setSearchState] = useState(() =>
-    typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("q") ?? ""),
+    typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("number") ?? ""),
   );
   const setSearch = (next: string) => {
     setSearchState(next);
-    setUrlParam("q", next.trim() || null);
+    setUrlParam("number", next.trim() || null);
   };
   const [rows, setRows] = useState<Notice[]>([]);
   const [rates, setRates] = useState<RateCard[] | null>(null);
@@ -527,7 +527,7 @@ export function PaymentNoticesPage() {
     setExporting(true);
     try {
       const query = new URLSearchParams({ year: String(year), month: String(monthNumber), status: statusFilter });
-      if (search.trim()) query.set("q", search.trim());
+      if (search.trim()) query.set("number", search.trim());
       if (company) query.set("company_id", company.id);
       const res = await fetch(`/api/v1/billing/notices/export?${query}`, {
         headers: { "X-Tenant-Id": tenantId },
@@ -599,7 +599,7 @@ export function PaymentNoticesPage() {
   const count = (test: (n: Notice) => boolean) => inCompany.filter(test).length;
   // The table and the export: the status filter and the search on top of the company.
   const filterTest = STATUS_FILTERS.find((f) => f.key === statusFilter)?.test ?? STATUS_FILTERS[0].test;
-  const shown = inCompany.filter((n) => filterTest(n) && matchesSearch(n, search));
+  const shown = inCompany.filter((n) => filterTest(n) && matchesNumber(n, search));
   const pendingCorrections = count((n) => n.status === "proposed");
   // With no filter, the export also lists companies parked this month that have no notice yet.
   const exportBlocked = shown.length === 0 && (statusFilter !== "all" || search.trim() !== "");
@@ -675,12 +675,26 @@ export function PaymentNoticesPage() {
           />
         </label>
         <label className="filter-field">
-          <Typography.Text type="secondary">Search</Typography.Text>
-          <Input.Search
-            aria-label="Search notices"
+          <Typography.Text type="secondary">Company</Typography.Text>
+          <Select<string>
+            aria-label="Company"
+            showSearch
             allowClear
-            placeholder="Company or notice number"
-            style={{ width: 240 }}
+            placeholder="All companies"
+            optionFilterProp="label"
+            style={{ width: 260 }}
+            value={company?.id}
+            onChange={(id) => setCompanyId(id ?? null)}
+            options={companies.map((c) => ({ value: c.id, label: c.name }))}
+          />
+        </label>
+        <label className="filter-field">
+          <Typography.Text type="secondary">Notice number</Typography.Text>
+          <Input.Search
+            aria-label="Notice number"
+            allowClear
+            placeholder="e.g. BEE-2026-12-008"
+            style={{ width: 220 }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />

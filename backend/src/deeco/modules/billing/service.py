@@ -2221,11 +2221,9 @@ def notice_matches_filter(notice: Notice, status: str) -> bool:
     }.get(status, False)
 
 
-def _matches_search(search: str | None, *texts: str | None) -> bool:
-    """Search by company name or notice number: every word, any case."""
-    words = (search or "").lower().split()
-    haystack = " ".join(t or "" for t in texts).lower()
-    return all(w in haystack for w in words)
+def _matches_number(search: str | None, notice_number: str | None) -> bool:
+    """Notice number search: part of the number, any case."""
+    return (search or "").strip().lower() in (notice_number or "").lower()
 
 
 def _status_group(notice: Notice) -> str:
@@ -2249,7 +2247,7 @@ def _export_rows(
     search: str | None = None,
 ) -> list[dict]:
     """One row per line of the month's notices under the status filter (`status`, default
-    every notice in force) and the search (company name or notice number): what the notices
+    every notice in force) and the notice number search: what the notices
     charge, card fees and office lines included, with the notice number, status and payment.
     With no filter and no search, a company that has no notice yet is listed from parking,
     priced from today's rates, marked "Chưa lập phiếu"."""
@@ -2269,12 +2267,7 @@ def _export_rows(
     notices = [
         n
         for n in in_month
-        if notice_matches_filter(n, status)
-        and _matches_search(
-            search,
-            companies[n.company_id].name if n.company_id in companies else "",
-            n.notice_number,
-        )
+        if notice_matches_filter(n, status) and _matches_number(search, n.notice_number)
     ]
     notices = sorted(
         notices,
@@ -2448,7 +2441,7 @@ def export_monthly_list(
         company = directory.get_companies(session, tenant_id, {company_id}).get(company_id)
         scope.append(f"Công ty: {company.name if company else company_id}")
     if (search or "").strip():
-        scope.append(f"Tìm: “{search.strip()}”")
+        scope.append(f"Số phiếu: “{search.strip()}”")
     ws.merge_cells(f"A2:{last_col}2")
     ws["A2"] = " · ".join(scope)
     ws["A2"].font = Font(italic=True, size=10)
