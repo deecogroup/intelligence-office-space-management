@@ -347,8 +347,8 @@ export function PaymentNoticesPage() {
   const { message, modal } = App.useApp();
   // BeBee's sample tenant until sign-in gives the tenant (the tenant box left in #64).
   const [tenantId] = useDevTenant();
-  // The company is the one chosen in the sidebar: the Company filter here sets the same one.
-  const { company, companies, setCompanyId } = useOpsCompany();
+  // The company chosen in the sidebar narrows the list and the export.
+  const { company } = useOpsCompany();
   // Start from the ?month= in the URL (if valid), else this month. setMonth writes the
   // choice back to the URL, so a reload keeps the month and the link is shareable.
   const [month, setMonthState] = useState(() => monthFromUrl() ?? thisMonth());
@@ -672,20 +672,6 @@ export function PaymentNoticesPage() {
             value={statusFilter}
             onChange={setStatusFilter}
             options={STATUS_FILTERS.map((f) => ({ value: f.key, label: `${f.label} (${count(f.test)})` }))}
-          />
-        </label>
-        <label className="filter-field">
-          <Typography.Text type="secondary">Company</Typography.Text>
-          <Select<string>
-            aria-label="Company"
-            showSearch
-            allowClear
-            placeholder="All companies"
-            optionFilterProp="label"
-            style={{ width: 260 }}
-            value={company?.id}
-            onChange={(id) => setCompanyId(id ?? null)}
-            options={companies.map((c) => ({ value: c.id, label: c.name }))}
           />
         </label>
         <label className="filter-field">
