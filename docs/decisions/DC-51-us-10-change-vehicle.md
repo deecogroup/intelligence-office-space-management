@@ -19,7 +19,8 @@ Four decisions Ti took on 25 Nov 2026:
    this is the only option that keeps both specs. Thuy to review.
 2. **Future effective dates:** not supported in version 1. A change is recorded today or
    for a past date (a past date needs staff confirmation). Why: quick and less error-prone;
-   a daily job can come later if BeBee needs it.
+   a daily job can come later if BeBee needs it. **Replaced on 12 Dec 2026 (#84):** a future
+   date is booked and the daily pass applies it on that date (see decision 2).
 3. **`move_card_to_vehicle` and `lock_card`:** Ti writes them in this PR and Thuy reviews.
    Why: #28 suggested Thuy builds them with US-07, but on 25 Nov no branch had them, and
    waiting would block US-10.
@@ -85,6 +86,12 @@ gives its reason for the team to review.
   cancel flow. Changing the card early would lock out the old vehicle before the day.
 - **Confirm.** The team and BeBee: if staff forget too often, build B later. Marked
   `CONFIRM(#51, team)` in `parking/service.py`.
+- **Update, 12 Dec 2026 (#84): B.** Vy decided on the daily job after staging request #53:
+  the customer gave 01/01/2027 and staff could not approve until that day, with nothing to
+  remind them. A future date is booked when staff approve: the vehicle history gets its rows
+  (no schedule table), and Parking's daily pass applies the vehicle and the card on the date.
+  `replace` takes the lowest card in stock on that day, and keeps the card if none is left.
+  One booked change per space; staff can cancel it before the date.
 
 ### 3. Ti writes `move_card_to_vehicle` and `lock_card` here
 
@@ -192,5 +199,6 @@ gives its reason for the team to review.
 ## Still open (not decided here)
 
 - BeBee: keep or replace the card on a vehicle change. Both work through `card_action`, default `keep`.
-- Team: whether version 1 needs future-dated changes (decision 2).
+- ~~Team: whether version 1 needs future-dated changes (decision 2).~~ Decided on 12 Dec 2026:
+  yes, with the daily pass (#84).
 - US-20: when the notice calculation lands, add a test on the notice itself for scenario 2.

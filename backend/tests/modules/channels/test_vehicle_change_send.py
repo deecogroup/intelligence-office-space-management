@@ -3,7 +3,7 @@ as New space does (US-07). The preview shows the confirmation before approving; 
 send keeps the change and the same call again only sends."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -165,6 +165,28 @@ def test_approve_and_send_saves_the_change_and_sends_once(client, change_request
     assert again.status_code == 422 and "closed" in again.json()["detail"]
     assert changes(client) == before + 1
     assert len(mailbox.sent) == 1
+
+
+def test_a_future_date_is_approved_now_and_booked(client, change_request, mailbox) -> None:
+    """#84 (staging request #53): the customer gives a later date. Staff approve now; the
+    reply says what happens on that date, and the request shows the change as booked."""
+    request_id, _ = change_request
+    day = tenant_today() + timedelta(days=10)
+    with Session(client.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        request = session.get(Request, uuid.UUID(request_id))
+        extracted = Extracted.model_validate(request.extracted)
+        extracted.start_date = DateValue(text=f"{day:%d/%m/%Y}", value=day, source="text")
+        request.extracted = extracted.model_dump(mode="json")
+        session.commit()
+    body = proposal(client, request_id)
+    assert body["ready"] is True and body["steps"] == []
+    draft = body["review"]["drafts"][0]["body"]
+    assert f"từ ngày {day:%d/%m/%Y}" in draft and "sẽ thay cho" in draft
+    result = approve(client, request_id, body, key="vc-key-0010").json()
+    assert result["sent"] is True and result["change"]["booked"] is True
+    [done] = proposal(client, request_id)["done_changes"]
+    assert done["booked"] is True and done["effective_date"] == day.isoformat()
 
 
 def test_a_failed_send_keeps_the_change_and_retry_only_sends(

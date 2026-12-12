@@ -437,6 +437,9 @@ function ReviewChange(props: ScreenProps) {
   const refusedRow = (row: Allocation | null) =>
     !!row && !!single && row.allocation_id === single.allocation_id && !!codeSays?.refusal;
 
+  // #84: a later date is booked; the daily pass applies it, and takes the card, on that date.
+  const later = !!changeStart && changeStart > localToday();
+
   /** One vehicle change: what it lacks, why it waits, and how to save it. */
   const changePlan = (row: Allocation | null, plate: PlateValue | null, model: string | null): ApprovalPlan => ({
     missing: refusedRow(row)
@@ -453,13 +456,11 @@ function ReviewChange(props: ScreenProps) {
         ? codeSays.blocked
         : refusedRow(row)
           ? "Code refuses this change: send the reply below instead of approving."
-          : row && cards[row.allocation_id] === "replace" && stock?.inStock === 0
+          : row && cards[row.allocation_id] === "replace" && stock?.inStock === 0 && !later
             ? "No card in stock: keep the card, or add cards to stock first."
-              : row && single && row.allocation_id === single.allocation_id && !codeSays
+            : row && single && row.allocation_id === single.allocation_id && !codeSays
               ? CHECKING
-              : changeStart && changeStart > localToday()
-                ? `The change starts on ${formatDate(changeStart)}: approve it on that day.`
-                : null,
+              : null,
     run: async (confirm) => {
       if (!row || !plate || !changeStart) throw new Error("Not ready.");
       // The new plate may already be in Directory for the owner; else it is added (once).
@@ -487,6 +488,7 @@ function ReviewChange(props: ScreenProps) {
         allocation: ParkedVehicle;
         new_vehicle: { plate: string };
         drafts: ApprovalResult["drafts"];
+        booked?: boolean;
       }>(tenantId, `/v1/parking/allocations/${row.allocation_id}/vehicle-change`, "POST", {
         new_vehicle_id: vehicleId,
         effective_date: changeStart,
@@ -498,7 +500,10 @@ function ReviewChange(props: ScreenProps) {
         source_request_id: detail.id,
       });
       return {
-        text: `Space ${done.allocation.space_number} (${done.allocation.zone_name}) now has ${formatPlate(done.new_vehicle.plate)} instead of ${formatPlate(row.plate)}.`,
+        // #84: a later date is booked; the daily pass applies it on that date.
+        text: done.booked
+          ? `Booked: from ${formatDate(changeStart)}, space ${done.allocation.space_number} (${done.allocation.zone_name}) will have ${formatPlate(done.new_vehicle.plate)} instead of ${formatPlate(row.plate)}.`
+          : `Space ${done.allocation.space_number} (${done.allocation.zone_name}) now has ${formatPlate(done.new_vehicle.plate)} instead of ${formatPlate(row.plate)}.`,
         drafts: done.drafts,
       };
     },
@@ -890,16 +895,19 @@ function ReviewChange(props: ScreenProps) {
                               {row.card_code ? " · moves to the new plate" : " · no card to move"}
                             </span>
                           </Radio>
-                          <Radio value="replace" disabled={stock?.inStock === 0}>
+                          <Radio value="replace" disabled={stock?.inStock === 0 && !later}>
                             Replace with a card from stock
                             <span className="sr-note">
                               {" · "}
-                              {row.card_code ? `card ${row.card_code} is locked, ` : ""}
-                              {!stock
-                                ? "checking stock…"
-                                : stock.inStock === 0
-                                  ? "no card in stock"
-                                  : `new card ${stock.suggested} (${stock.inStock} in stock)`}
+                              {later && changeStart
+                                ? `${row.card_code ? `card ${row.card_code} is locked and ` : ""}a new card comes from stock on ${formatDate(changeStart)}`
+                                : `${row.card_code ? `card ${row.card_code} is locked, ` : ""}${
+                                    !stock
+                                      ? "checking stock…"
+                                      : stock.inStock === 0
+                                        ? "no card in stock"
+                                        : `new card ${stock.suggested} (${stock.inStock} in stock)`
+                                  }`}
                             </span>
                           </Radio>
                         </Radio.Group>
