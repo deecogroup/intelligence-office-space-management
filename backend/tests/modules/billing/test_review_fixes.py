@@ -665,7 +665,7 @@ def test_parking_lines_are_never_marked_hand_set(priced: TestClient) -> None:
     assert not any((x["details"] or {}).get("manual") for x in after.values())
 
 
-def test_hand_set_parking_lines_are_grouped_on_the_invoice() -> None:
+def test_parking_lines_at_different_prices_are_one_invoice_row() -> None:
     from types import SimpleNamespace as Line
 
     def scooter(amount: int, manual: bool) -> Line:
@@ -684,4 +684,5 @@ def test_hand_set_parking_lines_are_grouped_on_the_invoice() -> None:
     invoice, _ = billing._build_invoice_lines_from_notice(
         [scooter(250_000, False), scooter(250_000, True), scooter(200_000, True)], 2026, 12
     )
-    assert [(line[1], line[2]) for line in invoice] == [(2, 250_000), (1, 200_000)]
+    # One row whatever each line costs: the count and the total, no unit price.
+    assert [(line[1], line[2], line[4]) for line in invoice] == [(3, None, 700_000)]

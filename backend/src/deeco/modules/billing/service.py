@@ -2575,12 +2575,11 @@ def _build_invoice_lines_from_notice(
     including any manual edits (A2: changed amounts, a per-line VAT percent, added or deleted
     lines). It is therefore built from the saved notice lines, not recomputed from parking.
 
-    Allocation lines are grouped by (vehicle_type, billing_unit, amount, VAT percent): lines
-    of one group cost the same, so quantity x unit price is the amount (grouping by type alone
-    took the first line's price and VAT for the whole group), hand-set lines included: one at
-    another price falls in a group of its own. Card fees are one line, "Phí cấp lại thẻ xe"
-    x the number of cards (one line per price and VAT rate); the card codes are on the
-    vehicle list. Office and other lines are shown one each, in Vietnamese.
+    Parking lines are one row per vehicle type, full or half month, and VAT rate, and card
+    fees one row, "Phí cấp lại thẻ xe" x the number of cards, per VAT rate, whatever each
+    line costs (BeBee, 12 Dec 2026): the row gives the count and the total. Its unit price is
+    None when its lines cost different amounts; the invoice prints no unit price. Office and
+    other lines are shown one each, in Vietnamese.
     The totals hold one VAT row per rate used (`vat_by_rate`, e.g. {8: ..., 10: ...}).
 
     Returns (lines, totals); each line is a tuple:
@@ -2611,15 +2610,16 @@ def _build_invoice_lines_from_notice(
         )
 
     groups: dict[tuple, dict] = {}
-    card_fees: dict[tuple[int, int], dict] = {}  # (unit price, VAT %) -> sums
+    card_fees: dict[int, dict] = {}  # VAT % -> sums
     singles: list[tuple] = []  # hand-changed or non-standard allocation lines
     others: list[tuple[int, tuple]] = []  # card fee, office and other lines, one each
     for line in notice_lines:
         if line.line_type == "card_fee":
             c = card_fees.setdefault(
-                (int(line.amount), _pct(line.vat_rate)),
-                {"qty": 0, "amount": 0, "vat": 0, "total": 0},
+                _pct(line.vat_rate),
+                {"qty": 0, "amount": 0, "vat": 0, "total": 0, "prices": set()},
             )
+            c["prices"].add(int(line.amount))
             c["qty"] += 1
             c["amount"] += int(line.amount)
             c["vat"] += int(line.vat_amount)
@@ -2635,21 +2635,38 @@ def _build_invoice_lines_from_notice(
         if key not in desc_map:
             singles.append(_single(_vietnamese_part(line.description) or "Phí gửi xe", line))
             continue
-        gkey = (key, int(line.amount), _pct(line.vat_rate))
-        g = groups.setdefault(gkey, {"qty": 0, "amount": 0, "vat": 0, "total": 0})
+        gkey = (key, _pct(line.vat_rate))
+        g = groups.setdefault(gkey, {"qty": 0, "amount": 0, "vat": 0, "total": 0, "prices": set()})
+        g["prices"].add(int(line.amount))
         g["qty"] += 1
         g["amount"] += int(line.amount)
         g["vat"] += int(line.vat_amount)
         g["total"] += int(line.total)
 
     lines: list[tuple] = []
-    for (key, unit, pct), g in sorted(
-        groups.items(), key=lambda item: (order.index(item[0][0]), -item[0][1], item[0][2])
+
+    def _unit(prices: set[int]) -> int | None:
+        return next(iter(prices)) if len(prices) == 1 else None
+
+    for (key, pct), g in sorted(
+        groups.items(), key=lambda item: (order.index(item[0][0]), item[0][1])
     ):
-        lines.append((desc_map[key], g["qty"], unit, pct, g["amount"], g["vat"], g["total"]))
+        lines.append(
+            (desc_map[key], g["qty"], _unit(g["prices"]), pct, g["amount"], g["vat"], g["total"])
+        )
     lines.extend(singles)
-    for (unit, pct), c in sorted(card_fees.items(), key=lambda item: (-item[0][0], item[0][1])):
-        lines.append(("Phí cấp lại thẻ xe", c["qty"], unit, pct, c["amount"], c["vat"], c["total"]))
+    for pct, c in sorted(card_fees.items()):
+        lines.append(
+            (
+                "Phí cấp lại thẻ xe",
+                c["qty"],
+                _unit(c["prices"]),
+                pct,
+                c["amount"],
+                c["vat"],
+                c["total"],
+            )
+        )
     lines.extend(
         row for _, row in sorted(others, key=lambda item: item[0])
     )  # then office lines, then other charges (stored order)
