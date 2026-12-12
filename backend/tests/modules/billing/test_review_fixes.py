@@ -684,3 +684,5 @@ def test_hand_set_parking_lines_are_grouped_on_the_invoice() -> None:
         [scooter(250_000, False), scooter(250_000, True), scooter(200_000, True)], 2026, 12
     )
     assert [(line[1], line[2]) for line in invoice] == [(2, 250_000), (1, 200_000)]
+    # A line holding hand-set ones names their vehicles.
+    assert invoice[1][0].endswith("(điều chỉnh: xe 59-X1 111.11)")
