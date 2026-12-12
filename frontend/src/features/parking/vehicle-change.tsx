@@ -151,6 +151,8 @@ type Prefill = {
   suggestion?: NewVehicleSuggestion | null;
   /** The language the customer wrote in: its confirmation draft comes first (DC-84). */
   language?: string | null;
+  /** Who the reply greets (the request's `greeting_name`): the draft shows it as sent. */
+  greeting?: string | null;
 };
 
 const CARD_ACTION_LABELS: Record<CardAction, string> = {
@@ -522,7 +524,12 @@ function ChangeForm({
                   <p className="ops-note">
                     Written by code from the change. Check or edit it: approving sends the open tab&apos;s text.
                   </p>
-                  <DraftTabs drafts={preview.drafts} language={prefill?.language ?? null} onChange={setReply} />
+                  <DraftTabs
+                    drafts={preview.drafts}
+                    language={prefill?.language ?? null}
+                    greeting={prefill?.greeting ?? null}
+                    onChange={setReply}
+                  />
                 </>
               ) : (
                 <p className="ops-note">Choose the new vehicle to see the confirmation.</p>
@@ -780,6 +787,7 @@ export function VehicleChangeCard({
   messages = NO_MESSAGES,
   extracted = null,
   language = null,
+  greeting = null,
 }: {
   tenantId: string;
   requestId: string;
@@ -788,6 +796,8 @@ export function VehicleChangeCard({
   extracted?: Extracted | null;
   /** The language the customer wrote in: the confirmation draft in it comes first. */
   language?: string | null;
+  /** Who the reply greets (the request's `greeting_name`). */
+  greeting?: string | null;
 }) {
   const [allocationId, setAllocationId] = useState<string | undefined>();
   const [proposal, setProposal] = useState<VehicleChangeProposal | null>(null);
@@ -916,6 +926,7 @@ export function VehicleChangeCard({
           sourceRequestId: requestId,
           suggestion: proposal?.vehicle_to_create ?? null,
           language,
+          greeting,
         }}
         onClose={() => setReviewing(false)}
         onSaved={() => setRefresh((n) => n + 1)}

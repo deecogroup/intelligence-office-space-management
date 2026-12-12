@@ -90,7 +90,10 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   never makes a second fee.
 - Cancel a space (US-12): `preview_cancel` and `cancel_allocation` (company check, a reason
   for a past last day, `end_reason='cancelled'`, bilingual `cancel_draft`) share `_end_on`
-  with `end_allocation`. The final month is half when the last day is on or before the 15th
+  with `end_allocation`. The cancel, swap and vehicle change confirmations open with the
+  generic greeting (`GENERIC_GREETING`, "Dear Customer," / "Kính gửi Quý khách,"), which
+  Channels makes the request sender's name when it sends; the vehicle's owner, who may be
+  someone else, is named in the text ("owner: ..." / "chủ xe: ..."). The final month is half when the last day is on or before the 15th
   (same as billing). The day after the last day, the daily pass (`daily.py`,
   `process_ended_allocations`, US-09) locks the card and offers the space to the queue.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `daily.py`,

@@ -65,7 +65,7 @@ from deeco.modules.channels.schemas import (
     VehicleChangeProposal,
 )
 from deeco.modules.channels.statuses import STATUSES
-from deeco.modules.parking.schemas import CardAction, VehicleType
+from deeco.modules.parking.schemas import CardAction, ConfirmationDraft, VehicleType
 from deeco.modules.platform.auth import StaffUserDep
 
 router = APIRouter(prefix="/requests", tags=["requests"])
@@ -510,6 +510,17 @@ def handle_manually(
 ) -> RequestRead:
     """Close a request dealt with outside the app (US-17); the note is required."""
     return replying.handle_manually(session, tenant_id, request_id, note=data.note, actor=user.id)
+
+
+@router.get("/{request_id}/withdraw")
+def preview_withdrawn(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> ConfirmationDraft:
+    """The closing email (US-31) as it will be sent, for staff to read before closing."""
+    return withdrawal.preview_withdrawn(session, tenant_id, request_id)
 
 
 @router.post("/{request_id}/withdraw")

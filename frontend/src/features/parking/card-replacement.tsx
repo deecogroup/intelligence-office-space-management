@@ -5,6 +5,7 @@ import { Alert, App, Button, Empty, Input, Modal, Radio, Select, Spin, Tabs, Typ
 import { useEffect, useMemo, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
+import { personalDrafts } from "@/lib/greeting";
 import {
   CARD_STATUS_STYLES,
   type CardReplacement,
@@ -421,14 +422,18 @@ const LANGUAGE_NAMES = { vi: "Tiếng Việt", en: "English" } as const;
  * Copy button.
  */
 export function DraftTabs({
-  drafts: given,
+  drafts: raw,
   language,
+  greeting,
   onChange,
 }: {
   drafts: ConfirmationDraft[];
   language?: string | null;
+  /** Who the reply greets (a request's `greeting_name`): shown as it will be sent. */
+  greeting?: string | null;
   onChange?: (text: string) => void;
 }) {
+  const given = useMemo(() => personalDrafts(raw, greeting), [raw, greeting]);
   const drafts = useMemo(
     () => (language ? [...given.filter((d) => d.language === language), ...given.filter((d) => d.language !== language)] : given),
     [given, language],
