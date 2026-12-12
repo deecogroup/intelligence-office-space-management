@@ -4,7 +4,7 @@ import logging
 import re
 import uuid
 from calendar import monthrange
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -2568,6 +2568,7 @@ def _build_invoice_lines_from_notice(
     notice_lines: list[NoticeLine],
     year: int,
     month: int,
+    rates: dict | None = None,
 ) -> tuple[list[tuple], dict]:
     """Build invoice lines and totals from a notice's STORED lines (US-20 / DC-61).
 
@@ -2575,13 +2576,13 @@ def _build_invoice_lines_from_notice(
     including any manual edits (A2: changed amounts, a per-line VAT percent, added or deleted
     lines). It is therefore built from the saved notice lines, not recomputed from parking.
 
-    Allocation lines are grouped by (vehicle_type, billing_unit, amount, VAT percent): lines
-    of one group cost the same, so quantity x unit price is the amount (grouping by type alone
-    took the first line's price and VAT for the whole group), hand-set lines included: one at
-    another price falls in a group of its own, and a line holding hand-set ones names them
-    ("(điều chỉnh: xe 59-X2 107.53)", "(điều chỉnh: thẻ BV007 → 0012)"). Card fees are one
-    line, "Phí cấp lại thẻ xe" x the number of cards (one line per price and VAT rate); the
-    card codes are on the vehicle list. Office and other lines are shown one each, in Vietnamese.
+    Parking lines are one row per vehicle type, full or half month, and VAT rate, at the
+    standard price (`rates`, the notice's snapshot rates; else the price most lines carry);
+    card fees are one row, "Phí cấp lại thẻ xe" x the number of cards, per VAT rate. Lines
+    staff charged at another price follow their row as "Điều chỉnh: xe 59-X2 107.53" (or
+    "thẻ BV007 → 0012"), qty x the difference, so every row's quantity x unit price is its
+    amount and the rows add up to what the notice charges. Office and other lines are shown
+    one each, in Vietnamese.
     The totals hold one VAT row per rate used (`vat_by_rate`, e.g. {8: ..., 10: ...}).
 
     Returns (lines, totals); each line is a tuple:
@@ -2611,74 +2612,84 @@ def _build_invoice_lines_from_notice(
             int(line.total),
         )
 
-    def _changed(line: NoticeLine) -> str | None:
-        """What a hand-set line is for, to name it under its invoice line: the plate of a
-        parking line, the old and new card of a card fee. None for a line nobody changed."""
+    def _what(line: NoticeLine) -> str:
+        """What a line is for, to name it on an adjustment row: the plate of a parking line,
+        the old and new card of a card fee."""
         d = getattr(line, "details", None) or {}
-        if not d.get("manual"):
-            return None
-        if line.line_type == "card_fee" and (d.get("old_card_code") or d.get("new_card_code")):
-            return f"thẻ {d.get('old_card_code') or ''} → {d.get('new_card_code') or ''}"
+        if line.line_type == "card_fee":
+            old, new = d.get("old_card_code") or "", d.get("new_card_code") or ""
+            return f"thẻ {old} → {new}" if old or new else "thẻ"
         plate = " → ".join(d.get("plates") or ([d["plate"]] if d.get("plate") else []))
         if not plate:  # older line: "51A-123.45 (Nguyễn Văn Anh) · S1-01"
             plate = (line.description or "").split(" · ", 1)[0].partition(" (")[0]
-        return f"xe {plate}" if plate else None
+        return f"xe {plate}" if plate else "xe"
 
-    def _with_note(desc: str, changed: list[str]) -> str:
-        """The line text with the vehicles or cards whose amount staff set by hand."""
-        if not changed:
-            return desc
-        shown = ", ".join(changed[:5]) + (
-            f" và {len(changed) - 5} khác" if len(changed) > 5 else ""
-        )
-        return f"{desc} (điều chỉnh: {shown})"
+    def _standard(items: list, rate: object) -> int:
+        """The price a group is charged at: the snapshot rate when there is one, else the
+        amount most lines nobody changed carry (else most lines)."""
+        if rate is not None:
+            return int(Decimal(str(rate)))
+        pool = [i for i in items if not (getattr(i, "details", None) or {}).get("manual")]
+        counts = Counter(int(i.amount) for i in (pool or items))
+        return max(counts, key=lambda amount: (counts[amount], amount))
 
-    groups: dict[tuple, dict] = {}
-    card_fees: dict[tuple[int, int], dict] = {}  # (unit price, VAT %) -> sums
-    singles: list[tuple] = []  # hand-changed or non-standard allocation lines
-    others: list[tuple[int, tuple]] = []  # card fee, office and other lines, one each
+    def _grouped(desc: str, items: list, rate: object) -> list[tuple]:
+        """One row for a group at its standard price, then, for lines staff charged at
+        another price, an "Điều chỉnh" row per difference (qty x the difference, naming the
+        vehicles or cards). The rows add up to exactly what the lines charge."""
+        pct = _pct(items[0].vat_rate)
+        vat_rate = Decimal(items[0].vat_rate)
+        unit = _standard(items, rate)
+        main_vat = int((Decimal(unit) * vat_rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+        diffs: dict[int, list] = {}
+        for item in items:
+            if int(item.amount) != unit:
+                diffs.setdefault(int(item.amount) - unit, []).append(item)
+        amount = sum(int(i.amount) for i in items)
+        vat = sum(int(i.vat_amount) for i in items)
+        adjust_rows = []
+        for diff, changed in sorted(diffs.items()):
+            names = [_what(i) for i in changed]
+            shown = ", ".join(names[:5]) + (f" và {len(names) - 5} khác" if len(names) > 5 else "")
+            d_amount = diff * len(changed)
+            d_vat = sum(int(i.vat_amount) - main_vat for i in changed)
+            adjust_rows.append(
+                (f"Điều chỉnh: {shown}", len(changed), diff, pct, d_amount, d_vat, d_amount + d_vat)
+            )
+        main_amount = amount - sum(r[4] for r in adjust_rows)
+        main_vat_sum = vat - sum(r[5] for r in adjust_rows)
+        return [
+            (desc, len(items), unit, pct, main_amount, main_vat_sum, main_amount + main_vat_sum),
+            *adjust_rows,
+        ]
+
+    parking: dict[tuple, list] = {}  # ((vehicle type, unit), VAT %) -> lines
+    card_fees: dict[int, list] = {}  # VAT % -> lines
+    singles: list[tuple] = []  # allocation lines of no known type and unit
+    others: list[tuple[int, tuple]] = []  # office and other lines, one each
     for line in notice_lines:
         if line.line_type == "card_fee":
-            c = card_fees.setdefault(
-                (int(line.amount), _pct(line.vat_rate)),
-                {"qty": 0, "amount": 0, "vat": 0, "total": 0, "changed": []},
-            )
-            if (what := _changed(line)) is not None:
-                c["changed"].append(what)
-            c["qty"] += 1
-            c["amount"] += int(line.amount)
-            c["vat"] += int(line.vat_amount)
-            c["total"] += int(line.total)
+            card_fees.setdefault(_pct(line.vat_rate), []).append(line)
             continue
         if line.line_type != "allocation":
             rank = {"office_rent": 1, "office_service": 1}.get(line.line_type, 2)
             others.append((rank, _single(_vietnamese_part(line.description) or "Phí khác", line)))
             continue
         key = (line.vehicle_type, line.billing_unit)
-        # A hand-set line is grouped like any other: one at a new price is its own group,
-        # since the group key holds the unit price.
         if key not in desc_map:
             singles.append(_single(_vietnamese_part(line.description) or "Phí gửi xe", line))
             continue
-        gkey = (key, int(line.amount), _pct(line.vat_rate))
-        g = groups.setdefault(gkey, {"qty": 0, "amount": 0, "vat": 0, "total": 0, "changed": []})
-        if (what := _changed(line)) is not None:
-            g["changed"].append(what)
-        g["qty"] += 1
-        g["amount"] += int(line.amount)
-        g["vat"] += int(line.vat_amount)
-        g["total"] += int(line.total)
+        parking.setdefault((key, _pct(line.vat_rate)), []).append(line)
 
+    rates = rates or {}
     lines: list[tuple] = []
-    for (key, unit, pct), g in sorted(
-        groups.items(), key=lambda item: (order.index(item[0][0]), -item[0][1], item[0][2])
+    for (key, _), items in sorted(
+        parking.items(), key=lambda item: (order.index(item[0][0]), item[0][1])
     ):
-        desc = _with_note(desc_map[key], g["changed"])
-        lines.append((desc, g["qty"], unit, pct, g["amount"], g["vat"], g["total"]))
+        lines.extend(_grouped(desc_map[key], items, rates.get(f"{key[0]}_{key[1]}")))
     lines.extend(singles)
-    for (unit, pct), c in sorted(card_fees.items(), key=lambda item: (-item[0][0], item[0][1])):
-        desc = _with_note("Phí cấp lại thẻ xe", c["changed"])
-        lines.append((desc, c["qty"], unit, pct, c["amount"], c["vat"], c["total"]))
+    for _, items in sorted(card_fees.items()):
+        lines.extend(_grouped("Phí cấp lại thẻ xe", items, None))
     lines.extend(
         row for _, row in sorted(others, key=lambda item: item[0])
     )  # then office lines, then other charges (stored order)
@@ -2885,7 +2896,10 @@ def build_notice_invoice_pdf(
     # Built from the notice's STORED lines so it matches exactly what the notice charges,
     # including manual edits; never recomputed from parking.
     lines, totals = _build_invoice_lines_from_notice(
-        _ordered_lines(session, tenant_id, notice_id), notice.period_year, notice.period_month
+        _ordered_lines(session, tenant_id, notice_id),
+        notice.period_year,
+        notice.period_month,
+        (notice.input_snapshot or {}).get("rates"),
     )
 
     s = Settings()

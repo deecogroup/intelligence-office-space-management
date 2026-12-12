@@ -683,6 +683,11 @@ def test_hand_set_parking_lines_are_grouped_on_the_invoice() -> None:
     invoice, _ = billing._build_invoice_lines_from_notice(
         [scooter(250_000, False), scooter(250_000, True), scooter(200_000, True)], 2026, 12
     )
-    assert [(line[1], line[2]) for line in invoice] == [(2, 250_000), (1, 200_000)]
-    # A line holding hand-set ones names their vehicles.
-    assert invoice[1][0].endswith("(điều chỉnh: xe 59-X1 111.11)")
+    # One row at the standard price for all three, then the difference of the hand-set one,
+    # naming its vehicle; each row's qty x unit price is its amount, and they add up.
+    assert [(line[1], line[2], line[4]) for line in invoice] == [
+        (3, 250_000, 750_000),
+        (1, -50_000, -50_000),
+    ]
+    assert invoice[1][0] == "Điều chỉnh: xe 59-X1 111.11"
+    assert sum(line[6] for line in invoice) == 275_000 + 275_000 + 220_000
