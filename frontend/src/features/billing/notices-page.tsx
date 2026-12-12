@@ -19,7 +19,28 @@ import {
   formatVnd,
   lineLabel,
 } from "./types";
-import { type EditLine, VehicleEditor, isVehicleLine, lineVat, num, vehicleFields } from "./vehicle-editor";
+import {
+  type EditLine,
+  FoldHeader,
+  VehicleEditor,
+  isVehicleLine,
+  lineVat,
+  num,
+  vehicleFields,
+} from "./vehicle-editor";
+
+/** A card fee line already on the notice: shown folded with the other card fees. */
+const isCardLine = (l: EditLine) => !!l.id && l.line_type === "card_fee";
+
+/** "Lost card × 2 · Damaged card × 1" from the card fee lines' English text. */
+function cardSummary(descriptions: (string | null)[]): string {
+  const counts = new Map<string, number>();
+  for (const d of descriptions) {
+    const kind = englishPart(d).split(":")[0].trim() || "Card fee";
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  return [...counts].map(([kind, n]) => `${kind} × ${n}`).join(" · ");
+}
 
 /* Payment notices (US-20, #61; ui-guide.md "Payment notices" and the "Admin > Payment
  * notices" mock). Admin, Billing group. Staff make the month's notices, check each one, then
@@ -107,13 +128,14 @@ function englishPart(description: string | null) {
  * office lines (DC-78), other charges), and parking grouped by (vehicle type, unit, price,
  * VAT rate) like the PDF invoice, so a group's quantity x price is its amount; a hand-set
  * parking line stays on its own. */
-function groupLines(lines: NoticeLine[]): { fees: GroupedLine[]; parking: GroupedLine[] } {
+function groupLines(lines: NoticeLine[]): { fees: GroupedLine[]; cards: GroupedLine[]; parking: GroupedLine[] } {
   const map = new Map<string, GroupedLine & { order: number }>();
   const fees: GroupedLine[] = [];
+  const cards: GroupedLine[] = [];
   const handSet: GroupedLine[] = [];
   for (const line of lines) {
     if (line.line_type !== "allocation" || line.details?.manual) {
-      (line.line_type === "allocation" ? handSet : fees).push({
+      (line.line_type === "allocation" ? handSet : line.line_type === "card_fee" ? cards : fees).push({
         key: line.id,
         label: line.line_type === "allocation" ? lineLabel(line) : englishPart(line.description),
         qty: 1,
@@ -143,7 +165,7 @@ function groupLines(lines: NoticeLine[]): { fees: GroupedLine[]; parking: Groupe
     }
   }
   const groups = [...map.values()].sort((a, b) => a.order - b.order || b.amount / b.qty - a.amount / a.qty);
-  return { fees, parking: [...groups, ...handSet] };
+  return { fees, cards, parking: [...groups, ...handSet] };
 }
 
 /** A "YYYY-MM-DD" (or ISO) date as "03 Dec 2026"; the dash for an empty value. */
@@ -766,6 +788,8 @@ function NoticePanel({
   const [acting, setActing] = useState(false);
   const [paidOn, setPaidOn] = useState(todayIso);
   const [showParking, setShowParking] = useState(false);
+  const [showCards, setShowCards] = useState(false);
+  const [editCards, setEditCards] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -1118,7 +1142,7 @@ function NoticePanel({
         // Edit mode: every other fee first, one by one; parking last, folded to its total
         // until staff open the vehicle table (search, pages, bulk changes); then the total.
         <>
-        {editLines.some((l) => !isVehicleLine(l)) && (
+        {editLines.some((l) => !isVehicleLine(l) && !isCardLine(l)) && (
         <div className="ap-table-wrap sr-mt">
           <table className="ap-table" style={{ minWidth: 0 }}>
             <thead>
@@ -1131,10 +1155,32 @@ function NoticePanel({
               </tr>
             </thead>
             <tbody>
-              {editLines.filter((l) => !isVehicleLine(l)).map((l) => renderLine(l, false))}
+              {editLines.filter((l) => !isVehicleLine(l) && !isCardLine(l)).map((l) => renderLine(l, false))}
             </tbody>
           </table>
         </div>
+        )}
+        {editLines.some(isCardLine) && (
+          <section className="sr-mt" aria-label="Card fee lines">
+            <FoldHeader
+              title={`Card replacement · ${editLines.filter((l) => isCardLine(l) && !l._delete).length} card(s)`}
+              note={cardSummary(editLines.filter((l) => isCardLine(l) && !l._delete).map((l) => l.description))}
+              total={editLines
+                .filter((l) => isCardLine(l) && !l._delete)
+                .reduce((sum, l) => sum + num(l.amount) + lineVat(l), 0)}
+              open={editCards}
+              onToggle={() => setEditCards(!editCards)}
+              openLabel="Show and edit cards"
+              closeLabel="Hide cards"
+            />
+            {editCards && (
+              <div className="ap-table-wrap">
+                <table className="ap-table" style={{ minWidth: 0 }}>
+                  <tbody>{editLines.filter(isCardLine).map((l) => renderLine(l, false))}</tbody>
+                </table>
+              </div>
+            )}
+          </section>
         )}
         <VehicleEditor lines={editLines} onPatch={patchLines} />
         <div className="sr-mt" style={{ display: "flex", justifyContent: "space-between", padding: "0 12px" }}>
@@ -1158,7 +1204,7 @@ function NoticePanel({
             </thead>
             <tbody>
               {(() => {
-                const { fees, parking } = groupLines(detail.lines);
+                const { fees, cards, parking } = groupLines(detail.lines);
                 const row = (group: GroupedLine, nested = false) => (
                   <tr key={group.key}>
                     <td style={nested ? { paddingLeft: 28 } : undefined}>{group.label}</td>
@@ -1168,33 +1214,33 @@ function NoticePanel({
                     <td>{formatVnd(group.total)}</td>
                   </tr>
                 );
-                const rates = [...new Set(parking.map((g) => Math.round(Number(g.vat_rate) * 100)))];
+                // One row for a set of lines (card fees, parking): count, amounts and total;
+                // it opens to the lines.
+                const fold = (key: string, label: string, items: GroupedLine[], open: boolean, toggle: () => void) => {
+                  if (items.length === 0) return [];
+                  const rates = [...new Set(items.map((g) => Math.round(Number(g.vat_rate) * 100)))];
+                  return [
+                    <tr key={key}>
+                      <td>
+                        <Button size="small" type="text" aria-expanded={open} aria-label={`Show ${label}`} onClick={toggle}>
+                          {open ? "▾" : "▸"}
+                        </Button>{" "}
+                        <strong>{label}</strong>
+                      </td>
+                      <td>{items.reduce((n, g) => n + g.qty, 0)}</td>
+                      <td>{formatVnd(items.reduce((n, g) => n + g.amount, 0))}</td>
+                      <td>{rates.length === 1 ? `${rates[0]}%` : "—"}</td>
+                      <td>
+                        <strong>{formatVnd(items.reduce((n, g) => n + g.total, 0))}</strong>
+                      </td>
+                    </tr>,
+                    ...(open ? items.map((g) => row(g, true)) : []),
+                  ];
+                };
                 return [
                   ...fees.map((g) => row(g)),
-                  ...(parking.length > 0
-                    ? [
-                        <tr key="parking">
-                          <td>
-                            <Button
-                              size="small"
-                              type="text"
-                              aria-expanded={showParking}
-                              onClick={() => setShowParking(!showParking)}
-                            >
-                              {showParking ? "▾" : "▸"}
-                            </Button>{" "}
-                            <strong>Parking</strong>
-                          </td>
-                          <td>{parking.reduce((n, g) => n + g.qty, 0)}</td>
-                          <td>{formatVnd(parking.reduce((n, g) => n + g.amount, 0))}</td>
-                          <td>{rates.length === 1 ? `${rates[0]}%` : "—"}</td>
-                          <td>
-                            <strong>{formatVnd(parking.reduce((n, g) => n + g.total, 0))}</strong>
-                          </td>
-                        </tr>,
-                        ...(showParking ? parking.map((g) => row(g, true)) : []),
-                      ]
-                    : []),
+                  ...fold("cards", "Card replacement", cards, showCards, () => setShowCards(!showCards)),
+                  ...fold("parking", "Parking", parking, showParking, () => setShowParking(!showParking)),
                 ];
               })()}
               <tr>

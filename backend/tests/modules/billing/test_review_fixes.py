@@ -6,6 +6,7 @@ Uses the parking seed (BeBee tenant, November 2026) and a FakeMailbox. PostgreSQ
 """
 
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from io import BytesIO
 
 import pytest
@@ -220,6 +221,28 @@ def test_1_7_card_fee_text_is_vietnamese_on_the_invoice() -> None:
     assert billing._vietnamese_part(desc) == "Phí cấp lại thẻ xe (mất thẻ): 0001 → 0101"
     # A line made before the bilingual text is put in Vietnamese too.
     assert billing._vietnamese_part("Lost/damaged card: A → B").startswith("Phí cấp lại thẻ xe")
+
+
+def test_card_fees_are_one_invoice_line() -> None:
+    from types import SimpleNamespace as Line
+
+    def fee(code: str) -> Line:
+        return Line(
+            line_type="card_fee",
+            description=billing.card_fee_description("lost", code, "0999"),
+            vehicle_type=None,
+            billing_unit=None,
+            amount=120_000,
+            vat_rate=Decimal("0.10"),
+            vat_amount=12_000,
+            total=132_000,
+        )
+
+    invoice, totals = billing._build_invoice_lines_from_notice(
+        [fee("0001"), fee("0002"), fee("0003")], 2026, 12
+    )
+    assert invoice == [("Phí cấp lại thẻ xe", 3, 120_000, 10, 360_000, 36_000, 396_000)]
+    assert totals["total"] == 396_000
 
 
 def test_1_8_1_9_1_11_invoice_shows_number_whole_vnd_and_the_15th_rule() -> None:

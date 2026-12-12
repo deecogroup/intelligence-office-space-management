@@ -85,6 +85,53 @@ const moneyInput = {
   parser: (v: string | undefined) => Math.round(Number((v ?? "").replace(/,/g, "")) || 0),
 };
 
+/** A folded block of lines in Edit lines: what it holds and its total, and a button to open
+ * it. Parking and card fees use it, so the other fees stay in view. */
+export function FoldHeader({
+  title,
+  note,
+  total,
+  open,
+  onToggle,
+  openLabel,
+  closeLabel,
+}: {
+  title: string;
+  note?: string;
+  total: number;
+  open: boolean;
+  onToggle: () => void;
+  openLabel: string;
+  closeLabel: string;
+}) {
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        padding: "10px 12px",
+        border: "1px solid var(--ops-line, #e2e5ea)",
+        borderRadius: 8,
+        marginBottom: open ? 10 : 0,
+      }}
+    >
+      <div>
+        <strong>{title}</strong>
+        {note && <div className="ops-note">{note}</div>}
+      </div>
+      <Space wrap>
+        <strong style={{ whiteSpace: "nowrap" }}>{formatVnd(total)}</strong>
+        <Button aria-expanded={open} onClick={onToggle}>
+          {open ? closeLabel : openLabel}
+        </Button>
+      </Space>
+    </div>
+  );
+}
+
 export function VehicleEditor({
   lines,
   onPatch,
@@ -219,31 +266,15 @@ export function VehicleEditor({
   const live = vehicles.filter((l) => !l._delete);
   const parkingTotal = live.reduce((s, l) => s + l.amount + lineVat(l), 0);
   const header = (
-    <div
-      style={{
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 8,
-        padding: "10px 12px",
-        border: "1px solid var(--ops-line, #e2e5ea)",
-        borderRadius: 8,
-        marginBottom: open ? 10 : 0,
-      }}
-    >
-      <div>
-        <strong>Parking · {live.length} vehicle(s)</strong>
-        {changedCount > 0 && <span className="ops-note"> · {changedCount} changed</span>}
-        <div className="ops-note">{summary.map((g) => `${g.label} × ${g.count}`).join(" · ")}</div>
-      </div>
-      <Space wrap>
-        <strong style={{ whiteSpace: "nowrap" }}>{formatVnd(parkingTotal)}</strong>
-        <Button aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? "Hide vehicles" : "Show and edit vehicles"}
-        </Button>
-      </Space>
-    </div>
+    <FoldHeader
+      title={`Parking · ${live.length} vehicle(s)${changedCount > 0 ? ` · ${changedCount} changed` : ""}`}
+      note={summary.map((g) => `${g.label} × ${g.count}`).join(" · ")}
+      total={parkingTotal}
+      open={open}
+      onToggle={() => setOpen(!open)}
+      openLabel="Show and edit vehicles"
+      closeLabel="Hide vehicles"
+    />
   );
 
   if (!open) {

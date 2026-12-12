@@ -2459,7 +2459,9 @@ def _build_invoice_lines_from_notice(
     Allocation lines are grouped by (vehicle_type, billing_unit, amount, VAT percent): lines
     of one group cost the same, so quantity x unit price is the amount (grouping by type alone
     took the first line's price and VAT for the whole group). A line staff changed by hand is
-    shown on its own. Card fee, office and other lines are shown one each, in Vietnamese.
+    shown on its own. Card fees are one line, "Phí cấp lại thẻ xe" x the number of cards
+    (one line per price and VAT rate); the card codes are on the vehicle list. Office and
+    other lines are shown one each, in Vietnamese.
     The totals hold one VAT row per rate used (`vat_by_rate`, e.g. {8: ..., 10: ...}).
 
     Returns (lines, totals); each line is a tuple:
@@ -2490,12 +2492,23 @@ def _build_invoice_lines_from_notice(
         )
 
     groups: dict[tuple, dict] = {}
+    card_fees: dict[tuple[int, int], dict] = {}  # (unit price, VAT %) -> sums
     singles: list[tuple] = []  # hand-changed or non-standard allocation lines
     others: list[tuple[int, tuple]] = []  # card fee, office and other lines, one each
     for line in notice_lines:
         manual = bool((getattr(line, "details", None) or {}).get("manual"))
+        if line.line_type == "card_fee":
+            c = card_fees.setdefault(
+                (int(line.amount), _pct(line.vat_rate)),
+                {"qty": 0, "amount": 0, "vat": 0, "total": 0},
+            )
+            c["qty"] += 1
+            c["amount"] += int(line.amount)
+            c["vat"] += int(line.vat_amount)
+            c["total"] += int(line.total)
+            continue
         if line.line_type != "allocation":
-            rank = {"card_fee": 0, "office_rent": 1, "office_service": 1}.get(line.line_type, 2)
+            rank = {"office_rent": 1, "office_service": 1}.get(line.line_type, 2)
             others.append((rank, _single(_vietnamese_part(line.description) or "Phí khác", line)))
             continue
         key = (line.vehicle_type, line.billing_unit)
@@ -2515,9 +2528,11 @@ def _build_invoice_lines_from_notice(
     ):
         lines.append((desc_map[key], g["qty"], unit, pct, g["amount"], g["vat"], g["total"]))
     lines.extend(singles)
+    for (unit, pct), c in sorted(card_fees.items(), key=lambda item: (-item[0][0], item[0][1])):
+        lines.append(("Phí cấp lại thẻ xe", c["qty"], unit, pct, c["amount"], c["vat"], c["total"]))
     lines.extend(
         row for _, row in sorted(others, key=lambda item: item[0])
-    )  # card fees, then office lines, then other charges (stored order)
+    )  # then office lines, then other charges (stored order)
 
     subtotal = sum(line[4] for line in lines)
     total_vat = sum(line[5] for line in lines)
