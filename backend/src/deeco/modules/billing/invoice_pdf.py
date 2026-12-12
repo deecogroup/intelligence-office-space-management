@@ -93,6 +93,18 @@ INV_WIDTHS = [48, 11, 17, 7, 17]
 
 
 @dataclass(frozen=True)
+class CardFeeRow:
+    """One card replacement at the top of the vehicle list PDF, pre-formatted."""
+
+    replaced_on: str  # e.g. "12/12/2026"
+    reason: str  # "Mất thẻ" or "Thẻ hỏng"
+    cards: str  # "BV007 → 0012"
+    member_name: str
+    plate: str
+    amount: str  # before VAT, e.g. "120.000"
+
+
+@dataclass(frozen=True)
 class VehicleListRow:
     """One vehicle row in the BIZONE vehicle list PDF.
 
@@ -148,8 +160,14 @@ def render_parking_vehicle_list_pdf(
     scooter_factor: float,
     car_factor: float,
     company_fee: int,
+    card_fees: list[CardFeeRow] | None = None,
+    card_fee_total: int = 0,
 ) -> bytes:
     """Render the BIZONE-style monthly vehicle list as a landscape-A4 PDF.
+
+    Card replacements of the month (`card_fees`), when there are any, come first: one row per
+    card with its total before VAT, so the customer sees which cards the fee is for (the
+    invoice prints them as one line).
 
     Layout ported verbatim from the approved preview_pdfs.render_vehicle_list_pdf().
     All display data must be pre-formatted by the caller (service.py).
@@ -225,6 +243,58 @@ def render_parking_vehicle_list_pdf(
             ]
         )
     )
+
+    # --- Card replacements (top): one row per card + TỔNG ---
+    card_table = None
+    if card_fees:
+        card_rows: list[list] = [
+            [
+                Paragraph(t, head)
+                for t in (
+                    "STT<br/>No.",
+                    "Ngày<br/>Date",
+                    "Lý do<br/>Reason",
+                    "Thẻ cũ → thẻ mới<br/>Old → new card",
+                    "Chủ xe<br/>Owner",
+                    "Biển số<br/>Plate",
+                    "Thành tiền (trước VAT)<br/>Amount",
+                )
+            ]
+        ]
+        for idx, c in enumerate(card_fees, 1):
+            card_rows.append(
+                [
+                    Paragraph(str(idx), cell_c),
+                    Paragraph(c.replaced_on, cell_c),
+                    Paragraph(c.reason, cell_c),
+                    Paragraph(c.cards, cell_c),
+                    Paragraph(c.member_name, cell),
+                    Paragraph(c.plate, cell_c),
+                    Paragraph(c.amount, cell_r),
+                ]
+            )
+        card_rows.append(
+            [Paragraph("TỔNG", head)]
+            + [Paragraph("", cell)] * 5
+            + [Paragraph(_money(card_fee_total), tot_r)]
+        )
+        card_last = len(card_rows) - 1
+        widths = [0.05, 0.1, 0.1, 0.17, 0.25, 0.15, 0.18]
+        card_table = Table(card_rows, colWidths=[usable * w for w in widths], repeatRows=1)
+        card_table.setStyle(
+            TableStyle(
+                [
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#888888")),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+                    ("SPAN", (0, card_last), (5, card_last)),
+                    ("BACKGROUND", (0, card_last), (-1, card_last), NAVY),
+                    ("ALIGN", (0, card_last), (5, card_last), "RIGHT"),
+                ]
+            )
+        )
 
     # --- Main table: one header row + one row per vehicle + TỔNG footer ---
     body: list[list] = [[Paragraph(f"{vi}<br/>{en}", head) for vi, en in LIST_HEADERS]]
@@ -323,6 +393,18 @@ def render_parking_vehicle_list_pdf(
             info,
         ),
         Spacer(1, 6),
+        *(
+            [
+                Paragraph(f"<b>PHÍ CẤP LẠI THẺ XE</b> ({len(card_fees)} thẻ)", info),
+                Spacer(1, 3),
+                card_table,
+                Spacer(1, 10),
+                Paragraph("<b>PHÍ GỬI XE</b>", info),
+                Spacer(1, 3),
+            ]
+            if card_table is not None
+            else []
+        ),
         sum_table,
         Spacer(1, 8),
         table,

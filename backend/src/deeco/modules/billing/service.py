@@ -2647,9 +2647,9 @@ def build_notice_vehicle_list_pdf(
             notice.company_id
         )
         company_name = company.name if company else ""
-    rows, scooter, car, fee = _vehicle_rows_from_lines(
-        notice, _ordered_lines(session, tenant_id, notice_id)
-    )
+    lines = _ordered_lines(session, tenant_id, notice_id)
+    rows, scooter, car, fee = _vehicle_rows_from_lines(notice, lines)
+    card_fees, card_fee_total = _card_fee_rows_from_lines(lines)
     return render_parking_vehicle_list_pdf(
         company_name=company_name,
         year=notice.period_year,
@@ -2658,7 +2658,43 @@ def build_notice_vehicle_list_pdf(
         scooter_factor=scooter,
         car_factor=car,
         company_fee=fee,
+        card_fees=card_fees,
+        card_fee_total=card_fee_total,
     )
+
+
+def _card_fee_rows_from_lines(lines: list[NoticeLine]) -> tuple[list, int]:
+    """The card replacements a notice charges, for the top of its vehicle list: date,
+    reason, old and new card, and the vehicle (from the parking line that carries either
+    card). Returns (rows, total before VAT)."""
+    from deeco.modules.billing.invoice_pdf import CardFeeRow
+
+    vehicles: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        d = getattr(line, "details", None) or {}
+        if line.line_type == "allocation" and d.get("card_code"):
+            plate = " → ".join(d.get("plates") or [d.get("plate") or ""])
+            vehicles[d["card_code"]] = (d.get("member_name") or "", plate)
+    rows, total = [], 0
+    for line in lines:
+        if line.line_type != "card_fee":
+            continue
+        d = getattr(line, "details", None) or {}
+        old, new = d.get("old_card_code") or "", d.get("new_card_code") or ""
+        member, plate = vehicles.get(new) or vehicles.get(old) or ("", "")
+        on = d.get("replaced_on")
+        total += int(line.amount)
+        rows.append(
+            CardFeeRow(
+                replaced_on=date.fromisoformat(on).strftime("%d/%m/%Y") if on else "",
+                reason={"lost": "Mất thẻ", "damaged": "Thẻ hỏng"}.get(d.get("reason") or "", ""),
+                cards=f"{old} → {new}" if old or new else _vietnamese_part(line.description),
+                member_name=member,
+                plate=plate,
+                amount=_fmt_vnd(int(line.amount)),
+            )
+        )
+    return rows, total
 
 
 def build_notice_invoice_pdf(
