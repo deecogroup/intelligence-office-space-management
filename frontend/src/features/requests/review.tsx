@@ -14,7 +14,7 @@ import {
   missingText,
 } from "@/features/parking/missing";
 import { SpaceSwapPanel } from "@/features/parking/space-swap";
-import { type ConfirmationDraft, type ParkedVehicle, localToday } from "@/features/parking/types";
+import { type ConfirmationDraft, type ParkedVehicle } from "@/features/parking/types";
 import { type CardAction, type DoneChange, doneText } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
 import type { VehicleListItem } from "@/features/directory/types";
@@ -437,9 +437,7 @@ function ReviewChange(props: ScreenProps) {
           ? "Code refuses this change: send the reply below instead of approving."
           : row && single && row.allocation_id === single.allocation_id && !codeSays
             ? CHECKING
-            : changeStart && changeStart > localToday()
-              ? `The change starts on ${formatDate(changeStart)}: approve it on that day.`
-              : null,
+            : null,
     run: async (confirm) => {
       if (!row || !plate || !changeStart) throw new Error("Not ready.");
       // The new plate may already be in Directory for the owner; else it is added (once).
@@ -467,6 +465,7 @@ function ReviewChange(props: ScreenProps) {
         allocation: ParkedVehicle;
         new_vehicle: { plate: string };
         drafts: ApprovalResult["drafts"];
+        booked?: boolean;
       }>(tenantId, `/v1/parking/allocations/${row.allocation_id}/vehicle-change`, "POST", {
         new_vehicle_id: vehicleId,
         effective_date: changeStart,
@@ -478,7 +477,10 @@ function ReviewChange(props: ScreenProps) {
         source_request_id: detail.id,
       });
       return {
-        text: `Space ${done.allocation.space_number} (${done.allocation.zone_name}) now has ${formatPlate(done.new_vehicle.plate)} instead of ${formatPlate(row.plate)}.`,
+        // #84: a later date is booked; the daily pass applies it on that date.
+        text: done.booked
+          ? `Booked: from ${formatDate(changeStart)}, space ${done.allocation.space_number} (${done.allocation.zone_name}) will have ${formatPlate(done.new_vehicle.plate)} instead of ${formatPlate(row.plate)}.`
+          : `Space ${done.allocation.space_number} (${done.allocation.zone_name}) now has ${formatPlate(done.new_vehicle.plate)} instead of ${formatPlate(row.plate)}.`,
         drafts: done.drafts,
       };
     },

@@ -9,20 +9,28 @@ and card 0004; Anh (administrator of Acme) holds C1-01 with a car and card 0001;
 changed vehicle on S1-03 on 1 Nov and kept card 0007; cards 0009-0012 are in stock.
 """
 
-from datetime import timedelta
+import uuid
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from deeco.core.exceptions import ConflictError
 from deeco.core.tenancy import set_tenant
 from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import VehicleCreate
+from deeco.modules.parking import daily
 from deeco.modules.parking import seed as parking_seed
 from deeco.modules.parking.models import Allocation, Card
 from deeco.modules.parking.schemas import AllocationCreate
-from deeco.modules.parking.service import create_allocation, tenant_today
+from deeco.modules.parking.service import (
+    TENANT_TIME_ZONE,
+    create_allocation,
+    list_vehicles,
+    tenant_today,
+)
 
 BEBEE = parking_seed.BEBEE_TENANT_ID
 HEADERS = {"X-Tenant-Id": str(BEBEE)}
@@ -350,7 +358,7 @@ def test_a_past_effective_date_needs_confirmation(seeded: TestClient) -> None:
     assert body["history"][-1]["valid_from"] == past
 
 
-# Rules: the effective date is required; no future dates in version 1 (DC-51 decision 2).
+# Rules: the effective date is required.
 
 
 def test_the_effective_date_is_required(seeded: TestClient) -> None:
@@ -362,13 +370,150 @@ def test_the_effective_date_is_required(seeded: TestClient) -> None:
     assert response.status_code == 422
 
 
-def test_a_future_effective_date_is_refused(seeded: TestClient) -> None:
+# #84 (#51's daily-job rule): a future date is booked and applied on that date.
+
+
+def tomorrow() -> str:
+    return (tenant_today() + timedelta(days=1)).isoformat()
+
+
+def run_daily_on(client: TestClient, day: str) -> None:
+    """Parking's daily pass at noon on `day`, as the worker runs it."""
+    noon = datetime.combine(date.fromisoformat(day), time(12), tzinfo=TENANT_TIME_ZONE)
+    daily.run_once(client.app.state.engine, [BEBEE], now=noon.astimezone(UTC))
+
+
+def card(client: TestClient, code: str) -> dict:
+    return get(client, f"cards/{sid(f'card:{code}')}").json()
+
+
+def test_a_future_date_is_booked_and_nothing_moves_yet(seeded: TestClient) -> None:
     new = add_vehicle(seeded)
-    tomorrow = (tenant_today() + timedelta(days=1)).isoformat()
-    response = change(seeded, S1_01, new, effective_date=tomorrow)
+    response = change(seeded, S1_01, new, effective_date=tomorrow())
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["booked"] is True and body["new_vehicle"]["plate"] == "59-K1 777.88"
+    history = get(seeded, f"allocations/{S1_01}/vehicles").json()
+    assert [(h["plate"], h["booked"]) for h in history] == [
+        (OLD_PLATE, False),
+        ("59-K1 777.88", True),
+    ]
+    # The space keeps its vehicle and card until the date.
+    assert (card(seeded, "0004")["status"], card(seeded, "0004")["plate"]) == ("active", OLD_PLATE)
+    assert mismatched_cards(seeded) == []
+    vi = body["drafts"][0]["body"]
+    assert "sẽ thay cho xe 59-B1 234.56" in vi and "Thẻ xe 0004 sẽ dùng cho xe mới" in vi
+    # Submitting twice returns the booking.
+    again = change(seeded, S1_01, new, effective_date=tomorrow()).json()
+    assert again["already_saved"] is True and again["booked"] is True
+
+
+def test_the_daily_pass_applies_a_booked_change_on_its_date(seeded: TestClient) -> None:
+    change(seeded, S1_01, add_vehicle(seeded), effective_date=tomorrow())
+    run_daily_on(seeded, tenant_today().isoformat())  # not the date yet
+    assert card(seeded, "0004")["plate"] == OLD_PLATE
+    run_daily_on(seeded, tomorrow())
+    assert (card(seeded, "0004")["status"], card(seeded, "0004")["plate"]) == (
+        "active",
+        "59-K1 777.88",
+    )
+    history = get(seeded, f"allocations/{S1_01}/vehicles").json()
+    assert [h["booked"] for h in history] == [False, False]
+    assert mismatched_cards(seeded) == []
+    run_daily_on(seeded, tomorrow())  # again: nothing more
+    assert card(seeded, "0004")["status"] == "active"
+
+
+def test_a_booked_replace_takes_the_card_from_stock_on_the_date(seeded: TestClient) -> None:
+    body = change(
+        seeded, S1_01, add_vehicle(seeded), effective_date=tomorrow(), card_action="replace"
+    ).json()
+    assert body["new_card"] is None and body["locked_card"]["code"] == "0004"
+    assert "thẻ cũ 0004 sẽ bị khóa" in body["drafts"][0]["body"]
+    assert card(seeded, "0009")["status"] == "in_stock"
+    run_daily_on(seeded, tomorrow())
+    assert (card(seeded, "0004")["status"], card(seeded, "0004")["plate"]) == ("locked", OLD_PLATE)
+    assert (card(seeded, "0009")["status"], card(seeded, "0009")["plate"]) == (
+        "active",
+        "59-K1 777.88",
+    )
+    assert mismatched_cards(seeded) == []
+
+
+def test_a_booked_replace_keeps_the_card_when_the_stock_is_empty(seeded: TestClient) -> None:
+    change(seeded, S1_01, add_vehicle(seeded), effective_date=tomorrow(), card_action="replace")
+    for code in ("0009", "0010", "0011", "0012"):
+        seeded.post(
+            f"{API}/cards/{sid(f'card:{code}')}/status", json={"status": "retired"}, headers=HEADERS
+        )
+    run_daily_on(seeded, tomorrow())
+    assert (card(seeded, "0004")["status"], card(seeded, "0004")["plate"]) == (
+        "active",
+        "59-K1 777.88",
+    )
+    assert mismatched_cards(seeded) == []
+
+
+def test_a_booked_change_can_be_cancelled(seeded: TestClient) -> None:
+    change(seeded, S1_01, add_vehicle(seeded), effective_date=tomorrow())
+    response = seeded.post(f"{API}/allocations/{S1_01}/vehicle-change/cancel", headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert [(h["plate"], h["valid_to"]) for h in response.json()] == [(OLD_PLATE, None)]
+    run_daily_on(seeded, tomorrow())
+    assert card(seeded, "0004")["plate"] == OLD_PLATE
+    again = seeded.post(f"{API}/allocations/{S1_01}/vehicle-change/cancel", headers=HEADERS)
+    assert again.status_code == 422 and "không có lịch đổi xe" in again.json()["detail"]
+
+
+def test_one_booked_change_at_a_time(seeded: TestClient) -> None:
+    change(seeded, S1_01, add_vehicle(seeded), effective_date=tomorrow())
+    other = add_vehicle(seeded, plate="59-K1 999.11")
+    response = change(seeded, S1_01, other)
     assert response.status_code == 422
-    assert "chưa tới" in response.json()["detail"]
-    assert [h["plate"] for h in get(seeded, f"allocations/{S1_01}/vehicles").json()] == [OLD_PLATE]
+    assert "Đã hẹn đổi sang xe 59-K1 777.88" in response.json()["detail"]
+
+
+def test_a_booked_change_is_billed_and_reserved_from_its_date(seeded: TestClient) -> None:
+    """Billing reads the plates per period, so the booked month's notice names the new
+    plate; the new vehicle cannot take another space from that date."""
+    new = add_vehicle(seeded)
+    change(seeded, S1_01, new, effective_date=tomorrow())
+    day = date.fromisoformat(tomorrow())
+    with Session(seeded.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+
+        def plates(start: date, end: date) -> list[str]:
+            rows = list_vehicles(
+                session, BEBEE, on_date=start, to_date=end, limit=500, with_period_plates=True
+            )
+            return next(r.period_plates for r in rows if r.allocation_id == uuid.UUID(S1_01))
+
+        assert plates(tenant_today(), day) == [OLD_PLATE, "59-K1 777.88"]
+        assert plates(day, day) == ["59-K1 777.88"]
+        parking_seed.seed_free_spaces(session, BEBEE)
+        session.commit()
+        set_tenant(session, BEBEE)
+        with pytest.raises(ConflictError):
+            create_allocation(
+                session,
+                BEBEE,
+                AllocationCreate(
+                    vehicle_id=new, space_id=sid("space:S2-01"), start_date=day, issue_card=False
+                ),
+                "staff",
+            )
+
+
+def test_a_booked_change_cannot_pick_its_card_in_advance(seeded: TestClient) -> None:
+    response = change(
+        seeded,
+        S1_01,
+        add_vehicle(seeded),
+        effective_date=tomorrow(),
+        card_action="replace",
+        new_card_id=sid("card:0011"),
+    )
+    assert response.status_code == 422 and "không chọn thẻ trước" in response.json()["detail"]
 
 
 def test_the_effective_date_must_follow_the_current_vehicle(seeded: TestClient) -> None:

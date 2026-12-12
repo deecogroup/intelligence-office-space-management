@@ -1,6 +1,7 @@
 """Parking's daily pass (US-09 #50, the US-12 "allocation ended" contract).
 
-For each tenant: allocations whose end date has passed get the "allocation ended" handling
+For each tenant: vehicle changes booked for a date that has come are applied first (#84),
+then allocations whose end date has passed get the "allocation ended" handling
 once (the card is locked and the space is offered to the queue from the day after the end),
 then holds the customer did not confirm in time expire and their spaces go to the next in
 line, and last any space still free goes to whoever still waits for its type (#72), since
@@ -38,6 +39,7 @@ def run_once(
         try:
             with Session(engine) as session:
                 set_tenant(session, tenant_id)
+                changed = service.apply_booked_vehicle_changes(session, tenant_id, today)
                 ended = service.process_ended_allocations(session, tenant_id, today)
                 expired = service.expire_holds(session, tenant_id, now)
                 offered = service.offer_free_spaces(session, tenant_id)
@@ -47,10 +49,11 @@ def run_once(
             )
             continue
         done[tenant_id] = (ended, expired, offered)
-        if ended or expired or offered:
+        if changed or ended or expired or offered:
             logger.info(
-                "parking daily pass tenant=%s ended=%s expired=%s offered=%s",
+                "parking daily pass tenant=%s vehicle_changes=%s ended=%s expired=%s offered=%s",
                 tenant_id,
+                changed,
                 ended,
                 expired,
                 offered,

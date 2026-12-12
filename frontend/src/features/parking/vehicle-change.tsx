@@ -48,6 +48,8 @@ export type VehiclePeriod = {
   valid_to: string | null;
   changed_by: string;
   changed_at: string;
+  /** #84: booked for a later date; the daily pass applies it then. Staff can cancel it. */
+  booked?: boolean;
 };
 
 /**
@@ -64,10 +66,20 @@ export type DoneChange = {
   effective_date: string;
   changed_by: string;
   changed_at: string;
+  /** #84: booked for a later date and not applied yet. */
+  booked?: boolean;
 };
 
 /** "Done: space VY-01 (B01) has 59X1-777.09 instead of 59X1-234.56 from 08/12/2026, new card." */
 export function doneText(d: DoneChange): string {
+  if (d.booked) {
+    return (
+      `Booked: from ${formatDate(d.effective_date)}, space ${d.space_number} (${d.zone_name}) will have ` +
+      `${formatPlate(d.new_vehicle.plate)} instead of ${formatPlate(d.old_vehicle.plate)}` +
+      `${d.card_action === "replace" ? ", with a new card from stock on that day" : ", same card"}. ` +
+      "The daily pass applies it on that date."
+    );
+  }
   return (
     `Done: space ${d.space_number} (${d.zone_name}) has ${formatPlate(d.new_vehicle.plate)} ` +
     `instead of ${formatPlate(d.old_vehicle.plate)} from ${formatDate(d.effective_date)}` +
@@ -105,6 +117,8 @@ type VehicleChangeResult = {
   history: VehiclePeriod[];
   already_saved: boolean;
   drafts: ConfirmationDraft[];
+  /** #84: booked for a later date; the space keeps its vehicle and card until then. */
+  booked?: boolean;
 };
 
 /** #94: a change approved from its request, and whether its confirmation went out. */
@@ -278,6 +292,24 @@ function ChangeForm({
       .catch(() => setHistory([]));
   }, [tenantId, row.allocation_id, loadVehicles]);
 
+  // #84: cancelling a booked change lets the space take another change: check again.
+  const [checkAgain, setCheckAgain] = useState(0);
+  const cancelBooking = async () => {
+    try {
+      setHistory(
+        await tenantRequest<VehiclePeriod[]>(
+          tenantId,
+          `/v1/parking/allocations/${row.allocation_id}/vehicle-change/cancel`,
+          "POST",
+        ),
+      );
+      setCheckAgain((n) => n + 1);
+      message.success("The booked vehicle change was cancelled.");
+    } catch (error) {
+      message.error(errorMessage(error, "Could not cancel the booking."));
+    }
+  };
+
   useEffect(() => {
     if (!effectiveDate) return;
     let current = true;
@@ -291,11 +323,13 @@ function ChangeForm({
     return () => {
       current = false;
     };
-  }, [tenantId, row.allocation_id, newVehicleId, effectiveDate, cardAction, newCardId, message]);
+  }, [tenantId, row.allocation_id, newVehicleId, effectiveDate, cardAction, newCardId, message, checkAgain]);
 
   // Only the owner's other vehicles can take the space.
   const choices = (vehicles ?? []).filter((v) => v.id !== row.vehicle_id);
   const blocked = preview?.blocked_reason ?? null;
+  // #84: a date after today books the change; the daily pass applies it on that date.
+  const later = !!effectiveDate && effectiveDate > today;
   const pickedCardId = newCardId ?? preview?.suggested_card?.id;
   const replyText = preview?.drafts.length ? reply.trim() : "";
   const canSave =
@@ -334,7 +368,8 @@ function ChangeForm({
       new_vehicle_id: newVehicleId,
       effective_date: effectiveDate,
       card_action: cardAction,
-      new_card_id: cardAction === "replace" ? (pickedCardId ?? null) : null,
+      // #84: a booked change takes its card from stock on the date, not one picked now.
+      new_card_id: cardAction === "replace" && !later ? (pickedCardId ?? null) : null,
       confirm_past_date: confirmAll || codes.has("past_date"),
       confirm_unverified_plate: confirmAll || codes.has("unverified_plate"),
     });
@@ -449,7 +484,6 @@ function ChangeForm({
         <Input
           aria-label="Effective date"
           type="date"
-          max={today}
           value={effectiveDate}
           onChange={(e) => setEffectiveDate(e.target.value)}
         />
@@ -469,14 +503,16 @@ function ChangeForm({
             {CARD_ACTION_LABELS.replace}
             <span className="ops-note">
               {" "}
-              · {preview?.current_card ? `card ${preview.current_card.code} is locked, ` : ""}a new card from stock (
-              {preview?.in_stock ?? "…"} in stock)
+              ·{" "}
+              {later
+                ? `${preview?.current_card ? `card ${preview.current_card.code} is locked and ` : ""}a new card comes from stock on ${formatDate(effectiveDate)}`
+                : `${preview?.current_card ? `card ${preview.current_card.code} is locked, ` : ""}a new card from stock (${preview?.in_stock ?? "…"} in stock)`}
             </span>
           </Radio>
         </Radio.Group>
         {/* CONFIRM(#51, BeBee): which one is the rule; both are built, keep by default. */}
       </fieldset>
-      {cardAction === "replace" && preview && preview.stock_cards.length > 0 && (
+      {cardAction === "replace" && !later && preview && preview.stock_cards.length > 0 && (
         <label className="filter-field replace-field">
           <Typography.Text type="secondary">New card from stock</Typography.Text>
           <Select
@@ -532,7 +568,7 @@ function ChangeForm({
         </>
       )}
 
-      <VehicleHistory history={history} />
+      <VehicleHistory history={history} onCancelBooking={cancelBooking} />
 
       <div className="card-actions replace-buttons">
         <Button onClick={onCancel}>Cancel</Button>
@@ -633,7 +669,15 @@ export function AddVehicle({
   );
 }
 
-function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
+function VehicleHistory({
+  history,
+  onCancelBooking,
+}: {
+  history: VehiclePeriod[];
+  /** #84: cancels the change booked for a later date; shown on its row when given. */
+  onCancelBooking?: () => Promise<void>;
+}) {
+  const [cancelling, setCancelling] = useState(false);
   if (history.length === 0) return null;
   return (
     <>
@@ -648,6 +692,29 @@ function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
           { title: "Make and model", dataIndex: "brand_model", render: (v: string | null) => v ?? "" },
           { title: "From", dataIndex: "valid_from", render: formatDate },
           { title: "To", dataIndex: "valid_to", render: (v: string | null) => (v ? formatDate(v) : "Now") },
+          {
+            title: "",
+            key: "booked",
+            render: (_: unknown, p: VehiclePeriod) =>
+              p.booked ? (
+                <>
+                  <Tag color="blue">Booked</Tag>
+                  {onCancelBooking && (
+                    <Button
+                      size="small"
+                      danger
+                      loading={cancelling}
+                      onClick={() => {
+                        setCancelling(true);
+                        void onCancelBooking().finally(() => setCancelling(false));
+                      }}
+                    >
+                      Cancel booking
+                    </Button>
+                  )}
+                </>
+              ) : null,
+          },
         ]}
       />
     </>
@@ -688,9 +755,15 @@ function ChangeDone({
       setRetrying(false);
     }
   };
-  const card = result.kept_card
-    ? `${result.kept_card.code} kept, now on ${formatPlate(result.kept_card.plate)}`
-    : result.new_card
+  const card = result.booked
+    ? result.kept_card
+      ? `${result.kept_card.code} kept; it moves to the new vehicle on ${formatDate(result.effective_date)}`
+      : result.locked_card
+        ? `Old card ${result.locked_card.code} is locked and a new card comes from stock on ${formatDate(result.effective_date)}`
+        : "No card"
+    : result.kept_card
+      ? `${result.kept_card.code} kept, now on ${formatPlate(result.kept_card.plate)}`
+      : result.new_card
       ? `New card ${result.new_card.code}${result.locked_card ? `; old card ${result.locked_card.code} locked (keeps ${formatPlate(result.locked_card.plate)})` : ""}`
       : "No card";
   return (
@@ -702,7 +775,9 @@ function ChangeDone({
         title={
           result.already_saved
             ? "This change was already saved. Nothing was changed again."
-            : `Space ${result.allocation.space_number} now has vehicle ${formatPlate(result.new_vehicle.plate)}.`
+            : result.booked
+              ? `Booked: from ${formatDate(result.effective_date)}, space ${result.allocation.space_number} will have vehicle ${formatPlate(result.new_vehicle.plate)}. The daily pass applies it on that date.`
+              : `Space ${result.allocation.space_number} now has vehicle ${formatPlate(result.new_vehicle.plate)}.`
         }
       />
       <dl className="card-facts replace-facts">

@@ -65,7 +65,14 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   replaced (`lock_card`, then a card from stock) in the same transaction. The history always
   spans the allocation's dates (create, date fixes, end and void keep it in step). Since 0017
   an allocation may hold one active card plus locked ones of earlier vehicles: an active card
-  always carries the allocation's current vehicle. Effective date: today or earlier only.
+  always carries the allocation's current vehicle. A future effective date is booked (#84,
+  #51's daily-job rule, decision on 12 Dec 2026): the history rows are written at approval,
+  so the new vehicle is reserved and billing reads the new plate from that date, but
+  `allocations.vehicle_id` and the card stay until the daily pass
+  (`apply_booked_vehicle_changes`) applies it on the date. A booked change is the last
+  history row whose vehicle is not the allocation's (`_booked_period`); one at a time, and
+  staff cancel it with `cancel_booked_vehicle_change` (the row is voided). `replace` takes
+  the lowest card in stock on the date, or keeps the card when none is left (logged).
   `preview_vehicle_change` gives `blocked_code` with `blocked_reason` (#95), so Channels
   tells the customer why without reading staff's text.
   The new history row keeps `source_request_id` (the request staff approved it from, NULL
