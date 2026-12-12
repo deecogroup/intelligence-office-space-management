@@ -423,9 +423,17 @@ def change_vehicle(
     """Staff approve a vehicle change (US-10): the same allocation continues with the new
     vehicle from the effective date, the card is kept (moved) or replaced in the same
     transaction. A past date or an unverified plate needs its `confirm_*` flag (422
-    `confirmation_required`); a future date is refused. Submitting twice returns the first
-    result."""
+    `confirmation_required`). A future date is booked (#84): the daily pass applies it, card
+    included, on that date. Submitting twice returns the first result."""
     return service.change_vehicle(session, tenant_id, allocation_id, data, STAFF_ACTOR)
+
+
+@router.post("/allocations/{allocation_id}/vehicle-change/cancel")
+def cancel_booked_vehicle_change(
+    allocation_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> list[VehiclePeriod]:
+    """Staff cancel the vehicle change booked for a later date (#84); returns the history."""
+    return service.cancel_booked_vehicle_change(session, tenant_id, allocation_id, STAFF_ACTOR)
 
 
 @router.post("/allocations/{allocation_id}/void", status_code=status.HTTP_204_NO_CONTENT)

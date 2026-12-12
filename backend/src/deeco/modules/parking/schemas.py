@@ -700,6 +700,9 @@ class VehiclePeriod(BaseModel):
     valid_to: date | None
     changed_by: str
     changed_at: datetime
+    # #84: a change booked for a later date that the daily pass has not applied yet; staff
+    # can cancel it.
+    booked: bool = False
 
 
 class ChangeWarning(BaseModel):
@@ -739,6 +742,8 @@ class VehicleChangeRead(BaseModel):
     new_vehicle: VehicleSummary
     effective_date: date
     card_action: CardAction
+    # #84: booked for a later date; the space keeps its vehicle and card until then.
+    booked: bool = False
     # keep: the same card, now on the new vehicle. replace: the old card (locked, old
     # plate) and the new card from stock. All None when the allocation had no card.
     kept_card: CardRead | None
@@ -765,6 +770,8 @@ class RequestVehicleChange(BaseModel):
     # Staff user who approved it, and when it was saved.
     changed_by: str
     changed_at: datetime
+    # #84: booked for a later date and not applied yet.
+    booked: bool = False
 
 
 # ---------------------------------------------------------------------------

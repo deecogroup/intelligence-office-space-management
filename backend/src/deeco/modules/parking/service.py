@@ -3275,9 +3275,10 @@ def preview_vehicle_change(
         # The card codes the change would use: replace takes the picked card, else the
         # lowest-numbered one in stock, as `change_vehicle` does.
         picked = next((c for c in stock_cards if c.id == new_card_id), None)
+        booked = effective_date > tenant_today()
         new_card = (
             (picked or (stock_cards[0] if stock_cards else None))
-            if card_action == "replace"
+            if card_action == "replace" and not booked
             else None
         )
         code = current_card.code if current_card else None
@@ -3292,6 +3293,7 @@ def preview_vehicle_change(
             kept_code=code if card_action == "keep" else None,
             locked_code=code if card_action == "replace" else None,
             new_code=new_card.code if new_card else None,
+            booked=booked,
         )
     return VehicleChangePreview(
         allocation=view,
@@ -3335,7 +3337,7 @@ def change_vehicle(
     periods = _periods(session, tenant_id, allocation.id, lock=True)
     if (
         len(periods) > 1
-        and allocation.vehicle_id == data.new_vehicle_id
+        and periods[-1].vehicle_id == data.new_vehicle_id
         and periods[-1].valid_from == data.effective_date
     ):
         # The form was submitted twice: report what the first submit saved.
@@ -3370,6 +3372,10 @@ def change_vehicle(
     new_plate = directory.get_vehicles(session, tenant_id, [data.new_vehicle_id])[
         data.new_vehicle_id
     ].plate_raw
+    # #84: a later date is booked. The history gets its periods now, so the new vehicle is
+    # reserved from that date and billing sees it; the space keeps its vehicle and card until
+    # the daily pass applies the change on the date.
+    booked = data.effective_date > tenant_today()
     periods[-1].valid_to = data.effective_date - timedelta(days=1)
     period = _period(
         allocation, data.new_vehicle_id, data.effective_date, allocation.end_date, actor
@@ -3378,7 +3384,8 @@ def change_vehicle(
     period.source_request_id = data.source_request_id
     period.card_action = data.card_action
     session.add(period)
-    allocation.vehicle_id = data.new_vehicle_id
+    if not booked:
+        allocation.vehicle_id = data.new_vehicle_id
     try:
         session.flush()
     except IntegrityError as exc:
@@ -3388,23 +3395,15 @@ def change_vehicle(
             "Xe mới vừa được đăng ký chỗ khác trong khoảng ngày này. Tải lại để xem."
         ) from exc
 
-    why = f"Vehicle changed to {new_plate} from {data.effective_date.isoformat()}"
-    if data.card_action == "keep":
-        if card is not None:
-            move_card_to_vehicle(
-                session, tenant_id, card.id, allocation.vehicle_id, actor, reason=why
-            )
-    else:
-        if card is not None and card.status == "active":
-            lock_card(session, tenant_id, card.id, actor, reason=f"{why}; replaced by a new card")
-        old_code = f" (replaces card {card.code})" if card is not None else ""
-        take_card_from_stock(
-            session, tenant_id, allocation, actor, card_id=data.new_card_id, reason=why + old_code
+    if not booked:
+        why = f"Vehicle changed to {new_plate} from {data.effective_date.isoformat()}"
+        _card_for_new_vehicle(
+            session, tenant_id, allocation, card, data.card_action, actor, why, data.new_card_id
         )
     audit.record(
         tenant_id=tenant_id,
         actor=actor,
-        action="change_vehicle",
+        action="book_vehicle_change" if booked else "change_vehicle",
         entity="allocation",
         entity_id=allocation.id,
         changes={
@@ -3418,6 +3417,121 @@ def change_vehicle(
     )
     session.commit()
     return _change_read(session, tenant_id, allocation_id, data, already_saved=False)
+
+
+def _card_for_new_vehicle(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation: Allocation,
+    card: Card | None,
+    card_action: str,
+    actor: str,
+    why: str,
+    new_card_id: uuid.UUID | None = None,
+) -> None:
+    """The card part of a vehicle change, once `allocation.vehicle_id` is the new vehicle:
+    `keep` moves the card to it; `replace` locks it and issues one from stock."""
+    if card_action == "keep":
+        if card is not None:
+            move_card_to_vehicle(
+                session, tenant_id, card.id, allocation.vehicle_id, actor, reason=why
+            )
+        return
+    if card is not None and card.status == "active":
+        lock_card(session, tenant_id, card.id, actor, reason=f"{why}; replaced by a new card")
+    old_code = f" (replaces card {card.code})" if card is not None else ""
+    take_card_from_stock(
+        session, tenant_id, allocation, actor, card_id=new_card_id, reason=why + old_code
+    )
+
+
+def apply_booked_vehicle_changes(
+    session: Session, tenant_id: uuid.UUID, today: date | None = None
+) -> int:
+    """Daily pass (#84, #51 rule): vehicle changes booked for a date that has come are
+    applied: the space gets the new vehicle and the card follows the choice staff made
+    (`replace` takes the lowest card in stock now; with none, the card is kept and the card
+    history says so). Applied ones no longer match, so running it again changes nothing.
+    Returns how many were applied."""
+    today = today or tenant_today()
+    rows = session.execute(
+        select(Allocation, AllocationVehicle)
+        .join(
+            AllocationVehicle,
+            and_(
+                AllocationVehicle.tenant_id == Allocation.tenant_id,
+                AllocationVehicle.allocation_id == Allocation.id,
+            ),
+        )
+        .where(
+            Allocation.tenant_id == tenant_id,
+            Allocation.voided_at.is_(None),
+            Allocation.ended_processed_at.is_(None),
+            AllocationVehicle.voided_at.is_(None),
+            AllocationVehicle.valid_from <= today,
+            or_(AllocationVehicle.valid_to.is_(None), AllocationVehicle.valid_to >= today),
+            AllocationVehicle.vehicle_id != Allocation.vehicle_id,
+        )
+        .order_by(AllocationVehicle.valid_from, Allocation.id)
+        .with_for_update(of=Allocation)
+    ).all()
+    for allocation, period in rows:
+        card = _current_card(session, tenant_id, allocation)
+        old_vehicle_id = allocation.vehicle_id
+        plate = directory.get_vehicles(session, tenant_id, [period.vehicle_id])[
+            period.vehicle_id
+        ].plate_raw
+        allocation.vehicle_id = period.vehicle_id
+        why = f"Vehicle changed to {plate} from {period.valid_from.isoformat()} (booked)"
+        action = period.card_action or "keep"
+        if action == "replace" and not count_cards_in_stock(session, tenant_id):
+            logger.warning(
+                "booked vehicle change kept the card: none in stock tenant=%s allocation=%s",
+                tenant_id,
+                allocation.id,
+            )
+            action, why = "keep", why + "; no card in stock, card kept"
+        _card_for_new_vehicle(session, tenant_id, allocation, card, action, SYSTEM, why)
+        audit.record(
+            tenant_id=tenant_id,
+            actor=SYSTEM,
+            action="apply_booked_vehicle_change",
+            entity="allocation",
+            entity_id=allocation.id,
+            changes={
+                "old_vehicle_id": old_vehicle_id,
+                "new_vehicle_id": period.vehicle_id,
+                "effective_date": period.valid_from,
+                "card_action": action,
+            },
+        )
+    session.commit()
+    return len(rows)
+
+
+def cancel_booked_vehicle_change(
+    session: Session, tenant_id: uuid.UUID, allocation_id: uuid.UUID, actor: str
+) -> list[VehiclePeriod]:
+    """Staff cancel a vehicle change booked for a later date (#84): its period is voided and
+    the current vehicle keeps the space as before. Nothing else had changed yet. Commits."""
+    allocation = _open_allocation(session, tenant_id, allocation_id)
+    periods = _periods(session, tenant_id, allocation.id, lock=True)
+    booked = _booked_period(allocation, periods)
+    if booked is None:
+        raise BusinessRuleError("Chỗ này không có lịch đổi xe nào đang chờ.")
+    booked.voided_at = datetime.now(UTC)
+    periods[-2].valid_to = allocation.end_date
+    _flush(session)
+    audit.record(
+        tenant_id=tenant_id,
+        actor=actor,
+        action="cancel_booked_vehicle_change",
+        entity="allocation",
+        entity_id=allocation.id,
+        changes={"vehicle_id": booked.vehicle_id, "effective_date": booked.valid_from},
+    )
+    session.commit()
+    return _history(session, tenant_id, allocation.id)
 
 
 def list_request_vehicle_changes(
@@ -3446,6 +3560,7 @@ def list_request_vehicle_changes(
         old_vehicle_id = periods[index - 1].vehicle_id
         summaries = _summaries(session, tenant_id, [old_vehicle_id, row.vehicle_id])
         view = _view(session, tenant_id, row.allocation_id)
+        allocation = session.get(Allocation, row.allocation_id)
         changes.append(
             RequestVehicleChange(
                 allocation_id=row.allocation_id,
@@ -3457,6 +3572,7 @@ def list_request_vehicle_changes(
                 effective_date=row.valid_from,
                 changed_by=row.changed_by,
                 changed_at=row.created_at,
+                booked=allocation is not None and _booked_period(allocation, periods) is row,
             )
         )
     return changes
@@ -3473,6 +3589,17 @@ def _current_card(session: Session, tenant_id: uuid.UUID, allocation: Allocation
         )
     ).all()
     return next((c for c in cards if c.status == "active"), cards[0] if cards else None)
+
+
+def _booked_period(
+    allocation: Allocation, periods: Sequence[AllocationVehicle]
+) -> AllocationVehicle | None:
+    """The change booked for a later date and not applied yet: the last period is for a
+    vehicle other than the allocation's current one (#84). Due ones count until the daily
+    pass applies them."""
+    if len(periods) > 1 and periods[-1].vehicle_id != allocation.vehicle_id:
+        return periods[-1]
+    return None
 
 
 def _refused_vehicle(
@@ -3536,15 +3663,19 @@ def _change_problems(
     refused = _refused_vehicle(session, tenant_id, allocation, new)
     if refused is not None:
         return blocked(*refused)
-    # DC-51 decision 2: no future-dated changes in version 1; staff record them on the day.
-    # CONFIRM(#51, team): a daily job for future dates, if BeBee needs it.
-    if effective_date > today:
-        return blocked(
-            "future_date",
-            f"Ngày hiệu lực {effective_date:%d/%m/%Y} chưa tới. Ghi nhận đổi xe vào đúng "
-            "ngày đó (chưa hỗ trợ hẹn ngày đổi xe).",
-        )
+    # #51 rule, decided on #84 (staging request #53): a future effective date is booked now
+    # and the daily pass applies it on that date. One booked change at a time.
     periods = _periods(session, tenant_id, allocation.id)
+    booked = _booked_period(allocation, periods)
+    if booked is not None:
+        plate = directory.get_vehicles(session, tenant_id, [booked.vehicle_id])[
+            booked.vehicle_id
+        ].plate_raw
+        return blocked(
+            "booked",
+            f"Đã hẹn đổi sang xe {plate} từ ngày {booked.valid_from:%d/%m/%Y}. Hủy lịch hẹn "
+            "đó trước khi đổi sang xe khác.",
+        )
     current_from = periods[-1].valid_from if periods else allocation.start_date
     if effective_date <= current_from:
         return blocked(
@@ -3572,7 +3703,14 @@ def _change_problems(
             "vehicle_busy",
             f"Xe {new.plate_raw} đang có chỗ đậu khác{where} trong khoảng ngày này.",
         )
-    if card_action == "replace":
+    if card_action == "replace" and effective_date > today:
+        # Booked: the card comes from stock on the effective date, the lowest one then.
+        if new_card_id is not None:
+            return blocked(
+                "card_on_date",
+                "Đổi xe đã hẹn ngày lấy thẻ trong kho vào đúng ngày đó: không chọn thẻ trước.",
+            )
+    elif card_action == "replace":
         if new_card_id is not None:
             in_stock = session.scalar(
                 select(
@@ -3658,6 +3796,8 @@ def _history(
 ) -> list[VehiclePeriod]:
     periods = _periods(session, tenant_id, allocation_id)
     vehicles = directory.get_vehicles(session, tenant_id, (p.vehicle_id for p in periods))
+    allocation = session.get(Allocation, allocation_id)
+    booked = _booked_period(allocation, periods) if allocation is not None else None
     return [
         VehiclePeriod(
             id=p.id,
@@ -3668,6 +3808,7 @@ def _history(
             valid_to=p.valid_to,
             changed_by=p.changed_by,
             changed_at=p.created_at,
+            booked=p is booked,
         )
         for p in periods
     ]
@@ -3686,7 +3827,9 @@ def _change_read(
     # The vehicle of the period just before the one that starts on the effective date.
     index = next(i for i, p in enumerate(history) if p.valid_from == data.effective_date)
     old_vehicle_id = history[index - 1].vehicle_id
-    summaries = _summaries(session, tenant_id, [old_vehicle_id, allocation.vehicle_id])
+    new_vehicle_id = history[index].vehicle_id
+    booked = history[index].booked
+    summaries = _summaries(session, tenant_id, [old_vehicle_id, new_vehicle_id])
     cards = session.scalars(
         select(Card).where(Card.tenant_id == tenant_id, Card.allocation_id == allocation_id)
     ).all()
@@ -3703,7 +3846,11 @@ def _change_read(
         (reads[c.id] for c in cards if c.status == "locked" and c.vehicle_id == old_vehicle_id),
         None,
     )
-    if data.card_action == "keep":
+    if booked:
+        # Nothing moved yet: the card on the space now is the one kept, or locked on the date.
+        kept = current if data.card_action == "keep" else None
+        locked, new = (current if data.card_action == "replace" else None), None
+    elif data.card_action == "keep":
         kept, locked, new = current, None, None
     else:
         kept, locked, new = None, locked_old, current
@@ -3714,16 +3861,18 @@ def _change_read(
         allocation,
         view,
         summaries[old_vehicle_id],
-        summaries[allocation.vehicle_id],
+        summaries[new_vehicle_id],
         data.effective_date,
         kept_code=kept.code if kept else None,
         locked_code=locked.code if locked else None,
         new_code=new.code if new else None,
+        booked=booked,
     )
     return VehicleChangeRead(
         allocation=view,
         old_vehicle=summaries[old_vehicle_id],
-        new_vehicle=summaries[allocation.vehicle_id],
+        new_vehicle=summaries[new_vehicle_id],
+        booked=booked,
         effective_date=data.effective_date,
         card_action=data.card_action,
         kept_card=kept,
@@ -3747,6 +3896,7 @@ def _change_drafts(
     kept_code: str | None,
     locked_code: str | None,
     new_code: str | None,
+    booked: bool = False,
 ) -> list[ConfirmationDraft]:
     """The confirmation of a vehicle change in both languages, the holder's first: from the
     saved change, or (#94) from the preview, so staff see what is sent before approving."""
@@ -3768,6 +3918,7 @@ def _change_drafts(
         kept_code=kept_code,
         locked_code=locked_code,
         new_code=new_code,
+        booked=booked,
     )
     other: Language = "en" if language == "vi" else "vi"
     return [vehicle_change_draft(facts, language), vehicle_change_draft(facts, other)]
@@ -3784,6 +3935,8 @@ class _ChangeFacts(NamedTuple):
     kept_code: str | None
     locked_code: str | None
     new_code: str | None
+    # #84: booked for a later date; the card moves, or is replaced, on that date.
+    booked: bool = False
 
 
 def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> ConfirmationDraft:
@@ -3794,6 +3947,8 @@ def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> Confirmatio
     """
     day = facts.effective_date
     vehicle = facts.new_plate + (f" ({facts.new_brand_model})" if facts.new_brand_model else "")
+    if facts.booked:
+        return _booked_change_draft(facts, language, vehicle)
     if language == "vi":
         if facts.kept_code:
             card = f"Thẻ xe {facts.kept_code} tiếp tục dùng cho xe mới."
@@ -3840,6 +3995,58 @@ def vehicle_change_draft(facts: _ChangeFacts, language: Language) -> Confirmatio
     return ConfirmationDraft(
         language="en",
         subject=f"Vehicle change confirmed for space {facts.space_number}",
+        body=body,
+    )
+
+
+def _booked_change_draft(facts: _ChangeFacts, language: Language, vehicle: str):
+    """The confirmation of a change booked for a later date (#84): what happens on that
+    date. The new card's code is not known yet: it comes from stock on the day."""
+    day = facts.effective_date
+    if language == "vi":
+        if facts.kept_code:
+            card = f"Thẻ xe {facts.kept_code} sẽ dùng cho xe mới từ ngày đó."
+        elif facts.locked_code:
+            card = (
+                f"Từ ngày đó, thẻ cũ {facts.locked_code} sẽ bị khóa và xe mới được cấp thẻ mới; "
+                "vui lòng nhận thẻ tại quầy quản lý từ ngày đó."
+            )
+        else:
+            card = ""
+        body = (
+            f"Kính gửi anh/chị {facts.member_name},\n\n"
+            f"Ban quản lý đã ghi nhận đổi xe cho chỗ đậu {facts.space_number} "
+            f"({facts.zone_name}): từ ngày {day:%d/%m/%Y}, xe {vehicle} sẽ thay cho xe "
+            f"{facts.old_plate}. Đến ngày đó, xe {facts.old_plate} vẫn dùng chỗ này."
+            + (f" {card}" if card else "")
+            + "\n\nPhí giữ xe hằng tháng không thay đổi.\n\n"
+            "Trân trọng,\nBan quản lý BeBee"
+        )
+        return ConfirmationDraft(
+            language="vi", subject=f"Xác nhận lịch đổi xe cho chỗ {facts.space_number}", body=body
+        )
+    if facts.kept_code:
+        card = f"Parking card {facts.kept_code} will work for the new vehicle from that day."
+    elif facts.locked_code:
+        card = (
+            f"From that day the old card {facts.locked_code} will be locked and the new vehicle "
+            "gets a new card; please collect it at the management desk from that day."
+        )
+    else:
+        card = ""
+    when = f"{day.day} {_MONTHS_EN[day.month - 1]} {day.year}"
+    body = (
+        f"Dear {facts.member_name},\n\n"
+        f"We have scheduled the vehicle change for parking space {facts.space_number} "
+        f"({facts.zone_name}): from {when}, vehicle {vehicle} will replace vehicle "
+        f"{facts.old_plate}. Until then, {facts.old_plate} keeps using the space."
+        + (f" {card}" if card else "")
+        + "\n\nYour monthly parking fee does not change.\n\n"
+        "Best regards,\nBeBee Building Management"
+    )
+    return ConfirmationDraft(
+        language="en",
+        subject=f"Vehicle change scheduled for space {facts.space_number}",
         body=body,
     )
 
