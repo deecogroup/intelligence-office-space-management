@@ -84,7 +84,7 @@ RULES = [
 ]
 
 # No unit price (BeBee, 12 Dec 2026): a parking or card row holds lines at several prices.
-INV_HEADERS = ["Description", "Quantity", "Amount before VAT", "VAT", "Amount after VAT"]
+INV_HEADERS = ["Description", "Quantity", "Amount (excl. VAT)", "VAT (%)", "Total (incl. VAT)"]
 INV_WIDTHS = [46, 10, 19, 7, 18]
 
 
