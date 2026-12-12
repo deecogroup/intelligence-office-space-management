@@ -19,6 +19,7 @@ import {
   formatVnd,
   lineLabel,
 } from "./types";
+import { type EditLine, VehicleEditor, isVehicleLine, lineVat, num, vehicleFields } from "./vehicle-editor";
 
 /* Payment notices (US-20, #61; ui-guide.md "Payment notices" and the "Admin > Payment
  * notices" mock). Admin, Billing group. Staff make the month's notices, check each one, then
@@ -310,6 +311,7 @@ export function PaymentNoticesPage() {
   const [outOfSync, setOutOfSync] = useState<Set<string>>(new Set());
   const [handEdited, setHandEdited] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [panelEditing, setPanelEditing] = useState(false);
   const [year, monthNumber] = month.split("-").map(Number);
   const columns = useMemo(() => buildColumns(outOfSync, handEdited), [outOfSync, handEdited]);
 
@@ -651,7 +653,7 @@ export function PaymentNoticesPage() {
             ? `${selected.company_name ?? "Unknown company"} · ${selected.notice_number}`
             : ""
         }
-        width={700}
+        width={panelEditing ? 1040 : 700}
         footer={[
           <Button key="close" onClick={() => setSelectedId(null)}>
             Close
@@ -683,6 +685,7 @@ export function PaymentNoticesPage() {
             row={selected}
             onReload={reload}
             onOpenCorrection={openCorrection}
+            onEditingChange={setPanelEditing}
           />
         )}
       </Modal>
@@ -715,85 +718,25 @@ function BatchResult({ result, onClose }: { result: SendReadyResult; onClose: ()
   );
 }
 
-/** One editable line while the notice is being adjusted by hand. `_key` keys the React row;
- * `_vatTouched` stops the auto VAT from overwriting a value staff typed; `_delete` marks an
- * existing line for removal (brand-new lines are just dropped). */
-type EditLine = {
-  _key: string;
-  id?: string;
-  /** Office rent and service lines (DC-78) pass through the editor with their type kept. */
-  line_type: NoticeLine["line_type"];
-  vehicle_type: "car" | "scooter" | null;
-  billing_unit: "full_month" | "half_month" | null;
-  description: string | null;
-  amount: number;
-  /** VAT rate as a whole percent, e.g. 10. */
-  vat_percent: number;
-  _delete?: boolean;
-  /** Parking lines already on the notice are edited in groups (vehicle type, unit, price and
-   * VAT as loaded), so a company with 100 vehicles is a few rows, not 100. */
-  _group?: string;
-};
-
 let nextEditKey = 0;
 
 function toEditLine(line: NoticeLine): EditLine {
   const amount = Math.round(Number(line.amount));
+  // 0% is a rate too: `|| 0.1` turned a 0% line into 10%.
   const vatPercent = Math.round(Number(line.vat_rate ?? "0.1") * 100);
   return {
-    _group: line.line_type === "allocation" ? `${getGroupKey(line)}:${amount}:${vatPercent}` : undefined,
     _key: `l${nextEditKey++}`,
     id: line.id,
     line_type: line.line_type,
     vehicle_type: line.vehicle_type,
     billing_unit: line.billing_unit,
     description: line.description,
-    amount: Math.round(Number(line.amount)),
-    // 0% is a rate too: `|| 0.1` turned a 0% line into 10%.
-    vat_percent: Math.round(Number(line.vat_rate ?? "0.1") * 100),
+    amount,
+    vat_percent: vatPercent,
+    _origAmount: amount,
+    _origVat: vatPercent,
+    ...(line.line_type === "allocation" ? vehicleFields(line) : {}),
   };
-}
-
-/** VND for an input value that may be null while the field is being cleared. */
-const num = (v: number | null): number => (v === null || Number.isNaN(v) ? 0 : Math.round(v));
-
-type EditGroup = { key: string; label: string; lines: EditLine[] };
-type EditItem = { kind: "group"; group: EditGroup } | { kind: "line"; line: EditLine };
-
-/** The edit table's rows: parking groups first (as on the invoice), then every other line
- * one by one. A group of one vehicle is shown as its line. */
-function groupEditLines(lines: EditLine[]): EditItem[] {
-  const groups = new Map<string, EditGroup & { order: number; price: number }>();
-  const rest: EditItem[] = [];
-  for (const line of lines) {
-    if (!line._group) {
-      rest.push({ kind: "line", line });
-      continue;
-    }
-    const existing = groups.get(line._group);
-    if (existing) {
-      existing.lines.push(line);
-      continue;
-    }
-    const [groupKey, price] = line._group.split(":");
-    groups.set(line._group, {
-      key: line._group,
-      label: GROUP_LABELS[groupKey as GroupKey],
-      lines: [line],
-      order: GROUP_ORDER.indexOf(groupKey as GroupKey),
-      price: Number(price),
-    });
-  }
-  const sorted = [...groups.values()].sort((a, b) => a.order - b.order || b.price - a.price);
-  return [
-    ...sorted.map((g): EditItem => (g.lines.length > 1 ? { kind: "group", group: g } : { kind: "line", line: g.lines[0] })),
-    ...rest,
-  ];
-}
-
-/** The one value all lines share, or null when they differ ("Mixed"). */
-function shared(values: number[]): number | null {
-  return values.length > 0 && values.every((v) => v === values[0]) ? values[0] : null;
 }
 
 /** The selected notice body: recipients, lines (view or edit), the admin-ops actions
@@ -803,11 +746,14 @@ function NoticePanel({
   row,
   onReload,
   onOpenCorrection,
+  onEditingChange,
 }: {
   tenantId: string;
   row: Notice;
   onReload: () => void;
   onOpenCorrection: (correction: NoticeDetail) => void;
+  /** The modal widens while lines are edited (the vehicle table needs the room). */
+  onEditingChange?: (editing: boolean) => void;
 }) {
   const { message } = App.useApp();
   const [detail, setDetail] = useState<NoticeDetail | null>(null);
@@ -817,8 +763,6 @@ function NoticePanel({
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState(false);
   const [paidOn, setPaidOn] = useState(todayIso);
-  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
-  const [groupSearch, setGroupSearch] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let live = true;
@@ -834,6 +778,10 @@ function NoticePanel({
     };
   }, [tenantId, row.id]);
 
+  useEffect(() => {
+    onEditingChange?.(editing);
+  }, [editing, onEditingChange]);
+
   const held = isHeld(row);
   // A manual correction is a 'proposed' notice (B1), editable before accounting approves it.
   const canEdit =
@@ -843,14 +791,11 @@ function NoticePanel({
   const canCorrect = row.status === "sent";
   const canApproveCorrection = row.status === "proposed" && !!row.corrects_notice_id;
   const liveLines = editLines.filter((l) => !l._delete);
-  const lineVat = (l: EditLine) => Math.round((num(l.amount) * num(l.vat_percent)) / 100);
   const editTotal = liveLines.reduce((sum, l) => sum + num(l.amount) + lineVat(l), 0);
 
   function enterEdit() {
     if (!detail) return;
     setEditLines(detail.lines.map(toEditLine));
-    setOpenGroups(new Set());
-    setGroupSearch({});
     setEditing(true);
   }
 
@@ -858,21 +803,13 @@ function NoticePanel({
     setEditLines((prev) => prev.map((l) => (l._key === key ? { ...l, ...patch } : l)));
   }
 
-  /** Change every vehicle of a group at once; removed vehicles stay removed. */
-  function patchGroup(group: EditGroup, patch: Partial<EditLine>) {
-    const keys = new Set(group.lines.map((l) => l._key));
+  /** Change several lines at once (the vehicle table's bulk actions). A removed vehicle keeps
+   * its amount and VAT unless it is restored first. */
+  function patchLines(keys: string[], patch: Partial<EditLine>) {
+    const wanted = new Set(keys);
     setEditLines((prev) =>
-      prev.map((l) => (keys.has(l._key) && ("_delete" in patch || !l._delete) ? { ...l, ...patch } : l)),
+      prev.map((l) => (wanted.has(l._key) && ("_delete" in patch || !l._delete) ? { ...l, ...patch } : l)),
     );
-  }
-
-  function toggleGroup(key: string) {
-    setOpenGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
   }
 
   function setAmount(line: EditLine, value: number | null) {
@@ -1010,100 +947,6 @@ function NoticePanel({
                   </tr>
                 )
     );
-  }
-
-  function renderGroup(group: EditGroup) {
-    const live = group.lines.filter((l) => !l._delete);
-    const removed = group.lines.length - live.length;
-    const open = openGroups.has(group.key);
-    const query = (groupSearch[group.key] ?? "").trim().toLowerCase();
-    const shown = query ? group.lines.filter((l) => (l.description ?? "").toLowerCase().includes(query)) : group.lines;
-    const total = live.reduce((sum, l) => sum + num(l.amount) + lineVat(l), 0);
-    const price = shared(live.map((l) => num(l.amount)));
-    const vat = shared(live.map((l) => num(l.vat_percent)));
-    return [
-      <tr key={group.key}>
-        <td>
-          <Button
-            size="small"
-            type="text"
-            aria-expanded={open}
-            aria-label={open ? "Hide vehicles" : "Show vehicles"}
-            onClick={() => toggleGroup(group.key)}
-          >
-            {open ? "▾" : "▸"}
-          </Button>{" "}
-          <strong>{group.label}</strong> × {live.length}
-          {removed > 0 && <span className="ops-note"> ({removed} to remove)</span>}
-          <div className="ops-note">Price and VAT here apply to every vehicle in the group.</div>
-        </td>
-        <td>
-          <InputNumber<number>
-            // Rebuilt when the group turns Mixed, or the input keeps showing the old number.
-            key={price === null ? "mixed" : "same"}
-            aria-label="Price per vehicle"
-            size="small"
-            value={price}
-            placeholder="Mixed"
-            disabled={live.length === 0}
-            step={1000}
-            precision={0}
-            style={{ width: 130 }}
-            // The input passes "" while empty; Number("") would show 0 instead of "Mixed".
-            formatter={(v) => (v == null || String(v) === "" ? "" : Math.round(Number(v)).toLocaleString("en-US"))}
-            parser={(v) => Math.round(Number((v ?? "").replace(/,/g, "")) || 0)}
-            onChange={(v) => v !== null && patchGroup(group, { amount: num(v) })}
-          />
-        </td>
-        <td>
-          <InputNumber<number>
-            key={vat === null ? "mixed" : "same"}
-            aria-label="Group VAT percent"
-            size="small"
-            value={vat}
-            placeholder="Mixed"
-            disabled={live.length === 0}
-            min={0}
-            max={99}
-            precision={0}
-            style={{ width: 90 }}
-            addonAfter="%"
-            onChange={(v) => v !== null && patchGroup(group, { vat_percent: num(v) })}
-          />
-        </td>
-        <td>{formatVnd(total)}</td>
-        <td>
-          {live.length > 0 ? (
-            <Button size="small" type="link" danger onClick={() => patchGroup(group, { _delete: true })}>
-              Delete all
-            </Button>
-          ) : (
-            <Button size="small" type="link" onClick={() => patchGroup(group, { _delete: false })}>
-              Undo
-            </Button>
-          )}
-        </td>
-      </tr>,
-      ...(open && group.lines.length > 8
-        ? [
-            <tr key={`${group.key}:search`}>
-              <td colSpan={5} style={{ paddingLeft: 32 }}>
-                <Input.Search
-                  aria-label="Find a vehicle by plate or owner"
-                  size="small"
-                  allowClear
-                  placeholder="Find by plate or owner"
-                  value={groupSearch[group.key] ?? ""}
-                  onChange={(e) => setGroupSearch((prev) => ({ ...prev, [group.key]: e.target.value }))}
-                  style={{ maxWidth: 320 }}
-                />
-                {query && <span className="ops-note"> {shown.length} of {group.lines.length}</span>}
-              </td>
-            </tr>,
-          ]
-        : []),
-      ...(open ? shown.map((l) => renderLine(l, true)) : []),
-    ];
   }
 
   async function saveEdit() {
@@ -1269,13 +1112,15 @@ function NoticePanel({
       ) : !detail ? (
         <Spin size="small" />
       ) : editing ? (
-        // Edit mode: one row per line so staff can change amounts, add and delete lines.
-        // Columns: Line | Amount (pre-VAT) | VAT amount | Total | (remove).
+        // Edit mode: parking lines in the vehicle table (search, pages, bulk changes), then
+        // every other line one by one, with the notice total.
+        <>
+        <VehicleEditor lines={editLines} onPatch={patchLines} />
         <div className="ap-table-wrap sr-mt">
           <table className="ap-table" style={{ minWidth: 0 }}>
             <thead>
               <tr>
-                <th>Line</th>
+                <th>Other lines</th>
                 <th>Amount</th>
                 <th>VAT %</th>
                 <th>Total</th>
@@ -1283,9 +1128,7 @@ function NoticePanel({
               </tr>
             </thead>
             <tbody>
-              {groupEditLines(editLines).map((item) =>
-                item.kind === "line" ? renderLine(item.line, false) : renderGroup(item.group),
-              )}
+              {editLines.filter((l) => !isVehicleLine(l)).map((l) => renderLine(l, false))}
               <tr>
                 <td>
                   <strong>Total with VAT</strong>
@@ -1300,6 +1143,7 @@ function NoticePanel({
             </tbody>
           </table>
         </div>
+        </>
       ) : (
         // View mode. Grouped table: one row per (vehicle_type × billing_unit) and one for all
         // card fees. Columns: Line | Qty | Amount (pre-VAT) | VAT % | Total (VAT-inclusive).
