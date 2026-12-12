@@ -103,15 +103,17 @@ function englishPart(description: string | null) {
   return (description ?? "Office space").split(" / ")[0];
 }
 
-/** Group parking lines by (vehicle type, unit, price, VAT rate), like the PDF invoice, so a
- * group's quantity x price is its amount; a hand-set parking line, card fees, office lines
- * (DC-78) and other charges follow one by one. */
-function groupLines(lines: NoticeLine[]): GroupedLine[] {
+/** The notice's lines for the view: every fee other than parking one by one (card fees,
+ * office lines (DC-78), other charges), and parking grouped by (vehicle type, unit, price,
+ * VAT rate) like the PDF invoice, so a group's quantity x price is its amount; a hand-set
+ * parking line stays on its own. */
+function groupLines(lines: NoticeLine[]): { fees: GroupedLine[]; parking: GroupedLine[] } {
   const map = new Map<string, GroupedLine & { order: number }>();
-  const office: GroupedLine[] = [];
+  const fees: GroupedLine[] = [];
+  const handSet: GroupedLine[] = [];
   for (const line of lines) {
     if (line.line_type !== "allocation" || line.details?.manual) {
-      office.push({
+      (line.line_type === "allocation" ? handSet : fees).push({
         key: line.id,
         label: line.line_type === "allocation" ? lineLabel(line) : englishPart(line.description),
         qty: 1,
@@ -141,7 +143,7 @@ function groupLines(lines: NoticeLine[]): GroupedLine[] {
     }
   }
   const groups = [...map.values()].sort((a, b) => a.order - b.order || b.amount / b.qty - a.amount / a.qty);
-  return [...groups, ...office];
+  return { fees, parking: [...groups, ...handSet] };
 }
 
 /** A "YYYY-MM-DD" (or ISO) date as "03 Dec 2026"; the dash for an empty value. */
@@ -763,6 +765,7 @@ function NoticePanel({
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState(false);
   const [paidOn, setPaidOn] = useState(todayIso);
+  const [showParking, setShowParking] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -1112,15 +1115,15 @@ function NoticePanel({
       ) : !detail ? (
         <Spin size="small" />
       ) : editing ? (
-        // Edit mode: parking lines in the vehicle table (search, pages, bulk changes), then
-        // every other line one by one, with the notice total.
+        // Edit mode: every other fee first, one by one; parking last, folded to its total
+        // until staff open the vehicle table (search, pages, bulk changes); then the total.
         <>
-        <VehicleEditor lines={editLines} onPatch={patchLines} />
+        {editLines.some((l) => !isVehicleLine(l)) && (
         <div className="ap-table-wrap sr-mt">
           <table className="ap-table" style={{ minWidth: 0 }}>
             <thead>
               <tr>
-                <th>Other lines</th>
+                <th>Fees</th>
                 <th>Amount</th>
                 <th>VAT %</th>
                 <th>Total</th>
@@ -1129,24 +1132,19 @@ function NoticePanel({
             </thead>
             <tbody>
               {editLines.filter((l) => !isVehicleLine(l)).map((l) => renderLine(l, false))}
-              <tr>
-                <td>
-                  <strong>Total with VAT</strong>
-                </td>
-                <td />
-                <td />
-                <td>
-                  <strong>{formatVnd(editTotal)}</strong>
-                </td>
-                <td />
-              </tr>
             </tbody>
           </table>
         </div>
+        )}
+        <VehicleEditor lines={editLines} onPatch={patchLines} />
+        <div className="sr-mt" style={{ display: "flex", justifyContent: "space-between", padding: "0 12px" }}>
+          <strong>Total with VAT</strong>
+          <strong>{formatVnd(editTotal)}</strong>
+        </div>
         </>
       ) : (
-        // View mode. Grouped table: one row per (vehicle_type × billing_unit) and one for all
-        // card fees. Columns: Line | Qty | Amount (pre-VAT) | VAT % | Total (VAT-inclusive).
+        // View mode: every other fee first, then parking as one row (vehicles and total) that
+        // opens to its groups. Columns: Line | Qty | Amount (pre-VAT) | VAT % | Total.
         <div className="ap-table-wrap sr-mt">
           <table className="ap-table" style={{ minWidth: 0 }}>
             <thead>
@@ -1159,15 +1157,46 @@ function NoticePanel({
               </tr>
             </thead>
             <tbody>
-              {groupLines(detail.lines).map((group) => (
-                <tr key={group.key}>
-                  <td>{group.label}</td>
-                  <td>{group.qty}</td>
-                  <td>{formatVnd(group.amount)}</td>
-                  <td>{Math.round(Number(group.vat_rate) * 100)}%</td>
-                  <td>{formatVnd(group.total)}</td>
-                </tr>
-              ))}
+              {(() => {
+                const { fees, parking } = groupLines(detail.lines);
+                const row = (group: GroupedLine, nested = false) => (
+                  <tr key={group.key}>
+                    <td style={nested ? { paddingLeft: 28 } : undefined}>{group.label}</td>
+                    <td>{group.qty}</td>
+                    <td>{formatVnd(group.amount)}</td>
+                    <td>{Math.round(Number(group.vat_rate) * 100)}%</td>
+                    <td>{formatVnd(group.total)}</td>
+                  </tr>
+                );
+                const rates = [...new Set(parking.map((g) => Math.round(Number(g.vat_rate) * 100)))];
+                return [
+                  ...fees.map((g) => row(g)),
+                  ...(parking.length > 0
+                    ? [
+                        <tr key="parking">
+                          <td>
+                            <Button
+                              size="small"
+                              type="text"
+                              aria-expanded={showParking}
+                              onClick={() => setShowParking(!showParking)}
+                            >
+                              {showParking ? "▾" : "▸"}
+                            </Button>{" "}
+                            <strong>Parking</strong>
+                          </td>
+                          <td>{parking.reduce((n, g) => n + g.qty, 0)}</td>
+                          <td>{formatVnd(parking.reduce((n, g) => n + g.amount, 0))}</td>
+                          <td>{rates.length === 1 ? `${rates[0]}%` : "—"}</td>
+                          <td>
+                            <strong>{formatVnd(parking.reduce((n, g) => n + g.total, 0))}</strong>
+                          </td>
+                        </tr>,
+                        ...(showParking ? parking.map((g) => row(g, true)) : []),
+                      ]
+                    : []),
+                ];
+              })()}
               <tr>
                 <td>
                   <strong>Total with VAT</strong>

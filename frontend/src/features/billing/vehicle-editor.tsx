@@ -93,6 +93,9 @@ export function VehicleEditor({
   onPatch: (keys: string[], patch: Partial<EditLine>) => void;
 }) {
   const vehicles = useMemo(() => lines.filter(isVehicleLine), [lines]);
+  // Parking comes last and folded: staff see the vehicles and the total, and open the table
+  // only to look at or change a vehicle.
+  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<Kind | "all">("all");
   const [onlyChanged, setOnlyChanged] = useState(false);
@@ -213,13 +216,48 @@ export function VehicleEditor({
 
   if (vehicles.length === 0) return null;
 
+  const live = vehicles.filter((l) => !l._delete);
+  const parkingTotal = live.reduce((s, l) => s + l.amount + lineVat(l), 0);
+  const header = (
+    <div
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        padding: "10px 12px",
+        border: "1px solid var(--ops-line, #e2e5ea)",
+        borderRadius: 8,
+        marginBottom: open ? 10 : 0,
+      }}
+    >
+      <div>
+        <strong>Parking · {live.length} vehicle(s)</strong>
+        {changedCount > 0 && <span className="ops-note"> · {changedCount} changed</span>}
+        <div className="ops-note">{summary.map((g) => `${g.label} × ${g.count}`).join(" · ")}</div>
+      </div>
+      <Space wrap>
+        <strong style={{ whiteSpace: "nowrap" }}>{formatVnd(parkingTotal)}</strong>
+        <Button aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Hide vehicles" : "Show and edit vehicles"}
+        </Button>
+      </Space>
+    </div>
+  );
+
+  if (!open) {
+    return (
+      <section className="sr-mt" aria-label="Parking lines">
+        {header}
+      </section>
+    );
+  }
+
   return (
     <section className="sr-mt" aria-label="Parking lines">
-      <Space wrap style={{ width: "100%", justifyContent: "space-between", marginBottom: 8 }}>
-        <strong>
-          Parking · {vehicles.filter((l) => !l._delete).length} vehicle(s)
-          {changedCount > 0 && <span className="ops-note"> · {changedCount} changed</span>}
-        </strong>
+      {header}
+      <Space wrap style={{ width: "100%", justifyContent: "flex-end", marginBottom: 8 }}>
         <Space wrap>
           <Input.Search
             aria-label="Find a vehicle"
