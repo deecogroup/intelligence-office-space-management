@@ -28,6 +28,8 @@ export type ApprovalPlan = {
   blocked: string | null;
   /** Saves it. `confirm`: staff accepted the warnings the backend raised the first time. */
   run: (confirm: boolean) => Promise<ApprovalResult>;
+  /** The confirmation approving would send, when the panel can show it beforehand (Cancel space). */
+  drafts?: ConfirmationDraft[];
 };
 
 /** Panels report their plan under their allocation id; null when they go away. */

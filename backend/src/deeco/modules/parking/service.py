@@ -1678,7 +1678,7 @@ def _end_on(
 # ---------------------------------------------------------------------------
 # Workflow:
 # 1. Staff open the cancel request and pick the allocation and the last day of use; the
-#    preview shows the final month's basis and the day the card is locked.
+#    preview shows the final month's basis, the day the card is locked and the confirmation.
 # 2. `cancel_allocation` checks the allocation belongs to the request's company and that a
 #    past last day has a staff reason, then ends it (`end_reason='cancelled'`). The card
 #    keeps working through the last day of use.
@@ -1718,6 +1718,9 @@ def preview_cancel(
     """What approving the cancel would do; nothing is saved."""
     allocation = _check_cancel(session, tenant_id, allocation_id, end_date, company_id)
     view = _view(session, tenant_id, allocation.id)
+    # The confirmation as approving would write it: the same allocation with the new last day.
+    ended = view.model_copy(update={"end_date": end_date, "last_month": last_month_basis(end_date)})
+    drafts = _cancel_drafts(session, tenant_id, allocation, ended)
     session.rollback()  # Release the row lock taken by the check.
     return CancelPreview(
         allocation=view,
@@ -1725,6 +1728,7 @@ def preview_cancel(
         last_month=last_month_basis(end_date),
         card_locked_from=end_date + timedelta(days=1),
         reason_required=end_date < tenant_today(),
+        drafts=drafts,
     )
 
 
@@ -1750,6 +1754,17 @@ def cancel_allocation(
     )
     session.commit()
     view = _view(session, tenant_id, allocation.id)
+    return CancelRead(
+        allocation=view,
+        card_locked_from=data.end_date + timedelta(days=1),
+        drafts=_cancel_drafts(session, tenant_id, allocation, view),
+    )
+
+
+def _cancel_drafts(
+    session: Session, tenant_id: uuid.UUID, allocation: Allocation, view: ParkedVehicle
+) -> list[ConfirmationDraft]:
+    """The cancel confirmation in both languages, the owner's (else the company's) first."""
     member = directory.get_members(session, tenant_id, [allocation.member_id])[allocation.member_id]
     company = directory.get_companies(session, tenant_id, [allocation.company_id])[
         allocation.company_id
@@ -1758,11 +1773,7 @@ def cancel_allocation(
         (lang for lang in (member.language, company.language) if lang in ("vi", "en")), "vi"
     )
     other: Language = "en" if language == "vi" else "vi"
-    return CancelRead(
-        allocation=view,
-        card_locked_from=data.end_date + timedelta(days=1),
-        drafts=[cancel_draft(view, member.full_name, lang) for lang in (language, other)],
-    )
+    return [cancel_draft(view, member.full_name, lang) for lang in (language, other)]
 
 
 def cancel_draft(view: ParkedVehicle, member_name: str, language: Language) -> ConfirmationDraft:
@@ -4184,6 +4195,7 @@ def _waitlist_draft(
 # 1. `preview_swap`: for the allocation and the new vehicle type, staff see the free spaces
 #    of that type from the effective date (US-05's check), whether the company's lease
 #    limit allows it, the card and the cards in stock, and any open swap waitlist entry.
+#    `preview_swap_confirmation` gives the confirmation for the space staff pick.
 # 2a. A space is free: `swap_allocation` ends the current allocation the day before the
 #    effective date (end_reason 'swapped') and starts a new one on the chosen space for the
 #    holder's vehicle of the new type, in one transaction. Two allocations, because the rate
@@ -4257,6 +4269,49 @@ def preview_swap(
         in_stock=count_cards_in_stock(session, tenant_id),
         waiting=_waitlist_read(session, tenant_id, waiting) if waiting else None,
     )
+
+
+def preview_swap_confirmation(
+    session: Session,
+    tenant_id: uuid.UUID,
+    allocation_id: uuid.UUID,
+    new_vehicle_type: VehicleType,
+    effective_date: date,
+    space_id: uuid.UUID,
+) -> list[ConfirmationDraft]:
+    """The confirmation approving a swap onto `space_id` would send, the customer's language
+    first, built by the same code as the swap's. Saves nothing and checks only that the space
+    is of the new type: approval checks everything again."""
+    allocation = session.scalar(
+        select(Allocation).where(Allocation.tenant_id == tenant_id, Allocation.id == allocation_id)
+    )
+    if allocation is None or allocation.voided_at is not None:
+        raise NotFoundError("Không tìm thấy đăng ký.")
+    row = session.execute(
+        select(Space, Zone)
+        .join(Zone, and_(Zone.tenant_id == Space.tenant_id, Zone.id == Space.zone_id))
+        .where(Space.tenant_id == tenant_id, Space.id == space_id)
+    ).first()
+    if row is None:
+        raise NotFoundError("Không tìm thấy chỗ đậu mới.")
+    space, zone = row
+    new_vehicle_type = VehicleType(new_vehicle_type)
+    if zone.vehicle_type != new_vehicle_type.value:
+        raise BusinessRuleError(
+            f"Chỗ {space.number} dành cho {_TYPE_NAMES[zone.vehicle_type]}, "
+            f"không phải {_TYPE_NAMES[new_vehicle_type.value]}."
+        )
+    old = _view(session, tenant_id, allocation.id)
+    new = old.model_copy(
+        update={
+            "vehicle_type": new_vehicle_type,
+            "space_id": space.id,
+            "space_number": space.number,
+            "zone_name": zone.name,
+        }
+    )
+    languages = _customer_languages(session, tenant_id, allocation)
+    return [_swap_draft(old, new, effective_date, lang) for lang in languages]
 
 
 def swap_allocation(

@@ -101,6 +101,15 @@ def test_cancel_ends_the_allocation_and_keeps_the_card_until_the_last_day(
     assert ended["plate"] in drafts["en"]["body"]
 
 
+def test_the_preview_shows_the_confirmation_the_cancel_sends(seeded: TestClient) -> None:
+    allocation = allocate(seeded)
+    end = next_month(20)
+    shown = preview(seeded, allocation, end).json()
+    assert "a full month" in next(d for d in shown["drafts"] if d["language"] == "en")["body"]
+    done = cancel(seeded, allocation, end_date=str(end)).json()
+    assert shown["drafts"] == done["drafts"]
+
+
 def test_a_past_last_day_needs_a_reason_and_locks_the_card_at_once(seeded: TestClient) -> None:
     allocation = allocate(seeded, start=TODAY - timedelta(days=30))
     yesterday = TODAY - timedelta(days=1)

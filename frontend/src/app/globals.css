@@ -545,6 +545,10 @@ td .ap-checks { margin-top: 12px; }
 .sr-summary { border-top: 1px solid #e5e7eb; margin-top: 16px; padding-top: 12px; }
 .sr-summary-list { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .sr-ready { color: #1f6f43; font-weight: 600; }
+/* Cancel and Adjust space: the confirmation as it will be sent, its language chosen in the box. */
+.sr-reply-preview { padding: 12px 14px; background: #f8fafc; border: 1px solid var(--ops-border); }
+.sr-reply-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.sr-reply-preview-body { margin-bottom: 8px; padding: 10px 12px; background: #fff; border: 1px solid #e5e7eb; white-space: pre-wrap; font-size: 13px; line-height: 1.55; }
 
 /* Office spaces (DC-75): the floor plan with rooms drawn over it. */
 .breadcrumb { margin: 0 0 -8px; }

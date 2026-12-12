@@ -635,6 +635,11 @@ function ReviewChange(props: ScreenProps) {
     const done = approvedBy[tab];
     const todo = items.filter((item) => !done[item.key]);
     const ready = todo.length > 0 && todo.every((item) => item.plan.missing.length === 0 && !item.plan.blocked);
+    // Cancel and Adjust space: the confirmation is shown before approving, as it will be
+    // sent, with its language chosen in the box. Vehicles approved already give their saved
+    // confirmation.
+    const previewDrafts = tab !== "vehicle" ? items.map((item) => done[item.key]?.drafts ?? item.plan.drafts) : null;
+    const showPreview = !!previewDrafts && todo.length > 0 && confirmation?.tab !== tab;
     return (
       <section className="sr-summary" aria-label="Summary">
         <h3 className="sr-vehicle-h">Summary</h3>
@@ -661,10 +666,34 @@ function ReviewChange(props: ScreenProps) {
             );
           })}
         </ul>
+        {showPreview && (
+          <section className="sr-reply-preview sr-mt" aria-label="Confirmation preview">
+            <div className="sr-reply-preview-head">
+              <h3 className="sr-vehicle-h">Confirmation to the customer</h3>
+              {languagePicker(replyLanguage, setReplyLanguage)}
+            </div>
+            {previewDrafts.every((d) => d?.length) ? (
+              <div className="sr-reply-preview-body">
+                {confirmationBody(previewDrafts as ConfirmationDraft[][], replyLanguage, detail.greeting_name)}
+              </div>
+            ) : (
+              <p className="sr-note">
+                {tab === "cancel"
+                  ? "The confirmation shows here once every vehicle has its last day of use."
+                  : "The confirmation shows here once every vehicle has its new space."}
+              </p>
+            )}
+            <p className="sr-note">Written by code. Approving sends it in this language, as shown.</p>
+          </section>
+        )}
         {todo.length > 0 && (
           <div className="card-actions sr-mt">
-            <span className="sr-note">Reply in</span>
-            {languagePicker(replyLanguage, setReplyLanguage)}
+            {!showPreview && (
+              <>
+                <span className="sr-note">Reply in</span>
+                {languagePicker(replyLanguage, setReplyLanguage)}
+              </>
+            )}
             <Button type="primary" loading={busy} disabled={!ready} onClick={() => void approveAll(items)}>
               {button}
               {todo.length > 1 ? ` (${todo.length} vehicles)` : ""}
@@ -712,7 +741,7 @@ function ReviewChange(props: ScreenProps) {
               </div>
             </div>
           )
-        ) : (
+        ) : showPreview ? null : (
           items
             .filter((item) => done[item.key]?.drafts.length)
             .map((item) => (

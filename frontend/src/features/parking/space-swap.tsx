@@ -156,6 +156,23 @@ export function SpaceSwapPanel({
     };
   }, [tenantId, newType, date, reload, refresh]);
   const spaceList = freeSpaces ?? preview?.availability.candidates ?? [];
+
+  // The confirmation approving would send for the space picked, with what it was read for
+  // (Review change shows it before approving; stale once any of those change).
+  const confirmFor = allocationId && date && spaceId ? `${allocationId}|${newType}|${date}|${spaceId}` : null;
+  const [confirmation, setConfirmation] = useState<{ for: string; drafts: ConfirmationDraft[] } | null>(null);
+  useEffect(() => {
+    if (!onPlan || !confirmFor || !allocationId || !spaceId) return;
+    let live = true;
+    const query = new URLSearchParams({ new_vehicle_type: newType, effective_date: date, space_id: spaceId });
+    tenantRequest<ConfirmationDraft[]>(tenantId, `/v1/parking/allocations/${allocationId}/swap/confirmation?${query}`)
+      .then((drafts) => live && setConfirmation({ for: confirmFor, drafts }))
+      .catch(() => live && setConfirmation(null));
+    return () => {
+      live = false;
+    };
+  }, [onPlan, confirmFor, tenantId, allocationId, newType, date, spaceId]);
+  const planDrafts = confirmation && confirmation.for === confirmFor ? confirmation.drafts : undefined;
   const zones = [...new Set(spaceList.map((c) => c.zone_name))].sort();
   const zone = spaceList.find((c) => c.space_id === spaceId)?.zone_name ?? zones[0];
 
@@ -257,8 +274,9 @@ export function SpaceSwapPanel({
         const done = await saveRef.current(confirm);
         return { text: done.text, drafts: done.drafts };
       },
+      drafts: planDrafts,
     });
-  }, [onPlan, allocationId, planKey, planBlocked]);
+  }, [onPlan, allocationId, planKey, planBlocked, planDrafts]);
   useEffect(() => {
     if (!onPlan || !allocationId) return;
     return () => onPlan(allocationId, null);

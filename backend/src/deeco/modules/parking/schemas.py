@@ -599,6 +599,9 @@ class CancelPreview(BaseModel):
     # The card works through the last day of use and is locked from the next day.
     card_locked_from: date
     reason_required: bool
+    # The confirmation approving would send, the customer's language first (built by the
+    # same code as the cancel's, so it matches what is sent).
+    drafts: list[ConfirmationDraft]
 
 
 class CancelRead(BaseModel):
