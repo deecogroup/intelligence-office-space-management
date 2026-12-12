@@ -1332,9 +1332,19 @@ def _messages_read(
             draft = drafts.get(m.outbound_message_id)
             if draft:
                 item.reply_draft_id = draft[0]
-                item.edited_from_draft = (draft[1] or "").strip() != m.body_text.strip()
+                item.edited_from_draft = _edited(session, tenant_id, m, draft[1] or "")
         read.append(item)
     return read
+
+
+def _edited(session: Session, tenant_id: uuid.UUID, message: RequestMessage, draft: str) -> bool:
+    """Whether staff changed the draft before sending. The thread keeps the email as sent,
+    with the sender's name in the greeting (`outbound.send_reply`), so a draft that still
+    said "Dear Customer," and differs only there was sent unchanged."""
+    sent = message.body_text.strip()
+    if draft.strip() == sent:
+        return False
+    return greeting.for_request(session, tenant_id, message.request_id, draft).strip() != sent
 
 
 def availability_pending(request_type: str | None, extracted: Extracted | None) -> str | None:
