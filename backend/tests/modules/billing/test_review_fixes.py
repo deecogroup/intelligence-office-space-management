@@ -640,3 +640,47 @@ def test_6_5_overdue(priced: TestClient, mailbox) -> None:
         notice.due_on = billing.vn_today() - timedelta(days=1)
         session.commit()
     assert _notices(priced)[lotus["notice_number"]]["overdue"] is True
+
+
+def test_saving_unchanged_lines_does_not_mark_them_hand_set(priced: TestClient) -> None:
+    """Save sends every line; only one whose amount changed becomes hand-set (manual), so
+    the invoice still groups the parking lines instead of listing each vehicle."""
+    _generate(priced)
+    lotus = _lotus(priced)
+    lines = _detail(priced, lotus["id"])["lines"]
+    first = lines[0]
+    payload = [
+        {
+            "id": x["id"],
+            "description": x["description"],
+            "amount": int(x["amount"]) + (1000 if x["id"] == first["id"] else 0),
+            "vat_percent": round(float(x["vat_rate"]) * 100),
+        }
+        for x in lines
+    ]
+    assert _edit(priced, lotus["id"], payload).is_success
+    after = {x["id"]: x for x in _detail(priced, lotus["id"])["lines"]}
+    assert after[first["id"]]["details"]["manual"] is True
+    assert not any((x["details"] or {}).get("manual") for i, x in after.items() if i != first["id"])
+
+
+def test_hand_set_parking_lines_are_grouped_on_the_invoice() -> None:
+    from types import SimpleNamespace as Line
+
+    def scooter(amount: int, manual: bool) -> Line:
+        return Line(
+            line_type="allocation",
+            description="59-X1 111.11 (A) · S1-01",
+            vehicle_type="scooter",
+            billing_unit="full_month",
+            details={"manual": True} if manual else {},
+            amount=amount,
+            vat_rate=Decimal("0.10"),
+            vat_amount=amount // 10,
+            total=amount + amount // 10,
+        )
+
+    invoice, _ = billing._build_invoice_lines_from_notice(
+        [scooter(250_000, False), scooter(250_000, True), scooter(200_000, True)], 2026, 12
+    )
+    assert [(line[1], line[2]) for line in invoice] == [(2, 250_000), (1, 200_000)]

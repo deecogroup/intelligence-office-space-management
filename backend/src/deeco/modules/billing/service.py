@@ -2577,10 +2577,10 @@ def _build_invoice_lines_from_notice(
 
     Allocation lines are grouped by (vehicle_type, billing_unit, amount, VAT percent): lines
     of one group cost the same, so quantity x unit price is the amount (grouping by type alone
-    took the first line's price and VAT for the whole group). A line staff changed by hand is
-    shown on its own. Card fees are one line, "Phí cấp lại thẻ xe" x the number of cards
-    (one line per price and VAT rate); the card codes are on the vehicle list. Office and
-    other lines are shown one each, in Vietnamese.
+    took the first line's price and VAT for the whole group), hand-set lines included: one at
+    another price falls in a group of its own. Card fees are one line, "Phí cấp lại thẻ xe"
+    x the number of cards (one line per price and VAT rate); the card codes are on the
+    vehicle list. Office and other lines are shown one each, in Vietnamese.
     The totals hold one VAT row per rate used (`vat_by_rate`, e.g. {8: ..., 10: ...}).
 
     Returns (lines, totals); each line is a tuple:
@@ -2615,7 +2615,6 @@ def _build_invoice_lines_from_notice(
     singles: list[tuple] = []  # hand-changed or non-standard allocation lines
     others: list[tuple[int, tuple]] = []  # card fee, office and other lines, one each
     for line in notice_lines:
-        manual = bool((getattr(line, "details", None) or {}).get("manual"))
         if line.line_type == "card_fee":
             c = card_fees.setdefault(
                 (int(line.amount), _pct(line.vat_rate)),
@@ -2631,7 +2630,9 @@ def _build_invoice_lines_from_notice(
             others.append((rank, _single(_vietnamese_part(line.description) or "Phí khác", line)))
             continue
         key = (line.vehicle_type, line.billing_unit)
-        if key not in desc_map or manual:
+        # A hand-set line is grouped like any other: one at a new price is its own group,
+        # since the group key holds the unit price.
+        if key not in desc_map:
             singles.append(_single(_vietnamese_part(line.description) or "Phí gửi xe", line))
             continue
         gkey = (key, int(line.amount), _pct(line.vat_rate))
@@ -3018,6 +3019,10 @@ def update_notice_lines(
         if item.id is not None:
             # Update an existing line.
             line = existing_lines[item.id]
+            # Save sends every line of the notice, changed or not. Only a new amount makes a
+            # line hand-set (`details["manual"]`): the invoice, the recheck and the vehicle
+            # list then take that amount as staff's. A new VAT rate or text alone does not.
+            amount_changed = int(line.amount) != item.amount
             if item.line_type is not None:
                 line.line_type = item.line_type
                 line.vehicle_type = item.vehicle_type
@@ -3028,7 +3033,8 @@ def update_notice_lines(
             line.vat_rate = rate
             line.vat_amount = raw_vat
             line.total = total
-            line.details = {**(line.details or {}), "manual": True}
+            if amount_changed:
+                line.details = {**(line.details or {}), "manual": True}
             updated += 1
         else:
             # Add a new line.
