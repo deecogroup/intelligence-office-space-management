@@ -685,18 +685,23 @@ export function PaymentNoticesPage() {
             onChange={(e) => setSearch(e.target.value)}
           />
         </label>
-        <Button onClick={reload}>Reload</Button>
-        <Button loading={syncing} onClick={confirmSyncFromParking}>Sync from parking</Button>
-        <Button
-          loading={exporting}
-          disabled={exportBlocked}
-          title={exportBlocked ? "No notice matches the filter." : undefined}
-          onClick={exportList}
-        >
-          Export {shown.length} notice(s) · Excel
-        </Button>
+        {/* Actions on their own row under the filters, left-aligned. */}
+        <div style={{ flexBasis: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <Button onClick={reload}>Reload</Button>
+          <Button loading={syncing} onClick={confirmSyncFromParking}>
+            Sync from parking
+          </Button>
+          <Button
+            loading={exporting}
+            disabled={exportBlocked}
+            title={exportBlocked ? "No notice matches the filter." : undefined}
+            onClick={exportList}
+          >
+            Export {shown.length} notice(s) · Excel
+          </Button>
+        </div>
         {quota && (
-          <span className="ops-note">
+          <span className="ops-note" style={{ flexBasis: "100%" }}>
             {quota.remaining} more notice(s) can be sent in the next 24 hours ({quota.sent_last_24h} of {quota.limit}{" "}
             sent).
           </span>
