@@ -1113,6 +1113,9 @@ def send_notice(
         raise BusinessRuleError("Accounting has not approved this corrected notice yet.")
     if notice.status not in ("approved", "failed"):
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
+    if notice.corrects_notice_id is not None:
+        # A correction approved before this check existed may still be identical.
+        _require_a_change(session, tenant_id, notice)
     # If the snapshot has no recipient (e.g. the notice address was added after the notice was
     # made), fill it from the company's current addresses now, so staff need not re-make the
     # notice. Only fill when empty; a stored address is never overwritten (it is the record of
@@ -1727,6 +1730,7 @@ def approve_correction(
     if approver_email.strip().lower() not in policy.accounting_emails:
         raise BusinessRuleError("Only accounting can approve a corrected notice.")
 
+    _require_a_change(session, tenant_id, correction)
     current = get_correction(session, tenant_id, correction.corrects_notice_id, policy)
     if current.needs_second_approver and approver_id == correction.proposed_by:
         raise BusinessRuleError(
@@ -3108,6 +3112,34 @@ def _money_keys(lines) -> list[tuple]:
         )
         for line in lines
     )
+
+
+def _content_keys(lines) -> list[tuple]:
+    """What the customer reads on a notice: what each line charges and its wording."""
+    return sorted(
+        money + (line.description.strip(),)
+        for money, line in zip((_money_keys([x])[0] for x in lines), lines, strict=True)
+    )
+
+
+def _require_a_change(session: Session, tenant_id: uuid.UUID, correction: Notice) -> None:
+    """A correction must change something the customer sees (an amount, VAT or a line's
+    wording). An unchanged copy would replace a notice the customer already has with the
+    same notice, so approving or sending one is refused."""
+    old = session.scalar(
+        select(Notice).where(
+            Notice.tenant_id == tenant_id, Notice.id == correction.corrects_notice_id
+        )
+    )
+    if old is None:
+        return
+    new_lines = _ordered_lines(session, tenant_id, correction.id)
+    old_lines = _ordered_lines(session, tenant_id, old.id)
+    if _content_keys(new_lines) == _content_keys(old_lines):
+        raise BusinessRuleError(
+            f"This correction is the same as {old.notice_number}: no amount, VAT rate or "
+            "line text changed. Edit its lines first, or leave the original in force."
+        )
 
 
 def _hand_edited(notice: Notice) -> bool:

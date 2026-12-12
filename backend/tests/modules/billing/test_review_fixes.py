@@ -396,11 +396,45 @@ def test_4_3_4_4_and_4_5_correction_links(priced: TestClient, mailbox) -> None:
     # 4.4: the correction shows the old total and that it was paid.
     assert correction["replaces_notice_number"] == lotus["notice_number"]
     assert correction["replaces_paid_at"] == "2026-12-05"
+    line = correction["lines"][0]
+    assert _edit(priced, correction["id"], [{"id": line["id"], "amount": 100000}]).is_success
     r = priced.post(f"{API}/corrections/{correction['id']}/approve", headers=HEADERS)
     assert r.status_code == 200, r.text
     # 4.3: the old notice says its replacement is not sent yet.
     old = _notices(priced)[lotus["notice_number"]]
     assert old["status"] == "superseded" and old["replacement_sent"] is False
+
+
+def test_4_8_an_unchanged_correction_cannot_be_approved_or_sent(
+    priced: TestClient, mailbox
+) -> None:
+    settings = priced.app.state.settings
+    settings.billing_accounting_emails = "dev@example.com"
+    settings.billing_correction_self_approval = True
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    r = priced.post(f"{API}/corrections/{correction['id']}/approve", headers=HEADERS)
+    assert r.status_code >= 400 and "same as" in r.text
+    assert _notices(priced)[lotus["notice_number"]]["status"] == "sent"
+    # Rewording a line (say, a wrong plate) is a real change and may be approved.
+    line = correction["lines"][0]
+    fixed = line["description"] + " (sửa biển số)"
+    assert _edit(priced, correction["id"], [{"id": line["id"], "description": fixed}]).is_success
+    r = priced.post(f"{API}/corrections/{correction['id']}/approve", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    # One approved before the check existed is refused at send.
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        row = session.scalars(
+            select(NoticeLine).where(NoticeLine.notice_id == correction["id"])
+        ).first()
+        row.description = line["description"]
+        session.commit()
+    r = priced.post(f"{API}/notices/{correction['id']}/send", headers=HEADERS)
+    assert r.status_code >= 400 and "same as" in r.text
+    assert not mailbox.sent[1:]
 
 
 def test_4_6_recheck_catches_a_full_month_charged_for_a_half(priced: TestClient) -> None:

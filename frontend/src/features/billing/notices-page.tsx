@@ -91,7 +91,7 @@ const GROUP_LABELS: Record<GroupKey, string> = {
   car_half: "Car, half month",
 };
 
-function getGroupKey(line: NoticeLine): GroupKey {
+function getGroupKey(line: Pick<NoticeLine, "vehicle_type" | "billing_unit">): GroupKey {
   const v = line.vehicle_type === "car" ? "car" : "scooter";
   const u = line.billing_unit === "half_month" ? "half" : "full";
   return `${v}_${u}` as GroupKey;
@@ -730,12 +730,18 @@ type EditLine = {
   /** VAT rate as a whole percent, e.g. 10. */
   vat_percent: number;
   _delete?: boolean;
+  /** Parking lines already on the notice are edited in groups (vehicle type, unit, price and
+   * VAT as loaded), so a company with 100 vehicles is a few rows, not 100. */
+  _group?: string;
 };
 
 let nextEditKey = 0;
 
 function toEditLine(line: NoticeLine): EditLine {
+  const amount = Math.round(Number(line.amount));
+  const vatPercent = Math.round(Number(line.vat_rate ?? "0.1") * 100);
   return {
+    _group: line.line_type === "allocation" ? `${getGroupKey(line)}:${amount}:${vatPercent}` : undefined,
     _key: `l${nextEditKey++}`,
     id: line.id,
     line_type: line.line_type,
@@ -750,6 +756,45 @@ function toEditLine(line: NoticeLine): EditLine {
 
 /** VND for an input value that may be null while the field is being cleared. */
 const num = (v: number | null): number => (v === null || Number.isNaN(v) ? 0 : Math.round(v));
+
+type EditGroup = { key: string; label: string; lines: EditLine[] };
+type EditItem = { kind: "group"; group: EditGroup } | { kind: "line"; line: EditLine };
+
+/** The edit table's rows: parking groups first (as on the invoice), then every other line
+ * one by one. A group of one vehicle is shown as its line. */
+function groupEditLines(lines: EditLine[]): EditItem[] {
+  const groups = new Map<string, EditGroup & { order: number; price: number }>();
+  const rest: EditItem[] = [];
+  for (const line of lines) {
+    if (!line._group) {
+      rest.push({ kind: "line", line });
+      continue;
+    }
+    const existing = groups.get(line._group);
+    if (existing) {
+      existing.lines.push(line);
+      continue;
+    }
+    const [groupKey, price] = line._group.split(":");
+    groups.set(line._group, {
+      key: line._group,
+      label: GROUP_LABELS[groupKey as GroupKey],
+      lines: [line],
+      order: GROUP_ORDER.indexOf(groupKey as GroupKey),
+      price: Number(price),
+    });
+  }
+  const sorted = [...groups.values()].sort((a, b) => a.order - b.order || b.price - a.price);
+  return [
+    ...sorted.map((g): EditItem => (g.lines.length > 1 ? { kind: "group", group: g } : { kind: "line", line: g.lines[0] })),
+    ...rest,
+  ];
+}
+
+/** The one value all lines share, or null when they differ ("Mixed"). */
+function shared(values: number[]): number | null {
+  return values.length > 0 && values.every((v) => v === values[0]) ? values[0] : null;
+}
 
 /** The selected notice body: recipients, lines (view or edit), the admin-ops actions
  * (edit, correction, paid/unpaid, resend) and informational notes. Rendered in the modal. */
@@ -772,6 +817,8 @@ function NoticePanel({
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState(false);
   const [paidOn, setPaidOn] = useState(todayIso);
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const [groupSearch, setGroupSearch] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let live = true;
@@ -802,11 +849,30 @@ function NoticePanel({
   function enterEdit() {
     if (!detail) return;
     setEditLines(detail.lines.map(toEditLine));
+    setOpenGroups(new Set());
+    setGroupSearch({});
     setEditing(true);
   }
 
   function patchLine(key: string, patch: Partial<EditLine>) {
     setEditLines((prev) => prev.map((l) => (l._key === key ? { ...l, ...patch } : l)));
+  }
+
+  /** Change every vehicle of a group at once; removed vehicles stay removed. */
+  function patchGroup(group: EditGroup, patch: Partial<EditLine>) {
+    const keys = new Set(group.lines.map((l) => l._key));
+    setEditLines((prev) =>
+      prev.map((l) => (keys.has(l._key) && ("_delete" in patch || !l._delete) ? { ...l, ...patch } : l)),
+    );
+  }
+
+  function toggleGroup(key: string) {
+    setOpenGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   }
 
   function setAmount(line: EditLine, value: number | null) {
@@ -827,6 +893,217 @@ function NoticePanel({
         vat_percent: 10,
       },
     ]);
+  }
+
+  function renderLine(line: EditLine, nested: boolean) {
+    return (
+                line._delete ? (
+                  <tr key={line._key} style={{ opacity: 0.5 }}>
+                    <td colSpan={4} style={nested ? { paddingLeft: 32 } : undefined}>
+                      <s>{lineLabel(line) || "New line"}</s> — will be removed
+                    </td>
+                    <td>
+                      <Button size="small" type="link" onClick={() => patchLine(line._key, { _delete: false })}>
+                        Undo
+                      </Button>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={line._key}>
+                    <td style={nested ? { paddingLeft: 32 } : undefined}>
+                      {!line.id && (
+                        <Space size={4} wrap style={{ marginBottom: 4 }}>
+                          <Select
+                            aria-label="Line type"
+                            size="small"
+                            value={line.line_type}
+                            style={{ width: 150 }}
+                            options={LINE_TYPE_OPTIONS}
+                            onChange={(value: EditLine["line_type"]) =>
+                              patchLine(line._key, {
+                                line_type: value,
+                                vehicle_type: value === "allocation" ? (line.vehicle_type ?? "scooter") : null,
+                                billing_unit: value === "allocation" ? (line.billing_unit ?? "full_month") : null,
+                              })
+                            }
+                          />
+                          {line.line_type === "allocation" && (
+                            <>
+                              <Select
+                                aria-label="Vehicle type"
+                                size="small"
+                                value={line.vehicle_type ?? "scooter"}
+                                style={{ width: 100 }}
+                                options={[
+                                  { value: "scooter", label: "Scooter" },
+                                  { value: "car", label: "Car" },
+                                ]}
+                                onChange={(value: "car" | "scooter") => patchLine(line._key, { vehicle_type: value })}
+                              />
+                              <Select
+                                aria-label="Billing unit"
+                                size="small"
+                                value={line.billing_unit ?? "full_month"}
+                                style={{ width: 120 }}
+                                options={[
+                                  { value: "full_month", label: "Full month" },
+                                  { value: "half_month", label: "Half month" },
+                                ]}
+                                onChange={(value: "full_month" | "half_month") =>
+                                  patchLine(line._key, { billing_unit: value })
+                                }
+                              />
+                            </>
+                          )}
+                        </Space>
+                      )}
+                      {line.id && line.line_type === "allocation" ? (
+                        lineLabel(line)
+                      ) : (
+                        <Input
+                          aria-label="Line description"
+                          size="small"
+                          placeholder={
+                            line.line_type === "allocation"
+                              ? "Plate and owner, e.g. 59-B1 234.56 (Đặng Hoàng Giang)"
+                              : "What it charges, English / Vietnamese"
+                          }
+                          value={line.description ?? ""}
+                          onChange={(e) => patchLine(line._key, { description: e.target.value })}
+                          style={{ minWidth: 220 }}
+                        />
+                      )}
+                    </td>
+                    <td>
+                      <InputNumber<number>
+                        aria-label="Amount"
+                        size="small"
+                        value={line.amount}
+                        step={1000}
+                        precision={0}
+                        style={{ width: 130 }}
+                        formatter={(v) => (v == null ? "" : Math.round(Number(v)).toLocaleString("en-US"))}
+                        parser={(v) => Math.round(Number((v ?? "").replace(/,/g, "")) || 0)}
+                        onChange={(v) => setAmount(line, v)}
+                      />
+                    </td>
+                    <td>
+                      <InputNumber<number>
+                        aria-label="VAT percent"
+                        size="small"
+                        value={line.vat_percent}
+                        min={0}
+                        max={99}
+                        step={1}
+                        precision={0}
+                        style={{ width: 90 }}
+                        addonAfter="%"
+                        onChange={(v) => patchLine(line._key, { vat_percent: num(v) })}
+                      />
+                    </td>
+                    <td>{formatVnd(num(line.amount) + lineVat(line))}</td>
+                    <td>
+                      <Button size="small" type="link" danger onClick={() => patchLine(line._key, { _delete: true })}>
+                        Delete
+                      </Button>
+                    </td>
+                  </tr>
+                )
+    );
+  }
+
+  function renderGroup(group: EditGroup) {
+    const live = group.lines.filter((l) => !l._delete);
+    const removed = group.lines.length - live.length;
+    const open = openGroups.has(group.key);
+    const query = (groupSearch[group.key] ?? "").trim().toLowerCase();
+    const shown = query ? group.lines.filter((l) => (l.description ?? "").toLowerCase().includes(query)) : group.lines;
+    const total = live.reduce((sum, l) => sum + num(l.amount) + lineVat(l), 0);
+    const price = shared(live.map((l) => num(l.amount)));
+    const vat = shared(live.map((l) => num(l.vat_percent)));
+    return [
+      <tr key={group.key}>
+        <td>
+          <Button
+            size="small"
+            type="text"
+            aria-expanded={open}
+            aria-label={open ? "Hide vehicles" : "Show vehicles"}
+            onClick={() => toggleGroup(group.key)}
+          >
+            {open ? "▾" : "▸"}
+          </Button>{" "}
+          <strong>{group.label}</strong> × {live.length}
+          {removed > 0 && <span className="ops-note"> ({removed} to remove)</span>}
+          <div className="ops-note">Price and VAT here apply to every vehicle in the group.</div>
+        </td>
+        <td>
+          <InputNumber<number>
+            // Rebuilt when the group turns Mixed, or the input keeps showing the old number.
+            key={price === null ? "mixed" : "same"}
+            aria-label="Price per vehicle"
+            size="small"
+            value={price}
+            placeholder="Mixed"
+            disabled={live.length === 0}
+            step={1000}
+            precision={0}
+            style={{ width: 130 }}
+            // The input passes "" while empty; Number("") would show 0 instead of "Mixed".
+            formatter={(v) => (v == null || String(v) === "" ? "" : Math.round(Number(v)).toLocaleString("en-US"))}
+            parser={(v) => Math.round(Number((v ?? "").replace(/,/g, "")) || 0)}
+            onChange={(v) => v !== null && patchGroup(group, { amount: num(v) })}
+          />
+        </td>
+        <td>
+          <InputNumber<number>
+            key={vat === null ? "mixed" : "same"}
+            aria-label="Group VAT percent"
+            size="small"
+            value={vat}
+            placeholder="Mixed"
+            disabled={live.length === 0}
+            min={0}
+            max={99}
+            precision={0}
+            style={{ width: 90 }}
+            addonAfter="%"
+            onChange={(v) => v !== null && patchGroup(group, { vat_percent: num(v) })}
+          />
+        </td>
+        <td>{formatVnd(total)}</td>
+        <td>
+          {live.length > 0 ? (
+            <Button size="small" type="link" danger onClick={() => patchGroup(group, { _delete: true })}>
+              Delete all
+            </Button>
+          ) : (
+            <Button size="small" type="link" onClick={() => patchGroup(group, { _delete: false })}>
+              Undo
+            </Button>
+          )}
+        </td>
+      </tr>,
+      ...(open && group.lines.length > 8
+        ? [
+            <tr key={`${group.key}:search`}>
+              <td colSpan={5} style={{ paddingLeft: 32 }}>
+                <Input.Search
+                  aria-label="Find a vehicle by plate or owner"
+                  size="small"
+                  allowClear
+                  placeholder="Find by plate or owner"
+                  value={groupSearch[group.key] ?? ""}
+                  onChange={(e) => setGroupSearch((prev) => ({ ...prev, [group.key]: e.target.value }))}
+                  style={{ maxWidth: 320 }}
+                />
+                {query && <span className="ops-note"> {shown.length} of {group.lines.length}</span>}
+              </td>
+            </tr>,
+          ]
+        : []),
+      ...(open ? shown.map((l) => renderLine(l, true)) : []),
+    ];
   }
 
   async function saveEdit() {
@@ -1006,119 +1283,8 @@ function NoticePanel({
               </tr>
             </thead>
             <tbody>
-              {editLines.map((line) =>
-                line._delete ? (
-                  <tr key={line._key} style={{ opacity: 0.5 }}>
-                    <td colSpan={4}>
-                      <s>{lineLabel(line) || "New line"}</s> — will be removed
-                    </td>
-                    <td>
-                      <Button size="small" type="link" onClick={() => patchLine(line._key, { _delete: false })}>
-                        Undo
-                      </Button>
-                    </td>
-                  </tr>
-                ) : (
-                  <tr key={line._key}>
-                    <td>
-                      {!line.id && (
-                        <Space size={4} wrap style={{ marginBottom: 4 }}>
-                          <Select
-                            aria-label="Line type"
-                            size="small"
-                            value={line.line_type}
-                            style={{ width: 150 }}
-                            options={LINE_TYPE_OPTIONS}
-                            onChange={(value: EditLine["line_type"]) =>
-                              patchLine(line._key, {
-                                line_type: value,
-                                vehicle_type: value === "allocation" ? (line.vehicle_type ?? "scooter") : null,
-                                billing_unit: value === "allocation" ? (line.billing_unit ?? "full_month") : null,
-                              })
-                            }
-                          />
-                          {line.line_type === "allocation" && (
-                            <>
-                              <Select
-                                aria-label="Vehicle type"
-                                size="small"
-                                value={line.vehicle_type ?? "scooter"}
-                                style={{ width: 100 }}
-                                options={[
-                                  { value: "scooter", label: "Scooter" },
-                                  { value: "car", label: "Car" },
-                                ]}
-                                onChange={(value: "car" | "scooter") => patchLine(line._key, { vehicle_type: value })}
-                              />
-                              <Select
-                                aria-label="Billing unit"
-                                size="small"
-                                value={line.billing_unit ?? "full_month"}
-                                style={{ width: 120 }}
-                                options={[
-                                  { value: "full_month", label: "Full month" },
-                                  { value: "half_month", label: "Half month" },
-                                ]}
-                                onChange={(value: "full_month" | "half_month") =>
-                                  patchLine(line._key, { billing_unit: value })
-                                }
-                              />
-                            </>
-                          )}
-                        </Space>
-                      )}
-                      {line.id && line.line_type === "allocation" ? (
-                        lineLabel(line)
-                      ) : (
-                        <Input
-                          aria-label="Line description"
-                          size="small"
-                          placeholder={
-                            line.line_type === "allocation"
-                              ? "Plate and owner, e.g. 59-B1 234.56 (Đặng Hoàng Giang)"
-                              : "What it charges, English / Vietnamese"
-                          }
-                          value={line.description ?? ""}
-                          onChange={(e) => patchLine(line._key, { description: e.target.value })}
-                          style={{ minWidth: 220 }}
-                        />
-                      )}
-                    </td>
-                    <td>
-                      <InputNumber<number>
-                        aria-label="Amount"
-                        size="small"
-                        value={line.amount}
-                        step={1000}
-                        precision={0}
-                        style={{ width: 130 }}
-                        formatter={(v) => (v == null ? "" : Math.round(Number(v)).toLocaleString("en-US"))}
-                        parser={(v) => Math.round(Number((v ?? "").replace(/,/g, "")) || 0)}
-                        onChange={(v) => setAmount(line, v)}
-                      />
-                    </td>
-                    <td>
-                      <InputNumber<number>
-                        aria-label="VAT percent"
-                        size="small"
-                        value={line.vat_percent}
-                        min={0}
-                        max={99}
-                        step={1}
-                        precision={0}
-                        style={{ width: 90 }}
-                        addonAfter="%"
-                        onChange={(v) => patchLine(line._key, { vat_percent: num(v) })}
-                      />
-                    </td>
-                    <td>{formatVnd(num(line.amount) + lineVat(line))}</td>
-                    <td>
-                      <Button size="small" type="link" danger onClick={() => patchLine(line._key, { _delete: true })}>
-                        Delete
-                      </Button>
-                    </td>
-                  </tr>
-                ),
+              {groupEditLines(editLines).map((item) =>
+                item.kind === "line" ? renderLine(item.line, false) : renderGroup(item.group),
               )}
               <tr>
                 <td>
