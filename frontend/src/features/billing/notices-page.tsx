@@ -110,8 +110,8 @@ const STATUS_FILTERS = [
 type StatusFilter = (typeof STATUS_FILTERS)[number]["key"];
 const isStatusFilter = (v: string | null): v is StatusFilter => STATUS_FILTERS.some((f) => f.key === v);
 
-/** Every version of each notice, grouped (BeBee, 13 Dec 2026): the version in force first,
- * then a correction waiting for approval, then the versions it replaced, newest first. A group
+/** Every version of each notice, grouped (BeBee, 13 Dec 2026), newest version on top: a
+ * correction waiting for approval above the notice it corrects, then older versions. A group
  * is listed when any of its numbers matches the search. Returns the rows and the ids listed
  * under another version of the same notice. */
 function groupVersions(items: Notice[], search: string) {
@@ -130,13 +130,11 @@ function groupVersions(items: Notice[], search: string) {
     const root = rootOf(n);
     groups.set(root, [...(groups.get(root) ?? []), n]);
   }
-  const rank = (n: Notice) =>
-    n.status === "superseded" ? 2 : n.status === "proposed" || (n.status === "draft" && n.corrects_notice_id) ? 1 : 0;
   const listed: Notice[] = [];
   const nested = new Set<string>();
   for (const group of groups.values()) {
     if (!group.some((n) => matchesNumber(n, search))) continue;
-    const ordered = [...group].sort((a, b) => rank(a) - rank(b) || b.created_at.localeCompare(a.created_at));
+    const ordered = [...group].sort((a, b) => b.created_at.localeCompare(a.created_at));
     ordered.forEach((n, i) => {
       listed.push(n);
       if (i > 0) nested.add(n.id);
