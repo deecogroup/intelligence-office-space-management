@@ -411,9 +411,10 @@ class SyncFromParkingResult(BaseModel):
 
 
 class SyncPreviewChange(BaseModel):
-    """One line Sync would add, drop or price anew (amounts include VAT)."""
+    """One line Sync would add, drop or price anew (amounts include VAT). "orphan": a line
+    staff set by hand whose vehicle, card or lease is gone, still charged as they set it."""
 
-    kind: Literal["added", "removed", "changed"]
+    kind: Literal["added", "removed", "changed", "orphan"]
     description: str
     before: int | None = None
     after: int | None = None
@@ -424,19 +425,24 @@ class SyncPreviewNotice(BaseModel):
 
     action: "update_draft" (the draft changes in place), "new_correction" or
     "update_correction" (a sent or approved notice gets a correction to approve),
-    "new_notice" (a company with no notice yet).
+    "new_notice" (a company with no notice yet), "drop_correction" (today's data matches
+    the notice again, so Sync removes the correction it made earlier).
     """
 
     notice_id: uuid.UUID | None = None
     notice_number: str | None = None
     company_name: str
     status: str | None = None
-    action: Literal["update_draft", "new_correction", "update_correction", "new_notice"]
+    action: Literal[
+        "update_draft", "new_correction", "update_correction", "new_notice", "drop_correction"
+    ]
     hand_edited: bool = False
     # Lines staff set or added by hand that the new version keeps as they are.
     kept_hand_set: int = 0
     total_before: int = 0
     total_after: int = 0
+    # Rate cards that are missing: those lines are left out and the notice is held.
+    missing_rates: list[str] = []
     changes: list[SyncPreviewChange] = []
 
 
@@ -459,8 +465,8 @@ class NoticeDriftResult(BaseModel):
     """
 
     out_of_sync: list[uuid.UUID]
-    # Approved/sent/failed notices with hand-edited lines: not compared with parking (staff
-    # decide whether they still charge the right amount).
+    # Approved/sent/failed notices with hand-edited lines (also listed in out_of_sync when
+    # Sync would make a new version around staff's edits).
     hand_edited: list[uuid.UUID] = []
 
 

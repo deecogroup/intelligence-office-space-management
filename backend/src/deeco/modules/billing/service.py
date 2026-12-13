@@ -635,7 +635,7 @@ def generate_notices(
                         if month_data is None:
                             month_data = _month_data(session, tenant_id, year, month)
                         plan, missing = _target_lines(tenant_id, existing, old_lines, month_data)
-                        kept = {id(line) for kind, line in plan if kind == "kept"}
+                        kept = {id(line) for kind, line in plan if kind != "new"}
                         for line in old_lines:
                             if id(line) not in kept:
                                 session.delete(line)
@@ -1128,7 +1128,7 @@ def approve_notice(
 # ---------------------------------------------------------------------------
 
 
-def _open_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> Notice | None:
+def _pending_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> Notice | None:
     """A correction of this notice that is not approved yet (proposed, or a draft made by
     hand), if any."""
     return session.scalar(
@@ -1143,11 +1143,21 @@ def _open_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> 
 def _refuse_with_open_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> None:
     """A notice with a correction waiting for approval is not sent or resent: the customer
     would get what staff already know is to be replaced (BeBee, 13 Dec 2026)."""
-    correction = _open_correction(session, tenant_id, notice)
+    correction = _pending_correction(session, tenant_id, notice)
     if correction is not None:
         raise BusinessRuleError(
             f"{correction.notice_number} corrects this notice and is waiting for approval. "
-            "Approve or discard it first."
+            "Check and approve it first."
+        )
+
+
+def _refuse_missing_rates(notice: Notice) -> None:
+    """A notice whose lines were made without a rate card is held: approving or sending it
+    would bill the customer short (US-20; corrections made by Sync too)."""
+    missing = (notice.input_snapshot or {}).get("missing_rates") or []
+    if missing:
+        raise BusinessRuleError(
+            f"{notice.notice_number} is held: set the rate for {', '.join(missing)} and sync again."
         )
 
 
@@ -1178,9 +1188,7 @@ def send_notice(
     if notice.status not in ("approved", "failed"):
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
     _refuse_with_open_correction(session, tenant_id, notice)
-    if notice.corrects_notice_id is not None:
-        # A correction approved before this check existed may still be identical.
-        _require_a_change(session, tenant_id, notice)
+    _refuse_missing_rates(notice)
     # If the snapshot has no recipient (e.g. the notice address was added after the notice was
     # made), fill it from the company's current addresses now, so staff need not re-make the
     # notice. Only fill when empty; a stored address is never overwritten (it is the record of
@@ -1323,7 +1331,7 @@ def send_ready(
     for notice in candidates:
         if notice.status == "draft" and (notice.input_snapshot or {}).get("missing_rates"):
             held += 1
-        elif _open_correction(session, tenant_id, notice) is not None:
+        elif _pending_correction(session, tenant_id, notice) is not None:
             awaiting += 1  # a correction waits for approval: it replaces this notice
         elif (notice.email_to or "").strip():
             ready.append(notice.id)
@@ -1697,7 +1705,7 @@ def propose_correction(
         status="proposed",
         email_to=old.email_to,
         corrects_notice_id=old.id,
-        input_snapshot=old.input_snapshot,
+        input_snapshot=_snapshot_for_staff(old.input_snapshot),
         proposed_by=actor,
         proposed_at=datetime.now(UTC),
         created_by=actor,
@@ -1799,7 +1807,9 @@ def approve_correction(
     if approver_email.strip().lower() not in policy.accounting_emails:
         raise BusinessRuleError("Only accounting can approve a corrected notice.")
 
-    _require_a_change(session, tenant_id, correction)
+    # The latest correction is accounting's to make right: approving it is their decision,
+    # even when it charges what the notice it replaces did (BeBee, 13 Dec 2026).
+    _refuse_missing_rates(correction)
     current = get_correction(session, tenant_id, correction.corrects_notice_id, policy)
     if current.needs_second_approver and approver_id == correction.proposed_by:
         raise BusinessRuleError(
@@ -1817,11 +1827,25 @@ def approve_correction(
         .with_for_update()
     )
     if old.status == "superseded":
-        raise BusinessRuleError("The notice was already replaced by another correction.")
-    # The old notice leaves "in force" first, so the one-notice-per-month index allows the
-    # correction to take its place.
-    old.status = "superseded"
-    session.flush()
+        # Approved before, then edited (which sends it back for approval): it is still the
+        # notice that replaced `old`, unless another notice is in force for the month.
+        other = session.scalar(
+            select(Notice.notice_number).where(
+                Notice.tenant_id == tenant_id,
+                Notice.company_id == correction.company_id,
+                Notice.period_year == correction.period_year,
+                Notice.period_month == correction.period_month,
+                Notice.status.not_in(("proposed", "superseded")),
+                Notice.id != correction.id,
+            )
+        )
+        if other is not None:
+            raise BusinessRuleError(f"The notice was already replaced by {other}.")
+    else:
+        # The old notice leaves "in force" first, so the one-notice-per-month index allows
+        # the correction to take its place.
+        old.status = "superseded"
+        session.flush()
     correction.status = "approved"
     correction.approved_by = approver_id
     correction.approved_at = datetime.now(UTC)
@@ -3079,7 +3103,7 @@ def update_notice_lines(
         )
     }
 
-    added = updated = deleted = 0
+    added = updated = deleted = changed = 0
     removed_sources = set((notice.input_snapshot or {}).get("removed_sources") or [])
     for item in data.lines:
         if item.id is not None and item.id not in existing_lines:
@@ -3089,8 +3113,11 @@ def update_notice_lines(
             if item.id is None:
                 raise BusinessRuleError("Specify `id` to delete an existing line.")
             # Remember what the line charged for, so Sync does not bring it back.
-            if (src := _line_source(existing_lines[item.id])) is not None:
+            gone = existing_lines[item.id]
+            if (src := _line_source(gone)) is not None:
                 removed_sources.add(src)
+            elif _is_legacy_parking(gone) and (plate := _plate_source(gone)) is not None:
+                removed_sources.add(plate)
             session.delete(existing_lines[item.id])
             deleted += 1
             continue
@@ -3109,11 +3136,23 @@ def update_notice_lines(
         if item.id is not None:
             # Update an existing line.
             line = existing_lines[item.id]
-            # Save sends every line of the notice, changed or not. Only a new amount makes a
-            # line hand-set (`details["manual"]`), parking and card lines included: the
-            # recheck then takes that amount as staff's. A new VAT rate or text alone does
-            # not. The invoice groups lines whether hand-set or not.
-            amount_changed = int(line.amount) != item.amount
+            # Save sends every line of the notice, changed or not. A new amount or VAT rate
+            # makes a line hand-set (`details["manual"]`), parking and card lines included:
+            # the recheck and Sync then keep it as staff set it. A new text alone does not.
+            # The invoice groups lines whether hand-set or not.
+            money_changed = int(line.amount) != item.amount or Decimal(line.vat_rate).quantize(
+                Decimal("0.0001")
+            ) != rate.quantize(Decimal("0.0001"))
+            if (
+                money_changed
+                or (item.description is not None and item.description != line.description)
+                or (
+                    item.line_type is not None
+                    and (item.line_type, item.vehicle_type, item.billing_unit)
+                    != (line.line_type, line.vehicle_type, line.billing_unit)
+                )
+            ):
+                changed += 1
             if item.line_type is not None:
                 line.line_type = item.line_type
                 line.vehicle_type = item.vehicle_type
@@ -3124,7 +3163,7 @@ def update_notice_lines(
             line.vat_rate = rate
             line.vat_amount = raw_vat
             line.total = total
-            if amount_changed:
+            if money_changed:
                 line.details = {**(line.details or {}), "manual": True}
             updated += 1
         else:
@@ -3148,8 +3187,12 @@ def update_notice_lines(
             )
             added += 1
 
+    if not (added or deleted or changed):
+        # Saved with nothing changed: the notice stays as it was, approval included.
+        session.flush()
+        return get_notice(session, tenant_id, notice_id)
     # Mark the notice as manually adjusted so re-generation skips it and callers can tell.
-    snapshot = dict(notice.input_snapshot or {})
+    snapshot = _snapshot_for_staff(notice.input_snapshot)
     snapshot["manual_adjusted"] = True
     if removed_sources:
         snapshot["removed_sources"] = sorted(removed_sources)
@@ -3244,7 +3287,7 @@ def create_manual_correction(
         status="proposed",
         email_to=old.email_to,
         corrects_notice_id=old.id,
-        input_snapshot=dict(old.input_snapshot or {}),
+        input_snapshot=_snapshot_for_staff(old.input_snapshot),
         proposed_by=actor,
         proposed_at=datetime.now(UTC),
         created_by=actor,
@@ -3375,6 +3418,22 @@ def _line_source(line: NoticeLine) -> str | None:
     return f"{line.line_type}:{line.source_id}" if line.source_id is not None else None
 
 
+def _plate_source(line: NoticeLine) -> str | None:
+    """A parking line's plate as a source ("plate:59X210753"), from the start of its text
+    ("59-X2 107.53 (owner) · space"). Matches the lines of notices made before lines kept
+    their allocation (migration 0044), which `_line_source` cannot match."""
+    if line.line_type != "allocation" or not line.description:
+        return None
+    head = line.description.split(" (")[0].split(" · ")[0]
+    plate = "".join(ch for ch in head if ch.isalnum()).upper()
+    return f"plate:{plate}" if plate else None
+
+
+def _is_legacy_parking(line: NoticeLine) -> bool:
+    """A parking line made before lines kept their allocation."""
+    return line.line_type == "allocation" and _line_source(line) is None
+
+
 def _plan_around_hand_edits(
     old_lines: list[NoticeLine], fresh_rows: list[NoticeLine], removed: set[str]
 ) -> list[tuple[str, NoticeLine]]:
@@ -3383,22 +3442,39 @@ def _plan_around_hand_edits(
     is, in the place of the line made today for the same allocation, card or lease;
     ("new", row) for every other line, made from today's data. What staff deleted
     (`removed`, `input_snapshot["removed_sources"]`) is not made again. Kept lines with no
-    line made today (added by hand, or whose source is gone) come last."""
+    line made today come last: ("kept", line) for one added by hand, ("orphan", line) for
+    one whose allocation, card or lease is gone today, still charged as staff set it (the
+    Sync preview warns about it). A parking line made before lines kept their allocation is
+    matched by its plate (`_plate_source`)."""
     kept = sorted(
         (line for line in old_lines if (getattr(line, "details", None) or {}).get("manual")),
         key=lambda line: (line.position is None, line.position or 0),
     )
     kept_by_source = {src: line for line in kept if (src := _line_source(line)) is not None}
+    kept_by_plate = {
+        src: line
+        for line in kept
+        if _is_legacy_parking(line) and (src := _plate_source(line)) is not None
+    }
     plan: list[tuple[str, NoticeLine]] = []
     used: set[int] = set()
     for row in fresh_rows:
-        src = _line_source(row)
-        if src is not None and src in kept_by_source:
-            plan.append(("kept", kept_by_source[src]))
-            used.add(id(kept_by_source[src]))
-        elif src is None or src not in removed:
+        src, plate = _line_source(row), _plate_source(row)
+        match = kept_by_source.get(src) if src is not None else None
+        if match is None and plate is not None:
+            match = kept_by_plate.get(plate)
+        if match is not None and id(match) not in used:
+            plan.append(("kept", match))
+            used.add(id(match))
+        elif (src is None or src not in removed) and (plate is None or plate not in removed):
             plan.append(("new", row))
-    plan.extend(("kept", line) for line in kept if id(line) not in used)
+    for line in kept:
+        if id(line) in used:
+            continue
+        sourced = _line_source(line) is not None or (
+            _is_legacy_parking(line) and _plate_source(line) is not None
+        )
+        plan.append(("orphan" if sourced else "kept", line))
     return plan
 
 
@@ -3451,37 +3527,15 @@ def _money_keys(lines) -> list[tuple]:
     )
 
 
-def _content_keys(lines) -> list[tuple]:
-    """What the customer reads on a notice: what each line charges and its wording."""
-    return sorted(
-        money + (line.description.strip(),)
-        for money, line in zip((_money_keys([x])[0] for x in lines), lines, strict=True)
-    )
-
-
-def _require_a_change(session: Session, tenant_id: uuid.UUID, correction: Notice) -> None:
-    """A correction must change something the customer sees (an amount, VAT or a line's
-    wording). An unchanged copy would replace a notice the customer already has with the
-    same notice, so approving or sending one is refused."""
-    old = session.scalar(
-        select(Notice).where(
-            Notice.tenant_id == tenant_id, Notice.id == correction.corrects_notice_id
-        )
-    )
-    if old is None:
-        return
-    new_lines = _ordered_lines(session, tenant_id, correction.id)
-    old_lines = _ordered_lines(session, tenant_id, old.id)
-    if _content_keys(new_lines) == _content_keys(old_lines):
-        raise BusinessRuleError(
-            f"This correction is the same as {old.notice_number}: no amount, VAT rate or "
-            "line text changed. Edit its lines first, or leave the original in force."
-        )
+def _snapshot_for_staff(snapshot: dict | None) -> dict:
+    """A notice's snapshot for a correction staff make, or a notice staff edit: without
+    "source": "sync", so Sync never takes it for one of its own and overwrites it."""
+    return {k: v for k, v in (snapshot or {}).items() if k != "source"}
 
 
 def _hand_edited(notice: Notice) -> bool:
-    """Lines changed by hand (A2 edit, B1 manual correction): parking cannot say what such a
-    notice should charge, so Sync and Out of sync leave it to staff."""
+    """Lines changed by hand (A2 edit, B1 manual correction): Sync keeps the lines staff
+    set or added (`details["manual"]`) and makes the rest from today's data."""
     return bool((notice.input_snapshot or {}).get("manual_adjusted"))
 
 
@@ -3489,16 +3543,32 @@ def _preview_changes(
     old_lines: list[NoticeLine], plan: list[tuple[str, NoticeLine]]
 ) -> list[SyncPreviewChange]:
     """The lines a new version adds, drops or prices anew, compared with the old one by what
-    each line charges for (`_line_source`). Kept hand-set lines are not changes."""
+    each line charges for (`_line_source`, or the plate for older parking lines). Kept
+    hand-set lines are not changes; one whose source is gone ("orphan") is listed, as it is
+    still charged."""
     old_by_source = {src: line for line in old_lines if (src := _line_source(line)) is not None}
+    old_by_plate = {
+        src: line
+        for line in old_lines
+        if _is_legacy_parking(line) and (src := _plate_source(line)) is not None
+    }
     in_plan = {id(line) for _, line in plan}
     changes: list[SyncPreviewChange] = []
     matched: set[int] = set()
     for kind, line in plan:
+        if kind == "orphan":
+            changes.append(
+                SyncPreviewChange(
+                    kind="orphan", description=line.description, after=int(line.total)
+                )
+            )
+            continue
         if kind == "kept":
             continue
-        src = _line_source(line)
+        src, plate = _line_source(line), _plate_source(line)
         old = old_by_source.get(src) if src is not None else None
+        if old is None and plate is not None:
+            old = old_by_plate.get(plate)
         if old is None:
             changes.append(
                 SyncPreviewChange(kind="added", description=line.description, after=int(line.total))
@@ -3552,7 +3622,8 @@ def sync_preview(session: Session, tenant_id: uuid.UUID, year: int, month: int) 
             )
         )
     )
-    company_ids = set(data.vehicles) | set(data.card_fees) | set(data.rent) | set(in_force)
+    active = set(data.vehicles) | set(data.card_fees) | set(data.rent)
+    company_ids = active | set(in_force)
     companies = directory.get_companies(session, tenant_id, company_ids)
 
     out: list[SyncPreviewNotice] = []
@@ -3564,39 +3635,56 @@ def sync_preview(session: Session, tenant_id: uuid.UUID, year: int, month: int) 
             if company_id in any_notice:
                 continue  # a correction is in progress; Sync makes no new notice
             draft = Notice(tenant_id=tenant_id, company_id=company_id, notice_number="")
-            rows, _ = _expected_rows(tenant_id, draft, data)
-            if rows:
+            rows, missing = _expected_rows(tenant_id, draft, data)
+            # A company whose only lines lack a rate still gets a held notice.
+            if rows or missing:
                 out.append(
                     SyncPreviewNotice(
                         company_name=name,
                         action="new_notice",
                         total_after=sum(int(r.total) for r in rows),
+                        missing_rates=missing,
                         changes=_preview_changes([], [("new", r) for r in rows]),
                     )
                 )
             continue
         if notice.status != "draft" and notice.status not in _LOCKED_STATUSES:
             continue
+        old_lines = _ordered_lines(session, tenant_id, notice.id)
+        plan, missing = _target_lines(tenant_id, notice, old_lines, data)
+        same_as_notice = _money_keys([line for _, line in plan]) == _money_keys(old_lines)
         action = "update_draft"
-        if notice.status != "draft":
-            correction = session.scalar(
-                select(Notice).where(
-                    Notice.tenant_id == tenant_id,
-                    Notice.corrects_notice_id == notice.id,
-                    Notice.status == "proposed",
-                )
-            )
-            if correction is not None and (
-                (correction.input_snapshot or {}).get("source") != "sync"
-                or _hand_edited(correction)
-            ):
+        if notice.status == "draft":
+            # Sync rebuilds only the drafts of companies with activity in the month.
+            if company_id not in active or same_as_notice:
+                continue
+        else:
+            correction = _pending_correction(session, tenant_id, notice)
+            if correction is not None and (correction.input_snapshot or {}).get("source") != "sync":
                 skipped.append(notice.notice_number)
                 continue
+            if same_as_notice:
+                if correction is None:
+                    continue
+                # Today's data matches the notice again: Sync drops its own correction.
+                out.append(
+                    SyncPreviewNotice(
+                        notice_id=notice.id,
+                        notice_number=notice.notice_number,
+                        company_name=name,
+                        status=notice.status,
+                        action="drop_correction",
+                        hand_edited=_hand_edited(notice),
+                        total_before=sum(int(x.total) for x in old_lines),
+                        total_after=sum(int(x.total) for x in old_lines),
+                    )
+                )
+                continue
+            if correction is not None and _money_keys(
+                _ordered_lines(session, tenant_id, correction.id)
+            ) == _money_keys([line for _, line in plan]):
+                continue  # its correction already says this
             action = "new_correction" if correction is None else "update_correction"
-        old_lines = _ordered_lines(session, tenant_id, notice.id)
-        plan, _ = _target_lines(tenant_id, notice, old_lines, data)
-        if _money_keys([line for _, line in plan]) == _money_keys(old_lines):
-            continue
         out.append(
             SyncPreviewNotice(
                 notice_id=notice.id,
@@ -3605,9 +3693,10 @@ def sync_preview(session: Session, tenant_id: uuid.UUID, year: int, month: int) 
                 status=notice.status,
                 action=action,
                 hand_edited=_hand_edited(notice),
-                kept_hand_set=sum(1 for kind, _ in plan if kind == "kept"),
+                kept_hand_set=sum(1 for kind, _ in plan if kind != "new"),
                 total_before=sum(int(x.total) for x in old_lines),
                 total_after=sum(int(x.total) for _, x in plan),
+                missing_rates=missing,
                 changes=_preview_changes(old_lines, plan),
             )
         )
@@ -3659,16 +3748,8 @@ def sync_month_from_parking(
         old_lines = _ordered_lines(session, tenant_id, notice.id)
         original_keys = _money_keys(old_lines)
 
-        correction = session.scalar(
-            select(Notice).where(
-                Notice.tenant_id == tenant_id,
-                Notice.corrects_notice_id == notice.id,
-                Notice.status == "proposed",
-            )
-        )
-        if correction is not None and (
-            (correction.input_snapshot or {}).get("source") != "sync" or _hand_edited(correction)
-        ):
+        correction = _pending_correction(session, tenant_id, notice)
+        if correction is not None and (correction.input_snapshot or {}).get("source") != "sync":
             skipped += 1  # staff's own correction: leave it as they made it
             continue
 
@@ -3708,7 +3789,7 @@ def sync_month_from_parking(
                 session.delete(line)
             session.flush()
         for position, (kind, line) in enumerate(plan):
-            if kind == "kept":
+            if kind != "new":
                 session.add(_copy_line(line, correction.id, position))
             else:
                 line.notice_id = correction.id
@@ -3722,6 +3803,8 @@ def sync_month_from_parking(
             "missing_rates": missing,
             "office": office,
             "source": "sync",
+            # Made around staff's edits: once approved, the next Sync keeps them too.
+            **({"manual_adjusted": True} if _hand_edited(notice) else {}),
             **(
                 {"removed_sources": notice.input_snapshot["removed_sources"]}
                 if (notice.input_snapshot or {}).get("removed_sources")
@@ -3767,8 +3850,8 @@ def notices_out_of_sync(
     today's data would (parking, card fees, office rent, rate cards and the billing VAT).
 
     Compares amounts, not wording (`_money_keys`), and includes office lines. A hand-edited
-    notice is not listed (see `hand_edited_notices`). Writes nothing. Drafts are excluded:
-    they are rebuilt from current data on every load.
+    notice is compared around staff's edits, as Sync makes its next version. Writes
+    nothing. Drafts are excluded: they are rebuilt from current data on every load.
     """
     return _drift(session, tenant_id, year, month)[0]
 
@@ -3776,8 +3859,7 @@ def notices_out_of_sync(
 def hand_edited_notices(
     session: Session, tenant_id: uuid.UUID, year: int, month: int
 ) -> list[uuid.UUID]:
-    """Approved, sent or failed notices with hand-edited lines, which Out of sync and Sync
-    leave to staff."""
+    """Approved, sent or failed notices with hand-edited lines: Sync keeps those lines."""
     return _drift(session, tenant_id, year, month)[1]
 
 
@@ -3802,10 +3884,11 @@ def _drift(
     for notice in locked:
         if _hand_edited(notice):
             manual.append(notice.id)
-            continue
-        stored = _money_keys(_ordered_lines(session, tenant_id, notice.id))
-        expected, _ = _expected_rows(tenant_id, notice, data)
-        if _money_keys(expected) != stored:
+        # Compared the way Sync builds the next version: around staff's edits for a
+        # hand-edited notice (BeBee, 13 Dec 2026).
+        old_lines = _ordered_lines(session, tenant_id, notice.id)
+        plan, _ = _target_lines(tenant_id, notice, old_lines, data)
+        if _money_keys([line for _, line in plan]) != _money_keys(old_lines):
             out.append(notice.id)
     return out, manual
 

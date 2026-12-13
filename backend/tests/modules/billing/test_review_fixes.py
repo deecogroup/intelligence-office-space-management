@@ -481,9 +481,11 @@ def test_4_3_4_4_and_4_5_correction_links(priced: TestClient, mailbox) -> None:
     assert old["status"] == "superseded" and old["replacement_sent"] is False
 
 
-def test_4_8_an_unchanged_correction_cannot_be_approved_or_sent(
+def test_4_8_accounting_may_approve_a_correction_that_charges_the_same(
     priced: TestClient, mailbox
 ) -> None:
+    """The latest correction is accounting's to make right: approving it is their decision,
+    even when it charges what the notice it replaces did (BeBee, 13 Dec 2026)."""
     settings = priced.app.state.settings
     settings.billing_accounting_emails = "dev@example.com"
     settings.billing_correction_self_approval = True
@@ -492,25 +494,91 @@ def test_4_8_an_unchanged_correction_cannot_be_approved_or_sent(
     _approve_and_send(priced, lotus["id"])
     correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
     r = priced.post(f"{API}/corrections/{correction['id']}/approve", headers=HEADERS)
-    assert r.status_code >= 400 and "same as" in r.text
-    assert _notices(priced)[lotus["notice_number"]]["status"] == "sent"
-    # Rewording a line (say, a wrong plate) is a real change and may be approved.
+    assert r.status_code == 200, r.text
+    assert _notices(priced)[lotus["notice_number"]]["status"] == "superseded"
+
+
+def test_an_approved_correction_edited_again_is_approved_again(priced: TestClient, mailbox) -> None:
+    """Editing an approved correction sends it back for approval; it is still the notice
+    in force once approved again (not refused as "already replaced")."""
+    settings = priced.app.state.settings
+    settings.billing_accounting_emails = "dev@example.com"
+    settings.billing_correction_self_approval = True
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    assert priced.post(f"{API}/corrections/{correction['id']}/approve", headers=HEADERS).is_success
     line = correction["lines"][0]
-    fixed = line["description"] + " (sửa biển số)"
-    assert _edit(priced, correction["id"], [{"id": line["id"], "description": fixed}]).is_success
+    assert _edit(
+        priced, correction["id"], [{"id": line["id"], "amount": int(line["amount"]) + 1000}]
+    ).is_success
+    assert _detail(priced, correction["id"])["status"] == "proposed"
     r = priced.post(f"{API}/corrections/{correction['id']}/approve", headers=HEADERS)
     assert r.status_code == 200, r.text
-    # One approved before the check existed is refused at send.
-    with Session(priced.app.state.engine) as session:
-        set_tenant(session, BEBEE)
-        row = session.scalars(
-            select(NoticeLine).where(NoticeLine.notice_id == correction["id"])
-        ).first()
-        row.description = line["description"]
-        session.commit()
-    r = priced.post(f"{API}/notices/{correction['id']}/send", headers=HEADERS)
-    assert r.status_code >= 400 and "same as" in r.text
-    assert not mailbox.sent[1:]
+    assert _detail(priced, correction["id"])["status"] == "approved"
+
+
+def test_saving_with_nothing_changed_keeps_the_approval(priced: TestClient) -> None:
+    """Save with no change leaves the notice as it was: not hand-edited, still approved."""
+    _generate(priced)
+    lotus = _lotus(priced)
+    assert priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS).is_success
+    lines = _detail(priced, lotus["id"])["lines"]
+    payload = [
+        {"id": x["id"], "description": x["description"], "amount": int(x["amount"])} for x in lines
+    ]
+    assert _edit(priced, lotus["id"], payload).is_success
+    after = _detail(priced, lotus["id"])
+    assert after["status"] == "approved" and after["manually_adjusted"] is False
+
+
+def test_a_new_vat_rate_marks_the_line_hand_set(priced: TestClient) -> None:
+    _generate(priced)
+    lotus = _lotus(priced)
+    line = next(x for x in _detail(priced, lotus["id"])["lines"] if x["line_type"] == "allocation")
+    assert _edit(
+        priced,
+        lotus["id"],
+        [{"id": line["id"], "amount": int(line["amount"]), "vat_percent": 0}],
+    ).is_success
+    after = next(x for x in _detail(priced, lotus["id"])["lines"] if x["id"] == line["id"])
+    assert after["details"]["manual"] is True
+
+
+def test_older_parking_lines_are_matched_by_plate() -> None:
+    """Lines made before they kept their allocation: a hand-set one takes the place of
+    today's line for the same plate, and a deleted one is not made again."""
+    from types import SimpleNamespace as Line
+
+    def row(text: str, **details) -> Line:
+        return Line(
+            line_type="allocation", description=text, details=details, source_id=None, position=0
+        )
+
+    old_set = row("59-X2 107.53 (An) · B3-01", manual=True)
+    fresh = [
+        row("59-X2 107.53 (An) · B3-01", allocation_id="a1"),
+        row("51A-747.89 (Quân) · S2-06", allocation_id="a2"),
+    ]
+    plan = billing._plan_around_hand_edits([old_set], fresh, set())
+    assert [(k, x.description[:5]) for k, x in plan] == [("kept", "59-X2"), ("new", "51A-7")]
+    plan = billing._plan_around_hand_edits([], fresh, {"plate:51A74789"})
+    assert [x.description[:5] for _, x in plan] == ["59-X2"]
+
+
+def test_a_hand_set_line_whose_vehicle_left_is_an_orphan() -> None:
+    from types import SimpleNamespace as Line
+
+    kept = Line(
+        line_type="allocation",
+        description="59-X2 107.53 (An)",
+        details={"manual": True, "allocation_id": "gone"},
+        source_id=None,
+        position=0,
+    )
+    plan = billing._plan_around_hand_edits([kept], [], set())
+    assert plan == [("orphan", kept)]
 
 
 def test_4_6_recheck_catches_a_full_month_charged_for_a_half(priced: TestClient) -> None:

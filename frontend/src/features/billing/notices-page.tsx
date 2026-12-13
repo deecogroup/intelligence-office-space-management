@@ -337,7 +337,7 @@ async function fetchNotices(tenantId: string, year: number, month: number) {
 
 /** GET /notices/sync-preview: what Sync would change, read before it runs. */
 type SyncPreviewChange = {
-  kind: "added" | "removed" | "changed";
+  kind: "added" | "removed" | "changed" | "orphan";
   description: string;
   before: number | null;
   after: number | null;
@@ -347,11 +347,12 @@ type SyncPreviewNotice = {
   notice_number: string | null;
   company_name: string;
   status: string | null;
-  action: "update_draft" | "new_correction" | "update_correction" | "new_notice";
+  action: "update_draft" | "new_correction" | "update_correction" | "new_notice" | "drop_correction";
   hand_edited: boolean;
   kept_hand_set: number;
   total_before: number;
   total_after: number;
+  missing_rates: string[];
   changes: SyncPreviewChange[];
 };
 type SyncPreview = { notices: SyncPreviewNotice[]; skipped: string[] };
@@ -361,8 +362,14 @@ const SYNC_ACTION_LABEL: Record<SyncPreviewNotice["action"], string> = {
   new_correction: "New correction to approve",
   update_correction: "Correction to approve, refilled",
   new_notice: "New draft notice",
+  drop_correction: "Matches current data again: the correction Sync made is removed",
 };
-const CHANGE_MARK: Record<SyncPreviewChange["kind"], string> = { added: "+", removed: "−", changed: "~" };
+const CHANGE_MARK: Record<SyncPreviewChange["kind"], string> = {
+  added: "+",
+  removed: "−",
+  changed: "~",
+  orphan: "!",
+};
 
 /** One notice in the Sync confirm: what its next version changes and what it keeps. */
 function SyncPreviewItem({ n }: { n: SyncPreviewNotice }) {
@@ -384,6 +391,13 @@ function SyncPreviewItem({ n }: { n: SyncPreviewNotice }) {
           ? ` · edited by hand: ${n.kept_hand_set} hand-set line(s) kept as they are`
           : ""}
       </Typography.Text>
+      {n.missing_rates.length > 0 && (
+        <div>
+          <Typography.Text type="danger" style={{ fontSize: 12 }}>
+            Held: no rate for {n.missing_rates.join(", ")}; those lines are left out until the rate is set.
+          </Typography.Text>
+        </div>
+      )}
       <ul style={{ margin: "4px 0 0", paddingLeft: 18, fontSize: 12 }}>
         {shown.map((c, i) => (
           <li key={i}>
@@ -391,6 +405,7 @@ function SyncPreviewItem({ n }: { n: SyncPreviewNotice }) {
             {c.kind === "changed"
               ? `: ${formatVnd(String(c.before))} → ${formatVnd(String(c.after))}`
               : ` (${formatVnd(String(c.after ?? c.before))})`}
+            {c.kind === "orphan" && " — set by hand, but its vehicle, card or lease has ended; still charged"}
           </li>
         ))}
         {n.changes.length > shown.length && <li>… {n.changes.length - shown.length} more line(s)</li>}

@@ -20,7 +20,10 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   dates) and `position`. The invoice PDF, the vehicle list PDF (`GET /notices/{id}/invoice.pdf`,
   `/vehicle-list.pdf`) and the XLSX export are built from the stored notice, never from
   today's parking. Sync and Out of sync compare amounts (`_money_keys`), office lines included,
-  and leave staff's own corrections alone. Sync makes a hand-edited notice's next version
+  and leave staff's own corrections alone (a correction is Sync's only while it carries
+  `"source": "sync"`; a staff edit removes it). A notice is not sent or resent while a
+  correction of it waits for approval; accounting check, edit and approve the latest
+  correction, whatever it charges. An approved correction edited again is approved again. Sync makes a hand-edited notice's next version
   from its latest one (BeBee, 13 Dec 2026): hand-set and hand-added lines
   (`details["manual"]`) are kept, lines staff deleted stay out
   (`input_snapshot["removed_sources"]`), the rest follow today's data; a draft changes in
