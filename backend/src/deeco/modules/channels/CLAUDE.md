@@ -186,7 +186,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   on one screen (`POST /requests/{id}/approval-all` reads with staff's choices per line;
   `POST /requests/{id}/approve-all` approves). One start date; each line is
   `approval.proposal(vehicle_index=...)`, with the spaces and cards other lines take kept
-  out of its defaults (`taken_spaces`, `taken_cards`, `parking.next_card_codes`). The lease
+  out of its defaults (`taken_spaces`, `taken_cards`, `parking.next_card_codes`). A line's
+  choice is a `zone_id` (DC-98); the spaces code takes in the zones staff picked are worked
+  out first and kept out of the other lines. The lease
   check counts every vehicle together. Approving creates every allocation in one
   transaction (all or none, `approval._allocate`), then sends one confirmation
   (`templates.allocations_confirmation`) and closes the request as Sent; lines already
@@ -334,7 +336,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   the space numbers (#87: "C1-02", "c1 02" or "C102"; a number with no letter is not looked
   for) in the emails, else an owner's name, else, for a sender who is a member (not an
   administrator) with exactly one space, that space, but only when the emails name no one
-  (DC-84). Otherwise the reply asks for the current plate or the space number, and the
+  (DC-84). Otherwise the reply asks for the current plate (never the space number since
+  DC-98: code numbers the spaces, so customers rarely know theirs), and the
   owner's name only when no one at the company holds two spaces (`which_vehicle`). The Change
   vehicle proposal uses the same matching to pick one of the holder's spaces.
   Cancel and Adjust space: a plate of the company's that
@@ -452,6 +455,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
   false); approving again sends only the reply. Once approved, the screen shows the saved
   allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
+  DC-98: staff pick a zone, never a space (`?zone_id=`, none for any zone; a zone of another
+  type or deleted counts as none). The proposal returns `zones` (`parking.free_space_counts`:
+  each zone of the type with its free count), `zone_id` and `space` (the `SpaceCandidate`
+  code took with `parking.first_free_space`, the held space first), and `space_id`, which
+  the approve call sends back unchanged so the reply names the space that is saved; a space
+  taken meanwhile is refused by Parking (409). A picked zone with nothing free while others
+  have space gives the `zone_full` block. `spaces` and `space_taken` are gone.
   US-09 (#50): when Parking holds a space for the request's waitlist entry
   (`parking.get_entry_hold`), the screen checks availability `for_entry_id` that entry,
   proposes the held space and adds the "held" check. Approving it converts the hold in

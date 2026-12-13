@@ -12,11 +12,15 @@ kind at a time from its Data import tab.
   messages). Load order: companies, members, vehicles, parking spaces, then the monthly
   parking list, checked again after the other sheets so it matches what they added.
   `service.report_workbook` gives the file back with Status and Messages columns.
-- A Parking spaces row can make two records: the space, and the holder's registration
-  (`linked_status`, `linked_loaded`, counted apart in `linked_counts`). The space loads even
-  when its registration cannot.
+- A Parking spaces row is a place in a zone (DC-98: no space number; code numbers the
+  spaces and each holder takes the zone's next free place; Places, given once per zone, is
+  its total). It can make two records: the place, and the holder's registration
+  (`linked_status`, `linked_loaded`, counted apart in `linked_counts`). Its status is `new`
+  when the load adds places for it (a new zone, a holder the zone grows for, a larger
+  Places), `matched` otherwise. The place loads even when its registration cannot. An old
+  file's Space number column loads, with one sheet warning that it is ignored.
 - `ImportReport.effects` says, on a check, what loading sets off besides the rows (after a
-  load, only `offers` is filled in: the offers made). `offers` (new spaces left free,
+  load, only `offers` is filled in: the offers made). `offers` (new places left free,
   offered to the waitlist after the zone's commit), `resumed_requests` (requests waiting on
   an unknown sender whose email the file adds to a member; Directory's sender-known hook
   resumes them after commit) and `billing_gaps` (companies that will hold spaces without a

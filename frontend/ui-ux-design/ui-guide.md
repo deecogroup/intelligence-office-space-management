@@ -203,4 +203,4 @@ Mock: the four "Import parking list" boards at the end of `ui-ux-template.html`.
 
 ## Still to design
 
-Admin forms (add company, member, vehicle, space; staff allowed list; car and scooter rates), reports, and the mobile layout of every screen.
+Admin forms (add company, member, vehicle; zone with its name, vehicle type and places, where code numbers the spaces B1-001 and the Parking spaces page is read only; staff allowed list; car and scooter rates), reports, and the mobile layout of every screen.

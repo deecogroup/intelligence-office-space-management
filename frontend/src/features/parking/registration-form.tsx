@@ -8,11 +8,11 @@ import { ApiError, errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
 import {
   type ParkedVehicle,
-  type ParkingSpace,
   VEHICLE_TYPE_NAMES,
   type VehicleType,
-  type Zone,
+  type ZoneFree,
   localToday,
+  zoneFreeLabel,
 } from "./types";
 
 /**
@@ -20,24 +20,16 @@ import {
  *
  * Company, owner and vehicle are picked from Directory: the owner and company of a
  * registration always follow its vehicle, so they cannot disagree. Plate and make/model fix
- * the vehicle in Directory; a vehicle not in Directory yet can be added here. Space, dates
- * and card code are the registration's own. Every rule (space free and of the right type,
+ * the vehicle in Directory; a vehicle not in Directory yet can be added here. Zone, dates
+ * and card code are the registration's own: staff pick a zone (or any zone) and code takes
+ * its first free space (DC-98). Every rule (space free and of the right type,
  * vehicle not parked elsewhere, lease limit, card in stock) is checked by the backend, which
  * explains a refusal; nothing is decided here.
  */
 
 const NEW_VEHICLE = "__new__";
-// The Space field's other choices besides a numbered space (DC-70): the first free space of
-// the vehicle's type, or any free place of a capacity-only zone ("zone:<id>").
-const ANY_SPACE = "__any__";
-const ZONE_PREFIX = "zone:";
-
-/** What the Space field sends: a space, a zone (capacity-only) or nothing (any free space). */
-function spaceChoice(value: string | undefined): { space_id?: string; zone_id?: string } {
-  if (!value || value === ANY_SPACE) return {};
-  if (value.startsWith(ZONE_PREFIX)) return { zone_id: value.slice(ZONE_PREFIX.length) };
-  return { space_id: value };
-}
+// The Zone field's first choice: the first free space of the vehicle's type in any zone.
+const ANY_ZONE = "__any__";
 
 type Values = {
   company_id?: string;
@@ -46,7 +38,7 @@ type Values = {
   new_type?: VehicleType;
   plate?: string;
   brand_model?: string;
-  space_id?: string;
+  zone_id?: string;
   start_date?: string;
   end_date?: string;
   card_code?: string;
@@ -56,20 +48,6 @@ type Values = {
 /** Directory refuses an unusual plate until staff confirm it is right as typed. */
 function needsPlateConfirmation(error: unknown) {
   return error instanceof ApiError && /confirm to save it/i.test(error.detail ?? "");
-}
-
-function spaceLabel(space: ParkingSpace, own: string | null) {
-  const state =
-    space.id === own
-      ? "this registration"
-      : space.status === "disabled"
-        ? "blocked"
-        : space.holder
-          ? `held by ${space.holder.company_name}`
-          : space.booked_from
-            ? "booked from a later day"
-            : "free";
-  return `${space.number} · zone ${space.zone_name} · ${state}`;
 }
 
 export function RegistrationModal({
@@ -93,8 +71,8 @@ export function RegistrationModal({
   const [companies, setCompanies] = useState<CompanyListItem[]>([]);
   const [members, setMembers] = useState<MemberListItem[]>([]);
   const [vehicles, setVehicles] = useState<VehicleListItem[]>([]);
-  const [spaces, setSpaces] = useState<ParkingSpace[]>([]);
-  const [zones, setZones] = useState<Zone[]>([]);
+  // The zones of the vehicle's type with their free spaces from the start date.
+  const [zones, setZones] = useState<ZoneFree[] | null>(null);
   // Cards in stock, lowest code first (the order approval takes them in).
   const [stockCards, setStockCards] = useState<string[] | null>(null);
   // What staff typed in the card field; the list shows every card until they type.
@@ -123,12 +101,6 @@ export function RegistrationModal({
     tenantRequest<CompanyListItem[]>(tenantId, "/v1/directory/companies")
       .then(setCompanies)
       .catch(() => setCompanies([]));
-    tenantRequest<ParkingSpace[]>(tenantId, "/v1/parking/spaces")
-      .then(setSpaces)
-      .catch(() => setSpaces([]));
-    tenantRequest<Zone[]>(tenantId, "/v1/parking/zones")
-      .then(setZones)
-      .catch(() => setZones([]));
     tenantRequest<{ code: string }[]>(tenantId, "/v1/parking/cards?status=in_stock&limit=1000")
       .then((cards) => {
         const codes = cards
@@ -155,6 +127,19 @@ export function RegistrationModal({
       .catch(() => setVehicles([]));
   }, [open, tenantId, memberId]);
 
+  useEffect(() => {
+    if (!open || !vehicleType) return;
+    const query = new URLSearchParams({ vehicle_type: vehicleType });
+    if (startDate) query.set("start_date", startDate);
+    let live = true;
+    tenantRequest<ZoneFree[]>(tenantId, `/v1/parking/zones/free?${query}`)
+      .then((rows) => live && setZones(rows))
+      .catch(() => live && setZones([]));
+    return () => {
+      live = false;
+    };
+  }, [open, tenantId, vehicleType, startDate]);
+
   // The chosen vehicle's plate and make/model, ready to correct.
   useEffect(() => {
     if (vehicle) form.setFieldsValue({ plate: vehicle.plate_raw || vehicle.plate, brand_model: vehicle.brand_model ?? "" });
@@ -168,14 +153,14 @@ export function RegistrationModal({
             company_id: row.company_id,
             member_id: row.member_id,
             vehicle_id: row.vehicle_id,
-            space_id: row.space_id,
+            zone_id: undefined,
             start_date: row.start_date,
             end_date: row.end_date ?? "",
             card_code: row.card_code ?? "",
             plate: row.plate,
             brand_model: row.brand_model ?? "",
           }
-        : { start_date: localToday(), end_date: "", card_code: "", no_card: false, space_id: ANY_SPACE },
+        : { start_date: localToday(), end_date: "", card_code: "", no_card: false, zone_id: ANY_ZONE },
     [row],
   );
 
@@ -183,20 +168,11 @@ export function RegistrationModal({
   const memberVehicles = vehicles.filter(
     (v) => (v.is_active || v.id === row?.vehicle_id) && (!editing || v.vehicle_type === row.vehicle_type),
   );
-  const capacityZones = zones.filter((z) => z.capacity_only && vehicleType && z.vehicle_type === vehicleType);
-  const capacityIds = new Set(capacityZones.map((z) => z.id));
-  // Numbered spaces only: a capacity-only zone is one choice, not its places.
-  const typeSpaces = spaces.filter(
-    (s) => vehicleType && s.vehicle_type === vehicleType && !capacityIds.has(s.zone_id),
-  );
-  // Editing a registration in a capacity-only zone: the field shows the zone, not its number.
-  const ownZoneId = row ? spaces.find((s) => s.id === row.space_id)?.zone_id : undefined;
-  const ownCapacityZone = ownZoneId && zones.some((z) => z.id === ownZoneId && z.capacity_only) ? ownZoneId : null;
+  // Editing: the registration's own zone (names are unique per tenant); picking it is no move.
+  const ownZoneId = row ? zones?.find((z) => z.zone_name === row.zone_name)?.zone_id : undefined;
   useEffect(() => {
-    if (ownCapacityZone && form.getFieldValue("space_id") === row?.space_id) {
-      form.setFieldValue("space_id", `${ZONE_PREFIX}${ownCapacityZone}`);
-    }
-  }, [ownCapacityZone, row, form]);
+    if (ownZoneId && !form.getFieldValue("zone_id")) form.setFieldValue("zone_id", ownZoneId);
+  }, [ownZoneId, form]);
 
   function close() {
     setError(null);
@@ -260,7 +236,7 @@ export function RegistrationModal({
     const code = values.card_code?.trim();
     const body = {
       vehicle_id: vehicleIdToUse,
-      ...spaceChoice(values.space_id),
+      ...(values.zone_id && values.zone_id !== ANY_ZONE ? { zone_id: values.zone_id } : {}),
       start_date: values.start_date,
       end_date: values.end_date || null,
       issue_card: !values.no_card,
@@ -288,9 +264,7 @@ export function RegistrationModal({
   async function updateRegistration(values: Values, vehicleIdToUse: string, current: ParkedVehicle) {
     const changes: Record<string, unknown> = {};
     if (vehicleIdToUse !== current.vehicle_id) changes.vehicle_id = vehicleIdToUse;
-    const choice = spaceChoice(values.space_id);
-    if (choice.space_id && choice.space_id !== current.space_id) changes.space_id = choice.space_id;
-    if (choice.zone_id && choice.zone_id !== ownZoneId) changes.zone_id = choice.zone_id;
+    if (values.zone_id && values.zone_id !== ANY_ZONE && values.zone_id !== ownZoneId) changes.zone_id = values.zone_id;
     if (values.start_date !== current.start_date) changes.start_date = values.start_date;
     if ((values.end_date || null) !== current.end_date) changes.end_date = values.end_date || null;
     if ((values.card_code?.trim().toUpperCase() || null) !== (current.card_code ?? null)) {
@@ -383,7 +357,7 @@ export function RegistrationModal({
               { value: NEW_VEHICLE, label: "+ A vehicle not in Directory yet" },
             ]}
             onChange={() => {
-              if (!editing) form.setFieldsValue({ space_id: ANY_SPACE });
+              if (!editing) form.setFieldsValue({ zone_id: ANY_ZONE });
             }}
           />
         </Form.Item>
@@ -392,7 +366,7 @@ export function RegistrationModal({
             <Select
               placeholder="Car or scooter"
               options={(["car", "scooter"] as const).map((t) => ({ value: t, label: VEHICLE_TYPE_NAMES[t] }))}
-              onChange={() => form.setFieldsValue({ space_id: ANY_SPACE })}
+              onChange={() => form.setFieldsValue({ zone_id: ANY_ZONE })}
             />
           </Form.Item>
         )}
@@ -413,24 +387,38 @@ export function RegistrationModal({
         )}
 
         <Divider titlePlacement="start" plain>
-          Space, dates and card
+          Zone, dates and card
         </Divider>
-        <Form.Item name="space_id" label="Space" rules={[{ required: true, message: "Choose a space" }]}>
+        <Form.Item
+          name="zone_id"
+          label="Zone"
+          // Editing: no zone chosen keeps the current one (no zone_id is sent), so saving
+          // before the zone list loads, or when it fails to load, is no false "Choose a zone".
+          rules={editing ? [] : [{ required: true, message: "Choose a zone" }]}
+          extra={
+            editing
+              ? `Space ${row.space_number} now. Another zone moves the registration to that zone's first free space.`
+              : "Code takes the first free space of the zone, numbered like B1-001."
+          }
+        >
           <Select
             showSearch={{ optionFilterProp: "label" }}
-            placeholder={vehicleType ? `Choose a ${VEHICLE_TYPE_NAMES[vehicleType].toLowerCase()} space` : "Choose the vehicle first"}
+            placeholder={
+              editing
+                ? `${row.zone_name} · this registration`
+                : vehicleType
+                  ? `Choose a ${VEHICLE_TYPE_NAMES[vehicleType].toLowerCase()} zone`
+                  : "Choose the vehicle first"
+            }
             disabled={!vehicleType}
+            loading={!!vehicleType && zones === null}
             options={[
-              ...(editing ? [] : [{ value: ANY_SPACE, label: "Any free space (the first free one)" }]),
-              ...capacityZones.map((z) => ({
-                value: `${ZONE_PREFIX}${z.id}`,
-                label: `${z.name} · any free place (${z.free_count} free)${z.id === ownCapacityZone ? " · this registration" : ""}`,
-              })),
-              ...typeSpaces.map((s) => ({
-                value: s.id,
-                label: spaceLabel(s, row?.space_id ?? null),
-                disabled: s.status === "disabled" && s.id !== row?.space_id,
-              })),
+              ...(editing ? [] : [{ value: ANY_ZONE, label: "Any zone (the first free space)" }]),
+              ...(zones ?? []).map((z) =>
+                z.zone_id === ownZoneId
+                  ? { value: z.zone_id, label: `${z.zone_name} · this registration` }
+                  : { value: z.zone_id, label: zoneFreeLabel(z), disabled: z.free_count === 0 },
+              ),
             ]}
           />
         </Form.Item>

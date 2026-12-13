@@ -157,7 +157,7 @@ def test_vehicle_crud_and_plate_rules(seeded: TestClient) -> None:
 
 
 def test_allocated_vehicle_rules(seeded: TestClient) -> None:
-    path = f"vehicles/{sid('vehicle:car-anh')}"  # holds C1-01
+    path = f"vehicles/{sid('vehicle:car-anh')}"  # holds C1-001
     assert call(seeded, "PATCH", path, {"vehicle_type": "scooter"}).status_code == 422
     assert call(seeded, "PATCH", path, {"member_id": sid("member:binh")}).status_code == 422
     assert call(seeded, "PATCH", path, {"brand_model": "Toyota Vios G"}).status_code == 200

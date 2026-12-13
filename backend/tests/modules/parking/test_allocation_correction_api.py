@@ -1,9 +1,9 @@
 """Correct a registration (Admin > Registration, Edit): `PATCH /parking/allocations/{id}` with
-the vehicle (owner and company follow it), the space or the card code, checked as approval
-checks them.
+the vehicle (owner and company follow it), the zone (code takes its first free space, DC-98)
+or the card code, checked as approval checks them.
 
-Seed facts used below (see the Directory and Parking seeds): C1-05 is the only free car
-space; C1-01 is Anh's, C1-02 Binh's (Acme); C1-04 is disabled; S1-01 is a scooter space.
+Seed facts used below (see the Directory and Parking seeds): C1-005 is the only free car
+space; C1-001 is Anh's, C1-002 Binh's (Acme); C1-004 is disabled; S1-001 is a scooter space.
 Em (Acme) and Chi (Lotus) have cars with no live registration. Cards 0009-0012 are in
 stock; 0001 is Anh's. Acme may hold 3 cars and holds 2.
 """
@@ -66,35 +66,49 @@ def binh_allocation(client: TestClient) -> str:
     return sid("allocation:c1-02")
 
 
-def test_a_registration_moves_to_a_free_space_of_the_same_type(seeded: TestClient) -> None:
+def car_zone(client: TestClient, name: str = "C2", places: int = 1) -> str:
+    body = {"name": name, "vehicle_type": "car", "capacity": places}
+    response = client.post(f"{API}/zones", json=body, headers=HEADERS)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def test_a_registration_moves_to_another_zone_of_the_same_type(seeded: TestClient) -> None:
     allocation_id = binh_allocation(seeded)
-    response = patch(seeded, allocation_id, {"space_id": sid("space:C1-05")})
+    response = patch(seeded, allocation_id, {"zone_id": car_zone(seeded)})
     assert response.status_code == 200, response.text
     row = response.json()
     assert (row["space_number"], row["member_name"], row["card_code"]) == (
-        "C1-05",
+        "C2-001",
         "Trần Thị Bình",
         "0002",
     )
-    # C1-02 is free now: another car can take it.
+    # C1-002 is free now: another car can take it.
     allocate(seeded, space_id=sid("space:C1-02"))
 
 
 @pytest.mark.parametrize(
-    ("space", "status", "message"),
+    ("zone", "status", "message"),
     [
-        ("C1-01", 409, "đã có đăng ký khác"),
-        ("C1-04", 422, "tạm ngưng"),
-        ("S1-01", 422, "cùng loại xe"),
-        ("none", 404, "chỗ đậu"),
+        ("full", 409, "Không còn chỗ trống cho ô tô trong khu C3"),
+        ("zone:S1", 422, "dành cho xe máy"),
+        ("zone:none", 404, "khu vực"),
     ],
 )
-def test_moving_to_a_space_that_does_not_fit_is_refused(
-    seeded: TestClient, space: str, status: int, message: str
+def test_moving_to_a_zone_that_does_not_fit_is_refused(
+    seeded: TestClient, zone: str, status: int, message: str
 ) -> None:
-    response = patch(seeded, binh_allocation(seeded), {"space_id": sid(f"space:{space}")})
-    assert response.status_code == status
+    if zone == "full":
+        zone_id = car_zone(seeded, "C3")
+        allocate(seeded, space_id=None, zone_id=zone_id)
+    else:
+        zone_id = sid(zone)
+    response = patch(seeded, binh_allocation(seeded), {"zone_id": zone_id})
+    assert response.status_code == status, response.text
     assert message in response.json()["detail"]
+    # Staff never pick a space.
+    by_space = patch(seeded, binh_allocation(seeded), {"space_id": sid("space:C1-05")})
+    assert by_space.status_code == 422
 
 
 def test_correcting_the_vehicle_moves_owner_company_and_card(seeded: TestClient) -> None:

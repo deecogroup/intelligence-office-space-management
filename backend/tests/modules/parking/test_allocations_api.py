@@ -19,8 +19,8 @@ def sid(key: str) -> str:
     return str(parking_seed.seed_id(BEBEE, key))
 
 
-# Seed facts used below: C1-05 is the only free car space and car-em has no live allocation;
-# 4 cards (0009-0012) are in stock; C1-04 is disabled; S1 is full.
+# Seed facts used below: C1-005 is the only free car space and car-em has no live allocation;
+# 4 cards (0009-0012) are in stock; C1-004 is disabled; S1 is full.
 EM_CAR = sid("vehicle:car-em")
 C1_05 = sid("space:C1-05")
 
@@ -57,7 +57,7 @@ def test_create_allocation_issues_the_next_card(seeded: TestClient) -> None:
     assert response.status_code == 201
     row = response.json()
     assert (row["space_number"], row["plate"], row["member_name"]) == (
-        "C1-05",
+        "C1-005",
         "51A-999.01",
         "Võ Thị Em",
     )
@@ -82,7 +82,7 @@ def test_create_without_card(seeded: TestClient) -> None:
         ({"space_id": sid("space:S1-01")}, 422, "dành cho xe máy"),
         ({"space_id": sid("space:C1-04")}, 422, "tạm ngưng"),
         ({"space_id": sid("space:C1-01")}, 409, "không còn trống"),
-        # Anh's car already holds C1-01.
+        # Anh's car already holds C1-001.
         ({"vehicle_id": sid("vehicle:car-anh")}, 409, "Xe này đã có chỗ"),
         (
             {"vehicle_id": sid("vehicle:scooter-khanh-old"), "space_id": sid("space:S1-01")},
@@ -102,7 +102,7 @@ def test_create_is_refused_with_a_reason(
 
 
 def test_space_with_a_later_allocation_is_refused(seeded: TestClient) -> None:
-    # C1-03 has an allocation from 1 Jan 2027: an open-ended start before it overlaps.
+    # C1-003 has an allocation from 1 Jan 2027: an open-ended start before it overlaps.
     response = allocate(seeded, space_id=sid("space:C1-03"))
     assert response.status_code == 409
 
@@ -134,7 +134,7 @@ def test_end_in_the_past_locks_the_card(seeded: TestClient) -> None:
     free = seeded.get(
         "/api/v1/parking/availability", params={"vehicle_type": "car"}, headers=HEADERS
     ).json()
-    assert [c["number"] for c in free["candidates"]] == ["C1-05"]
+    assert [c["number"] for c in free["candidates"]] == ["C1-005"]
 
 
 def test_end_in_the_future_keeps_the_card_active(seeded: TestClient) -> None:
@@ -168,7 +168,7 @@ def test_update_dates(seeded: TestClient) -> None:
     assert response.json()["end_date"] == end
     bad = seeded.patch(path, json={"end_date": str(TODAY - timedelta(days=1))}, headers=HEADERS)
     assert bad.status_code == 422
-    # Chi's car (its allocation ended 31 Oct) takes C1-05 right after the new end date.
+    # Chi's car (its allocation ended 31 Oct) takes C1-005 right after the new end date.
     after = allocate(
         seeded,
         vehicle_id=sid("vehicle:car-chi"),
@@ -209,16 +209,16 @@ def test_start_tomorrow_needs_no_confirmation(seeded: TestClient) -> None:
 def test_taken_space_offers_the_next_free_space(seeded: TestClient) -> None:
     response = allocate(seeded, space_id=sid("space:C1-01"))
     assert response.status_code == 409
-    assert "Chỗ trống tiếp theo: C1-05 (C1)" in response.json()["detail"]
+    assert "Chỗ trống tiếp theo: C1-005 (C1)" in response.json()["detail"]
 
 
 def test_second_approval_of_the_same_space_is_refused(seeded: TestClient) -> None:
     assert allocate(seeded).status_code == 201
-    # A second staff member approves C1-05 for another car.
+    # A second staff member approves C1-005 for another car.
     response = allocate(seeded, vehicle_id=sid("vehicle:car-chi"))
     assert response.status_code == 409
     detail = response.json()["detail"]
-    assert "C1-05 không còn trống" in detail
+    assert "C1-005 không còn trống" in detail
     assert "Không còn chỗ trống cho ô tô" in detail
 
 

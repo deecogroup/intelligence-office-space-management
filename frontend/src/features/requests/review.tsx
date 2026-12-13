@@ -1059,7 +1059,6 @@ function ReviewChange(props: ScreenProps) {
                     askedType={e?.vehicle_type ?? null}
                     askedDate={e?.start_date?.value ?? null}
                     suggestedVehicle={suggestedVehicle}
-                    proposeIndex={i}
                     refresh={reload}
                     onPlan={reportPlan}
                   />

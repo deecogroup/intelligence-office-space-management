@@ -21,7 +21,7 @@ def sid(key: str) -> str:
     return str(parking_seed.seed_id(BEBEE, key))
 
 
-# Seed facts: C1-05 is the only free car space and car-em has no live allocation.
+# Seed facts: C1-005 is the only free car space and car-em has no live allocation.
 EM_CAR = sid("vehicle:car-em")
 C1_05 = sid("space:C1-05")
 

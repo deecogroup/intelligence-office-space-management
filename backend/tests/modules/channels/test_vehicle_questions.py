@@ -1,8 +1,8 @@
 """DC-51: a change reply asks which vehicle, or for the new vehicle, by itself.
 
 Change vehicle, Adjust space and Cancel space emails go through ingest, labelling and
-drafting (rule-based mock AI) on the sample data: Acme holds four spaces (C1-01 51A-123.45
-Anh, C1-02 51G-678.90 Bình, S1-01 59-B1 234.56 Giang, S1-04 59-E4 567.89 Linh). Code decides
+drafting (rule-based mock AI) on the sample data: Acme holds four spaces (C1-001 51A-123.45
+Anh, C1-002 51G-678.90 Bình, S1-001 59-B1 234.56 Giang, S1-004 59-E4 567.89 Linh). Code decides
 what the reply asks; the draft is then an ask, sent like any other (DC-41).
 """
 
@@ -147,7 +147,7 @@ def test_change_naming_the_owner_asks_no_vehicle_question(bebee: Session) -> Non
 
 
 def test_a_member_with_one_space_is_not_asked_which_vehicle(bebee: Session) -> None:
-    """DC-84: Giang (a member) holds one space, S1-01, and names only the new plate."""
+    """DC-84: Giang (a member) holds one space, S1-001, and names only the new plate."""
     draft = email(
         bebee,
         "Chào BeBee, em đổi xe máy sang Honda Lead biển 59-K1 777.88 từ ngày 01/12/2026.",
@@ -339,18 +339,18 @@ def test_the_senders_one_space_is_meant_when_none_is_named() -> None:
 
 
 def test_match_by_space_number_written_any_way() -> None:
-    """#87: the space number, as written ("C1-02", "c1 02", "C102"), finds its vehicle."""
+    """#87: the space number, as written ("C1-002", "c1 002", "C1002"), finds its vehicle."""
     rows = [
-        row("51A-123.45", "Nguyễn Văn Anh", "C1-01"),
-        row("51D-444.55", "Nguyễn Văn Anh", "C2-01"),
+        row("51A-123.45", "Nguyễn Văn Anh", "C1-001"),
+        row("51D-444.55", "Nguyễn Văn Anh", "C2-001"),
         row("59-B1 234.56", "Đặng Hoàng Giang", "B01-S-0001"),
     ]
-    for text in ("đổi xe ở chỗ C2-01 sang 51K-222.33", "space c2 01 please", "chỗ C201"):
+    for text in ("đổi xe ở chỗ C2-001 sang 51K-222.33", "space c2 001 please", "chỗ C2001"):
         assert match_vehicles(rows, [text], None) == [rows[1]], text
     assert match_vehicles(rows, ["switch my space B01-S-0001"], None) == [rows[2]]
     # Not inside a longer word or plate; a plate written in the same email comes first.
     assert match_vehicles(rows, ["xe 51C2-0199"], None) == []
-    assert match_vehicles(rows, ["chỗ C2-01 và xe 59-B1 234.56"], None) == [rows[2], rows[1]]
+    assert match_vehicles(rows, ["chỗ C2-001 và xe 59-B1 234.56"], None) == [rows[2], rows[1]]
 
 
 def test_space_numbers_that_differ_only_by_a_dash() -> None:
@@ -378,7 +378,7 @@ def test_a_plain_space_number_is_not_looked_for() -> None:
 def test_the_question_leaves_out_the_owner_when_one_person_holds_several(
     bebee: Session,
 ) -> None:
-    """#87: Anh holds C1-01 and a second space, so a name would not say which: the question
+    """#87: Anh holds C1-001 and a second space, so a name would not say which: the question
     asks for the plate or the space number only."""
     anh = directory.find_member_by_email(bebee, BEBEE, "anh@acme.example")
     assert anh is not None
@@ -388,7 +388,7 @@ def test_the_question_leaves_out_the_owner_when_one_person_holds_several(
         VehicleCreate(member_id=anh.id, plate="51D-444.55", vehicle_type="car"),
         "staff",
     )
-    space = bebee.scalar(select(Space).where(Space.tenant_id == BEBEE, Space.number == "C1-05"))
+    space = bebee.scalar(select(Space).where(Space.tenant_id == BEBEE, Space.number == "C1-005"))
     assert space is not None
     parking.create_allocation(
         bebee,
@@ -408,10 +408,16 @@ def test_the_question_leaves_out_the_owner_when_one_person_holds_several(
     assert "họ và tên chủ phương tiện" not in draft.body
 
 
-def test_the_question_asks_for_the_space_number_too() -> None:
+def test_the_question_never_asks_for_the_space_number() -> None:
+    # DC-98: code numbers the spaces, so customers rarely know theirs.
     for kind in ("vehicle", "adjust", "cancel"):
-        assert "**số chỗ đậu**" in which_vehicle(kind, "vi")
-        assert "**parking space number**" in which_vehicle(kind, "en")
+        for with_owner in (True, False):
+            vi = which_vehicle(kind, "vi", with_owner=with_owner)
+            en = which_vehicle(kind, "en", with_owner=with_owner)
+            assert "**biển số xe hiện đang đăng ký**" in vi
+            assert "**current license plate number**" in en
+            assert "số chỗ" not in vi
+            assert "space number" not in en
         assert "owner" not in which_vehicle(kind, "en", with_owner=False)
 
 

@@ -3,12 +3,14 @@
 Run from `backend/` after migrations: `uv run --locked python -m deeco.modules.parking.seed`.
 Ids are derived with uuid5, so a second run updates the same rows instead of adding more.
 
-Per tenant:
-- Zone C1 (cars), 5 spaces: C1-01 open-ended, C1-02 ending in the future, C1-03 with an
-  ended allocation (card locked) and a future-start allocation, C1-04 disabled, C1-05 free
-  (it only has a voided allocation).
-- Zone S1 (scooters), 4 spaces, all allocated. S1-02 lost its first card and has a new one;
-  S1-03 changed vehicle on 1 Nov 2026 and kept its card (the old scooter until 31 Oct).
+Per tenant (space numbers as code makes them since DC-98, `<zone>-<nnn>`):
+- Zone C1 (cars), 5 spaces: C1-001 open-ended, C1-002 ending in the future, C1-003 with an
+  ended allocation (card locked) and a future-start allocation, C1-004 disabled ("Pillar
+  repair", which growing the zone puts back), C1-005 free (it only has a voided
+  allocation).
+- Zone S1 (scooters), 4 spaces, all allocated. S1-002 lost its first card and has a new
+  one; S1-003 changed vehicle on 1 Nov 2026 and kept its card (the old scooter until
+  31 Oct).
 - Vehicle history (US-10): one row per allocation, two for S1-03.
 - 12 cards: 6 active, 1 locked, 1 lost, 4 in stock, each with its history (added, issued,
   locked or reported lost).
@@ -17,7 +19,10 @@ Per tenant:
 
 The command line also loads free spaces to work with (`seed(..., free_spaces=True)`):
 zone C2 with 10 car spaces and zone S2 with 15 scooter spaces, none allocated. Tests call
-`seed(session)` without them, so "C1-05 is the only free car space" and "S1 is full" hold.
+`seed(session)` without them, so "C1-005 is the only free car space" and "S1 is full" hold.
+
+The ids keep the keys of the numbers before DC-98 (`space:C1-04`), so a database seeded
+before migration 0044 merges into its renumbered rows instead of clashing on the number.
 
 The Directory seed (companies, members, vehicles) is loaded first, since allocations and
 cards point at its rows.
@@ -42,6 +47,7 @@ from deeco.modules.parking.models import (
     WaitlistEntry,
     Zone,
 )
+from deeco.modules.parking.schemas import space_number
 from deeco.modules.parking.service import CARD_WARRANTY_MONTHS, _add_months
 from deeco.shared.seed import BEBEE_TENANT_ID, OTHER_TENANT_ID, TENANTS, seed_id
 
@@ -51,7 +57,8 @@ __all__ = ["BEBEE_TENANT_ID", "OTHER_TENANT_ID", "TENANTS", "seed", "seed_id"]
 # Zones of free spaces for local use: name -> (vehicle type, number of spaces).
 FREE_ZONES = {"C2": ("car", 10), "S2": ("scooter", 15)}
 
-# space, allocation key, member, vehicle, company, start, end, end reason, voided reason
+# space (its id key; `_number` gives the number), allocation key, member, vehicle, company,
+# start, end, end reason, voided reason
 ALLOCATIONS = [
     ("C1-01", "c1-01", "anh", "car-anh", "acme", date(2026, 6, 1), None, None, None),
     ("C1-02", "c1-02", "binh", "car-binh", "acme", date(2026, 7, 1), date(2027, 6, 30), None, None),
@@ -124,20 +131,26 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
     def sid(key: str) -> uuid.UUID:
         return seed_id(tenant_id, key)
 
-    zones = {"C1": "car", "S1": "scooter"}
-    for name, vehicle_type in zones.items():
+    zones = {"C1": ("car", 5), "S1": ("scooter", 4)}
+    for name, (vehicle_type, count) in zones.items():
         session.merge(
-            Zone(id=sid(f"zone:{name}"), tenant_id=tenant_id, name=name, vehicle_type=vehicle_type)
+            Zone(
+                id=sid(f"zone:{name}"),
+                tenant_id=tenant_id,
+                name=name,
+                vehicle_type=vehicle_type,
+                next_space_number=count + 1,
+            )
         )
-    spaces = [f"C1-0{n}" for n in range(1, 6)] + [f"S1-0{n}" for n in range(1, 5)]
-    for number in spaces:
-        disabled = number == "C1-04"
+    keys = [f"{name}-0{n}" for name, (_, count) in zones.items() for n in range(1, count + 1)]
+    for key in keys:
+        disabled = key == "C1-04"
         session.merge(
             Space(
-                id=sid(f"space:{number}"),
+                id=sid(f"space:{key}"),
                 tenant_id=tenant_id,
-                zone_id=sid(f"zone:{number[:2]}"),
-                number=number,
+                zone_id=sid(f"zone:{key[:2]}"),
+                number=_number(key),
                 status="disabled" if disabled else "active",
                 disabled_reason="Pillar repair" if disabled else None,
             )
@@ -257,21 +270,34 @@ def seed_tenant(session: Session, tenant_id: uuid.UUID) -> None:
     session.flush()
 
 
+def _number(key: str) -> str:
+    """The DC-98 number of a seed space from its id key: "C1-04" -> "C1-004"."""
+    zone, n = key.rsplit("-", 1)
+    return space_number(zone, int(n))
+
+
 def seed_free_spaces(session: Session, tenant_id: uuid.UUID) -> None:
-    """Zones C2 and S2 with free, numbered spaces (C2-01, S2-01, ...)."""
+    """Zones C2 and S2 with free, numbered spaces (C2-001, S2-001, ...)."""
     set_tenant(session, tenant_id)
     for name, (vehicle_type, count) in FREE_ZONES.items():
         zone_id = seed_id(tenant_id, f"zone:{name}")
-        session.merge(Zone(id=zone_id, tenant_id=tenant_id, name=name, vehicle_type=vehicle_type))
+        session.merge(
+            Zone(
+                id=zone_id,
+                tenant_id=tenant_id,
+                name=name,
+                vehicle_type=vehicle_type,
+                next_space_number=count + 1,
+            )
+        )
         session.flush()
         for n in range(1, count + 1):
-            number = f"{name}-{n:02d}"
             session.merge(
                 Space(
-                    id=seed_id(tenant_id, f"space:{number}"),
+                    id=seed_id(tenant_id, f"space:{name}-{n:02d}"),
                     tenant_id=tenant_id,
                     zone_id=zone_id,
-                    number=number,
+                    number=space_number(name, n),
                 )
             )
     session.flush()

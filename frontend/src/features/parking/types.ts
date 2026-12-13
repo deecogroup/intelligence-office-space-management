@@ -276,17 +276,18 @@ export type Zone = {
   /** US-09: free spaces held for the first customer in the queue. */
   offered_count: number;
   disabled_count: number;
-  /** DC-70: managed by its number of places (`space_count - disabled_count`), not one by one. */
-  capacity_only: boolean;
+  /** DC-98: the zone's number of places (its active spaces). Code numbers them `B1-001`. */
+  places: number;
 };
 
-/** The places a capacity-only zone offers: its spaces in use, not blocked. */
-export function zoneCapacity(zone: Zone) {
-  return zone.space_count - zone.disabled_count;
-}
+/** DC-98: a zone of one vehicle type with its spaces free from a day, for the zone pickers
+ * (`GET /parking/zones/free`). Code takes the zone's first free space. */
+export type ZoneFree = { zone_id: string; zone_name: string; vehicle_type: VehicleType; free_count: number };
 
-/** What a bulk space action did: the spaces changed, and those left with the reason. */
-export type SpaceBulkActionResult = { done: string[]; refused: { number: string; reason: string }[] };
+/** "B1 · 3 free" (or "no free space"), for a zone picker option. */
+export function zoneFreeLabel(zone: ZoneFree) {
+  return `${zone.zone_name} · ${zone.free_count ? `${zone.free_count} free` : "no free space"}`;
+}
 
 export type SpaceHolder = {
   allocation_id: string;
@@ -308,6 +309,8 @@ export type ParkingSpace = {
   zone_name: string;
   vehicle_type: VehicleType;
   number: string;
+  /** DC-98: the number before code renumbered the spaces; null for spaces made since. */
+  legacy_number: string | null;
   status: "active" | "disabled";
   disabled_reason: string | null;
   holder: SpaceHolder | null;

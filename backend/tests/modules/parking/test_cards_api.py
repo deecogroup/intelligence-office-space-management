@@ -319,7 +319,7 @@ def test_voiding_returns_the_card_with_history(seeded: TestClient) -> None:
 
 
 def _free_allocations(session: Session) -> list[Allocation]:
-    """Two seed allocations without a card: the future C1-03 one and the voided C1-05 one."""
+    """Two seed allocations without a card: the future C1-003 one and the voided C1-005 one."""
     ids = [
         parking_seed.seed_id(BEBEE, "allocation:c1-03-future"),
         parking_seed.seed_id(BEBEE, "allocation:c1-05-voided"),

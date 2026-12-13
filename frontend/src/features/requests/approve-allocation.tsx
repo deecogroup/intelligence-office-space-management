@@ -1,6 +1,7 @@
 "use client";
 
 import { formatPlate } from "@/lib/plate";
+import { zoneFreeLabel } from "@/features/parking/types";
 import { Alert, App, Button, Checkbox, Input, Select, Spin } from "antd";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -31,15 +32,20 @@ import {
 /**
  * Approve allocation (US-07, ui-guide.md). Opened from an AI draft ready New space request
  * on Service requests ("Review and approve"). Code proposes the vehicle, start date, free
- * space, card and confirmation; staff may change any of them and edit the reply. Approving
+ * space, card and confirmation; staff may change any of them (the space by its zone: code
+ * takes the zone's first free space, DC-98) and edit the reply. Approving
  * saves the allocation and sends the reply; nothing is allocated before that.
  */
+
+/** The zone picker's first choice: code takes the first free space in any zone. */
+const ANY_ZONE = "__any__";
 
 type Choices = {
   vehicle_id?: string;
   /** Car or scooter for the new vehicle, when the email does not say. */
   new_vehicle_type?: "car" | "scooter";
-  space_id?: string;
+  /** DC-98: the zone to take the space in; none for any zone. */
+  zone_id?: string;
   start_date?: string;
   card_code?: string;
 };
@@ -167,6 +173,7 @@ function ApproveAllocation({
     "closed",
   ].includes(p.status);
   const blocks = p.checks.filter((c) => c.level === "block");
+  const zoneFull = p.checks.some((c) => c.key === "zone_full");
   const needsConfirm = p.checks.some((c) => c.level === "confirm");
   const cardBlocked = p.checks.some(
     (c) => c.key === "card" && c.level === "block",
@@ -246,19 +253,18 @@ function ApproveAllocation({
         : "Approve this allocation?",
       content: approved
         ? "The allocation is already approved. Only the reply is sent."
-        : `Space ${p.spaces.find((s) => s.space_id === p.space_id)?.number ?? ""} goes to ${formatPlate(p.vehicle?.plate ?? p.vehicle_to_create?.plate)} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the reply is sent to ${p.reply?.to ?? p.sender}. A sent email cannot be taken back.`,
+        : `Space ${p.space?.number ?? ""} goes to ${formatPlate(p.vehicle?.plate ?? p.vehicle_to_create?.plate)} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the reply is sent to ${p.reply?.to ?? p.sender}. A sent email cannot be taken back.`,
       okText: approved ? "Send reply" : "Approve and send",
       onOk: submit,
     });
 
   const set = (patch: Choices) => setChoices((c) => ({ ...c, ...patch }));
-  const spaceOptions = [
-    ...(p.space_taken && p.space_id
-      ? [{ value: p.space_id, label: "Taken. Pick another." }]
-      : []),
-    ...p.spaces.map((s) => ({
-      value: s.space_id,
-      label: `${s.number} · ${s.zone_name}`,
+  const zoneOptions = [
+    { value: ANY_ZONE, label: "Any zone" },
+    ...p.zones.map((z) => ({
+      value: z.zone_id,
+      label: zoneFreeLabel(z),
+      disabled: z.free_count === 0 && z.zone_id !== p.zone_id,
     })),
   ];
 
@@ -311,14 +317,6 @@ function ApproveAllocation({
               Try sending again
             </Button>
           </div>
-        </div>
-      )}
-      {!approved && p.space_taken && (
-        <div role="alert" className="ap-banner ap-red">
-          <strong>The space you picked was just given to someone else.</strong>{" "}
-          Pick another free{" "}
-          {p.vehicle_type ? VEHICLE_NAMES[p.vehicle_type].toLowerCase() : ""}{" "}
-          space below, then approve.
         </div>
       )}
       {!approved && cardBlocked && (
@@ -388,7 +386,7 @@ function ApproveAllocation({
                           }
                           value={p.vehicle?.id}
                           onChange={(id) =>
-                            set({ vehicle_id: id, space_id: undefined })
+                            set({ vehicle_id: id, zone_id: undefined })
                           }
                           options={p.vehicles.map((v) => ({
                             value: v.id,
@@ -424,22 +422,20 @@ function ApproveAllocation({
                       </td>
                       <td>
                         <Select
-                          aria-label="Space"
+                          aria-label="Zone"
                           className="ap-select-sm"
-                          status={p.space_taken ? "error" : undefined}
-                          placeholder={
-                            p.vehicle_type
-                              ? "No free space"
-                              : "Pick the vehicle first"
+                          status={zoneFull ? "error" : undefined}
+                          placeholder="Pick the vehicle first"
+                          value={p.vehicle_type ? (p.zone_id ?? ANY_ZONE) : undefined}
+                          onChange={(id: string) =>
+                            set({ zone_id: id === ANY_ZONE ? undefined : id })
                           }
-                          value={p.space_id ?? undefined}
-                          onChange={(id) => set({ space_id: id })}
-                          options={spaceOptions}
+                          options={zoneOptions}
                           disabled={!p.vehicle_type}
                         />
                         <span className="sr-note ap-under">
                           {p.vehicle_type
-                            ? `${p.free_count} free from this date`
+                            ? `${p.space ? `Space ${p.space.number}` : "No free space"} · ${p.free_count} free from this date`
                             : ""}
                         </span>
                       </td>
@@ -451,10 +447,7 @@ function ApproveAllocation({
                           value={p.start_date}
                           onChange={(e) =>
                             e.target.value &&
-                            set({
-                              start_date: e.target.value,
-                              space_id: undefined,
-                            })
+                            set({ start_date: e.target.value })
                           }
                         />
                         <span className="sr-note ap-under">

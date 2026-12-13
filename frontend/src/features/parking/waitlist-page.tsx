@@ -1,11 +1,12 @@
 "use client";
 
-import { Alert, App, Button, Empty, Form, Input, Modal, Radio, Spin, Table, Tabs } from "antd";
+import { Alert, App, Button, Empty, Form, Input, Modal, Radio, Select, Spin, Table, Tabs } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Chip, SectionHeader } from "@/components/ops";
+import type { VehicleListItem } from "@/features/directory/types";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
 import { formatPlate } from "@/lib/plate";
@@ -545,6 +546,8 @@ function DeclineModal({
   );
 }
 
+type SwapValues = { new_vehicle_id: string; effective_date: string; card_action: "keep" | "replace" };
+
 function SwapModal({
   tenantId,
   entry,
@@ -557,20 +560,43 @@ function SwapModal({
   onDone: () => void;
 }) {
   const { message } = App.useApp();
-  const [form] = Form.useForm<{ effective_date: string; card_action: "keep" | "replace" }>();
+  const [form] = Form.useForm<SwapValues>();
   const [saving, setSaving] = useState(false);
+  // DC-98: the backend takes the space held for this entry itself; staff pick which of the
+  // holder's vehicles of the new type parks there (a car does not move onto a scooter space).
+  const [vehicles, setVehicles] = useState<VehicleListItem[] | null>(null);
+  const memberId = entry?.member_id;
+  const newType = entry?.hold?.vehicle_type;
+  useEffect(() => {
+    if (!memberId || !newType) return;
+    let live = true;
+    tenantRequest<VehicleListItem[]>(tenantId, `/v1/directory/vehicles?member_id=${memberId}`)
+      .then((rows) => {
+        if (!live) return;
+        const ofType = rows.filter((v) => v.vehicle_type === newType && v.is_active);
+        setVehicles(ofType);
+        if (ofType.length > 0) form.setFieldValue("new_vehicle_id", ofType[0].id);
+      })
+      .catch(() => live && setVehicles([]));
+    return () => {
+      live = false;
+    };
+  }, [tenantId, memberId, newType, form]);
   if (!entry?.hold || !entry.swap_from_allocation_id) return null;
   const hold = entry.hold;
   const from = entry.swap_from_allocation_id;
   const today = localToday();
   const earliest = hold.held_from > today ? hold.held_from : today;
 
-  async function save(values: { effective_date: string; card_action: "keep" | "replace" }) {
+  const noVehicle = vehicles !== null && vehicles.length === 0;
+  const typeName = hold.vehicle_type === "car" ? "car" : "scooter";
+
+  async function save(values: SwapValues) {
     setSaving(true);
     try {
       await tenantRequest(tenantId, `/v1/parking/allocations/${from}/swap`, "POST", {
         new_vehicle_type: hold.vehicle_type,
-        space_id: hold.space_id,
+        new_vehicle_id: values.new_vehicle_id,
         effective_date: values.effective_date,
         card_action: values.card_action,
       });
@@ -590,6 +616,7 @@ function SwapModal({
       okText="Approve swap"
       cancelText="Cancel"
       confirmLoading={saving}
+      okButtonProps={{ disabled: vehicles === null || noVehicle }}
       onOk={() => form.submit()}
       onCancel={onClose}
       destroyOnHidden
@@ -598,7 +625,31 @@ function SwapModal({
         {entry.company_name} · {entry.member_name} moves from space {entry.swap_from_space_number ?? "?"} to{" "}
         {hold.space_number}. The old space ends the day before and goes to its own waitlist.
       </p>
+      {noVehicle && (
+        <Alert
+          type="warning"
+          showIcon
+          title={`Approve swap is off: ${entry.member_name} has no ${typeName} in Directory. Add it there, or approve from Space swap on their registration, which can add it.`}
+        />
+      )}
       <Form form={form} layout="vertical" onFinish={save} initialValues={{ effective_date: earliest, card_action: "keep" }}>
+        {!noVehicle && (
+          <Form.Item
+            name="new_vehicle_id"
+            label="Vehicle on the new space"
+            rules={[{ required: true, message: "Choose the vehicle" }]}
+          >
+            <Select
+              aria-label="Vehicle on the new space"
+              placeholder="Choose the vehicle"
+              loading={vehicles === null}
+              options={(vehicles ?? []).map((v) => ({
+                value: v.id,
+                label: `${formatPlate(v.plate_raw)}${v.brand_model ? ` · ${v.brand_model}` : ""}`,
+              }))}
+            />
+          </Form.Item>
+        )}
         <Form.Item name="effective_date" label="First day on the new space" rules={[{ required: true, message: "Choose a date" }]}>
           <Input type="date" min={earliest} />
         </Form.Item>

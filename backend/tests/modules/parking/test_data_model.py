@@ -334,9 +334,9 @@ def test_seed_loads_twice_without_duplicates(session: Session) -> None:
     )
     assert statuses == {"active": 6, "locked": 1, "lost": 1, "in_stock": 4}
 
-    assert free_numbers(session, "car", date(2026, 11, 21), bebee) == ["C1-05"]
+    assert free_numbers(session, "car", date(2026, 11, 21), bebee) == ["C1-005"]
     assert free_numbers(session, "scooter", date(2026, 11, 21), bebee) == []
-    assert free_numbers(session, "car", date(2027, 7, 1), bebee) == ["C1-02", "C1-05"]
+    assert free_numbers(session, "car", date(2027, 7, 1), bebee) == ["C1-002", "C1-005"]
 
     # Consistency: an active card always carries its allocation's current vehicle.
     mismatched = session.scalars(
@@ -359,8 +359,8 @@ def test_free_space_zones_load_twice_and_are_all_free(session: Session) -> None:
     assert session.scalar(select(func.count()).select_from(Space)) == 18 + 2 * 25
 
     cars = check_availability(session, bebee, VehicleType.CAR, date(2026, 11, 21), limit=50)
-    assert cars.free_count == 11  # C1-05 and C2-01 .. C2-10
-    assert [c.number for c in cars.candidates] == ["C1-05"] + [f"C2-{n:02d}" for n in range(1, 11)]
+    assert cars.free_count == 11  # C1-005 and C2-001 .. C2-010
+    assert [c.number for c in cars.candidates] == ["C1-005"] + [f"C2-{n:03d}" for n in range(1, 11)]
     scooters = check_availability(session, bebee, VehicleType.SCOOTER, date(2026, 11, 21))
     assert scooters.free_count == 15
-    assert scooters.candidates[0].number == "S2-01"
+    assert scooters.candidates[0].number == "S2-001"

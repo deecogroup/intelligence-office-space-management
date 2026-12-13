@@ -41,7 +41,7 @@ def mailbox(client: TestClient) -> FakeMailbox:
 def _request(
     client: TestClient, kind: str, body: str, *, free_spaces: bool = False, sender: str = "Anh"
 ) -> str:
-    """A request from Anh's address (Acme, C1-01 51A-123.45), in Vietnamese, waiting with
+    """A request from Anh's address (Acme, C1-001 51A-123.45), in Vietnamese, waiting with
     staff; `sender` is the From display name (someone else may write from it)."""
     with Session(client.app.state.engine) as session:
         parking_seed.seed(session, free_spaces=free_spaces)
@@ -175,7 +175,7 @@ def test_a_failed_send_keeps_the_cancel_and_the_retry_sends_once(
 def test_an_adjustment_gives_a_confirmation_and_sending_it_closes_the_request(
     client, mailbox
 ) -> None:
-    """Adjust space: Anh moves from the car space C1-01 to a scooter space (S2-01)."""
+    """Adjust space: Anh moves from the car space C1-001 to a scooter space (S2-001)."""
     request_id = _request(
         client, "adjust_space", "Em muốn đổi chỗ ô tô sang chỗ xe máy ạ.", free_spaces=True
     )
@@ -198,7 +198,7 @@ def test_an_adjustment_gives_a_confirmation_and_sending_it_closes_the_request(
         json={
             "new_vehicle_type": "scooter",
             "new_vehicle_id": str(scooter.id),
-            "space_id": sid("space:S2-01"),
+            "zone_id": sid("zone:S2"),
             "effective_date": str(tenant_today() + timedelta(days=2)),
             "source_request_id": request_id,
         },
@@ -211,5 +211,5 @@ def test_an_adjustment_gives_a_confirmation_and_sending_it_closes_the_request(
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == statuses.SENT
-    assert len(mailbox.sent) == 1 and "S2-01" in mailbox.sent[0][2].body
+    assert len(mailbox.sent) == 1 and "S2-001" in mailbox.sent[0][2].body
     assert mailbox.sent[0][2].body.startswith("Kính gửi Anh - Công ty TNHH Acme,")

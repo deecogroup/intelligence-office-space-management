@@ -138,6 +138,18 @@ class Column:
 
 
 @dataclass(frozen=True)
+class RetiredColumn:
+    """A column older files have and the import no longer reads: one sheet warning that
+    says why, instead of the generic "Columns not used"."""
+
+    names: tuple[str, ...]
+    warning: str
+
+    def matches(self, header: str) -> bool:
+        return header in {fold(n) for n in self.names}
+
+
+@dataclass(frozen=True)
 class SheetSpec:
     kind: str
     label: str
@@ -145,6 +157,7 @@ class SheetSpec:
     columns: tuple[Column, ...]
     # A second record a row can also make, reported on its own (a space's registration).
     linked_label: str | None = None
+    retired: tuple[RetiredColumn, ...] = ()
 
     @property
     def required(self) -> tuple[Column, ...]:
@@ -306,11 +319,15 @@ def parse_sheet(raw: RawSheet, spec: SheetSpec) -> ParsedSheet:
             f"The sheet has more than {MAX_ROWS:,} rows. Split it into smaller files."
         )
         return parsed
-    unknown = [
-        text(value)
-        for position, value in enumerate(header_cells)
-        if text(value) and position not in columns.values()
-    ]
+    unknown = []
+    for position, value in enumerate(header_cells):
+        if not text(value) or position in columns.values():
+            continue
+        retired = next((r for r in spec.retired if r.matches(header_key(value))), None)
+        if retired is None:
+            unknown.append(text(value))
+        elif retired.warning not in parsed.warnings:
+            parsed.warnings.append(retired.warning)
     if unknown:
         parsed.warnings.append(f"Columns not used: {', '.join(str(u) for u in unknown)}.")
     for number, cells in data:

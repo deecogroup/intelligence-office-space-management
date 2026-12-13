@@ -544,7 +544,7 @@ def get_approval(
     tenant_id: TenantIdDep,
     session: SessionDep,
     vehicle_id: uuid.UUID | None = None,
-    space_id: uuid.UUID | None = None,
+    zone_id: uuid.UUID | None = None,
     start_date: date | None = None,
     card_code: Annotated[str | None, Query(max_length=40)] = None,
     new_vehicle_type: VehicleType | None = None,
@@ -552,14 +552,15 @@ def get_approval(
 ) -> ApprovalProposal:
     """The Approve allocation screen for a New space request (US-07): the proposed vehicle,
     start date, free space, card and confirmation, worked out by code. The query values are
-    staff's choices on the screen; the confirmation follows them. `vehicle_index`: which
-    vehicle of a request for several."""
+    staff's choices on the screen; the confirmation follows them. `zone_id`: the zone to take
+    the space in (DC-98; none for any zone). `vehicle_index`: which vehicle of a request for
+    several."""
     return approval.proposal(
         session,
         tenant_id,
         request_id,
         vehicle_id=vehicle_id,
-        space_id=space_id,
+        zone_id=zone_id,
         start_date=start_date,
         card_code=card_code,
         new_vehicle_type=new_vehicle_type,

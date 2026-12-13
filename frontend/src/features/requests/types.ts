@@ -1,4 +1,4 @@
-import type { ParkedVehicle, SpaceHold } from "@/features/parking/types";
+import type { ParkedVehicle, SpaceHold, ZoneFree } from "@/features/parking/types";
 
 export type StatusGroup = "needs_staff" | "waiting_on_customer" | "closed";
 
@@ -610,9 +610,13 @@ export type ApprovalProposal = {
   earliest_start_date: string;
   first_month: "full" | "half";
   free_count: number;
-  spaces: SpaceCandidate[];
+  /** DC-98: staff pick a zone (null: any zone), never a space. The zones of the vehicle's
+   * type with their free count; `space` is the space code took there, which the reply names
+   * and the approve call sends back as `space_id`. */
+  zones: ZoneFree[];
+  zone_id: string | null;
+  space: SpaceCandidate | null;
   space_id: string | null;
-  space_taken: boolean;
   cards_in_stock: number;
   card_code: string | null;
   card_source: "stock" | "staff" | null;
