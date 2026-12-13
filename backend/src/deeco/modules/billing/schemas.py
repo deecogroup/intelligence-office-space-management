@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 
 class CalculatedLine(BaseModel):
@@ -64,6 +64,11 @@ class NoticeLineRead(BaseModel):
     vat_rate: Decimal
     vat_amount: Decimal
     total: Decimal
+    # The room lease (office lines) or card replacement (card fees) the line charges for.
+    source_id: uuid.UUID | None = None
+    # What the line was made from, frozen with the notice (plates, owner, card, dates);
+    # {"manual": true} on a line staff added or changed by hand. None on older lines.
+    details: dict | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +115,16 @@ class NoticeRead(BaseModel):
     paid_at: date | None = None
     # True when lines were manually adjusted via PUT /notices/{id}/lines (A2).
     manually_adjusted: bool = False
+    # Sent, not paid, and past the due date (Vietnam date).
+    overdue: bool = False
+    # Set on a correction (US-14 / B1): the notice it replaces, its total and paid date, so
+    # staff see the difference and whether the customer already paid the old amount.
+    replaces_notice_number: str | None = None
+    replaces_total: Decimal | None = None
+    replaces_paid_at: date | None = None
+    # Set on a notice an approved correction replaced while that correction is not sent
+    # yet: the customer still holds this notice until it goes out.
+    replacement_sent: bool | None = None
 
 
 class NoticeDetail(NoticeRead):
@@ -157,6 +172,8 @@ class SendReadyResult(BaseModel):
     # and ready notices over the daily limit.
     no_email: int
     held: int
+    # Approved notices left out because a correction of them waits for approval.
+    awaiting_correction: int = 0
     left_over: int
     # Why sending stopped early, when it did (the daily limit, or Gmail refusing).
     stopped_reason: str | None
@@ -193,6 +210,8 @@ class RecheckLineComparison(BaseModel):
     computed_total: Decimal
     # True when stored and computed totals match exactly.
     matches: bool
+    # Full or half month worked out again from the line's frozen dates (when it has them).
+    computed_billing_unit: str | None = None
 
 
 class RecheckResult(BaseModel):
@@ -303,13 +322,38 @@ class EditNoticeLineItem(BaseModel):
     """
 
     id: uuid.UUID | None = None
-    line_type: str = "allocation"
-    vehicle_type: str | None = None
-    billing_unit: str | None = None
-    description: str | None = None
-    amount: int
-    vat_percent: int | None = None
+    # 'other' is a charge that is none of the others (e.g. a one-off service). A new line
+    # without one is a parking line; an edited line without one keeps its kind, vehicle type
+    # and unit.
+    line_type: (
+        Literal["allocation", "card_fee", "office_rent", "office_service", "other"] | None
+    ) = None
+    # Required on an allocation (parking) line, not allowed on any other.
+    vehicle_type: Literal["car", "scooter"] | None = None
+    billing_unit: Literal["full_month", "half_month"] | None = None
+    description: str | None = Field(default=None, max_length=500)
+    # Whole VND, not negative (a notice has no credit lines; correct the amount instead).
+    amount: int = Field(ge=0, le=10_000_000_000)
+    vat_percent: int | None = Field(default=None, ge=0, le=99)
     delete: bool = False
+
+    @model_validator(mode="after")
+    def _kind_fits(self) -> "EditNoticeLineItem":
+        if self.delete:
+            return self
+        if self.id is not None and self.line_type is None:
+            if self.vehicle_type is not None or self.billing_unit is not None:
+                raise ValueError("Give the line type with a vehicle type or billing unit.")
+            return self  # kind kept from the stored line
+        self.line_type = self.line_type or "allocation"
+        if self.line_type == "allocation":
+            if self.vehicle_type is None or self.billing_unit is None:
+                raise ValueError("A parking line needs a vehicle type and a billing unit.")
+        elif self.vehicle_type is not None or self.billing_unit is not None:
+            raise ValueError("Only a parking line has a vehicle type and a billing unit.")
+        if self.id is None and not (self.description or "").strip():
+            raise ValueError("A new line needs a description.")
+        return self
 
 
 class EditNoticeLinesRequest(BaseModel):
@@ -331,7 +375,7 @@ class ResendRequest(BaseModel):
     is used. The stored email_to is never overwritten by a resend.
     """
 
-    to: list[str] | None = None
+    to: list[EmailStr] | None = Field(default=None, min_length=1, max_length=20)
 
 
 class NoticeSendRecord(BaseModel):
@@ -354,7 +398,7 @@ class SyncFromParkingResult(BaseModel):
 
     period_year: int
     period_month: int
-    # Draft notices created or rebuilt from parking (a hand-edited draft is left untouched).
+    # Draft notices created or rebuilt from parking (a hand-edited one keeps staff's lines).
     drafts_synced: int
     # Sent/approved notices that now differ from parking and got a new proposed correction.
     corrections_created: int
@@ -362,6 +406,54 @@ class SyncFromParkingResult(BaseModel):
     corrections_updated: int
     # Sent/approved notices that still match parking exactly; left untouched.
     unchanged: int
+    # Hand-edited notices, and open corrections staff made, left alone (not compared).
+    skipped_manual: int = 0
+
+
+class SyncPreviewChange(BaseModel):
+    """One line Sync would add, drop or price anew (amounts include VAT). "orphan": a line
+    staff set by hand whose vehicle, card or lease is gone, still charged as they set it."""
+
+    kind: Literal["added", "removed", "changed", "orphan"]
+    description: str
+    before: int | None = None
+    after: int | None = None
+
+
+class SyncPreviewNotice(BaseModel):
+    """What Sync would do to one company's notice (BeBee, 13 Dec 2026).
+
+    action: "update_draft" (the draft changes in place), "new_correction" or
+    "update_correction" (a sent or approved notice gets a correction to approve),
+    "new_notice" (a company with no notice yet), "drop_correction" (today's data matches
+    the notice again, so Sync removes the correction it made earlier).
+    """
+
+    notice_id: uuid.UUID | None = None
+    notice_number: str | None = None
+    company_name: str
+    status: str | None = None
+    action: Literal[
+        "update_draft", "new_correction", "update_correction", "new_notice", "drop_correction"
+    ]
+    hand_edited: bool = False
+    # Lines staff set or added by hand that the new version keeps as they are.
+    kept_hand_set: int = 0
+    total_before: int = 0
+    total_after: int = 0
+    # Rate cards that are missing: those lines are left out and the notice is held.
+    missing_rates: list[str] = []
+    changes: list[SyncPreviewChange] = []
+
+
+class SyncPreview(BaseModel):
+    """What "Sync from parking" would change in a month, read before it runs."""
+
+    period_year: int
+    period_month: int
+    notices: list[SyncPreviewNotice]
+    # Notices Sync leaves alone: a correction staff made is open on them.
+    skipped: list[str] = []
 
 
 class NoticeDriftResult(BaseModel):
@@ -373,6 +465,9 @@ class NoticeDriftResult(BaseModel):
     """
 
     out_of_sync: list[uuid.UUID]
+    # Approved/sent/failed notices with hand-edited lines (also listed in out_of_sync when
+    # Sync would make a new version around staff's edits).
+    hand_edited: list[uuid.UUID] = []
 
 
 # ---------------------------------------------------------------------------

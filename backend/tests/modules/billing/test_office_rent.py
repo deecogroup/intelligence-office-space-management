@@ -235,6 +235,7 @@ def test_invoice_lines_use_the_vietnamese_text_and_add_up() -> None:
         def __init__(self, description, amount, vat):
             self.description, self.amount, self.vat_amount = description, amount, vat
             self.total, self.vat_rate = amount + vat, Decimal("0.10")
+            self.line_type, self.vehicle_type, self.billing_unit = "office_rent", None, None
 
     office = [
         Stored(
@@ -244,7 +245,7 @@ def test_invoice_lines_use_the_vietnamese_text_and_add_up() -> None:
         ),
         Stored("Service charge: Room 3.02 / Phí quản lý: Phòng 3.02", 2_125_000, 212_500),
     ]
-    invoice, totals = billing._build_invoice_lines([], [], 2026, 12, office_lines=office)
+    invoice, totals = billing._build_invoice_lines_from_notice(office, 2026, 12)
     assert [line[0] for line in invoice] == [
         "Tiền thuê văn phòng: Phòng 3.02 (…)",
         "Phí quản lý: Phòng 3.02",

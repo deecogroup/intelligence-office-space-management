@@ -41,6 +41,7 @@ from deeco.modules.billing.schemas import (
     SendReadyRequest,
     SendReadyResult,
     SyncFromParkingResult,
+    SyncPreview,
 )
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
@@ -170,6 +171,19 @@ def sync_from_parking(
     return result
 
 
+@router.get("/notices/sync-preview", response_model=SyncPreview)
+def sync_preview(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    year: Annotated[int, Query(ge=2000, le=9999)],
+    month: Annotated[int, Query(ge=1, le=12)],
+):
+    """Read-only: what Sync from parking would change in the month, notice by notice, so
+    staff see it before they confirm. A hand-edited notice keeps staff's lines."""
+    return service.sync_preview(session, tenant_id, year, month)
+
+
 @router.get("/notices/out-of-sync", response_model=NoticeDriftResult)
 def notices_out_of_sync(
     tenant_id: TenantIdDep,
@@ -180,8 +194,10 @@ def notices_out_of_sync(
 ):
     """Read-only: ids of sent/approved notices in the month that no longer match current data
     (parking, rates or VAT changed). The notices list uses this to flag "out of sync" rows."""
-    ids = service.notices_out_of_sync(session, tenant_id, year, month)
-    return NoticeDriftResult(out_of_sync=ids)
+    return NoticeDriftResult(
+        out_of_sync=service.notices_out_of_sync(session, tenant_id, year, month),
+        hand_edited=service.hand_edited_notices(session, tenant_id, year, month),
+    )
 
 
 @router.get("/notices/export")
@@ -192,14 +208,29 @@ def export_notices(
     year: Annotated[int, Query(ge=2000, le=9999)],
     month: Annotated[int, Query(ge=1, le=12)],
     company_id: Annotated[uuid.UUID | None, Query()] = None,
+    status: Annotated[
+        str, Query(pattern="^(" + "|".join(service.EXPORT_STATUS_FILTERS) + ")$")
+    ] = "all",
+    number: Annotated[str | None, Query(max_length=40)] = None,
 ):
-    """Export the monthly parking registration list as an XLSX file in BeBee's template."""
-    content = service.export_monthly_list(session, tenant_id, year, month, company_id)
-    filename = f"danh_sach_dang_ky_dau_xe_thang_{month:02d}_{year}.xlsx"
+    """Export the month's notices as an XLSX file in BeBee's template: the notices the list
+    shows for the same month, status filter, search and company."""
+    content = service.export_monthly_list(
+        session, tenant_id, year, month, company_id, status, number
+    )
+    from urllib.parse import quote
+
+    filename = service.export_filename(session, tenant_id, year, month, company_id, status)
+    # An ASCII name for old clients, the full (Vietnamese) one in filename*.
+    plain = filename.encode("ascii", "ignore").decode() or "bang_ke_phi.xlsx"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(filename)}"
+            )
+        },
     )
 
 
@@ -353,17 +384,68 @@ def resend_notice(
     the recipient list for this resend only; the stored email_to is never changed.
     """
     account, adapter = _sender(request, session, tenant_id)
-    result = service.resend_notice(
-        session,
-        tenant_id,
-        notice_id,
-        to_override=data.to,
-        account=account,
-        adapter=adapter,
-        actor=user.id,
-    )
+    try:
+        result = service.resend_notice(
+            session,
+            tenant_id,
+            notice_id,
+            to_override=[str(address) for address in data.to] if data.to else None,
+            account=account,
+            adapter=adapter,
+            actor=user.id,
+        )
+    except service.ResendFailed:
+        # Keep the failed attempt in the send history (and its audit entry), then refuse.
+        session.commit()
+        raise
     session.commit()
     return result
+
+
+def _pdf(content: bytes, filename: str, download: bool) -> Response:
+    from urllib.parse import quote
+
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(filename)}"},
+    )
+
+
+@router.get("/notices/{notice_id}/invoice.pdf")
+def notice_invoice_pdf(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    download: bool = False,
+):
+    """The PAYMENT REQUEST invoice of a notice, as emailed: built from the stored lines with
+    the notice's own invoice and due dates, so it can be viewed or reprinted any time."""
+    notice = service.get_notice(session, tenant_id, notice_id)
+    _, name = service.notice_pdf_filenames(
+        notice.company_name, notice.period_year, notice.period_month
+    )
+    content = service.build_notice_invoice_pdf(session, tenant_id, notice_id)
+    return _pdf(content, f"{notice.notice_number or 'notice'} - {name}", download)
+
+
+@router.get("/notices/{notice_id}/vehicle-list.pdf")
+def notice_vehicle_list_pdf(
+    notice_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    download: bool = False,
+):
+    """The vehicle list of a notice, as emailed: the vehicles its stored lines charge."""
+    notice = service.get_notice(session, tenant_id, notice_id)
+    name, _ = service.notice_pdf_filenames(
+        notice.company_name, notice.period_year, notice.period_month
+    )
+    content = service.build_notice_vehicle_list_pdf(session, tenant_id, notice_id)
+    return _pdf(content, f"{notice.notice_number or 'notice'} - {name}", download)
 
 
 @router.get("/notices/{notice_id}/sends", response_model=list[NoticeSendRecord])

@@ -41,8 +41,8 @@ def _money(value: int) -> str:
 
 
 def _money_vnd(value: int) -> str:
-    """Invoice style: 2750000 → 2.750.000,0 VND."""
-    return f"{value:,}".replace(",", ".") + ",0 VND"
+    """Invoice style: 2750000 → 2.750.000 VND. VND has no sub-unit, so no ",0"."""
+    return f"{value:,}".replace(",", ".") + " VND"
 
 
 # ---------------------------------------------------------------------------
@@ -69,10 +69,11 @@ LIST_WIDTHS = [4, 7, 16, 11, 7, 10, 9, 9, 9, 7, 10, 11, 13]
 RULES_TITLE = "QUY ĐỊNH ĐĂNG KÝ / HUỶ THẺ XE"
 RULES = [
     "1. Đăng ký thẻ xe 01 ngày trước ngày bắt đầu.",
-    "2. Đăng ký trước ngày 15 của tháng được tính tròn 01 tháng. Đăng ký sau ngày 15 của "
-    "tháng được tính 0,5 tháng.",
-    "3. Huỷ xe trước ngày 15 của tháng sẽ được tính 0,5 tháng. Huỷ xe sau ngày 15 của tháng "
-    "sẽ được tính tròn 01 tháng.",
+    # Matches billing.service.fee_basis: the 15th itself is charged half on both sides.
+    "2. Bắt đầu gửi xe trước ngày 15 của tháng được tính tròn 01 tháng. Bắt đầu từ ngày 15 "
+    "trở đi được tính 0,5 tháng.",
+    "3. Huỷ xe (ngày kết thúc) từ ngày 15 trở về trước được tính 0,5 tháng. Huỷ xe sau ngày "
+    "15 của tháng được tính tròn 01 tháng.",
     "4. Tất cả thẻ mới được bảo hành 06 tháng đối với lỗi kỹ thuật của chip thẻ, áp dụng trong "
     "trường hợp chip không thể đọc được trên hệ thống và thẻ không có dấu hiệu nứt, gãy, cong, "
     "méo, biến dạng hoặc bị ảnh hưởng bởi các tác động từ môi trường như nước, độ ẩm, hoá chất "
@@ -82,13 +83,26 @@ RULES = [
     "quá trình sử dụng không do lỗi của chip trong thẻ: 120.000 VNĐ / thẻ.",
 ]
 
-INV_HEADERS = ["Description", "Quantity", "Unit Price", "VAT", "Amount after VAT"]
-INV_WIDTHS = [48, 11, 17, 7, 17]
+# No unit price (BeBee, 12 Dec 2026): a parking or card row holds lines at several prices.
+INV_HEADERS = ["Description", "Quantity", "Amount (excl. VAT)", "VAT (%)", "Total (incl. VAT)"]
+INV_WIDTHS = [46, 10, 19, 7, 18]
 
 
 # ---------------------------------------------------------------------------
 # Data holders — passed pre-formatted from service.py (renderers are dumb)
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CardFeeRow:
+    """One card replacement at the top of the vehicle list PDF, pre-formatted."""
+
+    replaced_on: str  # e.g. "12/12/2026"
+    reason: str  # "Mất thẻ" or "Thẻ hỏng"
+    cards: str  # "BV007 → 0012"
+    member_name: str
+    plate: str
+    amount: str  # before VAT, e.g. "120.000"
 
 
 @dataclass(frozen=True)
@@ -147,8 +161,14 @@ def render_parking_vehicle_list_pdf(
     scooter_factor: float,
     car_factor: float,
     company_fee: int,
+    card_fees: list[CardFeeRow] | None = None,
+    card_fee_total: int = 0,
 ) -> bytes:
     """Render the BIZONE-style monthly vehicle list as a landscape-A4 PDF.
+
+    Card replacements of the month (`card_fees`), when there are any, come first: one row per
+    card with its total before VAT, so the customer sees which cards the fee is for (the
+    invoice prints them as one line).
 
     Layout ported verbatim from the approved preview_pdfs.render_vehicle_list_pdf().
     All display data must be pre-formatted by the caller (service.py).
@@ -224,6 +244,58 @@ def render_parking_vehicle_list_pdf(
             ]
         )
     )
+
+    # --- Card replacements (top): one row per card + TỔNG ---
+    card_table = None
+    if card_fees:
+        card_rows: list[list] = [
+            [
+                Paragraph(t, head)
+                for t in (
+                    "STT<br/>No.",
+                    "Ngày<br/>Date",
+                    "Lý do<br/>Reason",
+                    "Thẻ cũ → thẻ mới<br/>Old → new card",
+                    "Chủ xe<br/>Owner",
+                    "Biển số<br/>Plate",
+                    "Thành tiền (trước VAT)<br/>Amount",
+                )
+            ]
+        ]
+        for idx, c in enumerate(card_fees, 1):
+            card_rows.append(
+                [
+                    Paragraph(str(idx), cell_c),
+                    Paragraph(c.replaced_on, cell_c),
+                    Paragraph(c.reason, cell_c),
+                    Paragraph(c.cards, cell_c),
+                    Paragraph(c.member_name, cell),
+                    Paragraph(c.plate, cell_c),
+                    Paragraph(c.amount, cell_r),
+                ]
+            )
+        card_rows.append(
+            [Paragraph("TỔNG", head)]
+            + [Paragraph("", cell)] * 5
+            + [Paragraph(_money(card_fee_total), tot_r)]
+        )
+        card_last = len(card_rows) - 1
+        widths = [0.05, 0.1, 0.1, 0.17, 0.25, 0.15, 0.18]
+        card_table = Table(card_rows, colWidths=[usable * w for w in widths], repeatRows=1)
+        card_table.setStyle(
+            TableStyle(
+                [
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#888888")),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+                    ("SPAN", (0, card_last), (5, card_last)),
+                    ("BACKGROUND", (0, card_last), (-1, card_last), NAVY),
+                    ("ALIGN", (0, card_last), (5, card_last), "RIGHT"),
+                ]
+            )
+        )
 
     # --- Main table: one header row + one row per vehicle + TỔNG footer ---
     body: list[list] = [[Paragraph(f"{vi}<br/>{en}", head) for vi, en in LIST_HEADERS]]
@@ -322,6 +394,18 @@ def render_parking_vehicle_list_pdf(
             info,
         ),
         Spacer(1, 6),
+        *(
+            [
+                Paragraph(f"<b>PHÍ CẤP LẠI THẺ XE</b> ({len(card_fees)} thẻ)", info),
+                Spacer(1, 3),
+                card_table,
+                Spacer(1, 10),
+                Paragraph("<b>PHÍ GỬI XE</b>", info),
+                Spacer(1, 3),
+            ]
+            if card_table is not None
+            else []
+        ),
         sum_table,
         Spacer(1, 8),
         table,
@@ -360,11 +444,12 @@ def render_payment_request_pdf(
         buyer_address:  Customer billing address.
         buyer_tax:      Customer tax code.
         invoice_number: The notice's notice_number, used as the PDF document title.
-        invoice_date:   First day of the month after the billing month, pre-formatted.
-        due_date:       10th of that same month, pre-formatted.
+        invoice_date:   The notice's invoice date (fixed at its first send), pre-formatted.
+        due_date:       Invoice date + 9 days, pre-formatted.
         lines:          One tuple per invoice line; each is
                         (description, qty, unit_price, vat_pct, amount, vat_amount, total).
-        totals:         Aggregated totals dict; all values are integers (VND).
+        totals:         Aggregated totals dict; all values are integers (VND). VAT is
+                        `vat_by_rate` ({percent: amount}), or vat8 / vat10.
         issuer:         Fixed BeBee billing entity from config (RIGHT header block).
         bank:           Bank and payee details for the footer.
     """
@@ -430,8 +515,11 @@ def render_payment_request_pdf(
         Spacer(1, 6),
         Paragraph(left_html, block),
     ]
-    # MIDDLE = invoice date + due date only.
-    meta_html = f"<b>Invoice Date</b><br/>{invoice_date}<br/><br/><b>Due Date</b><br/>{due_date}"
+    # MIDDLE = notice number, invoice date and due date.
+    meta_html = (
+        f"<b>Notice No.</b><br/>{invoice_number}<br/><br/>"
+        f"<b>Invoice Date</b><br/>{invoice_date}<br/><br/><b>Due Date</b><br/>{due_date}"
+    )
     # RIGHT = BeBee's fixed billing entity from config.
     right_html = f"{issuer.name}<br/>{issuer.address}<br/>{issuer.city}<br/>{issuer.tax}"
     header = Table(
@@ -453,13 +541,13 @@ def render_payment_request_pdf(
     # --- Line table: header underline + thin row rules, no vertical lines ---
     header_row = [Paragraph(INV_HEADERS[0], head)] + [Paragraph(h, head_r) for h in INV_HEADERS[1:]]
     body: list[list] = [header_row]
-    for desc, qty, unit_price, vat_pct, _amount, _vat, _tot in lines:
-        # Last column is now "Amount after VAT" (VAT-inclusive total), not the pre-VAT amount.
+    for desc, qty, _unit_price, vat_pct, amount, _vat, _tot in lines:
+        # The amount before VAT, the VAT percent, then the VAT-inclusive total.
         body.append(
             [
                 Paragraph(desc, cell),
                 Paragraph(str(qty), cell_r),
-                Paragraph(_money_vnd(unit_price), cell_r),
+                Paragraph(_money_vnd(amount), cell_r),
                 Paragraph(str(vat_pct), cell_r),
                 Paragraph(_money_vnd(_tot), cell_r),
             ]
@@ -493,15 +581,23 @@ def render_payment_request_pdf(
         )
         return [Paragraph(label_text, s), Paragraph(_money_vnd(amt), s)]
 
+    # One VAT row per rate the lines use (`vat_by_rate`); older callers pass vat8 / vat10.
+    vat_by_rate = totals.get("vat_by_rate") or {
+        8: totals.get("vat8", 0),
+        10: totals.get("vat10", 0),
+    }
+    vat_rows = [_trow(f"TOTAL VAT {pct:.2f} %", amt) for pct, amt in sorted(vat_by_rate.items())]
+    if not vat_rows:
+        vat_rows = [_trow("TOTAL VAT", 0)]
     totals_rows = [
         _trow("Subtotal", totals["subtotal"]),
         _trow("Discount", totals["discount"]),
         _trow("Taxable Amount", totals["taxable"]),
-        _trow("TOTAL VAT 8.00 %", totals["vat8"]),
-        _trow("TOTAL VAT 10.00 %", totals["vat10"]),
+        *vat_rows,
         _trow("TOTAL VND", totals["total"], bold=True),
         _trow("Amount Due VND", totals["due"], bold=True),
     ]
+    total_row = 3 + len(vat_rows)
     totals_table = Table(totals_rows, colWidths=[usable * 0.34, usable * 0.28])
     totals_table.hAlign = "RIGHT"
     totals_table.setStyle(
@@ -511,7 +607,7 @@ def render_payment_request_pdf(
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 2),
                 ("LINEABOVE", (0, 3), (-1, 3), 0.5, colors.HexColor("#bbbbbb")),  # above VAT
-                ("LINEABOVE", (0, 5), (-1, 5), 0.8, colors.HexColor("#333333")),  # above TOTAL
+                ("LINEABOVE", (0, total_row), (-1, total_row), 0.8, colors.HexColor("#333333")),
             ]
         )
     )

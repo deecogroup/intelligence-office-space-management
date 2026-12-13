@@ -64,18 +64,19 @@ class TestExportEndpoint:
         assert r.status_code == 200
         assert "spreadsheetml" in r.headers["content-type"]
         assert "attachment" in r.headers["content-disposition"]
-        assert "danh_sach_dang_ky_dau_xe_thang_11_2026.xlsx" in r.headers["content-disposition"]
+        assert "bang_ke_phi_2026_11.xlsx" in r.headers["content-disposition"]
 
     def test_title_row(self, priced: TestClient):
         rows = _load(_export(priced))
-        assert "DANH SÁCH ĐĂNG KÝ ĐẬU XE THÁNG 11/2026" in str(rows[0][0])
+        assert "BẢNG KÊ PHÍ THÁNG 11/2026" in str(rows[0][0])
+        assert "Trạng thái: Tất cả phiếu (bản mới nhất)" in str(rows[1][0])
 
     def test_header_columns(self, priced: TestClient):
         rows = _load(_export(priced))
         hdr = rows[2]  # header row 3 (0-indexed=2)
         assert hdr[0] == "STT"
-        assert hdr[1] == "Tên CTY"
-        assert hdr[4] == "Số xe"
+        assert hdr[3] == "Tên CTY"
+        assert hdr[7] == "Số xe"
 
     def test_has_data_rows(self, priced: TestClient):
         rows = _load(_export(priced))
@@ -91,10 +92,10 @@ class TestExportEndpoint:
         rows = _load(_export(priced))
         data_rows = [r for r in rows[4:] if r[0] and str(r[0]).isdigit()]
         tong = [r for r in rows if r[0] == "TỔNG"][0]
-        expected_amount = sum(r[12] for r in data_rows if isinstance(r[12], (int, float)))
-        expected_total = sum(r[14] for r in data_rows if isinstance(r[14], (int, float)))
-        assert tong[12] == expected_amount
-        assert tong[14] == expected_total
+        expected_amount = sum(r[15] for r in data_rows if isinstance(r[15], (int, float)))
+        expected_total = sum(r[18] for r in data_rows if isinstance(r[18], (int, float)))
+        assert tong[15] == expected_amount
+        assert tong[18] == expected_total
 
     def test_scooter_full_month_amounts(self, priced: TestClient):
         """A full-month scooter should cost 250,000 + 25,000 VAT = 275,000."""
@@ -104,14 +105,14 @@ class TestExportEndpoint:
             for r in rows[4:]
             if r[0]
             and str(r[0]).isdigit()
-            and r[7] == "✓"  # scooter column
-            and r[10] == "✓"  # full month column
+            and r[10] == "✓"  # scooter column
+            and r[13] == "✓"  # full month column
         ]
         if scooter_full:
             row = scooter_full[0]
-            assert row[12] == 250000
-            assert row[13] == 25000
-            assert row[14] == 275000
+            assert row[15] == 250000
+            assert row[17] == 25000
+            assert row[18] == 275000
 
     def test_car_full_month_amounts(self, priced: TestClient):
         """A full-month car should cost 1,200,000 + 120,000 VAT = 1,320,000."""
@@ -121,20 +122,20 @@ class TestExportEndpoint:
             for r in rows[4:]
             if r[0]
             and str(r[0]).isdigit()
-            and r[6] == "✓"  # car column
-            and r[10] == "✓"  # full month column
+            and r[9] == "✓"  # car column
+            and r[13] == "✓"  # full month column
         ]
         if car_full:
             row = car_full[0]
-            assert row[12] == 1200000
-            assert row[13] == 120000
-            assert row[14] == 1320000
+            assert row[15] == 1200000
+            assert row[17] == 120000
+            assert row[18] == 1320000
 
     def test_missing_rate_shows_note(self, seeded: TestClient):
         """When a rate is not set, the note column shows Vietnamese label."""
         _set_rates(seeded, SCOOTER_RATES)
         rows = _load(_export(seeded))
-        notes = [r[15] for r in rows[4:] if r[0] and str(r[0]).isdigit() and r[15]]
+        notes = [r[20] for r in rows[4:] if r[0] and str(r[0]).isdigit() and r[20]]
         assert any("Chưa có giá" in str(n) for n in notes)
 
     def test_empty_month(self, priced: TestClient):
@@ -142,7 +143,7 @@ class TestExportEndpoint:
         rows = _load(_export(priced, year=2020, month=1))
         tong = [r for r in rows if r[0] == "TỔNG"]
         assert len(tong) == 1
-        assert tong[0][12] == 0
+        assert tong[0][15] == 0
 
     def test_bad_month_422(self, priced: TestClient):
         r = _export(priced, year=2026, month=13)
@@ -151,3 +152,63 @@ class TestExportEndpoint:
     def test_requires_auth(self, seeded: TestClient):
         r = seeded.get(f"{API}/notices/export", params={"year": 2026, "month": 11})
         assert r.status_code in (401, 422)
+
+
+class TestExportFilters:
+    """The export holds what the notice list shows: status filter and search (US-20)."""
+
+    def _generate(self, client: TestClient) -> None:
+        r = client.post(
+            f"{API}/notices/generate",
+            json={"period_year": 2026, "period_month": 11},
+            headers=HEADERS,
+        )
+        assert r.is_success
+
+    def test_status_filter_names_the_file_and_the_scope(self, priced: TestClient):
+        self._generate(priced)
+        r = priced.get(
+            f"{API}/notices/export",
+            params={"year": 2026, "month": 11, "status": "sent_unpaid"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 200
+        assert "bang_ke_phi_2026_11_sent_unpaid.xlsx" in r.headers["content-disposition"]
+        rows = _load(r)
+        assert "Đã gửi, chưa thanh toán" in str(rows[1][0])
+        assert not [x for x in rows[4:] if isinstance(x[0], int)]  # nothing sent yet
+
+    def test_drafts_end_with_a_total_per_notice(self, priced: TestClient):
+        self._generate(priced)
+        rows = _load(
+            priced.get(
+                f"{API}/notices/export",
+                params={"year": 2026, "month": 11, "status": "ready"},
+                headers=HEADERS,
+            )
+        )
+        data = [x for x in rows[4:] if isinstance(x[0], int)]
+        assert data and all(x[2] == "Nháp" for x in data)
+        subtotals = [x for x in rows if str(x[1] or "").startswith("Cộng ")]
+        assert len(subtotals) == len({x[1] for x in data})
+        assert sum(x[18] for x in subtotals) == next(x for x in rows if x[0] == "TỔNG")[18]
+
+    def test_number_search_keeps_matching_notices_only(self, priced: TestClient):
+        self._generate(priced)
+        rows = _load(
+            priced.get(
+                f"{API}/notices/export",
+                params={"year": 2026, "month": 11, "number": "BEE-1999"},
+                headers=HEADERS,
+            )
+        )
+        assert "Số phiếu:" in str(rows[1][0])
+        assert not [x for x in rows[4:] if isinstance(x[0], int)]
+
+    def test_unknown_status_is_refused(self, priced: TestClient):
+        r = priced.get(
+            f"{API}/notices/export",
+            params={"year": 2026, "month": 11, "status": "everything"},
+            headers=HEADERS,
+        )
+        assert r.status_code == 422

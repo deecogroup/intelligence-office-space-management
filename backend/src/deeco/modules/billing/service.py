@@ -1,11 +1,12 @@
 """Billing service: calculation helpers and notice management for US-20."""
 
 import logging
+import re
 import uuid
 from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Literal
 
@@ -42,6 +43,9 @@ from deeco.modules.billing.schemas import (
     SendQuota,
     SendReadyResult,
     SyncFromParkingResult,
+    SyncPreview,
+    SyncPreviewChange,
+    SyncPreviewNotice,
 )
 
 if TYPE_CHECKING:
@@ -234,31 +238,89 @@ def upsert_rate_card(
 # ---------------------------------------------------------------------------
 
 
-def _next_notice_number(session: Session, tenant_id: uuid.UUID, year: int, month: int) -> str:
-    """Return the next sequential notice number for this tenant / year / month.
+# Vietnam has no daylight saving: a fixed UTC+7 needs no time zone database.
+VN_TZ = timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh")
+# Days from the invoice date to the due date (10-day inclusive window: 1st -> 10th).
+DUE_DAYS = 9
 
-    Format: BEE-{year}-{month:02d}-{seq:03d}. The sequence is based on how many
-    notices already exist for this period so it is gap-free within a generation run.
-    Idempotent when called in the same transaction before the notices are committed.
+
+def vn_date(moment: datetime) -> date:
+    """The Vietnam calendar date of a moment (stored moments are UTC)."""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(VN_TZ).date()
+
+
+def vn_today() -> date:
+    return datetime.now(VN_TZ).date()
+
+
+def _issue_dates(notice: Notice) -> tuple[date | None, date | None]:
+    """Invoice date and due date. Fixed when the notice is first sent (`issued_on`, `due_on`,
+    migration 0045); before that, None."""
+    if notice.issued_on is not None:
+        return notice.issued_on, notice.due_on or notice.issued_on + timedelta(days=DUE_DAYS)
+    if notice.sent_at is not None:  # sent before migration 0045 and not backfilled
+        issued = vn_date(notice.sent_at)
+        return issued, issued + timedelta(days=DUE_DAYS)
+    return None, None
+
+
+def _lock_numbering(session: Session, tenant_id: uuid.UUID, key: str) -> None:
+    """Hold a transaction-scoped lock on one numbering sequence (PostgreSQL), so two
+    "Make notices" or corrections at once cannot take the same number. The unique index on
+    (tenant_id, notice_number) is the backstop."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"{tenant_id}:{key}"))))
+
+
+def _next_notice_number(session: Session, tenant_id: uuid.UUID, year: int, month: int) -> str:
+    """Return the next notice number for this tenant / year / month: BEE-2026-11-008.
+
+    One more than the highest regular number of the period. Corrections (BEE-2026-11-001-C1)
+    do not count, so they no longer push the next regular number up and leave gaps; a number
+    is never taken twice (lock and unique index).
     """
-    count = (
-        session.scalar(
-            select(func.count()).where(
-                Notice.tenant_id == tenant_id,
-                Notice.period_year == year,
-                Notice.period_month == month,
-            )
+    prefix = f"BEE-{year}-{month:02d}-"
+    _lock_numbering(session, tenant_id, prefix)
+    numbers = session.scalars(
+        select(Notice.notice_number).where(
+            Notice.tenant_id == tenant_id,
+            Notice.period_year == year,
+            Notice.period_month == month,
+            Notice.notice_number.like(f"{prefix}%"),
         )
-        or 0
-    )
-    return f"BEE-{year}-{month:02d}-{count + 1:03d}"
+    ).all()
+    seqs = [int(n[len(prefix) :]) for n in numbers if n and n[len(prefix) :].isdigit()]
+    return f"{prefix}{max(seqs, default=0) + 1:03d}"
+
+
+def _correction_number(session: Session, tenant_id: uuid.UUID, notice: Notice) -> str:
+    """Number of a new correction of `notice`: the root number with the next -Cn
+    (BEE-2026-11-001-C2 when C1 exists), also for a correction of a correction, which used
+    to come out as BEE-2026-11-001-C1-C1."""
+    root = re.sub(r"(-C\d+)+$", "", notice.notice_number or "")
+    _lock_numbering(session, tenant_id, root)
+    numbers = session.scalars(
+        select(Notice.notice_number).where(
+            Notice.tenant_id == tenant_id, Notice.notice_number.like(f"{root}-C%")
+        )
+    ).all()
+    pattern = re.compile(re.escape(root) + r"-C(\d+)")
+    seqs = [int(m.group(1)) for n in numbers if n and (m := pattern.fullmatch(n))]
+    return f"{root}-C{max(seqs, default=0) + 1}"
 
 
 def _notice_to_read(notice: Notice) -> NoticeRead:
-    # issue_date is the calendar date the notice was sent; due_date is 9 days later so the
-    # 10-day window is inclusive (sent on the 1st → due on the 10th = 1st + 9 days).
-    issue_date: date | None = notice.sent_at.date() if notice.sent_at else None
-    due_date: date | None = issue_date + timedelta(days=9) if issue_date else None
+    # Invoice date and due date, fixed at the first send (Vietnam date); due 9 days later so
+    # the 10-day window is inclusive (sent on the 1st → due on the 10th).
+    issue_date, due_date = _issue_dates(notice)
+    overdue = (
+        notice.status == "sent"
+        and notice.paid_at is None
+        and due_date is not None
+        and vn_today() > due_date
+    )
     snapshot = notice.input_snapshot or {}
     return NoticeRead(
         id=notice.id,
@@ -281,6 +343,7 @@ def _notice_to_read(notice: Notice) -> NoticeRead:
         due_date=due_date,
         paid_at=notice.paid_at,
         manually_adjusted=bool(snapshot.get("manual_adjusted", False)),
+        overdue=overdue,
     )
 
 
@@ -338,31 +401,65 @@ def _rate_label(key: str) -> str:
 def _with_replacements(
     session: Session, tenant_id: uuid.UUID, reads: list[NoticeRead]
 ) -> list[NoticeRead]:
-    """Fill "Replaced by ..." on notices an approved correction replaced (US-14)."""
+    """Link corrections and the notices they replace (US-14, DC-61 review 4.3 and 4.4).
+
+    A superseded notice gets "Replaced by ..." and whether that correction has been sent
+    (accounting's approval supersedes the old notice, but the customer holds the old one
+    until the correction goes out). A correction gets the replaced notice's number, total
+    and paid date, so staff see the difference and that the old amount was already paid.
+    """
     ids = [r.id for r in reads if r.status == "superseded"]
-    if not ids:
-        return reads
-    replacements = {
-        old_id: (new_id, number)
-        for new_id, number, old_id in session.execute(
-            select(Notice.id, Notice.notice_number, Notice.corrects_notice_id).where(
-                Notice.tenant_id == tenant_id,
-                Notice.corrects_notice_id.in_(ids),
-                Notice.status.not_in(("proposed", "superseded")),
+    replacements = (
+        {
+            old_id: (new_id, number, status)
+            for new_id, number, old_id, status in session.execute(
+                select(
+                    Notice.id, Notice.notice_number, Notice.corrects_notice_id, Notice.status
+                ).where(
+                    Notice.tenant_id == tenant_id,
+                    Notice.corrects_notice_id.in_(ids),
+                    Notice.status.not_in(("proposed", "superseded")),
+                )
             )
+        }
+        if ids
+        else {}
+    )
+    old_ids = {r.corrects_notice_id for r in reads if r.corrects_notice_id}
+    originals = {}
+    if old_ids:
+        totals = dict(
+            session.execute(
+                select(NoticeLine.notice_id, func.sum(NoticeLine.total))
+                .where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id.in_(old_ids))
+                .group_by(NoticeLine.notice_id)
+            ).all()
         )
-    }
-    return [
-        r.model_copy(
-            update={
-                "replaced_by_notice_id": replacements[r.id][0],
-                "replaced_by_notice_number": replacements[r.id][1],
+        originals = {
+            n.id: (n.notice_number, Decimal(totals.get(n.id) or 0), n.paid_at)
+            for n in session.scalars(
+                select(Notice).where(Notice.tenant_id == tenant_id, Notice.id.in_(old_ids))
+            )
+        }
+    out = []
+    for r in reads:
+        update: dict = {}
+        if r.id in replacements:
+            new_id, number, status = replacements[r.id]
+            update |= {
+                "replaced_by_notice_id": new_id,
+                "replaced_by_notice_number": number,
+                "replacement_sent": status == "sent",
             }
-        )
-        if r.id in replacements
-        else r
-        for r in reads
-    ]
+        if r.corrects_notice_id in originals:
+            number, total, paid_at = originals[r.corrects_notice_id]
+            update |= {
+                "replaces_notice_number": number,
+                "replaces_total": total,
+                "replaces_paid_at": paid_at,
+            }
+        out.append(r.model_copy(update=update) if update else r)
+    return out
 
 
 def _line_to_read(line: NoticeLine) -> NoticeLineRead:
@@ -376,7 +473,37 @@ def _line_to_read(line: NoticeLine) -> NoticeLineRead:
         vat_rate=line.vat_rate,
         vat_amount=line.vat_amount,
         total=line.total,
+        source_id=line.source_id,
+        details=line.details,
     )
+
+
+def _ordered_lines(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> list:
+    """A notice's lines in the order they were made (`position`; lines of one notice share
+    one created_at, so ordering by it alone was random)."""
+    return list(
+        session.scalars(
+            select(NoticeLine)
+            .where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id)
+            .order_by(
+                NoticeLine.position.is_(None),
+                NoticeLine.position,
+                NoticeLine.created_at,
+                NoticeLine.description,
+                NoticeLine.id,
+            )
+        ).all()
+    )
+
+
+def _next_position(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> int:
+    session.flush()
+    top = session.scalar(
+        select(func.max(NoticeLine.position)).where(
+            NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id
+        )
+    )
+    return (top or 0) + 1
 
 
 def _get_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> Notice:
@@ -399,6 +526,8 @@ def generate_notices(
     year: int,
     month: int,
     actor: str,
+    *,
+    keep_hand_edits: bool = False,
 ) -> list[NoticeRead]:
     """Generate draft payment notices for all companies with activity in year/month.
 
@@ -406,11 +535,17 @@ def generate_notices(
     corrected is skipped. A draft's lines are made again from today's allocations, card
     fees and rates (same notice and number), so fixing the source data or setting a missing
     rate and generating again corrects or completes it; a draft is returned only when its
-    lines or snapshot changed. Lines are never edited by hand (DC-61 decision 13).
+    lines or snapshot changed. Staff may edit a draft's lines by hand (decision 13, amended).
     A line whose rate card is missing is not made; the notice records the rate in
     `input_snapshot["missing_rates"]` and is held (approve refuses it).
-    Same-month allocations (start and end both in the period) are flagged with a
-    warning and excluded from automatic calculation; staff review them manually.
+    A space held for part of one month only (start and end both in the period) is billed
+    like any other: half a month when it starts on or after the 15th or ends on or before
+    the 15th (`fee_basis`), so a stay of a few days is usually half a month. Its line says
+    so ("đăng ký trong tháng") so staff can check it before approving (DC-61 review 6.3).
+    Lines a hand edit added or changed (`manual_adjusted`) are kept: such a draft is not
+    made again (decision 13, as amended 10 Dec 2026). Sync passes `keep_hand_edits`: a
+    hand-edited draft is then made again around staff's edits (`_plan_around_hand_edits`,
+    BeBee, 13 Dec 2026).
 
     Calls parking.service for allocations and card fees; calls directory.service
     for company email addresses. Never queries those modules' tables directly.
@@ -468,6 +603,7 @@ def generate_notices(
     billing_vat = _billing_vat_rate(session, tenant_id)
 
     created: list[Notice] = []
+    month_data: _MonthData | None = None  # loaded once, for a hand-edited draft
     for company_id in sorted(all_company_ids, key=lambda c: companies[c].name.lower()):
         # Look for the in-force notice: not proposed (pending correction) and not superseded.
         # This prevents skipping a company whose only notices are proposed/superseded, and
@@ -487,9 +623,42 @@ def generate_notices(
                 # Not approved yet (US-20): make the lines again from today's allocations,
                 # card fees and rates. This is how a draft is corrected (staff fix the
                 # source data, never a line) and how a held notice is completed.
-                # Exception: a manually-adjusted draft is not regenerated (A2 edits are kept).
+                # Exception: a manually-adjusted draft is not regenerated (A2 edits are kept),
+                # except by Sync, which makes it again around staff's edits.
                 if (existing.input_snapshot or {}).get("manual_adjusted"):
-                    # Staff have hand-edited lines; leave them unchanged.
+                    if keep_hand_edits:
+                        old_lines = _ordered_lines(session, tenant_id, existing.id)
+                        before = (
+                            _line_keys(old_lines),
+                            (existing.input_snapshot or {}).get("missing_rates"),
+                        )
+                        if month_data is None:
+                            month_data = _month_data(session, tenant_id, year, month)
+                        plan, missing = _target_lines(tenant_id, existing, old_lines, month_data)
+                        kept = {id(line) for kind, line in plan if kind != "new"}
+                        for line in old_lines:
+                            if id(line) not in kept:
+                                session.delete(line)
+                        session.flush()
+                        for position, (kind, line) in enumerate(plan):
+                            line.position = position
+                            if kind == "new":
+                                session.add(line)
+                        _, office = _office_line_rows(
+                            tenant_id, existing.id, rent_by_company.get(company_id, [])
+                        )
+                        existing.input_snapshot = {
+                            **(existing.input_snapshot or {}),
+                            "rates": snapshot_rates,
+                            "missing_rates": missing,
+                            "office": office,
+                        }
+                        session.flush()
+                        if (
+                            _line_keys(_ordered_lines(session, tenant_id, existing.id)),
+                            missing,
+                        ) != before:
+                            created.append(existing)
                     continue
                 old_lines = session.scalars(
                     select(NoticeLine).where(
@@ -665,6 +834,28 @@ def _computed_line_rows(
         desc = f"{' → '.join(plates)} ({v.member_name})"
         if getattr(v, "space_number", None):
             desc += f" · {v.space_number}"
+        first, last = (
+            billing_month,
+            billing_month.replace(day=monthrange(billing_month.year, billing_month.month)[1]),
+        )
+        same_month = first <= v.start_date and v.end_date is not None and v.end_date <= last
+        if same_month:
+            desc += " · đăng ký trong tháng / registered within the month"
+        full_rate = rates.get((v.vehicle_type, "full_month"))
+        details = {
+            "plates": plates,
+            "plate": v.plate,
+            "member_name": v.member_name,
+            "brand_model": getattr(v, "brand_model", None),
+            "card_code": getattr(v, "card_code", None),
+            "card_status": getattr(v, "card_status", None),
+            "space_number": getattr(v, "space_number", None),
+            "start_date": v.start_date.isoformat(),
+            "end_date": v.end_date.isoformat() if v.end_date else None,
+            "unit_rate": int(full_rate) if full_rate is not None else None,
+            "allocation_id": str(v.allocation_id) if getattr(v, "allocation_id", None) else None,
+            "same_month": same_month,
+        }
         rows.append(
             NoticeLine(
                 tenant_id=tenant_id,
@@ -673,6 +864,7 @@ def _computed_line_rows(
                 vehicle_type=v.vehicle_type,
                 billing_unit=billing_unit,
                 description=desc,
+                details=details,
                 amount=int(amt),
                 vat_rate=billing_vat,
                 vat_amount=int(vat_amt),
@@ -685,13 +877,23 @@ def _computed_line_rows(
         # Parking computed them, so the notice and the replacement never disagree. The card fee
         # carries VAT at Parking's rate (CARD_FEE_VAT_PERCENT); changing it in Parking changes
         # the notice line with it. Card fees are intentionally not subject to billing_vat.
-        desc = f"Lost/damaged card: {cf.old_card_code} → {cf.new_card_code}"
         rows.append(
             NoticeLine(
                 tenant_id=tenant_id,
                 notice_id=notice_id,
                 line_type="card_fee",
-                description=desc,
+                description=card_fee_description(
+                    getattr(cf, "reason", None), cf.old_card_code, cf.new_card_code
+                ),
+                source_id=getattr(cf, "replacement_id", None),
+                details={
+                    "old_card_code": cf.old_card_code,
+                    "new_card_code": cf.new_card_code,
+                    "reason": getattr(cf, "reason", None),
+                    "replaced_on": cf.replaced_on.isoformat()
+                    if getattr(cf, "replaced_on", None)
+                    else None,
+                },
                 amount=int(cf.fee_amount),
                 vat_rate=Decimal(cf.vat_rate_percent) / 100,
                 vat_amount=int(cf.vat_amount),
@@ -728,9 +930,21 @@ def _add_lines(
         billing_vat=billing_vat,
         notice_number=notice.notice_number,
     )
-    for row in rows:
+    position = _next_position(session, tenant_id, notice.id)
+    for i, row in enumerate(rows):
+        row.position = position + i
         session.add(row)
     return missing
+
+
+def card_fee_description(reason: str | None, old_code: str, new_code: str) -> str:
+    """A card fee line, English then Vietnamese (customers read the Vietnamese half on the
+    invoice): "Lost card: 0001 → 0101 / Phí cấp lại thẻ xe (mất thẻ): 0001 → 0101"."""
+    en, vi = {
+        "lost": ("Lost card", "mất thẻ"),
+        "damaged": ("Damaged card", "thẻ hỏng"),
+    }.get(reason or "", ("Lost/damaged card", "mất/hỏng thẻ"))
+    return f"{en}: {old_code} → {new_code} / Phí cấp lại thẻ xe ({vi}): {old_code} → {new_code}"
 
 
 # DC-78: office rent and service charge carry 10% VAT. Not the tenant's configured parking VAT
@@ -741,10 +955,23 @@ _OFFICE_VAT_RATE = Decimal("0.10")
 def _add_office_lines(
     session: Session, tenant_id: uuid.UUID, notice: Notice, rent_lines: list
 ) -> dict[str, dict]:
+    """Add a notice's office lines (`_office_line_rows`); return their snapshot."""
+    rows, snapshot = _office_line_rows(tenant_id, notice.id, rent_lines)
+    position = _next_position(session, tenant_id, notice.id)
+    for i, row in enumerate(rows):
+        row.position = position + i
+        session.add(row)
+    return snapshot
+
+
+def _office_line_rows(
+    tenant_id: uuid.UUID, notice_id: uuid.UUID, rent_lines: list
+) -> tuple[list[NoticeLine], dict[str, dict]]:
     """DC-78: one rent line per room lease, and a service charge line where the lease has
     one, each with 10% VAT. Amounts come from Office spaces (`rules.prorate`, by day). Returns
     each line's inputs for the snapshot, keyed "<lease id>:<line type>", so the recheck can
     work the amount out again."""
+    rows: list[NoticeLine] = []
     snapshot: dict[str, dict] = {}
     for rent in rent_lines:
         charges = [("office_rent", rent.monthly_fee, rent.rent)]
@@ -752,10 +979,10 @@ def _add_office_lines(
             charges.append(("office_service", rent.service_fee, rent.service))
         for line_type, fee, base in charges:
             amt, vat_amt, total = calculate_line(Decimal(base), _OFFICE_VAT_RATE)
-            session.add(
+            rows.append(
                 NoticeLine(
                     tenant_id=tenant_id,
-                    notice_id=notice.id,
+                    notice_id=notice_id,
                     line_type=line_type,
                     source_id=rent.lease_id,
                     description=office_line_description(rent, line_type),
@@ -770,7 +997,7 @@ def _add_office_lines(
                 "days": rent.days,
                 "days_in_month": rent.days_in_month,
             }
-    return snapshot
+    return rows, snapshot
 
 
 def office_line_description(rent, line_type: str) -> str:
@@ -801,9 +1028,14 @@ def office_line_description(rent, line_type: str) -> str:
 
 
 def _vietnamese_part(description: str | None) -> str:
-    """The Vietnamese half of a bilingual office line, for the Vietnamese PDF invoice."""
+    """The Vietnamese half of a bilingual line, for the Vietnamese PDF invoice. A card fee
+    line made before the bilingual text ("Lost/damaged card: A → B") is put in Vietnamese."""
     text = description or ""
-    return text.split(" / ", 1)[1] if " / " in text else text
+    if " / " in text:
+        return text.split(" / ", 1)[1]
+    if text.startswith("Lost/damaged card: "):
+        return "Phí cấp lại thẻ xe (mất/hỏng thẻ): " + text.removeprefix("Lost/damaged card: ")
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -843,11 +1075,7 @@ def list_notices(
 def get_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID) -> NoticeDetail:
     """Return a notice with all its lines."""
     notice = _get_notice(session, tenant_id, notice_id)
-    lines_rows = session.scalars(
-        select(NoticeLine)
-        .where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id)
-        .order_by(NoticeLine.created_at)
-    ).all()
+    lines_rows = _ordered_lines(session, tenant_id, notice_id)
     (read,) = _reads(session, tenant_id, [notice])
     return NoticeDetail(
         **read.model_dump(),
@@ -900,6 +1128,39 @@ def approve_notice(
 # ---------------------------------------------------------------------------
 
 
+def _pending_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> Notice | None:
+    """A correction of this notice that is not approved yet (proposed, or a draft made by
+    hand), if any."""
+    return session.scalar(
+        select(Notice).where(
+            Notice.tenant_id == tenant_id,
+            Notice.corrects_notice_id == notice.id,
+            Notice.status.in_(("proposed", "draft")),
+        )
+    )
+
+
+def _refuse_with_open_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> None:
+    """A notice with a correction waiting for approval is not sent or resent: the customer
+    would get what staff already know is to be replaced (BeBee, 13 Dec 2026)."""
+    correction = _pending_correction(session, tenant_id, notice)
+    if correction is not None:
+        raise BusinessRuleError(
+            f"{correction.notice_number} corrects this notice and is waiting for approval. "
+            "Check and approve it first."
+        )
+
+
+def _refuse_missing_rates(notice: Notice) -> None:
+    """A notice whose lines were made without a rate card is held: approving or sending it
+    would bill the customer short (US-20; corrections made by Sync too)."""
+    missing = (notice.input_snapshot or {}).get("missing_rates") or []
+    if missing:
+        raise BusinessRuleError(
+            f"{notice.notice_number} is held: set the rate for {', '.join(missing)} and sync again."
+        )
+
+
 def send_notice(
     session: Session,
     tenant_id: uuid.UUID,
@@ -919,7 +1180,6 @@ def send_notice(
     # Deferred import to avoid a module-level circular dependency.
     from deeco.modules.channels import outbound
     from deeco.modules.channels.outbound import SendResult
-    from deeco.modules.channels.schemas import EmailAttachment
 
     notice = _get_notice(session, tenant_id, notice_id)
     if notice.status == "proposed":
@@ -927,6 +1187,8 @@ def send_notice(
         raise BusinessRuleError("Accounting has not approved this corrected notice yet.")
     if notice.status not in ("approved", "failed"):
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
+    _refuse_with_open_correction(session, tenant_id, notice)
+    _refuse_missing_rates(notice)
     # If the snapshot has no recipient (e.g. the notice address was added after the notice was
     # made), fill it from the company's current addresses now, so staff need not re-make the
     # notice. Only fill when empty; a stored address is never overwritten (it is the record of
@@ -948,38 +1210,16 @@ def send_notice(
         if notice.corrects_notice_id
         else None
     )
-    subject, body = _build_notice_email(detail, replaces=replaces)
+    # The invoice date is fixed by the first successful send (Vietnam date); a failed
+    # notice sent again later takes the date it actually goes out.
+    if notice.issued_on is None:
+        notice.issued_on = vn_today()
+        notice.due_on = notice.issued_on + timedelta(days=DUE_DAYS)
+    subject, body = _build_notice_email(detail, replaces=replaces, due_on=notice.due_on)
 
-    # Attach two PDFs (US-20): the BIZONE vehicle list and the PAYMENT REQUEST invoice.
-    # Both are built fresh at send time; a resend rebuilds them under the same idempotency key.
-    attachments: list[EmailAttachment] = []
-    if notice.company_id is not None:
-        # Strip characters unsafe in file names so the name stays readable everywhere.
-        import re
-
-        safe_company = re.sub(r'[\\/:*?"<>|]', "", detail.company_name or "").strip()
-        mm = notice.period_month
-        yyyy = notice.period_year
-
-        vehicle_list_pdf = build_notice_vehicle_list_pdf(
-            session, tenant_id, notice.period_year, notice.period_month, notice.company_id
-        )
-        attachments.append(
-            EmailAttachment(
-                filename=f"{safe_company} - DS Gửi xe Tháng {mm:02d} Năm {yyyy}.pdf",
-                content=vehicle_list_pdf,
-                content_type="application/pdf",
-            )
-        )
-
-        invoice_pdf = build_notice_invoice_pdf(session, tenant_id, notice_id)
-        attachments.append(
-            EmailAttachment(
-                filename=f"INV_{safe_company}_invoice_primary.pdf",
-                content=invoice_pdf,
-                content_type="application/pdf",
-            )
-        )
+    # Attach two PDFs (US-20): the BIZONE vehicle list and the PAYMENT REQUEST invoice, both
+    # built from the notice's stored lines and fixed dates, so a resend attaches the same.
+    attachments = notice_attachments(session, tenant_id, notice, detail.company_name)
 
     # Idempotency key: one send per notice, per approval timestamp.
     idempotency_key = f"notice:{notice_id}"
@@ -1006,6 +1246,7 @@ def send_notice(
     else:
         notice.status = "failed"
         notice.failed_reason = f"Send status: {result.status}"
+        notice.issued_on = notice.due_on = None  # not issued: dated when it goes out
 
     # Log this send in billing_notice_sends so GET /sends returns a complete history.
     _log_notice_send(
@@ -1034,13 +1275,19 @@ _RATE_LIMITED = "Send status: rate_limited"
 def send_quota(
     session: Session, tenant_id: uuid.UUID, limit: int, now: datetime | None = None
 ) -> SendQuota:
-    """How many more notices may be sent: `limit` minus the notices sent in the last 24
-    hours. The limit is billing's share of the mailbox (`BILLING_DAILY_SEND_LIMIT`); other
-    mail from the mailbox is not counted, and Gmail refusing stops a batch anyway."""
+    """How many more notices may be sent: `limit` minus the emails billing sent in the last
+    24 hours, first sends and resends alike (`billing_notice_sends`; counting notices by
+    `sent_at` missed resends). The limit is billing's share of the mailbox
+    (`BILLING_DAILY_SEND_LIMIT`); other mail from the mailbox is not counted, and Gmail
+    refusing stops a batch anyway."""
     since = (now or datetime.now(UTC)) - SEND_WINDOW
     sent = (
         session.scalar(
-            select(func.count()).where(Notice.tenant_id == tenant_id, Notice.sent_at >= since)
+            select(func.count()).where(
+                NoticeSend.tenant_id == tenant_id,
+                NoticeSend.status == "sent",
+                NoticeSend.created_at >= since,
+            )
         )
         or 0
     )
@@ -1061,10 +1308,11 @@ def send_ready(
     """Approve and send every ready notice of a period, within the daily limit.
 
     Ready: a draft that is not held and has an email address, or an approved or failed
-    notice with one. In notice number order; each draft is approved by `actor` just before
-    it is sent. Commits after each notice (the email is already out), so a batch that stops
-    half way keeps what was sent; the rest is sent by the next batch. Stops at the daily
-    limit or when Gmail refuses more mail.
+    notice with one, and no correction waiting for approval (`awaiting_correction`). In
+    notice number order; each draft is approved by `actor` just before it is sent. Commits
+    after each notice (the email is already out), so a batch that stops half way keeps what
+    was sent; the rest is sent by the next batch. Stops at the daily limit or when Gmail
+    refuses more mail.
     """
     candidates = session.scalars(
         select(Notice)
@@ -1078,11 +1326,13 @@ def send_ready(
     ).all()
     import deeco.modules.directory.service as directory
 
-    held = no_email = 0
+    held = no_email = awaiting = 0
     ready: list[uuid.UUID] = []
     for notice in candidates:
         if notice.status == "draft" and (notice.input_snapshot or {}).get("missing_rates"):
             held += 1
+        elif _pending_correction(session, tenant_id, notice) is not None:
+            awaiting += 1  # a correction waits for approval: it replaces this notice
         elif (notice.email_to or "").strip():
             ready.append(notice.id)
         elif notice.company_id is not None and directory.get_notice_recipients(
@@ -1136,6 +1386,7 @@ def send_ready(
         failed=failed,
         no_email=no_email,
         held=held,
+        awaiting_correction=awaiting,
         left_over=len(ready) - len(sent) - len(failed),
         stopped_reason=stopped,
         quota=send_quota(session, tenant_id, daily_limit),
@@ -1149,7 +1400,7 @@ def _vi_number(value: Decimal | int, *, signed: bool = False) -> str:
 
 
 def _build_notice_email(
-    detail: "NoticeDetail", replaces: "NoticeDetail | None" = None
+    detail: "NoticeDetail", replaces: "NoticeDetail | None" = None, due_on: date | None = None
 ) -> tuple[str, str]:
     """Build the subject and plain-text body for a payment notice email.
 
@@ -1186,8 +1437,11 @@ def _build_notice_email(
     body_vi = (
         f"Kính gửi Quý Công ty **{company}**,\n\n"
         f"Em xin gửi đề nghị thanh toán chi phí gửi xe tháng {month:02d}/{year} "
-        f"(số phiếu {num}).\n\n" + correction_vi + f"Tổng cộng: **{_vi_number(total_all)} VND**.\n"
-        "Chi tiết danh sách xe và phí có trong các tệp PDF đính kèm.\n\n"
+        f"(số phiếu {num}).\n\n"
+        + correction_vi
+        + f"Tổng cộng: **{_vi_number(total_all)} VND**.\n"
+        + (f"Hạn thanh toán: **{due_on:%d/%m/%Y}**.\n" if due_on else "")
+        + "Chi tiết danh sách xe và phí có trong các tệp PDF đính kèm.\n\n"
         "Anh/Chị vui lòng kiểm tra giúp em. Trường hợp không có điều chỉnh, bên em sẽ tiến "
         "hành xuất hóa đơn GTGT **trước ngày 07 hàng tháng**.\n"
         "Nếu có thắc mắc, Anh/Chị vui lòng phản hồi email này kèm số phiếu.\n\n"
@@ -1199,7 +1453,8 @@ def _build_notice_email(
         f"Please find BeBee's parking fee request for {month:02d}/{year} (notice {num}).\n\n"
         + correction_en
         + f"Total: **{int(total_all):,} VND**.\n"
-        "The vehicle list and the fees are in the attached PDFs.\n\n"
+        + (f"Payment due: **{due_on:%d/%m/%Y}**.\n" if due_on else "")
+        + "The vehicle list and the fees are in the attached PDFs.\n\n"
         "Please review. If there is nothing to adjust, we will issue the VAT invoice "
         "**before the 7th of the month**.\n"
         "Reply to this email quoting the notice number if you have any questions.\n\n"
@@ -1223,16 +1478,18 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
 
     Uses the same calculate_line function that generated the original lines so the
     two can never drift apart. Returns 'correct', 'mismatch' or 'cannot_tell'.
+
+    A parking line whose start and end dates were frozen with it (`details`, migration 0045)
+    is also checked for full or half month: the unit is worked out again from those dates
+    (`fee_basis`), so a line charged a full month for a half-month stay is a mismatch, not
+    only a line whose arithmetic is wrong. A line staff set by hand (`details["manual"]`) has
+    no rate to check against: only its VAT and total are worked out again from its amount.
     """
     from deeco.modules.offices import rules as office_rules
 
     notice = _get_notice(session, tenant_id, notice_id)
 
-    lines_rows = session.scalars(
-        select(NoticeLine)
-        .where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id)
-        .order_by(NoticeLine.created_at)
-    ).all()
+    lines_rows = _ordered_lines(session, tenant_id, notice_id)
 
     # Cannot tell if the snapshot is missing or malformed. Rates are needed only for parking
     # allocation lines (a notice with only office lines may have none, DC-78).
@@ -1250,9 +1507,27 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
     comparisons: list[RecheckLineComparison] = []
     has_mismatch = False
 
+    billing_month = date(notice.period_year, notice.period_month, 1)
     for line in lines_rows:
-        if line.line_type == "allocation":
-            rate_key = f"{line.vehicle_type}_{line.billing_unit}"
+        details = line.details or {}
+        unit = line.billing_unit
+        if (
+            line.line_type == "allocation"
+            and details.get("start_date")
+            and not details.get("manual")
+        ):
+            start = date.fromisoformat(details["start_date"])
+            end = date.fromisoformat(details["end_date"]) if details.get("end_date") else None
+            try:
+                basis = fee_basis(billing_month, start, end)
+                unit = "full_month" if basis == "full" else "half_month"
+            except ValueError:
+                pass  # dates outside the month: keep the stored unit
+        if details.get("manual") or line.line_type not in ("allocation", *OFFICE_LINE_TYPES):
+            # Hand-set line or card fee / other: recompute VAT and total from the amount.
+            computed_amt, computed_vat, computed_total = calculate_line(line.amount, line.vat_rate)
+        elif line.line_type == "allocation":
+            rate_key = f"{line.vehicle_type}_{unit}"
             if rate_key not in rates:
                 return RecheckResult(
                     notice_id=notice_id,
@@ -1278,14 +1553,12 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
             computed_amt, computed_vat, computed_total = calculate_line(
                 Decimal(base), line.vat_rate
             )
-        else:
-            # Card fee: recompute from stored amount using stored VAT rate.
-            computed_amt, computed_vat, computed_total = calculate_line(line.amount, line.vat_rate)
 
         matches = (
             line.amount == computed_amt
             and line.vat_amount == computed_vat
             and line.total == computed_total
+            and unit == line.billing_unit
         )
         if not matches:
             has_mismatch = True
@@ -1304,6 +1577,7 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
                 computed_vat_amount=computed_vat,
                 computed_total=computed_total,
                 matches=matches,
+                computed_billing_unit=unit,
             )
         )
 
@@ -1422,21 +1696,16 @@ def propose_correction(
     # The correction keeps the old notice's company, month, recipients and snapshot; its
     # number is the old one with a correction suffix (BEE-2026-11-001-C1), so the monthly
     # numbering keeps no gaps.
-    corrections_so_far = session.scalar(
-        select(func.count()).where(
-            Notice.tenant_id == tenant_id, Notice.corrects_notice_id == old.id
-        )
-    )
     correction = Notice(
         tenant_id=tenant_id,
         company_id=old.company_id,
         period_year=old.period_year,
         period_month=old.period_month,
-        notice_number=f"{old.notice_number}-C{corrections_so_far + 1}",
+        notice_number=_correction_number(session, tenant_id, old),
         status="proposed",
         email_to=old.email_to,
         corrects_notice_id=old.id,
-        input_snapshot=old.input_snapshot,
+        input_snapshot=_snapshot_for_staff(old.input_snapshot),
         proposed_by=actor,
         proposed_at=datetime.now(UTC),
         created_by=actor,
@@ -1444,16 +1713,10 @@ def propose_correction(
     session.add(correction)
     session.flush()
 
-    # Every old line is copied; a line the recheck found wrong takes the recomputed amounts.
-    old_lines = {
-        line.id: line
-        for line in session.scalars(
-            select(NoticeLine).where(
-                NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == old.id
-            )
-        )
-    }
-    for compared in recheck.lines:
+    # Every old line is copied; a line the recheck found wrong takes the recomputed amounts
+    # (and the full or half month worked out from its dates).
+    old_lines = {line.id: line for line in _ordered_lines(session, tenant_id, old.id)}
+    for position, compared in enumerate(recheck.lines, start=1):
         line = old_lines[compared.line_id]
         session.add(
             NoticeLine(
@@ -1461,9 +1724,11 @@ def propose_correction(
                 notice_id=correction.id,
                 line_type=line.line_type,
                 vehicle_type=line.vehicle_type,
-                billing_unit=line.billing_unit,
+                billing_unit=compared.computed_billing_unit or line.billing_unit,
                 description=line.description,
                 source_id=line.source_id,
+                details=line.details,
+                position=position,
                 amount=int(compared.computed_amount),
                 vat_rate=line.vat_rate,
                 vat_amount=int(compared.computed_vat_amount),
@@ -1542,6 +1807,9 @@ def approve_correction(
     if approver_email.strip().lower() not in policy.accounting_emails:
         raise BusinessRuleError("Only accounting can approve a corrected notice.")
 
+    # The latest correction is accounting's to make right: approving it is their decision,
+    # even when it charges what the notice it replaces did (BeBee, 13 Dec 2026).
+    _refuse_missing_rates(correction)
     current = get_correction(session, tenant_id, correction.corrects_notice_id, policy)
     if current.needs_second_approver and approver_id == correction.proposed_by:
         raise BusinessRuleError(
@@ -1559,11 +1827,25 @@ def approve_correction(
         .with_for_update()
     )
     if old.status == "superseded":
-        raise BusinessRuleError("The notice was already replaced by another correction.")
-    # The old notice leaves "in force" first, so the one-notice-per-month index allows the
-    # correction to take its place.
-    old.status = "superseded"
-    session.flush()
+        # Approved before, then edited (which sends it back for approval): it is still the
+        # notice that replaced `old`, unless another notice is in force for the month.
+        other = session.scalar(
+            select(Notice.notice_number).where(
+                Notice.tenant_id == tenant_id,
+                Notice.company_id == correction.company_id,
+                Notice.period_year == correction.period_year,
+                Notice.period_month == correction.period_month,
+                Notice.status.not_in(("proposed", "superseded")),
+                Notice.id != correction.id,
+            )
+        )
+        if other is not None:
+            raise BusinessRuleError(f"The notice was already replaced by {other}.")
+    else:
+        # The old notice leaves "in force" first, so the one-notice-per-month index allows
+        # the correction to take its place.
+        old.status = "superseded"
+        session.flush()
     correction.status = "approved"
     correction.approved_by = approver_id
     correction.approved_at = datetime.now(UTC)
@@ -1950,20 +2232,17 @@ def _priced_monthly_vehicles(
 ) -> tuple[date, list[tuple["ParkedVehicle", str, int, int, int, bool]]]:
     """Vehicles holding a space in the billing month, each priced from the current rate cards.
 
-    Shared by the XLSX and PDF monthly-list exports (US-20) so the fee calculation lives in one
-    place. Returns (billing_month, rows), where each row is
-    (vehicle, basis, amount, vat_amount, total, rate_missing) with whole-VND integer amounts.
+    The export uses it only for companies that have no notice for the month yet. Returns
+    (billing_month, rows), each row (vehicle, basis, amount, vat_amount, total, rate_missing).
     """
     import deeco.modules.parking.service as parking
 
     billing_month = date(year, month, 1)
     last_day = date(year, month, monthrange(year, month)[1])
-
     rates: dict[tuple[str, str], Decimal] = {
         (rc.vehicle_type, rc.billing_unit): rc.amount
         for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
     }
-
     vehicles = parking.list_vehicles(
         session,
         tenant_id,
@@ -1973,7 +2252,6 @@ def _priced_monthly_vehicles(
         company_id=company_id,
         limit=10_000,
     )
-
     billing_vat = _billing_vat_rate(session, tenant_id)
     rows: list[tuple[ParkedVehicle, str, int, int, int, bool]] = []
     for v in vehicles:
@@ -1988,54 +2266,258 @@ def _priced_monthly_vehicles(
     return billing_month, rows
 
 
+_STATUS_VI = {
+    "draft": "Nháp",
+    "approved": "Đã duyệt, chưa gửi",
+    "sent": "Đã gửi",
+    "failed": "Gửi lỗi",
+    "proposed": "Điều chỉnh chờ duyệt",
+    "superseded": "Đã thay thế",
+}
+_LINE_TYPE_VI = {
+    "card_fee": "Phí cấp lại thẻ",
+    "office_rent": "Thuê văn phòng",
+    "office_service": "Phí quản lý",
+    "other": "Phí khác",
+}
+
+
+# The notice list's status filter (US-20): the same keys on the screen and in the export,
+# so the file holds the notices staff see. "All" lists every version of each notice on screen;
+# its export holds each notice's latest version only, a correction waiting for approval in
+# place of the notice it corrects, so no total counts twice. Each PDF is built from its own
+# notice's stored lines, so an older version prints as it was.
+EXPORT_STATUS_FILTERS: dict[str, str] = {
+    "all": "Tất cả phiếu (bản mới nhất)",
+    "ready": "Chờ duyệt",
+    "held": "Tạm giữ: thiếu giá",
+    "approved": "Đã duyệt, chưa gửi",
+    "sent_unpaid": "Đã gửi, chưa thanh toán",
+    "paid": "Đã thanh toán",
+    "failed": "Gửi lỗi",
+    "proposed": "Điều chỉnh chờ duyệt",
+    "superseded": "Đã thay thế",
+}
+
+
+def notice_matches_filter(notice: Notice, status: str) -> bool:
+    """Whether a notice falls under a status filter key (`EXPORT_STATUS_FILTERS`)."""
+    held = bool((notice.input_snapshot or {}).get("missing_rates"))
+    return {
+        "all": notice.status not in ("proposed", "superseded"),
+        "ready": notice.status == "draft" and not held,
+        "held": notice.status == "draft" and held,
+        "approved": notice.status == "approved",
+        "sent_unpaid": notice.status == "sent" and notice.paid_at is None,
+        "paid": notice.paid_at is not None and notice.status not in ("proposed", "superseded"),
+        "failed": notice.status == "failed",
+        "proposed": notice.status == "proposed",
+        "superseded": notice.status == "superseded",
+    }.get(status, False)
+
+
+def _matches_number(search: str | None, notice_number: str | None) -> bool:
+    """Notice number search: part of the number, any case."""
+    return (search or "").strip().lower() in (notice_number or "").lower()
+
+
+def _status_group(notice: Notice) -> str:
+    """The status a notice counts under in the export's totals by status."""
+    if notice.paid_at is not None:
+        return "Đã thanh toán"
+    if notice.status == "sent":
+        return "Đã gửi, chưa thanh toán"
+    if notice.status == "draft" and (notice.input_snapshot or {}).get("missing_rates"):
+        return "Tạm giữ: thiếu giá"
+    return _STATUS_VI.get(notice.status, notice.status)
+
+
+def _export_rows(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID | None,
+    status: str = "all",
+    search: str | None = None,
+) -> list[dict]:
+    """One row per line of the month's notices under the status filter (`status`; the
+    default holds each notice's latest version, a pending correction in place of the
+    notice it corrects) and the notice number search: what the notices
+    charge, card fees and office lines included, with the notice number, status and payment.
+    With no filter and no search, a company that has no notice yet is listed from parking,
+    priced from today's rates, marked "Chưa lập phiếu"."""
+    import deeco.modules.directory.service as directory
+
+    query = select(Notice).where(
+        Notice.tenant_id == tenant_id,
+        Notice.period_year == year,
+        Notice.period_month == month,
+    )
+    if company_id is not None:
+        query = query.where(Notice.company_id == company_id)
+    in_month = session.scalars(query).all()
+    companies = directory.get_companies(
+        session, tenant_id, {n.company_id for n in in_month if n.company_id}
+    )
+    if status == "all":
+        # The latest version of each notice (BeBee, 13 Dec 2026): a correction waiting for
+        # approval stands in for the notice it corrects, so each company counts once.
+        replaced = {
+            n.corrects_notice_id
+            for n in in_month
+            if n.corrects_notice_id and n.status in ("proposed", "draft")
+        }
+        latest = [n for n in in_month if n.status != "superseded" and n.id not in replaced]
+    else:
+        latest = [n for n in in_month if notice_matches_filter(n, status)]
+    notices = [n for n in latest if _matches_number(search, n.notice_number)]
+    notices = sorted(
+        notices,
+        key=lambda n: (
+            (companies[n.company_id].name if n.company_id in companies else "").lower(),
+            n.notice_number or "",
+        ),
+    )
+    rows: list[dict] = []
+    for notice in notices:
+        company = companies.get(notice.company_id)
+        label = _STATUS_VI.get(notice.status, notice.status)
+        if notice.status == "sent":
+            label += f" {_issue_dates(notice)[0]:%d/%m/%Y}" if _issue_dates(notice)[0] else ""
+        paid = f"{notice.paid_at:%d/%m/%Y}" if notice.paid_at else ""
+        for line in _ordered_lines(session, tenant_id, notice.id):
+            d = line.details or {}
+            is_parking = line.line_type == "allocation"
+            if is_parking and (d.get("plates") or d.get("member_name")):
+                plate = " → ".join(d.get("plates") or [d.get("plate") or ""])
+                member = d.get("member_name") or ""
+                what = d.get("brand_model") or ""
+            elif is_parking:
+                text = (line.description or "").split(" · ", 1)[0]
+                plate, _, rest = text.partition(" (")
+                member, what = rest.rstrip(")"), ""
+            else:
+                plate, member = "", ""
+                what = _vietnamese_part(line.description) or _LINE_TYPE_VI.get(line.line_type, "")
+            notes = []
+            if d.get("manual"):
+                notes.append("Điều chỉnh thủ công")
+            if d.get("same_month"):
+                notes.append("Đăng ký trong tháng")
+            rows.append(
+                {
+                    "number": notice.notice_number or "",
+                    "group": _status_group(notice),
+                    "status": label,
+                    "company": company.name if company else "",
+                    "kind": "Gửi xe" if is_parking else _LINE_TYPE_VI.get(line.line_type, ""),
+                    "card": d.get("card_code") or "",
+                    "member": member,
+                    "plate": plate,
+                    "what": what,
+                    "car": is_parking and line.vehicle_type == "car",
+                    "scooter": is_parking and line.vehicle_type == "scooter",
+                    "start": d.get("start_date"),
+                    "end": d.get("end_date"),
+                    "full": is_parking and line.billing_unit == "full_month",
+                    "half": is_parking and line.billing_unit == "half_month",
+                    "amount": int(line.amount),
+                    "vat_pct": int((Decimal(line.vat_rate) * 100).to_integral_value()),
+                    "vat": int(line.vat_amount),
+                    "total": int(line.total),
+                    "paid": paid,
+                    "note": "; ".join(notes),
+                }
+            )
+    if status != "all" or (search or "").strip():
+        return rows  # the filter asks for notices: companies without one are not listed
+    billed = {n.company_id for n in notices}
+    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
+    for v, basis, amt, vat_amt, line_total, rate_missing in priced:
+        if v.company_id in billed:
+            continue
+        rows.append(
+            {
+                "number": "",
+                "group": "Chưa lập phiếu",
+                "status": "Chưa lập phiếu",
+                "company": v.company_name,
+                "kind": "Gửi xe",
+                "card": v.card_code or "",
+                "member": v.member_name,
+                "plate": " → ".join(getattr(v, "period_plates", None) or [v.plate]),
+                "what": v.brand_model or "",
+                "car": v.vehicle_type == "car",
+                "scooter": v.vehicle_type == "scooter",
+                "start": v.start_date.isoformat(),
+                "end": v.end_date.isoformat() if v.end_date else None,
+                "full": basis == "full",
+                "half": basis == "half",
+                "amount": amt,
+                "vat_pct": int(_billing_vat_rate(session, tenant_id) * 100),
+                "vat": vat_amt,
+                "total": line_total,
+                "paid": "",
+                "note": "Chưa có giá" if rate_missing else "",
+            }
+        )
+    return rows
+
+
 def export_monthly_list(
     session: Session,
     tenant_id: uuid.UUID,
     year: int,
     month: int,
     company_id: uuid.UUID | None = None,
+    status: str = "all",
+    search: str | None = None,
 ) -> bytes:
-    """Export the monthly parking registration list as an XLSX file in BeBee's template.
+    """Export the month's billing list as an XLSX file in BeBee's template (US-20).
 
-    Columns match BeBee's "Danh sách đăng ký đậu xe tháng" template (DC-26 import).
-    Each row is one vehicle holding a space in the billing period, with the fee basis,
-    amount, VAT and total calculated from the current rate cards.
-    When company_id is given, only that company's rows are exported.
+    It holds what the notice list shows: the month, the status filter (`status`, a key of
+    `EXPORT_STATUS_FILTERS`) and the search, all written under the title so the file says
+    which notices it holds. Each notice ends with its own total ("Cộng <number>"), and the
+    file with TỔNG and, when it holds more than one status, a total per status.
+
+    Built from the month's notices in force, line by line, so it charges exactly what the
+    notices charge: hand edits, card fees and office rent included, frozen when the notice
+    was made (it used to be priced again from today's parking and rates, with parking only).
+    Each row says its notice number, status and paid date; the VAT header says the rate the
+    lines use ("Thuế (8%)", or "Thuế (VAT)" with a rate column when they differ). A company
+    with no notice yet is listed from parking. When company_id is given, only that company.
     """
+    from io import BytesIO
+
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
-    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
+    rows = _export_rows(session, tenant_id, year, month, company_id, status, search)
+    rates_used = {r["vat_pct"] for r in rows} or {int(_billing_vat_rate(session, tenant_id) * 100)}
+    vat_header = f"Thuế ({rates_used.pop()}%)" if len(rates_used) == 1 else "Thuế (VAT)"
 
     wb = Workbook()
     ws = wb.active
     ws.title = f"Tháng {month:02d}-{year}"
-
     header_font = Font(bold=True, size=11)
-    title_font = Font(bold=True, size=14)
-    border = Border(
-        left=Side(style="thin"),
-        right=Side(style="thin"),
-        top=Side(style="thin"),
-        bottom=Side(style="thin"),
-    )
+    side = Side(style="thin")
+    border = Border(left=side, right=side, top=side, bottom=side)
     header_fill = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
     center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     right_align = Alignment(horizontal="right", vertical="center")
 
-    ws.merge_cells("A1:P1")
-    ws["A1"] = f"DANH SÁCH ĐĂNG KÝ ĐẬU XE THÁNG {month:02d}/{year}"
-    ws["A1"].font = title_font
-    ws["A1"].alignment = Alignment(horizontal="center")
-
-    headers_row1 = [
+    headers = [
         "STT",
+        "Số phiếu",
+        "Trạng thái",
         "Tên CTY",
+        "Loại phí",
         "Mã Thẻ\n(Tòa nhà cấp)",
         "Chủ xe",
         "Số xe",
-        "Loại nhãn hiệu xe",
+        "Loại nhãn hiệu xe / Nội dung",
         "Xe 04 bánh",
         "Xe 02 bánh",
         "Ngày bắt đầu",
@@ -2043,254 +2525,146 @@ def export_monthly_list(
         "Tính Phí",
         "",
         "Thành tiền",
-        "Thuế (10%)",
+        "VAT %",
+        vat_header,
         "Tổng cộng",
+        "Đã thanh toán",
         "Ghi chú",
     ]
-    sub_headers = {11: "1 Tháng", 12: "1/2 Tháng"}
+    ncols = len(headers)
+    last_col = get_column_letter(ncols)
+    ws.merge_cells(f"A1:{last_col}1")
+    ws["A1"] = f"BẢNG KÊ PHÍ THÁNG {month:02d}/{year}"
+    ws["A1"].font = Font(bold=True, size=14)
+    ws["A1"].alignment = Alignment(horizontal="center")
+    scope = [f"Trạng thái: {EXPORT_STATUS_FILTERS.get(status, status)}"]
+    if company_id is not None:
+        import deeco.modules.directory.service as directory
 
-    for col_idx, text in enumerate(headers_row1, 1):
+        company = directory.get_companies(session, tenant_id, {company_id}).get(company_id)
+        scope.append(f"Công ty: {company.name if company else company_id}")
+    if (search or "").strip():
+        scope.append(f"Số phiếu: “{search.strip()}”")
+    ws.merge_cells(f"A2:{last_col}2")
+    ws["A2"] = " · ".join(scope)
+    ws["A2"].font = Font(italic=True, size=10)
+    ws["A2"].alignment = Alignment(horizontal="center")
+    sub_headers = {14: "1 Tháng", 15: "1/2 Tháng"}
+    for col_idx, text in enumerate(headers, 1):
         cell = ws.cell(row=3, column=col_idx, value=text)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.border = border
-        cell.alignment = center
-    ws.merge_cells("K3:L3")
-
+        cell.font, cell.fill, cell.border, cell.alignment = header_font, header_fill, border, center
+    ws.merge_cells("N3:O3")
     for col_idx, text in sub_headers.items():
         cell = ws.cell(row=4, column=col_idx, value=text)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.border = border
-        cell.alignment = center
-    for col_idx in range(1, 17):
+        cell.font, cell.fill, cell.border, cell.alignment = header_font, header_fill, border, center
+    for col_idx in range(1, ncols + 1):
         if col_idx not in sub_headers:
             ws.merge_cells(start_row=3, start_column=col_idx, end_row=4, end_column=col_idx)
             ws.cell(row=4, column=col_idx).border = border
 
+    def _d(iso: str | None) -> str:
+        return date.fromisoformat(iso).strftime("%d/%m/%Y") if iso else ""
+
+    sub_fill = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
+
+    def _total_row(row: int, label: str, amounts: list[int], start_col: int = 1) -> None:
+        ws.cell(row=row, column=start_col, value=label).font = header_font
+        ws.merge_cells(start_row=row, start_column=start_col, end_row=row, end_column=15)
+        for col_idx, val in [(16, amounts[0]), (18, amounts[1]), (19, amounts[2])]:
+            cell = ws.cell(row=row, column=col_idx, value=val)
+            cell.font, cell.alignment, cell.number_format = header_font, right_align, "#,##0"
+        for col_idx in range(1, ncols + 1):
+            ws.cell(row=row, column=col_idx).border = border
+
     row_num = 5
-    total_amount = 0
-    total_vat = 0
-    total_all = 0
-
-    for idx, (v, basis, amt, vat_amt, line_total, rate_missing) in enumerate(priced, 1):
-        total_amount += amt
-        total_vat += vat_amt
-        total_all += line_total
-
+    sums = [0, 0, 0]
+    by_status: dict[str, list[int]] = {}
+    group_sums = [0, 0, 0]
+    for idx, r in enumerate(rows, 1):
+        sums[0] += r["amount"]
+        sums[1] += r["vat"]
+        sums[2] += r["total"]
+        g = by_status.setdefault(r["group"], [0, 0, 0])
+        g[0], g[1], g[2] = g[0] + r["amount"], g[1] + r["vat"], g[2] + r["total"]
+        group_sums = [
+            group_sums[0] + r["amount"],
+            group_sums[1] + r["vat"],
+            group_sums[2] + r["total"],
+        ]
         values = [
             idx,
-            v.company_name,
-            v.card_code or "",
-            v.member_name,
-            v.plate,
-            v.brand_model or "",
-            "✓" if v.vehicle_type == "car" else "",
-            "✓" if v.vehicle_type == "scooter" else "",
-            v.start_date.strftime("%d/%m/%Y"),
-            v.end_date.strftime("%d/%m/%Y") if v.end_date else "",
-            "✓" if basis == "full" else "",
-            "✓" if basis == "half" else "",
-            amt,
-            vat_amt,
-            line_total,
-            "Chưa có giá" if rate_missing else "",
+            r["number"],
+            r["status"],
+            r["company"],
+            r["kind"],
+            r["card"],
+            r["member"],
+            r["plate"],
+            r["what"],
+            "✓" if r["car"] else "",
+            "✓" if r["scooter"] else "",
+            _d(r["start"]),
+            _d(r["end"]),
+            "✓" if r["full"] else "",
+            "✓" if r["half"] else "",
+            r["amount"],
+            r["vat_pct"],
+            r["vat"],
+            r["total"],
+            r["paid"],
+            r["note"],
         ]
         for col_idx, val in enumerate(values, 1):
             cell = ws.cell(row=row_num, column=col_idx, value=val)
             cell.border = border
-            if col_idx >= 13 and col_idx <= 15:
+            if col_idx in (16, 18, 19):
                 cell.alignment = right_align
                 cell.number_format = "#,##0"
-            elif col_idx in (7, 8, 11, 12):
+            elif col_idx in (10, 11, 14, 15, 17):
                 cell.alignment = center
         row_num += 1
+        # The notice (or, before a notice is made, the company) ends here: its own total.
+        nxt = rows[idx] if idx < len(rows) else None
+        key = (r["number"], r["company"])
+        if nxt is None or (nxt["number"], nxt["company"]) != key:
+            label = (
+                f"Cộng {r['number']} · {r['company']}" if r["number"] else f"Cộng {r['company']}"
+            )
+            _total_row(row_num, label, group_sums, start_col=2)
+            for col_idx in range(1, ncols + 1):
+                ws.cell(row=row_num, column=col_idx).fill = sub_fill
+            row_num += 1
+            group_sums = [0, 0, 0]
 
-    ws.cell(row=row_num, column=1, value="TỔNG").font = header_font
-    ws.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=12)
-    for col_idx, val in [(13, int(total_amount)), (14, int(total_vat)), (15, int(total_all))]:
-        cell = ws.cell(row=row_num, column=col_idx, value=val)
-        cell.font = header_font
-        cell.border = border
-        cell.alignment = right_align
-        cell.number_format = "#,##0"
-    for col_idx in range(1, 17):
-        ws.cell(row=row_num, column=col_idx).border = border
+    _total_row(row_num, "TỔNG", sums)
+    if len(by_status) > 1:
+        for name in (
+            "Chưa lập phiếu",
+            "Tạm giữ: thiếu giá",
+            "Nháp",
+            "Đã duyệt, chưa gửi",
+            "Gửi lỗi",
+            "Đã gửi, chưa thanh toán",
+            "Đã thanh toán",
+            "Điều chỉnh chờ duyệt",
+            "Đã thay thế",
+        ):
+            if name in by_status:
+                row_num += 1
+                _total_row(row_num, f"Trong đó — {name}", by_status[name])
 
-    col_widths = [5, 20, 15, 18, 14, 18, 10, 10, 12, 12, 10, 10, 14, 14, 14, 14]
-    for i, w in enumerate(col_widths, 1):
+    widths = [5, 18, 16, 22, 14, 12, 18, 16, 26, 8, 8, 12, 12, 8, 8, 14, 7, 13, 14, 13, 18]
+    for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
-
-    from io import BytesIO
 
     output = BytesIO()
     wb.save(output)
     return output.getvalue()
 
 
-def export_monthly_list_pdf(
-    session: Session,
-    tenant_id: uuid.UUID,
-    year: int,
-    month: int,
-    company_id: uuid.UUID | None = None,
-) -> bytes:
-    """Render the monthly parking list as a PDF (US-20), optionally for one company.
-
-    Same data and template columns as `export_monthly_list`, laid out bilingually for the
-    customer. US-20 attaches this (per company) to the payment-notice email.
-    """
-    from deeco.modules.billing import notice_pdf
-
-    def money(value: int) -> str:
-        # Whole VND the Vietnamese way, dots between thousands: 250.000.
-        return f"{value:,}".replace(",", ".")
-
-    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
-
-    rows: list[list[str]] = []
-    total_amount = 0
-    total_vat = 0
-    total_all = 0
-    for idx, (v, basis, amt, vat_amt, line_total, rate_missing) in enumerate(priced, 1):
-        total_amount += amt
-        total_vat += vat_amt
-        total_all += line_total
-        rows.append(
-            [
-                str(idx),
-                v.company_name,
-                v.card_code or "",
-                v.member_name,
-                v.plate,
-                v.brand_model or "",
-                "✓" if v.vehicle_type == "car" else "",
-                "✓" if v.vehicle_type == "scooter" else "",
-                v.start_date.strftime("%d/%m/%Y"),
-                v.end_date.strftime("%d/%m/%Y") if v.end_date else "",
-                "✓" if basis == "full" else "",
-                "✓" if basis == "half" else "",
-                money(amt),
-                money(vat_amt),
-                money(line_total),
-                "Chưa có giá" if rate_missing else "",
-            ]
-        )
-
-    return notice_pdf.render_monthly_list_pdf(
-        year=year,
-        month=month,
-        rows=rows,
-        totals=(money(total_amount), money(total_vat), money(total_all)),
-    )
-
-
 # ---------------------------------------------------------------------------
 # Invoice PDF helpers (US-20): BIZONE vehicle list + PAYMENT REQUEST invoice
 # ---------------------------------------------------------------------------
-
-
-def _build_invoice_lines(
-    priced_rows: list[tuple],
-    card_fees: list,
-    year: int,
-    month: int,
-    office_lines: list | tuple = (),
-    vat_percent: int = 10,
-) -> tuple[list[tuple], dict]:
-    """Group priced vehicle rows + card fees into invoice lines and totals.
-
-    Groups rows by (vehicle_type, basis): one invoice line per group, then one
-    line per card fee. Empty groups are omitted. Order: scooter full, scooter
-    half, car full, car half, then card fees.
-
-    `vat_percent` is the allocation-fee VAT rate as a whole integer (e.g. 10 for 10%);
-    it comes from the tenant's billing settings. Card-fee VAT is taken from each
-    card_fee record (Parking's own rate) and is not affected by this parameter.
-
-    Returns (lines, totals) where each line is a tuple:
-      (description, qty, unit_price, vat_pct, amount, vat_amount, total)
-    and totals is a dict with keys {subtotal, discount, taxable, vat8, vat10,
-    total, due} all as integers (VND).  vat8 is always 0 (parking allocation fees
-    use the tenant-configured rate; vat10 collects that rate's amount).
-    """
-    last_day = monthrange(year, month)[1]
-    full_period = f"từ ngày 01/{month:02d}/{year} đến ngày {last_day:02d}/{month:02d}/{year}"
-
-    desc_map = {
-        ("scooter", "full"): f"Phí gửi xe máy {full_period}",
-        ("scooter", "half"): f"Phí gửi xe máy (nửa tháng) Tháng {month:02d}/{year}",
-        ("car", "full"): f"Phí gửi ô tô {full_period}",
-        ("car", "half"): f"Phí gửi ô tô (nửa tháng) Tháng {month:02d}/{year}",
-    }
-    order = [("scooter", "full"), ("scooter", "half"), ("car", "full"), ("car", "half")]
-
-    # Group vehicles by (vehicle_type, basis): one line per group.
-    # unit_price = per-vehicle basis-adjusted rate (same for all in the group).
-    groups: dict[tuple[str, str], dict] = {}
-    for v, basis, amount, vat_amount, total, rate_missing in priced_rows:
-        if rate_missing:
-            continue  # Rows with no rate are omitted (the notice itself is held).
-        key = (v.vehicle_type, basis)
-        g = groups.setdefault(key, {"qty": 0, "unit": amount, "amount": 0, "vat": 0, "total": 0})
-        g["qty"] += 1
-        g["amount"] += amount
-        g["vat"] += vat_amount
-        g["total"] += total
-
-    lines: list[tuple] = []
-    for key in order:
-        if key not in groups:
-            continue
-        g = groups[key]
-        # VAT % for parking allocation fees is the tenant-configured rate.
-        lines.append(
-            (desc_map[key], g["qty"], g["unit"], vat_percent, g["amount"], g["vat"], g["total"])
-        )
-
-    # Card fees: one separate line per replacement, verbatim from parking.
-    for cf in card_fees:
-        desc = f"Phí cấp lại thẻ xe (mất/hỏng): {cf.old_card_code} → {cf.new_card_code}"
-        lines.append(
-            (
-                desc,
-                1,
-                int(cf.fee_amount),
-                cf.vat_rate_percent,
-                int(cf.fee_amount),
-                int(cf.vat_amount),
-                int(cf.total_amount),
-            )
-        )
-
-    # DC-78: office rent and service charge, one line each, as stored on the notice.
-    for line in office_lines:
-        lines.append(
-            (
-                _vietnamese_part(line.description),
-                1,
-                int(line.amount),
-                int(Decimal(line.vat_rate) * 100),
-                int(line.amount),
-                int(line.vat_amount),
-                int(line.total),
-            )
-        )
-
-    subtotal = sum(line[4] for line in lines)
-    vat8 = 0  # Parking fees are 10 %; the 8 % row is kept per template but always 0.
-    vat10 = sum(line[5] for line in lines)
-    total_all = subtotal + vat8 + vat10
-    totals = {
-        "subtotal": subtotal,
-        "discount": 0,
-        "taxable": subtotal,
-        "vat8": vat8,
-        "vat10": vat10,
-        "total": total_all,
-        "due": total_all,
-    }
-    return lines, totals
 
 
 def _build_invoice_lines_from_notice(
@@ -2304,10 +2678,12 @@ def _build_invoice_lines_from_notice(
     including any manual edits (A2: changed amounts, a per-line VAT percent, added or deleted
     lines). It is therefore built from the saved notice lines, not recomputed from parking.
 
-    Allocation lines are grouped by (vehicle_type, billing_unit) into the four standard rows;
-    a manually added allocation line that fits none of them is shown on its own; card-fee
-    lines are shown one each. The per-line VAT percent and every amount come from the stored
-    lines; the 8%/10% total rows are split by each line's actual rate.
+    Parking lines are one row per vehicle type, full or half month, and VAT rate, and card
+    fees one row, "Phí cấp lại thẻ xe" x the number of cards, per VAT rate, whatever each
+    line costs (BeBee, 12 Dec 2026): the row gives the count and the total. Its unit price is
+    None when its lines cost different amounts; the invoice prints no unit price. Office and
+    other lines are shown one each, in Vietnamese.
+    The totals hold one VAT row per rate used (`vat_by_rate`, e.g. {8: ..., 10: ...}).
 
     Returns (lines, totals); each line is a tuple:
       (description, qty, unit_price, vat_pct, amount, vat_amount, total).
@@ -2320,174 +2696,245 @@ def _build_invoice_lines_from_notice(
         ("car", "full_month"): f"Phí gửi ô tô {full_period}",
         ("car", "half_month"): f"Phí gửi ô tô (nửa tháng) Tháng {month:02d}/{year}",
     }
-    order = [
-        ("scooter", "full_month"),
-        ("scooter", "half_month"),
-        ("car", "full_month"),
-        ("car", "half_month"),
-    ]
+    order = list(desc_map)
 
     def _pct(rate: Decimal) -> int:
-        return int((rate * 100).to_integral_value(rounding=ROUND_HALF_UP))
+        return int((Decimal(rate) * 100).to_integral_value(rounding=ROUND_HALF_UP))
 
-    groups: dict[tuple[str, str], dict] = {}
-    extra_allocation: list[tuple] = []  # allocation lines outside the four standard groups
-    card_lines: list[tuple] = []
-    office_lines: list[tuple] = []  # DC-78: office rent and service charge, one line each
+    def _single(desc: str, line: NoticeLine) -> tuple:
+        return (
+            desc,
+            1,
+            int(line.amount),
+            _pct(line.vat_rate),
+            int(line.amount),
+            int(line.vat_amount),
+            int(line.total),
+        )
+
+    groups: dict[tuple, dict] = {}
+    card_fees: dict[int, dict] = {}  # VAT % -> sums
+    singles: list[tuple] = []  # hand-changed or non-standard allocation lines
+    others: list[tuple[int, tuple]] = []  # card fee, office and other lines, one each
     for line in notice_lines:
-        pct = _pct(line.vat_rate)
-        if line.line_type in OFFICE_LINE_TYPES:
-            office_lines.append(
-                (
-                    _vietnamese_part(line.description),
-                    1,
-                    int(line.amount),
-                    pct,
-                    int(line.amount),
-                    int(line.vat_amount),
-                    int(line.total),
-                )
-            )
-            continue
         if line.line_type == "card_fee":
-            card_lines.append(
-                (
-                    line.description or "Phí cấp lại thẻ xe",
-                    1,
-                    int(line.amount),
-                    pct,
-                    int(line.amount),
-                    int(line.vat_amount),
-                    int(line.total),
-                )
+            c = card_fees.setdefault(
+                _pct(line.vat_rate),
+                {"qty": 0, "amount": 0, "vat": 0, "total": 0, "prices": set()},
             )
+            c["prices"].add(int(line.amount))
+            c["qty"] += 1
+            c["amount"] += int(line.amount)
+            c["vat"] += int(line.vat_amount)
+            c["total"] += int(line.total)
+            continue
+        if line.line_type != "allocation":
+            rank = {"office_rent": 1, "office_service": 1}.get(line.line_type, 2)
+            others.append((rank, _single(_vietnamese_part(line.description) or "Phí khác", line)))
             continue
         key = (line.vehicle_type, line.billing_unit)
-        if key in desc_map:
-            g = groups.setdefault(
-                key,
-                {"qty": 0, "unit": int(line.amount), "amount": 0, "vat": 0, "total": 0, "pct": pct},
-            )
-            g["qty"] += 1
-            g["amount"] += int(line.amount)
-            g["vat"] += int(line.vat_amount)
-            g["total"] += int(line.total)
-        else:
-            extra_allocation.append(
-                (
-                    line.description or "Phí gửi xe",
-                    1,
-                    int(line.amount),
-                    pct,
-                    int(line.amount),
-                    int(line.vat_amount),
-                    int(line.total),
-                )
-            )
+        # A hand-set line is grouped like any other: one at a new price is its own group,
+        # since the group key holds the unit price.
+        if key not in desc_map:
+            singles.append(_single(_vietnamese_part(line.description) or "Phí gửi xe", line))
+            continue
+        gkey = (key, _pct(line.vat_rate))
+        g = groups.setdefault(gkey, {"qty": 0, "amount": 0, "vat": 0, "total": 0, "prices": set()})
+        g["prices"].add(int(line.amount))
+        g["qty"] += 1
+        g["amount"] += int(line.amount)
+        g["vat"] += int(line.vat_amount)
+        g["total"] += int(line.total)
 
     lines: list[tuple] = []
-    for key in order:
-        if key not in groups:
-            continue
-        g = groups[key]
+
+    def _unit(prices: set[int]) -> int | None:
+        return next(iter(prices)) if len(prices) == 1 else None
+
+    for (key, pct), g in sorted(
+        groups.items(), key=lambda item: (order.index(item[0][0]), item[0][1])
+    ):
         lines.append(
-            (desc_map[key], g["qty"], g["unit"], g["pct"], g["amount"], g["vat"], g["total"])
+            (desc_map[key], g["qty"], _unit(g["prices"]), pct, g["amount"], g["vat"], g["total"])
         )
-    lines.extend(extra_allocation)
-    lines.extend(card_lines)
-    lines.extend(office_lines)
+    lines.extend(singles)
+    for pct, c in sorted(card_fees.items()):
+        lines.append(
+            (
+                "Phí cấp lại thẻ xe",
+                c["qty"],
+                _unit(c["prices"]),
+                pct,
+                c["amount"],
+                c["vat"],
+                c["total"],
+            )
+        )
+    lines.extend(
+        row for _, row in sorted(others, key=lambda item: item[0])
+    )  # then office lines, then other charges (stored order)
 
     subtotal = sum(line[4] for line in lines)
     total_vat = sum(line[5] for line in lines)
-    # Split the two template rows by each line's actual rate: 8% in the 8% row, the rest
-    # (10% allocation VAT and the card fees' 10%) in the 10% row, so they always sum to the
-    # total VAT whatever rate the notice uses.
-    vat8 = sum(line[5] for line in lines if line[3] == 8)
-    vat10 = total_vat - vat8
+    vat_by_rate: dict[int, int] = {}
+    for line in lines:
+        vat_by_rate[line[3]] = vat_by_rate.get(line[3], 0) + line[5]
     total_all = subtotal + total_vat
     totals = {
         "subtotal": subtotal,
         "discount": 0,
         "taxable": subtotal,
-        "vat8": vat8,
-        "vat10": vat10,
+        "vat_by_rate": dict(sorted(vat_by_rate.items())),
+        # Kept for callers that read the two template rows.
+        "vat8": vat_by_rate.get(8, 0),
+        "vat10": vat_by_rate.get(10, 0),
         "total": total_all,
         "due": total_all,
     }
     return lines, totals
 
 
+# Card status as the vehicle list prints it (Parking's card statuses).
+_CARD_STATUS_VI = {
+    "active": "Đang dùng",
+    "in_stock": "Trong kho",
+    "locked": "Đã khoá",
+    "lost": "Mất thẻ",
+    "damaged": "Thẻ hỏng",
+    "retired": "Đã thu hồi",
+}
+
+
+def _fmt_vnd(value: int) -> str:
+    """Whole VND, dotted the Vietnamese way: 2750000 → 2.750.000."""
+    return f"{value:,}".replace(",", ".")
+
+
+def _vehicle_rows_from_lines(
+    notice: Notice, lines: list[NoticeLine]
+) -> tuple[list, float, float, int]:
+    """Vehicle list rows from a notice's stored allocation lines and their frozen details
+    (migration 0045); a line made before that is read from its description. Returns (rows,
+    scooter factor, car factor, fee before VAT)."""
+    from deeco.modules.billing.invoice_pdf import VehicleListRow
+
+    rates = (notice.input_snapshot or {}).get("rates") or {}
+    rows = []
+    factors = {"scooter": 0.0, "car": 0.0}
+    fee = 0
+    for line in lines:
+        if line.line_type != "allocation":
+            continue
+        d = line.details or {}
+        factor = 1.0 if line.billing_unit == "full_month" else 0.5
+        factors[line.vehicle_type or "scooter"] = factors.get(line.vehicle_type, 0.0) + factor
+        fee += int(line.amount)
+        unit = d.get("unit_rate") or rates.get(f"{line.vehicle_type}_full_month")
+        if d.get("plates") or d.get("member_name"):
+            plate = " → ".join(d.get("plates") or [d.get("plate") or ""])
+            member = d.get("member_name") or ""
+        else:  # older line: "51A-123.45 (Nguyễn Văn Anh) · S1-01"
+            text = (line.description or "").split(" · ", 1)[0]
+            plate, _, rest = text.partition(" (")
+            member = rest.rstrip(")")
+        start = d.get("start_date")
+        end = d.get("end_date")
+        notes = []
+        if d.get("manual"):
+            notes.append("Điều chỉnh thủ công")
+        if d.get("same_month"):
+            notes.append("Đăng ký trong tháng")
+        rows.append(
+            VehicleListRow(
+                card_code=d.get("card_code") or "",
+                member_name=member,
+                plate=plate,
+                vehicle_type_vi="Ô tô" if line.vehicle_type == "car" else "Xe máy",
+                brand_model=d.get("brand_model") or "",
+                start_date=date.fromisoformat(start).strftime("%d/%m/%Y") if start else "",
+                end_date=date.fromisoformat(end).strftime("%d/%m/%Y") if end else "",
+                card_status=_CARD_STATUS_VI.get(d.get("card_status") or "", "")
+                if d.get("card_code")
+                else "",
+                factor=f"{factor:.1f}",
+                unit_rate=_fmt_vnd(int(Decimal(unit))) if unit is not None else "",
+                amount=_fmt_vnd(int(line.amount)),
+                note="; ".join(notes),
+            )
+        )
+    return rows, factors.get("scooter", 0.0), factors.get("car", 0.0), fee
+
+
 def build_notice_vehicle_list_pdf(
     session: Session,
     tenant_id: uuid.UUID,
-    year: int,
-    month: int,
-    company_id: uuid.UUID,
+    notice_id: uuid.UUID,
 ) -> bytes:
-    """Build the BIZONE-style vehicle list PDF for one company (US-20).
+    """Build the BIZONE-style vehicle list PDF of one notice (US-20).
 
-    Gathers data via _priced_monthly_vehicles and directory.get_companies,
-    formats each row for display, then delegates rendering to invoice_pdf.py.
+    Built from the notice's stored allocation lines (plates, owner, card, dates frozen when
+    the lines were made), not from today's parking data, so it lists exactly the vehicles
+    the notice charges, also for a hand-edited notice or a correction, and a reprint months
+    later shows the same list.
     """
     import deeco.modules.directory.service as directory
-    from deeco.modules.billing.invoice_pdf import VehicleListRow, render_parking_vehicle_list_pdf
+    from deeco.modules.billing.invoice_pdf import render_parking_vehicle_list_pdf
 
-    _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
-
-    # Full-month rates for the "Đơn giá" (unit price) column — always the full rate even
-    # for half-month vehicles, matching the BIZONE template.
-    full_month_rates: dict[str, int] = {
-        rc.vehicle_type: int(rc.amount)
-        for rc in list_rate_cards(session, tenant_id)
-        if rc.billing_unit == "full_month"
-    }
-
-    companies = directory.get_companies(session, tenant_id, {company_id})
-    company = companies.get(company_id)
-    company_name = company.name if company else ""
-
-    def _fmt(v: int) -> str:
-        """Whole VND, dotted the Vietnamese way: 2750000 → 2.750.000."""
-        return f"{v:,}".replace(",", ".")
-
-    rows: list[VehicleListRow] = []
-    scooter_factor = 0.0
-    car_factor = 0.0
-    company_fee = 0
-
-    for v, basis, amt, _vat_amt, _total, _rate_missing in priced:
-        unit_rate = full_month_rates.get(v.vehicle_type, 0)
-        rows.append(
-            VehicleListRow(
-                card_code=v.card_code or "",
-                member_name=v.member_name,
-                plate=v.plate,
-                vehicle_type_vi="Ô tô" if v.vehicle_type == "car" else "Xe máy",
-                brand_model=v.brand_model or "",
-                start_date=v.start_date.strftime("%d/%m/%Y"),
-                end_date=v.end_date.strftime("%d/%m/%Y") if v.end_date else "",
-                card_status="Đang dùng",
-                factor="1.0" if basis == "full" else "0.5",
-                unit_rate=_fmt(unit_rate),
-                amount=_fmt(amt),
-                note="",
-            )
+    notice = _get_notice(session, tenant_id, notice_id)
+    company_name = ""
+    if notice.company_id is not None:
+        company = directory.get_companies(session, tenant_id, {notice.company_id}).get(
+            notice.company_id
         )
-        if v.vehicle_type == "scooter":
-            scooter_factor += 1.0 if basis == "full" else 0.5
-        else:
-            car_factor += 1.0 if basis == "full" else 0.5
-        company_fee += amt
-
+        company_name = company.name if company else ""
+    lines = _ordered_lines(session, tenant_id, notice_id)
+    rows, scooter, car, fee = _vehicle_rows_from_lines(notice, lines)
+    card_fees, card_fee_total = _card_fee_rows_from_lines(lines)
     return render_parking_vehicle_list_pdf(
         company_name=company_name,
-        year=year,
-        month=month,
+        year=notice.period_year,
+        month=notice.period_month,
         rows=rows,
-        scooter_factor=scooter_factor,
-        car_factor=car_factor,
-        company_fee=company_fee,
+        scooter_factor=scooter,
+        car_factor=car,
+        company_fee=fee,
+        card_fees=card_fees,
+        card_fee_total=card_fee_total,
     )
+
+
+def _card_fee_rows_from_lines(lines: list[NoticeLine]) -> tuple[list, int]:
+    """The card replacements a notice charges, for the top of its vehicle list: date,
+    reason, old and new card, and the vehicle (from the parking line that carries either
+    card). Returns (rows, total before VAT)."""
+    from deeco.modules.billing.invoice_pdf import CardFeeRow
+
+    vehicles: dict[str, tuple[str, str]] = {}
+    for line in lines:
+        d = getattr(line, "details", None) or {}
+        if line.line_type == "allocation" and d.get("card_code"):
+            plate = " → ".join(d.get("plates") or [d.get("plate") or ""])
+            vehicles[d["card_code"]] = (d.get("member_name") or "", plate)
+    rows, total = [], 0
+    for line in lines:
+        if line.line_type != "card_fee":
+            continue
+        d = getattr(line, "details", None) or {}
+        old, new = d.get("old_card_code") or "", d.get("new_card_code") or ""
+        member, plate = vehicles.get(new) or vehicles.get(old) or ("", "")
+        on = d.get("replaced_on")
+        total += int(line.amount)
+        rows.append(
+            CardFeeRow(
+                replaced_on=date.fromisoformat(on).strftime("%d/%m/%Y") if on else "",
+                reason={"lost": "Mất thẻ", "damaged": "Thẻ hỏng"}.get(d.get("reason") or "", ""),
+                cards=f"{old} → {new}" if old or new else _vietnamese_part(line.description),
+                member_name=member,
+                plate=plate,
+                amount=_fmt_vnd(int(line.amount)),
+            )
+        )
+    return rows, total
 
 
 def build_notice_invoice_pdf(
@@ -2497,9 +2944,9 @@ def build_notice_invoice_pdf(
 ) -> bytes:
     """Build the PAYMENT REQUEST invoice PDF for a notice (US-20).
 
-    Uses the notice's period, company and notice_number to gather data.
-    Invoice date = 1st of the month after the billing month.
-    Due date = 10th of that same month.
+    Invoice date and due date are the notice's own, fixed at the first send (`issued_on`,
+    `due_on`, Vietnam dates), so a resend or a reprint shows the dates the customer got.
+    A notice not sent yet (a preview) shows today's Vietnam date and today + 9 days.
     Issuer and bank details come from config defaults (billing_invoice_* settings).
     """
     import deeco.modules.directory.service as directory
@@ -2511,39 +2958,27 @@ def build_notice_invoice_pdf(
     )
 
     notice = _get_notice(session, tenant_id, notice_id)
-    year = notice.period_year
-    month = notice.period_month
+    issued, due = _issue_dates(notice)
+    if issued is None:
+        issued = vn_today()
+        due = issued + timedelta(days=DUE_DAYS)
 
-    # Invoice Date = the date the PDF is built, which is the send date (or today for
-    # a preview). Due Date = Invoice Date + 9 days (10-day inclusive window: sent on the
-    # 1st → due on the 10th). Replaces the old "1st of next month / 10th" rule (DC-61).
-    today = date.today()
-    invoice_date = today.strftime("%d/%m/%Y")
-    due_date = (today + timedelta(days=9)).strftime("%d/%m/%Y")
-
-    # Buyer company from directory.
-    buyer_name = ""
-    buyer_address = ""
-    buyer_tax = ""
+    buyer_name = buyer_address = buyer_tax = ""
     if notice.company_id is not None:
-        companies = directory.get_companies(session, tenant_id, {notice.company_id})
-        company = companies.get(notice.company_id)
+        company = directory.get_companies(session, tenant_id, {notice.company_id}).get(
+            notice.company_id
+        )
         if company:
             buyer_name = company.name
             buyer_address = company.billing_address or ""
             buyer_tax = company.tax_code or ""
 
-    # Build the invoice from the notice's STORED lines so it matches exactly what the notice
-    # charges, including manual edits (A2: amounts, per-line VAT, added/deleted lines). It is
-    # not recomputed from parking, which would ignore those edits.
-    notice_lines = session.scalars(
-        select(NoticeLine).where(
-            NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id
-        )
-    ).all()
-    lines, totals = _build_invoice_lines_from_notice(notice_lines, year, month)
+    # Built from the notice's STORED lines so it matches exactly what the notice charges,
+    # including manual edits; never recomputed from parking.
+    lines, totals = _build_invoice_lines_from_notice(
+        _ordered_lines(session, tenant_id, notice_id), notice.period_year, notice.period_month
+    )
 
-    # Fixed issuer / bank from config — override via BILLING_INVOICE_* env vars if needed.
     s = Settings()
     issuer = IssuerInfo(
         name=s.billing_invoice_issuer_name,
@@ -2557,19 +2992,74 @@ def build_notice_invoice_pdf(
         bank_account=s.billing_invoice_bank_account,
         reg_footer=s.billing_invoice_reg_footer,
     )
-
     return render_payment_request_pdf(
         buyer_name=buyer_name,
         buyer_address=buyer_address,
         buyer_tax=buyer_tax,
         invoice_number=notice.notice_number or "",
-        invoice_date=invoice_date,
-        due_date=due_date,
+        invoice_date=issued.strftime("%d/%m/%Y"),
+        due_date=due.strftime("%d/%m/%Y"),
         lines=lines,
         totals=totals,
         issuer=issuer,
         bank=bank,
     )
+
+
+def export_filename(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID | None,
+    status: str,
+) -> str:
+    """The export's file name: `bang_ke_phi_<year>_<month>`, then the company's name when the
+    export is for one company (BeBee, 13 Dec 2026), then the status filter unless "all"."""
+    name = f"bang_ke_phi_{year}_{month:02d}"
+    if company_id is not None:
+        import deeco.modules.directory.service as directory
+
+        company = directory.get_companies(session, tenant_id, {company_id}).get(company_id)
+        safe = re.sub(r'[\\/:*?"<>|]', "", company.name if company else "").strip()
+        if safe:
+            name += f"_{safe}"
+    return name + ("" if status == "all" else f"_{status}") + ".xlsx"
+
+
+def notice_pdf_filenames(company_name: str | None, year: int, month: int) -> tuple[str, str]:
+    """File names of the vehicle list and the invoice, as attached to the email."""
+    safe = re.sub(r'[\\/:*?"<>|]', "", company_name or "").strip()
+    return (
+        f"{safe} - DS Gửi xe Tháng {month:02d} Năm {year}.pdf",
+        f"INV_{safe}_invoice_primary.pdf",
+    )
+
+
+def notice_attachments(
+    session: Session, tenant_id: uuid.UUID, notice: Notice, company_name: str | None
+) -> list:
+    """The two PDFs a notice email carries: the vehicle list and the invoice. Both come from
+    the stored notice, so the first send, a resend and a download give the same documents."""
+    from deeco.modules.channels.schemas import EmailAttachment
+
+    if notice.company_id is None:
+        return []
+    list_name, invoice_name = notice_pdf_filenames(
+        company_name, notice.period_year, notice.period_month
+    )
+    return [
+        EmailAttachment(
+            filename=list_name,
+            content=build_notice_vehicle_list_pdf(session, tenant_id, notice.id),
+            content_type="application/pdf",
+        ),
+        EmailAttachment(
+            filename=invoice_name,
+            content=build_notice_invoice_pdf(session, tenant_id, notice.id),
+            content_type="application/pdf",
+        ),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -2612,21 +3102,24 @@ def update_notice_lines(
     data: EditNoticeLinesRequest,
     actor: str,
 ) -> NoticeDetail:
-    """Add, update or delete lines on a draft or approved notice (A2).
+    """Add, update or delete lines on a notice not sent yet (A2; decision 13, amended
+    10 Dec 2026).
 
-    Refused for sent or superseded notices. Each kept line's VAT rate is the request's
-    `vat_percent` (a whole number, e.g. 10) if given, otherwise billing_vat_percent; the VAT
-    amount and total are computed from the line amount and that rate (rounded half-up).
-    Sets input_snapshot["manual_adjusted"]=True and records an audit entry.
+    Refused for sent or superseded notices. An approved or failed notice that is edited goes
+    back for approval: a notice to 'draft', a correction to 'proposed' (its approval cleared),
+    so nothing is sent that no one approved. A line's VAT rate is the request's `vat_percent`
+    (a whole number, e.g. 10); without it an edited line keeps its rate and a new line takes
+    billing_vat_percent. VAT and total are computed from the amount (rounded half up). Edited
+    and added lines carry details["manual"]; the notice gets input_snapshot["manual_adjusted"]
+    (generating again leaves it alone) and an audit entry.
     """
     notice = _get_notice(session, tenant_id, notice_id)
-    # Allow editing draft, proposed (B1 manual corrections), and approved notices.
-    # Sent and superseded notices are immutable.
     if notice.status in ("sent", "superseded"):
         raise BusinessRuleError(
-            f"Cannot edit lines on a {notice.status!r} notice; only draft, proposed or approved "
-            "notices can be adjusted."
+            f"Cannot edit lines on a {notice.status!r} notice. Create a correction of a sent "
+            "notice and edit that."
         )
+    status_before = notice.status
 
     billing_vat = _billing_vat_rate(session, tenant_id)
     billing_vat_pct = int(billing_vat * 100)
@@ -2641,7 +3134,8 @@ def update_notice_lines(
         )
     }
 
-    added = updated = deleted = 0
+    added = updated = deleted = changed = 0
+    removed_sources = set((notice.input_snapshot or {}).get("removed_sources") or [])
     for item in data.lines:
         if item.id is not None and item.id not in existing_lines:
             raise NotFoundError(f"Line {item.id} not found on notice {notice_id}.")
@@ -2649,27 +3143,59 @@ def update_notice_lines(
         if item.delete:
             if item.id is None:
                 raise BusinessRuleError("Specify `id` to delete an existing line.")
+            # Remember what the line charged for, so Sync does not bring it back.
+            gone = existing_lines[item.id]
+            if (src := _line_source(gone)) is not None:
+                removed_sources.add(src)
+            elif _is_legacy_parking(gone) and (plate := _plate_source(gone)) is not None:
+                removed_sources.add(plate)
             session.delete(existing_lines[item.id])
             deleted += 1
             continue
 
-        # VAT rate as a whole percent (e.g. 10); default is the configured billing VAT.
-        pct = item.vat_percent if item.vat_percent is not None else billing_vat_pct
-        rate = Decimal(pct) / 100
+        # VAT rate as a whole percent (e.g. 10). Without one an edited line keeps its own
+        # rate and a new line takes the configured billing VAT.
+        if item.vat_percent is not None:
+            rate = Decimal(item.vat_percent) / 100
+        elif item.id is not None:
+            rate = Decimal(existing_lines[item.id].vat_rate)
+        else:
+            rate = Decimal(billing_vat_pct) / 100
         raw_vat = int((Decimal(item.amount) * rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         total = item.amount + raw_vat
 
         if item.id is not None:
             # Update an existing line.
             line = existing_lines[item.id]
-            line.line_type = item.line_type
-            line.vehicle_type = item.vehicle_type
-            line.billing_unit = item.billing_unit
-            line.description = item.description
+            # Save sends every line of the notice, changed or not. A new amount or VAT rate
+            # makes a line hand-set (`details["manual"]`), parking and card lines included:
+            # the recheck and Sync then keep it as staff set it. A new text alone does not.
+            # The invoice groups lines whether hand-set or not.
+            money_changed = int(line.amount) != item.amount or Decimal(line.vat_rate).quantize(
+                Decimal("0.0001")
+            ) != rate.quantize(Decimal("0.0001"))
+            if (
+                money_changed
+                or (item.description is not None and item.description != line.description)
+                or (
+                    item.line_type is not None
+                    and (item.line_type, item.vehicle_type, item.billing_unit)
+                    != (line.line_type, line.vehicle_type, line.billing_unit)
+                )
+            ):
+                changed += 1
+            if item.line_type is not None:
+                line.line_type = item.line_type
+                line.vehicle_type = item.vehicle_type
+                line.billing_unit = item.billing_unit
+            if item.description is not None:
+                line.description = item.description
             line.amount = item.amount
             line.vat_rate = rate
             line.vat_amount = raw_vat
             line.total = total
+            if money_changed:
+                line.details = {**(line.details or {}), "manual": True}
             updated += 1
         else:
             # Add a new line.
@@ -2681,6 +3207,8 @@ def update_notice_lines(
                     vehicle_type=item.vehicle_type,
                     billing_unit=item.billing_unit,
                     description=item.description,
+                    details={"manual": True},
+                    position=_next_position(session, tenant_id, notice_id),
                     amount=item.amount,
                     vat_rate=rate,
                     vat_amount=raw_vat,
@@ -2690,11 +3218,30 @@ def update_notice_lines(
             )
             added += 1
 
+    if not (added or deleted or changed):
+        # Saved with nothing changed: the notice stays as it was, approval included.
+        session.flush()
+        return get_notice(session, tenant_id, notice_id)
     # Mark the notice as manually adjusted so re-generation skips it and callers can tell.
-    snapshot = dict(notice.input_snapshot or {})
+    snapshot = _snapshot_for_staff(notice.input_snapshot)
     snapshot["manual_adjusted"] = True
+    if removed_sources:
+        snapshot["removed_sources"] = sorted(removed_sources)
     notice.input_snapshot = snapshot
+    # An approved (or failed) notice was approved with other lines: approve it again.
+    if notice.status in ("approved", "failed"):
+        notice.status = "proposed" if notice.corrects_notice_id else "draft"
+        notice.approved_by = None
+        notice.approved_at = None
+        notice.failed_reason = None
     session.flush()
+    remaining = session.scalar(
+        select(func.count()).where(
+            NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice_id
+        )
+    )
+    if not remaining:
+        raise BusinessRuleError("A notice needs at least one line.")
 
     audit.record(
         tenant_id=tenant_id,
@@ -2702,7 +3249,12 @@ def update_notice_lines(
         action="update_notice_lines",
         entity="notice",
         entity_id=notice_id,
-        changes={"added": added, "updated": updated, "deleted": deleted},
+        changes={
+            "added": added,
+            "updated": updated,
+            "deleted": deleted,
+            "status": [status_before, notice.status],
+        },
     )
     return get_notice(session, tenant_id, notice_id)
 
@@ -2754,24 +3306,19 @@ def create_manual_correction(
         return get_notice(session, tenant_id, open_correction.id)
 
     # Number a manual correction the same way as recheck-based ones: BEE-YYYY-MM-NNN-C1.
-    corrections_so_far = session.scalar(
-        select(func.count()).where(
-            Notice.tenant_id == tenant_id, Notice.corrects_notice_id == notice_id
-        )
-    )
     correction = Notice(
         tenant_id=tenant_id,
         company_id=old.company_id,
         period_year=old.period_year,
         period_month=old.period_month,
-        notice_number=f"{old.notice_number}-C{corrections_so_far + 1}",
+        notice_number=_correction_number(session, tenant_id, old),
         # B1 manual corrections use 'proposed' (like recheck-based corrections) so the
         # partial unique index allows the correction to coexist with the original 'sent'
         # notice. The proposed status is excluded from the period uniqueness constraint.
         status="proposed",
         email_to=old.email_to,
         corrects_notice_id=old.id,
-        input_snapshot=dict(old.input_snapshot or {}),
+        input_snapshot=_snapshot_for_staff(old.input_snapshot),
         proposed_by=actor,
         proposed_at=datetime.now(UTC),
         created_by=actor,
@@ -2779,11 +3326,9 @@ def create_manual_correction(
     session.add(correction)
     session.flush()
 
-    # Copy every line of the original into the correction.
-    old_lines = session.scalars(
-        select(NoticeLine).where(NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == old.id)
-    ).all()
-    for line in old_lines:
+    # Copy every line of the original into the correction, with what it was made from (the
+    # lease or card replacement, the frozen details) and its place on the notice.
+    for position, line in enumerate(_ordered_lines(session, tenant_id, old.id), start=1):
         session.add(
             NoticeLine(
                 tenant_id=tenant_id,
@@ -2792,6 +3337,9 @@ def create_manual_correction(
                 vehicle_type=line.vehicle_type,
                 billing_unit=line.billing_unit,
                 description=line.description,
+                source_id=line.source_id,
+                details=line.details,
+                position=position,
                 amount=line.amount,
                 vat_rate=line.vat_rate,
                 vat_amount=line.vat_amount,
@@ -2817,6 +3365,376 @@ def create_manual_correction(
 # ---------------------------------------------------------------------------
 
 
+# Notices whose content is fixed (approved or later): Sync and Out of sync compare these.
+_LOCKED_STATUSES = ("sent", "approved", "failed")
+
+
+@dataclass
+class _MonthData:
+    """Today's source data for one month, grouped by company, plus rates and VAT."""
+
+    billing_month: date
+    rates: dict[tuple[str, str], Decimal]
+    snapshot_rates: dict[str, str]
+    billing_vat: Decimal
+    vehicles: dict[uuid.UUID, list]
+    card_fees: dict[uuid.UUID, list]
+    rent: dict[uuid.UUID, list]
+
+
+def _month_data(session: Session, tenant_id: uuid.UUID, year: int, month: int) -> _MonthData:
+    import deeco.modules.parking.service as parking
+    from deeco.modules.offices import leases as offices
+
+    billing_month = date(year, month, 1)
+    last_day = date(year, month, monthrange(year, month)[1])
+    rates: dict[tuple[str, str], Decimal] = {
+        (rc.vehicle_type, rc.billing_unit): rc.amount
+        for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
+    }
+    vehicles: dict[uuid.UUID, list] = defaultdict(list)
+    for v in parking.list_vehicles(
+        session,
+        tenant_id,
+        on_date=billing_month,
+        to_date=last_day,
+        limit=10_000,
+        with_period_plates=True,
+    ):
+        vehicles[v.company_id].append(v)
+    fees: dict[uuid.UUID, list] = defaultdict(list)
+    for cf in parking.list_card_fee_lines(session, tenant_id, billing_month):
+        fees[cf.company_id].append(cf)
+    rent: dict[uuid.UUID, list] = defaultdict(list)
+    for line in offices.rent_lines(session, tenant_id, year, month):
+        rent[line.company_id].append(line)
+    return _MonthData(
+        billing_month=billing_month,
+        rates=rates,
+        snapshot_rates={f"{vt}_{bu}": str(amt) for (vt, bu), amt in rates.items()},
+        billing_vat=_billing_vat_rate(session, tenant_id),
+        vehicles=vehicles,
+        card_fees=fees,
+        rent=rent,
+    )
+
+
+def _expected_rows(
+    tenant_id: uuid.UUID, notice: Notice, data: _MonthData
+) -> tuple[list[NoticeLine], list[str]]:
+    """Every line a notice of this company would have today (parking, card fees AND office
+    rent), transient. Out of sync used to leave office lines out, so every notice with a
+    lease looked out of sync."""
+    rows, missing = _computed_line_rows(
+        tenant_id,
+        notice.id,
+        data.billing_month,
+        data.rates,
+        data.vehicles.get(notice.company_id, []),
+        data.card_fees.get(notice.company_id, []),
+        billing_vat=data.billing_vat,
+        notice_number=notice.notice_number,
+    )
+    office_rows, _ = _office_line_rows(tenant_id, notice.id, data.rent.get(notice.company_id, []))
+    return rows + office_rows, missing
+
+
+def _line_source(line: NoticeLine) -> str | None:
+    """What a line charges for, to match a stored line with one made from today's data: the
+    parking allocation, the card replacement or the room lease (with the line type). None
+    for a line added by hand."""
+    if line.line_type == "allocation":
+        allocation_id = (getattr(line, "details", None) or {}).get("allocation_id")
+        return f"allocation:{allocation_id}" if allocation_id else None
+    return f"{line.line_type}:{line.source_id}" if line.source_id is not None else None
+
+
+def _plate_source(line: NoticeLine) -> str | None:
+    """A parking line's plate as a source ("plate:59X210753"), from the start of its text
+    ("59-X2 107.53 (owner) · space"). Matches the lines of notices made before lines kept
+    their allocation (migration 0045), which `_line_source` cannot match."""
+    if line.line_type != "allocation" or not line.description:
+        return None
+    head = line.description.split(" (")[0].split(" · ")[0]
+    plate = "".join(ch for ch in head if ch.isalnum()).upper()
+    return f"plate:{plate}" if plate else None
+
+
+def _is_legacy_parking(line: NoticeLine) -> bool:
+    """A parking line made before lines kept their allocation."""
+    return line.line_type == "allocation" and _line_source(line) is None
+
+
+def _plan_around_hand_edits(
+    old_lines: list[NoticeLine], fresh_rows: list[NoticeLine], removed: set[str]
+) -> list[tuple[str, NoticeLine]]:
+    """The lines of a new version of a hand-edited notice (BeBee, 13 Dec 2026), in order:
+    ("kept", line) for a line staff set or added by hand (`details["manual"]`), kept as it
+    is, in the place of the line made today for the same allocation, card or lease;
+    ("new", row) for every other line, made from today's data. What staff deleted
+    (`removed`, `input_snapshot["removed_sources"]`) is not made again. Kept lines with no
+    line made today come last: ("kept", line) for one added by hand, ("orphan", line) for
+    one whose allocation, card or lease is gone today, still charged as staff set it (the
+    Sync preview warns about it). A parking line made before lines kept their allocation is
+    matched by its plate (`_plate_source`)."""
+    kept = sorted(
+        (line for line in old_lines if (getattr(line, "details", None) or {}).get("manual")),
+        key=lambda line: (line.position is None, line.position or 0),
+    )
+    kept_by_source = {src: line for line in kept if (src := _line_source(line)) is not None}
+    kept_by_plate = {
+        src: line
+        for line in kept
+        if _is_legacy_parking(line) and (src := _plate_source(line)) is not None
+    }
+    plan: list[tuple[str, NoticeLine]] = []
+    used: set[int] = set()
+    for row in fresh_rows:
+        src, plate = _line_source(row), _plate_source(row)
+        match = kept_by_source.get(src) if src is not None else None
+        if match is None and plate is not None:
+            match = kept_by_plate.get(plate)
+        if match is not None and id(match) not in used:
+            plan.append(("kept", match))
+            used.add(id(match))
+        elif (src is None or src not in removed) and (plate is None or plate not in removed):
+            plan.append(("new", row))
+    for line in kept:
+        if id(line) in used:
+            continue
+        sourced = _line_source(line) is not None or (
+            _is_legacy_parking(line) and _plate_source(line) is not None
+        )
+        plan.append(("orphan" if sourced else "kept", line))
+    return plan
+
+
+def _target_lines(
+    tenant_id: uuid.UUID, notice: Notice, old_lines: list[NoticeLine], data: "_MonthData"
+) -> tuple[list[tuple[str, NoticeLine]], list[str]]:
+    """What a notice's next version holds after Sync: today's lines, or, for a hand-edited
+    notice, today's lines around staff's edits (`_plan_around_hand_edits`)."""
+    fresh, missing = _expected_rows(tenant_id, notice, data)
+    if not _hand_edited(notice):
+        return [("new", row) for row in fresh], missing
+    removed = set((notice.input_snapshot or {}).get("removed_sources") or [])
+    return _plan_around_hand_edits(old_lines, fresh, removed), missing
+
+
+def _copy_line(line: NoticeLine, notice_id: uuid.UUID, position: int) -> NoticeLine:
+    """A copy of a line for another version of the notice, hand-set flag included."""
+    return NoticeLine(
+        tenant_id=line.tenant_id,
+        notice_id=notice_id,
+        line_type=line.line_type,
+        vehicle_type=line.vehicle_type,
+        billing_unit=line.billing_unit,
+        description=line.description,
+        source_id=line.source_id,
+        details=dict(line.details or {}),
+        position=position,
+        amount=line.amount,
+        vat_rate=line.vat_rate,
+        vat_amount=line.vat_amount,
+        total=line.total,
+    )
+
+
+def _money_keys(lines) -> list[tuple]:
+    """What a notice charges, line by line, for Sync and Out of sync: kind, vehicle type,
+    unit, what it charges for, amount, VAT rate and total. The wording is left out, so
+    rewording a line (e.g. the card fee text, now bilingual) is not a difference."""
+    return sorted(
+        (
+            line.line_type,
+            line.vehicle_type or "",
+            line.billing_unit or "",
+            str(line.source_id or "") if line.line_type in OFFICE_LINE_TYPES else "",
+            int(line.amount),
+            Decimal(line.vat_rate).quantize(Decimal("0.0001")),
+            int(line.total),
+        )
+        for line in lines
+    )
+
+
+def _snapshot_for_staff(snapshot: dict | None) -> dict:
+    """A notice's snapshot for a correction staff make, or a notice staff edit: without
+    "source": "sync", so Sync never takes it for one of its own and overwrites it."""
+    return {k: v for k, v in (snapshot or {}).items() if k != "source"}
+
+
+def _hand_edited(notice: Notice) -> bool:
+    """Lines changed by hand (A2 edit, B1 manual correction): Sync keeps the lines staff
+    set or added (`details["manual"]`) and makes the rest from today's data."""
+    return bool((notice.input_snapshot or {}).get("manual_adjusted"))
+
+
+def _preview_changes(
+    old_lines: list[NoticeLine], plan: list[tuple[str, NoticeLine]]
+) -> list[SyncPreviewChange]:
+    """The lines a new version adds, drops or prices anew, compared with the old one by what
+    each line charges for (`_line_source`, or the plate for older parking lines). Kept
+    hand-set lines are not changes; one whose source is gone ("orphan") is listed, as it is
+    still charged."""
+    old_by_source = {src: line for line in old_lines if (src := _line_source(line)) is not None}
+    old_by_plate = {
+        src: line
+        for line in old_lines
+        if _is_legacy_parking(line) and (src := _plate_source(line)) is not None
+    }
+    in_plan = {id(line) for _, line in plan}
+    changes: list[SyncPreviewChange] = []
+    matched: set[int] = set()
+    for kind, line in plan:
+        if kind == "orphan":
+            changes.append(
+                SyncPreviewChange(
+                    kind="orphan", description=line.description, after=int(line.total)
+                )
+            )
+            continue
+        if kind == "kept":
+            continue
+        src, plate = _line_source(line), _plate_source(line)
+        old = old_by_source.get(src) if src is not None else None
+        if old is None and plate is not None:
+            old = old_by_plate.get(plate)
+        if old is None:
+            changes.append(
+                SyncPreviewChange(kind="added", description=line.description, after=int(line.total))
+            )
+            continue
+        matched.add(id(old))
+        if int(old.total) != int(line.total):
+            changes.append(
+                SyncPreviewChange(
+                    kind="changed",
+                    description=line.description,
+                    before=int(old.total),
+                    after=int(line.total),
+                )
+            )
+    for line in old_lines:
+        if id(line) not in in_plan and id(line) not in matched:
+            changes.append(
+                SyncPreviewChange(
+                    kind="removed", description=line.description, before=int(line.total)
+                )
+            )
+    return changes
+
+
+def sync_preview(session: Session, tenant_id: uuid.UUID, year: int, month: int) -> SyncPreview:
+    """What `sync_month_from_parking` would change, notice by notice, without changing
+    anything (BeBee, 13 Dec 2026): staff read it before they confirm the sync. A hand-edited
+    notice's new version keeps staff's lines (`_target_lines`), and the preview says how
+    many. Read-only."""
+    import deeco.modules.directory.service as directory
+
+    data = _month_data(session, tenant_id, year, month)
+    in_force = {
+        n.company_id: n
+        for n in session.scalars(
+            select(Notice).where(
+                Notice.tenant_id == tenant_id,
+                Notice.period_year == year,
+                Notice.period_month == month,
+                Notice.status.not_in(("proposed", "superseded")),
+            )
+        )
+    }
+    any_notice = set(
+        session.scalars(
+            select(Notice.company_id).where(
+                Notice.tenant_id == tenant_id,
+                Notice.period_year == year,
+                Notice.period_month == month,
+            )
+        )
+    )
+    active = set(data.vehicles) | set(data.card_fees) | set(data.rent)
+    company_ids = active | set(in_force)
+    companies = directory.get_companies(session, tenant_id, company_ids)
+
+    out: list[SyncPreviewNotice] = []
+    skipped: list[str] = []
+    for company_id in company_ids:
+        name = companies[company_id].name if company_id in companies else str(company_id)
+        notice = in_force.get(company_id)
+        if notice is None:
+            if company_id in any_notice:
+                continue  # a correction is in progress; Sync makes no new notice
+            draft = Notice(tenant_id=tenant_id, company_id=company_id, notice_number="")
+            rows, missing = _expected_rows(tenant_id, draft, data)
+            # A company whose only lines lack a rate still gets a held notice.
+            if rows or missing:
+                out.append(
+                    SyncPreviewNotice(
+                        company_name=name,
+                        action="new_notice",
+                        total_after=sum(int(r.total) for r in rows),
+                        missing_rates=missing,
+                        changes=_preview_changes([], [("new", r) for r in rows]),
+                    )
+                )
+            continue
+        if notice.status != "draft" and notice.status not in _LOCKED_STATUSES:
+            continue
+        old_lines = _ordered_lines(session, tenant_id, notice.id)
+        plan, missing = _target_lines(tenant_id, notice, old_lines, data)
+        same_as_notice = _money_keys([line for _, line in plan]) == _money_keys(old_lines)
+        action = "update_draft"
+        if notice.status == "draft":
+            # Sync rebuilds only the drafts of companies with activity in the month.
+            if company_id not in active or same_as_notice:
+                continue
+        else:
+            correction = _pending_correction(session, tenant_id, notice)
+            if correction is not None and (correction.input_snapshot or {}).get("source") != "sync":
+                skipped.append(notice.notice_number)
+                continue
+            if same_as_notice:
+                if correction is None:
+                    continue
+                # Today's data matches the notice again: Sync drops its own correction.
+                out.append(
+                    SyncPreviewNotice(
+                        notice_id=notice.id,
+                        notice_number=notice.notice_number,
+                        company_name=name,
+                        status=notice.status,
+                        action="drop_correction",
+                        hand_edited=_hand_edited(notice),
+                        total_before=sum(int(x.total) for x in old_lines),
+                        total_after=sum(int(x.total) for x in old_lines),
+                    )
+                )
+                continue
+            if correction is not None and _money_keys(
+                _ordered_lines(session, tenant_id, correction.id)
+            ) == _money_keys([line for _, line in plan]):
+                continue  # its correction already says this
+            action = "new_correction" if correction is None else "update_correction"
+        out.append(
+            SyncPreviewNotice(
+                notice_id=notice.id,
+                notice_number=notice.notice_number,
+                company_name=name,
+                status=notice.status,
+                action=action,
+                hand_edited=_hand_edited(notice),
+                kept_hand_set=sum(1 for kind, _ in plan if kind != "new"),
+                total_before=sum(int(x.total) for x in old_lines),
+                total_after=sum(int(x.total) for _, x in plan),
+                missing_rates=missing,
+                changes=_preview_changes(old_lines, plan),
+            )
+        )
+    out.sort(key=lambda n: (n.company_name.lower(), n.notice_number or ""))
+    return SyncPreview(period_year=year, period_month=month, notices=out, skipped=sorted(skipped))
+
+
 def sync_month_from_parking(
     session: Session,
     tenant_id: uuid.UUID,
@@ -2824,174 +3742,132 @@ def sync_month_from_parking(
     month: int,
     actor: str,
 ) -> SyncFromParkingResult:
-    """Re-sync a whole month's notices to today's parking data (DC-61).
+    """Re-sync a whole month's notices to today's data (DC-61).
 
     Workflow overview:
-      1. Drafts and newly-active companies are rebuilt from parking by generate_notices
-         (which skips approved/sent/corrected notices and A2-hand-edited drafts).
-      2. Each sent or approved notice is recomputed from today's parking: if the result
-         differs from what was sent, a 'proposed' correction is filled from parking for
-         staff to review and accounting to approve (US-14); a notice that still matches is
-         left untouched. An already-open correction is re-filled instead of adding another,
-         so running the sync twice does not pile up corrections.
+      1. Drafts and newly-active companies are rebuilt by generate_notices (which skips
+         approved/sent/corrected notices); a hand-edited draft is made again around
+         staff's edits (`keep_hand_edits`).
+      2. Each approved, sent or failed notice is compared with what it would charge today
+         (parking, card fees and office rent): if it differs, a 'proposed' correction made
+         from today's data is raised for accounting to approve (US-14).
+         - A hand-edited notice's correction is made from its latest version: lines staff
+           set or added by hand are kept, lines staff deleted stay out, the rest come from
+           today's data (BeBee, 13 Dec 2026). `sync_preview` lists these changes first.
+         - An open correction made by an earlier sync is re-filled, so running the sync
+           twice does not pile up corrections. An open correction staff made or edited
+           (B1, US-14 recheck, hand edits) is never overwritten (`skipped_manual`).
 
-    A sent/approved notice is never changed in place: a sent notice is already with the
-    customer, so the change has to go through the correction flow. This runs in the caller's
-    transaction (flush only; the router commits once).
+    A notice past draft is never changed in place. Flush only; the router commits once.
     """
-    import deeco.modules.parking.service as parking
-
-    billing_month = date(year, month, 1)
-    last_day = date(year, month, monthrange(year, month)[1])
-
-    # Step 1: drafts and new companies. generate_notices already rebuilds them from parking.
-    drafts = generate_notices(session, tenant_id, year, month, actor)
-    drafts_synced = len(drafts)
-
-    # Step 2: sent/approved notices -> corrections where parking no longer matches.
-    rates: dict[tuple[str, str], Decimal] = {
-        (rc.vehicle_type, rc.billing_unit): rc.amount
-        for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
-    }
-    snapshot_rates = {f"{vt}_{bu}": str(amt) for (vt, bu), amt in rates.items()}
-    billing_vat = _billing_vat_rate(session, tenant_id)
-
-    vehicles = parking.list_vehicles(
-        session,
-        tenant_id,
-        on_date=billing_month,
-        to_date=last_day,
-        limit=10_000,
-        with_period_plates=True,
-    )
-    card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
-    vehicles_by_company: dict[uuid.UUID, list] = defaultdict(list)
-    for v in vehicles:
-        vehicles_by_company[v.company_id].append(v)
-    fees_by_company: dict[uuid.UUID, list] = defaultdict(list)
-    for cf in card_fees:
-        fees_by_company[cf.company_id].append(cf)
+    drafts = generate_notices(session, tenant_id, year, month, actor, keep_hand_edits=True)
+    data = _month_data(session, tenant_id, year, month)
 
     locked = session.scalars(
-        select(Notice).where(
+        select(Notice)
+        .where(
             Notice.tenant_id == tenant_id,
             Notice.period_year == year,
             Notice.period_month == month,
-            Notice.status.in_(("sent", "approved")),
+            Notice.status.in_(_LOCKED_STATUSES),
         )
+        .order_by(Notice.notice_number)
     ).all()
 
-    corrections_created = 0
-    corrections_updated = 0
-    unchanged = 0
+    created = updated = unchanged = skipped = 0
     for notice in locked:
-        # What the sent/approved notice currently charges, to tell whether parking changed.
-        original_keys = _line_keys(
-            session.scalars(
-                select(NoticeLine).where(
-                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice.id
-                )
-            ).all()
-        )
+        old_lines = _ordered_lines(session, tenant_id, notice.id)
+        original_keys = _money_keys(old_lines)
 
-        # Reuse an open correction so a repeat sync does not create a second one.
-        correction = session.scalar(
-            select(Notice).where(
-                Notice.tenant_id == tenant_id,
-                Notice.corrects_notice_id == notice.id,
-                Notice.status.not_in(("superseded",)),
-            )
-        )
+        correction = _pending_correction(session, tenant_id, notice)
+        if correction is not None and (correction.input_snapshot or {}).get("source") != "sync":
+            skipped += 1  # staff's own correction: leave it as they made it
+            continue
+
+        # The next version: today's lines, around staff's edits for a hand-edited notice.
+        plan, missing = _target_lines(tenant_id, notice, old_lines, data)
+        if _money_keys([line for _, line in plan]) == original_keys:
+            if correction is not None:
+                # Today's data matches the notice again: the sync's correction is not needed.
+                for line in _ordered_lines(session, tenant_id, correction.id):
+                    session.delete(line)
+                session.delete(correction)
+                session.flush()
+            unchanged += 1
+            continue
+
         newly_created = correction is None
         if correction is None:
-            corrections_so_far = session.scalar(
-                select(func.count()).where(
-                    Notice.tenant_id == tenant_id, Notice.corrects_notice_id == notice.id
-                )
-            )
             correction = Notice(
                 tenant_id=tenant_id,
                 company_id=notice.company_id,
                 period_year=notice.period_year,
                 period_month=notice.period_month,
-                notice_number=f"{notice.notice_number}-C{corrections_so_far + 1}",
+                notice_number=_correction_number(session, tenant_id, notice),
                 # 'proposed' so the period unique index lets it coexist with the original.
                 status="proposed",
                 email_to=notice.email_to,
                 corrects_notice_id=notice.id,
-                input_snapshot={"rates": snapshot_rates},
+                input_snapshot={"rates": data.snapshot_rates, "source": "sync"},
                 proposed_by=actor,
                 proposed_at=datetime.now(UTC),
                 created_by=actor,
             )
             session.add(correction)
             session.flush()
-
-        # Fill (or refill) the correction's lines from today's parking.
-        for line in session.scalars(
-            select(NoticeLine).where(
-                NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == correction.id
-            )
-        ).all():
-            session.delete(line)
-        session.flush()
-        missing = _add_lines(
-            session,
-            tenant_id,
-            correction,
-            billing_month,
-            rates,
-            vehicles_by_company.get(notice.company_id, []),
-            fees_by_company.get(notice.company_id, []),
-            billing_vat=billing_vat,
-        )
-        correction.input_snapshot = {"rates": snapshot_rates, "missing_rates": missing}
-        session.flush()
-
-        new_keys = _line_keys(
-            session.scalars(
-                select(NoticeLine).where(
-                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == correction.id
-                )
-            ).all()
-        )
-
-        if newly_created and new_keys == original_keys:
-            # Parking still matches the sent/approved notice: no correction is needed, so
-            # drop the one we just built (never touch a correction that already existed).
-            for line in session.scalars(
-                select(NoticeLine).where(
-                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == correction.id
-                )
-            ).all():
-                session.delete(line)
-            session.delete(correction)
-            session.flush()
-            unchanged += 1
-            continue
-
-        action = "created" if newly_created else "updated"
-        if newly_created:
-            corrections_created += 1
         else:
-            corrections_updated += 1
+            for line in _ordered_lines(session, tenant_id, correction.id):
+                session.delete(line)
+            session.flush()
+        for position, (kind, line) in enumerate(plan):
+            if kind != "new":
+                session.add(_copy_line(line, correction.id, position))
+            else:
+                line.notice_id = correction.id
+                line.position = position
+                session.add(line)
+        _, office = _office_line_rows(
+            tenant_id, correction.id, data.rent.get(notice.company_id, [])
+        )
+        correction.input_snapshot = {
+            "rates": data.snapshot_rates,
+            "missing_rates": missing,
+            "office": office,
+            "source": "sync",
+            # Made around staff's edits: once approved, the next Sync keeps them too.
+            **({"manual_adjusted": True} if _hand_edited(notice) else {}),
+            **(
+                {"removed_sources": notice.input_snapshot["removed_sources"]}
+                if (notice.input_snapshot or {}).get("removed_sources")
+                else {}
+            ),
+        }
+        session.flush()
+        if newly_created:
+            created += 1
+        else:
+            updated += 1
         audit.record(
             tenant_id=tenant_id,
             actor=actor,
             action="sync_notice_from_parking",
             entity="notice",
             entity_id=correction.id,
-            changes={"corrects_notice_id": str(notice.id), action: True},
+            changes={
+                "corrects_notice_id": str(notice.id),
+                "created" if newly_created else "updated": True,
+            },
         )
 
     session.flush()
     return SyncFromParkingResult(
         period_year=year,
         period_month=month,
-        drafts_synced=drafts_synced,
-        corrections_created=corrections_created,
-        corrections_updated=corrections_updated,
+        drafts_synced=len(drafts),
+        corrections_created=created,
+        corrections_updated=updated,
         unchanged=unchanged,
+        skipped_manual=skipped,
     )
 
 
@@ -3001,71 +3877,51 @@ def notices_out_of_sync(
     year: int,
     month: int,
 ) -> list[uuid.UUID]:
-    """Read-only: ids of sent/approved notices whose stored lines no longer match a fresh
-    recompute from current data — parking allocations, rate cards AND the billing VAT.
+    """Read-only: ids of approved, sent or failed notices that charge something other than
+    today's data would (parking, card fees, office rent, rate cards and the billing VAT).
 
-    Writes nothing: it builds the expected lines in memory (transient, never added to the
-    session) and compares their keys to the stored lines. The notices list uses this to flag
-    "out of sync" rows, so staff see when to Sync from parking without having to guess. Drafts
-    are excluded: they are rebuilt from current data on every load, so they are never stale.
+    Compares amounts, not wording (`_money_keys`), and includes office lines. A hand-edited
+    notice is compared around staff's edits, as Sync makes its next version. Writes
+    nothing. Drafts are excluded: they are rebuilt from current data on every load.
     """
-    import deeco.modules.parking.service as parking
+    return _drift(session, tenant_id, year, month)[0]
 
-    billing_month = date(year, month, 1)
-    last_day = date(year, month, monthrange(year, month)[1])
 
-    rates: dict[tuple[str, str], Decimal] = {
-        (rc.vehicle_type, rc.billing_unit): rc.amount
-        for rc in session.scalars(select(RateCard).where(RateCard.tenant_id == tenant_id)).all()
-    }
-    billing_vat = _billing_vat_rate(session, tenant_id)
-    vehicles = parking.list_vehicles(
-        session,
-        tenant_id,
-        on_date=billing_month,
-        to_date=last_day,
-        limit=10_000,
-        with_period_plates=True,
-    )
-    card_fees = parking.list_card_fee_lines(session, tenant_id, billing_month)
-    vehicles_by_company: dict[uuid.UUID, list] = defaultdict(list)
-    for v in vehicles:
-        vehicles_by_company[v.company_id].append(v)
-    fees_by_company: dict[uuid.UUID, list] = defaultdict(list)
-    for cf in card_fees:
-        fees_by_company[cf.company_id].append(cf)
+def hand_edited_notices(
+    session: Session, tenant_id: uuid.UUID, year: int, month: int
+) -> list[uuid.UUID]:
+    """Approved, sent or failed notices with hand-edited lines: Sync keeps those lines."""
+    return _drift(session, tenant_id, year, month)[1]
 
+
+def _drift(
+    session: Session, tenant_id: uuid.UUID, year: int, month: int
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     locked = session.scalars(
-        select(Notice).where(
+        select(Notice)
+        .where(
             Notice.tenant_id == tenant_id,
             Notice.period_year == year,
             Notice.period_month == month,
-            Notice.status.in_(("sent", "approved")),
+            Notice.status.in_(_LOCKED_STATUSES),
         )
+        .order_by(Notice.notice_number)
     ).all()
-
+    if not locked:
+        return [], []
+    data = _month_data(session, tenant_id, year, month)
     out: list[uuid.UUID] = []
+    manual: list[uuid.UUID] = []
     for notice in locked:
-        stored = _line_keys(
-            session.scalars(
-                select(NoticeLine).where(
-                    NoticeLine.tenant_id == tenant_id, NoticeLine.notice_id == notice.id
-                )
-            ).all()
-        )
-        fresh_rows, _missing = _computed_line_rows(
-            tenant_id,
-            notice.id,
-            billing_month,
-            rates,
-            vehicles_by_company.get(notice.company_id, []),
-            fees_by_company.get(notice.company_id, []),
-            billing_vat=billing_vat,
-            notice_number=notice.notice_number,
-        )
-        if _line_keys(fresh_rows) != stored:
+        if _hand_edited(notice):
+            manual.append(notice.id)
+        # Compared the way Sync builds the next version: around staff's edits for a
+        # hand-edited notice (BeBee, 13 Dec 2026).
+        old_lines = _ordered_lines(session, tenant_id, notice.id)
+        plan, _ = _target_lines(tenant_id, notice, old_lines, data)
+        if _money_keys([line for _, line in plan]) != _money_keys(old_lines):
             out.append(notice.id)
-    return out
+    return out, manual
 
 
 # ---------------------------------------------------------------------------
@@ -3129,6 +3985,10 @@ def mark_unpaid(
 # ---------------------------------------------------------------------------
 
 
+class ResendFailed(BusinessRuleError):
+    """A resend the mailbox did not deliver; its attempt is logged and must be committed."""
+
+
 def resend_notice(
     session: Session,
     tenant_id: uuid.UUID,
@@ -3145,11 +4005,11 @@ def resend_notice(
     separately. The stored email_to is never overwritten.
     """
     from deeco.modules.channels import outbound
-    from deeco.modules.channels.schemas import EmailAttachment
 
     notice = _get_notice(session, tenant_id, notice_id)
     if notice.status != "sent":
         raise BusinessRuleError(f"Only a sent notice can be resent; this one is {notice.status!r}.")
+    _refuse_with_open_correction(session, tenant_id, notice)
 
     # Count previous resends (kind='resend') to enforce the limit.
     resend_count = (
@@ -3183,34 +4043,8 @@ def resend_notice(
         if notice.corrects_notice_id
         else None
     )
-    subject, body = _build_notice_email(detail, replaces=replaces)
-
-    attachments: list[EmailAttachment] = []
-    if notice.company_id is not None:
-        import re
-
-        safe_company = re.sub(r'[\\/:*?"<>|]', "", detail.company_name or "").strip()
-        mm = notice.period_month
-        yyyy = notice.period_year
-
-        vehicle_list_pdf = build_notice_vehicle_list_pdf(
-            session, tenant_id, notice.period_year, notice.period_month, notice.company_id
-        )
-        attachments.append(
-            EmailAttachment(
-                filename=f"{safe_company} - DS Gửi xe Tháng {mm:02d} Năm {yyyy}.pdf",
-                content=vehicle_list_pdf,
-                content_type="application/pdf",
-            )
-        )
-        invoice_pdf = build_notice_invoice_pdf(session, tenant_id, notice_id)
-        attachments.append(
-            EmailAttachment(
-                filename=f"INV_{safe_company}_invoice_primary.pdf",
-                content=invoice_pdf,
-                content_type="application/pdf",
-            )
-        )
+    subject, body = _build_notice_email(detail, replaces=replaces, due_on=_issue_dates(notice)[1])
+    attachments = notice_attachments(session, tenant_id, notice, detail.company_name)
 
     n = resend_count + 1
     idempotency_key = f"notice:{notice_id}:resend:{n}"
@@ -3248,7 +4082,8 @@ def resend_notice(
     )
 
     if send_status == "failed":
-        raise BusinessRuleError(f"Resend {n} failed: {result.status}")
+        # The router commits before answering, so the failed attempt stays in the history.
+        raise ResendFailed(f"Resend {n} failed: {result.status}")
 
     (read,) = _reads(session, tenant_id, [notice])
     return read

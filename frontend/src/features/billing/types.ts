@@ -33,6 +33,14 @@ export type Notice = {
   paid_at: string | null;
   /** True once a staff member edited the lines by hand (US-20 admin-ops). */
   manually_adjusted: boolean;
+  /** Sent, unpaid and past its due date (Vietnam date). */
+  overdue: boolean;
+  /** On a correction: the notice it replaces, that notice's total and paid date. */
+  replaces_notice_number: string | null;
+  replaces_total: string | null;
+  replaces_paid_at: string | null;
+  /** On a superseded notice: whether the correction that replaced it has been sent. */
+  replacement_sent: boolean | null;
   /** Rate cards missing when the lines were made ("car_full_month"): the notice is held. */
   missing_rates: string[];
 };
@@ -55,6 +63,7 @@ export type SendReadyResult = {
   failed: Notice[];
   no_email: number;
   held: number;
+  awaiting_correction: number;
   left_over: number;
   stopped_reason: string | null;
   quota: SendQuota;
@@ -62,8 +71,8 @@ export type SendReadyResult = {
 
 export type NoticeLine = {
   id: string;
-  /** DC-78: office rent and service charge from room leases. */
-  line_type: "allocation" | "card_fee" | "office_rent" | "office_service";
+  /** DC-78: office rent and service charge from room leases; "other" is a hand-added charge. */
+  line_type: "allocation" | "card_fee" | "office_rent" | "office_service" | "other";
   vehicle_type: "car" | "scooter" | null;
   billing_unit: "full_month" | "half_month" | null;
   description: string | null;
@@ -71,6 +80,8 @@ export type NoticeLine = {
   vat_rate: string;
   vat_amount: string;
   total: string;
+  /** What the line was made from, frozen with the notice; `manual` when staff set it by hand. */
+  details?: { manual?: boolean; same_month?: boolean; [key: string]: unknown } | null;
 };
 
 export type NoticeDetail = Notice & { lines: NoticeLine[] };
