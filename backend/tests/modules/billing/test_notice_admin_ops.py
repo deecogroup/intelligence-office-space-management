@@ -182,10 +182,12 @@ def test_sent_notice_has_issue_and_due_date(priced: TestClient, mailbox: FakeMai
 
 
 def test_invoice_header_has_amount_after_vat(priced: TestClient) -> None:
-    """The invoice PDF helper lists 'Amount after VAT' in INV_HEADERS, not 'Amount VND'."""
+    """The invoice columns are named as accounting names them (DC-61, 12 Dec 2026): the
+    amount before VAT, the VAT rate and the total with VAT, not 'Amount VND'."""
     from deeco.modules.billing.invoice_pdf import INV_HEADERS
 
-    assert "Amount after VAT" in INV_HEADERS
+    assert "Amount (excl. VAT)" in INV_HEADERS
+    assert "Total (incl. VAT)" in INV_HEADERS
     assert "Amount VND" not in INV_HEADERS
 
 

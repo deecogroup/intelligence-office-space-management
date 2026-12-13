@@ -814,7 +814,17 @@ def test_a_notice_with_a_correction_waiting_is_not_sent(priced: TestClient, mail
     _generate(priced)
     lotus = _lotus(priced)
     assert priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS).is_success
-    correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS)
+    # The approved notice no longer matches what it was made from, so the recheck proposes a
+    # correction (a hand-made one is only for a sent notice).
+    with Session(priced.app.state.engine) as session:
+        set_tenant(session, BEBEE)
+        session.execute(
+            NoticeLine.__table__.update()
+            .where(NoticeLine.notice_id == lotus["id"])
+            .values(amount=1, vat_amount=0, total=1)
+        )
+        session.commit()
+    correction = priced.post(f"{API}/notices/{lotus['id']}/corrections", headers=HEADERS)
     assert correction.is_success, correction.text
 
     r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
