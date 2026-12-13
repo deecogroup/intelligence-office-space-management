@@ -63,6 +63,7 @@ export type SendReadyResult = {
   failed: Notice[];
   no_email: number;
   held: number;
+  awaiting_correction: number;
   left_over: number;
   stopped_reason: string | null;
   quota: SendQuota;

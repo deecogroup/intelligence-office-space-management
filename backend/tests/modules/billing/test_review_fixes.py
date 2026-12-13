@@ -738,3 +738,21 @@ def test_parking_lines_at_different_prices_are_one_invoice_row() -> None:
     )
     # One row whatever each line costs: the count and the total, no unit price.
     assert [(line[1], line[2], line[4]) for line in invoice] == [(3, None, 700_000)]
+
+
+def test_a_notice_with_a_correction_waiting_is_not_sent(priced: TestClient, mailbox) -> None:
+    """While a correction of a notice waits for approval, the notice is not sent, resent or
+    sent by Send ready (BeBee, 13 Dec 2026)."""
+    _generate(priced)
+    lotus = _lotus(priced)
+    assert priced.post(f"{API}/notices/{lotus['id']}/approve", json={}, headers=HEADERS).is_success
+    correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS)
+    assert correction.is_success, correction.text
+
+    r = priced.post(f"{API}/notices/{lotus['id']}/send", headers=HEADERS)
+    assert r.status_code in (409, 422), r.text
+    assert "waiting for approval" in r.text
+    batch = priced.post(f"{API}/notices/send-ready", json=NOVEMBER, headers=HEADERS).json()
+    assert lotus["id"] not in [n["id"] for n in batch["sent"]]
+    assert batch["awaiting_correction"] == 1
+    assert _detail(priced, lotus["id"])["status"] == "approved"

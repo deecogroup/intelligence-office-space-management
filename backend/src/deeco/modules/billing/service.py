@@ -1128,6 +1128,29 @@ def approve_notice(
 # ---------------------------------------------------------------------------
 
 
+def _open_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> Notice | None:
+    """A correction of this notice that is not approved yet (proposed, or a draft made by
+    hand), if any."""
+    return session.scalar(
+        select(Notice).where(
+            Notice.tenant_id == tenant_id,
+            Notice.corrects_notice_id == notice.id,
+            Notice.status.in_(("proposed", "draft")),
+        )
+    )
+
+
+def _refuse_with_open_correction(session: Session, tenant_id: uuid.UUID, notice: Notice) -> None:
+    """A notice with a correction waiting for approval is not sent or resent: the customer
+    would get what staff already know is to be replaced (BeBee, 13 Dec 2026)."""
+    correction = _open_correction(session, tenant_id, notice)
+    if correction is not None:
+        raise BusinessRuleError(
+            f"{correction.notice_number} corrects this notice and is waiting for approval. "
+            "Approve or discard it first."
+        )
+
+
 def send_notice(
     session: Session,
     tenant_id: uuid.UUID,
@@ -1154,6 +1177,7 @@ def send_notice(
         raise BusinessRuleError("Accounting has not approved this corrected notice yet.")
     if notice.status not in ("approved", "failed"):
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
+    _refuse_with_open_correction(session, tenant_id, notice)
     if notice.corrects_notice_id is not None:
         # A correction approved before this check existed may still be identical.
         _require_a_change(session, tenant_id, notice)
@@ -1276,10 +1300,11 @@ def send_ready(
     """Approve and send every ready notice of a period, within the daily limit.
 
     Ready: a draft that is not held and has an email address, or an approved or failed
-    notice with one. In notice number order; each draft is approved by `actor` just before
-    it is sent. Commits after each notice (the email is already out), so a batch that stops
-    half way keeps what was sent; the rest is sent by the next batch. Stops at the daily
-    limit or when Gmail refuses more mail.
+    notice with one, and no correction waiting for approval (`awaiting_correction`). In
+    notice number order; each draft is approved by `actor` just before it is sent. Commits
+    after each notice (the email is already out), so a batch that stops half way keeps what
+    was sent; the rest is sent by the next batch. Stops at the daily limit or when Gmail
+    refuses more mail.
     """
     candidates = session.scalars(
         select(Notice)
@@ -1293,11 +1318,13 @@ def send_ready(
     ).all()
     import deeco.modules.directory.service as directory
 
-    held = no_email = 0
+    held = no_email = awaiting = 0
     ready: list[uuid.UUID] = []
     for notice in candidates:
         if notice.status == "draft" and (notice.input_snapshot or {}).get("missing_rates"):
             held += 1
+        elif _open_correction(session, tenant_id, notice) is not None:
+            awaiting += 1  # a correction waits for approval: it replaces this notice
         elif (notice.email_to or "").strip():
             ready.append(notice.id)
         elif notice.company_id is not None and directory.get_notice_recipients(
@@ -1351,6 +1378,7 @@ def send_ready(
         failed=failed,
         no_email=no_email,
         held=held,
+        awaiting_correction=awaiting,
         left_over=len(ready) - len(sent) - len(failed),
         stopped_reason=stopped,
         quota=send_quota(session, tenant_id, daily_limit),
@@ -3867,6 +3895,7 @@ def resend_notice(
     notice = _get_notice(session, tenant_id, notice_id)
     if notice.status != "sent":
         raise BusinessRuleError(f"Only a sent notice can be resent; this one is {notice.status!r}.")
+    _refuse_with_open_correction(session, tenant_id, notice)
 
     # Count previous resends (kind='resend') to enforce the limit.
     resend_count = (

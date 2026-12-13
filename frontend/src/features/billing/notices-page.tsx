@@ -949,6 +949,8 @@ function BatchResult({ result, onClose }: { result: SendReadyResult; onClose: ()
     result.failed.length && `${result.failed.length} failed (send them again later)`,
     result.held && `${result.held} held for a missing rate`,
     result.no_email && `${result.no_email} without a notice address`,
+    result.awaiting_correction &&
+      `${result.awaiting_correction} waiting for a correction to be approved`,
     result.left_over && `${result.left_over} left for the next batch`,
   ].filter(Boolean);
   return (

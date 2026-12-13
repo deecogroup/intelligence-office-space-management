@@ -172,6 +172,8 @@ class SendReadyResult(BaseModel):
     # and ready notices over the daily limit.
     no_email: int
     held: int
+    # Approved notices left out because a correction of them waits for approval.
+    awaiting_correction: int = 0
     left_over: int
     # Why sending stopped early, when it did (the daily limit, or Gmail refusing).
     stopped_reason: str | None
