@@ -131,6 +131,7 @@ def test_a_free_space_of_the_new_type_is_found(seeded_free: TestClient) -> None:
     # DC-98: the zone picker, each zone of the new type with its free spaces.
     assert [(z["zone_name"], z["free_count"]) for z in body["zones"]] == [("S1", 0), ("S2", 15)]
     assert body["limit_reason"] is None
+    assert body["limit_reason_vi"] is None
     assert (body["current_card"], body["in_stock"]) == ("0001", 4)
     assert body["waiting"] is None
 
@@ -146,6 +147,26 @@ def test_swap_ends_the_car_allocation_and_starts_the_scooter_one(seeded_free: Te
     # Decision 1: the scooter parks on the scooter space, not the car.
     assert new["vehicle_id"] == scooter and new["plate"] == "59-K1 777.88"
     assert old["vehicle_id"] == ANH_CAR
+
+
+def test_a_move_within_the_same_type_keeps_the_vehicle_and_frees_its_own_space(
+    seeded_free: TestClient,
+) -> None:
+    # Lotus holds its 2 of 2 scooter spaces; Hoa moves her scooter to another scooter space.
+    # Her own space ends the day before, so the lease limit does not count it twice.
+    hoa = sid("allocation:s1-02")
+    shown = preview(seeded_free, hoa, effective_date=str(SOON)).json()
+    assert shown["limit_reason"] is None
+    response = swap(seeded_free, hoa, sid("vehicle:scooter-hoa"))
+    assert response.status_code == 201, response.text
+    body = response.json()
+    new = body["new_allocation"]
+    assert (new["space_number"], new["vehicle_type"]) == ("S2-001", "scooter")
+    assert new["vehicle_id"] == sid("vehicle:scooter-hoa")
+    vi, en = body["drafts"]
+    assert "to another scooter space" in en["body"]
+    assert en["subject"].startswith("Space change approved")
+    assert vi["subject"].startswith("Đã duyệt đổi chỗ đậu cho xe")
 
 
 def test_the_card_is_replaced_by_default(seeded_free: TestClient) -> None:
@@ -302,6 +323,8 @@ def test_the_company_lease_limit_applies(seeded_free: TestClient) -> None:
     assert "2/2" in response.json()["detail"]
     shown = preview(seeded_free, dung, effective_date="2027-01-02").json()
     assert "2/2" in shown["limit_reason"]
+    assert "so no more can be approved" in shown["limit_reason"]
+    assert "theo hợp đồng" in shown["limit_reason_vi"]
 
 
 def test_the_old_space_keeps_at_least_one_day(seeded_free: TestClient) -> None:
