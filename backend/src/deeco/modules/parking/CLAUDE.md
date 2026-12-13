@@ -98,7 +98,10 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Space type swap (US-11): `swap_allocation` ends the allocation the day before the effective
   date (`end_reason = 'swapped'`) and starts a new one on a space of the new type for the
   holder's vehicle of that type; card replaced by default or kept (moved, with an event);
-  company lease limit checked; the holder's swap waitlist entry closes as `allocated`.
+  company lease limit checked without the allocation being left (it ends the day before, so
+  a move within the same type, car to another car space, does not count it twice; DC-85);
+  the holder's swap waitlist entry closes as `allocated`. `SwapPreview.limit_reason` is in
+  English, `limit_reason_vi` in Vietnamese.
   `preview_swap` (free spaces, limit, card, open entry), `join_swap_waitlist`,
   `withdraw_waitlist_entry`. Decisions: `docs/decisions/DC-52-us-11-adjust-space.md`.
 - Add cards by range (DC-70, Admin > Parking cards "A range"): `add_card_range`

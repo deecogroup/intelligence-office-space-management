@@ -3448,6 +3448,9 @@ def cancel_booked_vehicle_change(
     if booked is None:
         raise BusinessRuleError("Chỗ này không có lịch đổi xe nào đang chờ.")
     booked.voided_at = datetime.now(UTC)
+    # Written first: the dates constraint skips voided periods only once the void is saved,
+    # and one flush orders the two updates by their random ids.
+    _flush(session)
     periods[-2].valid_to = allocation.end_date
     _flush(session)
     audit.record(
