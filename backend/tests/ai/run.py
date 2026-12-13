@@ -64,7 +64,7 @@ NULLABLE = (
 )
 
 VEHICLE_KEYS = ("vehicle_type", "vehicle_owner", "vehicle_model", "plate")
-OPTIONAL_KEYS = ("vehicle_counts", "vehicles", "owner_email", "owner_is_sender")
+OPTIONAL_KEYS = ("vehicle_counts", "vehicles", "owner_email", "owner_is_sender", "withdrawn")
 
 # Proposed in #41, to agree with the product owner before Gate 3.
 THRESHOLDS = {
@@ -121,6 +121,8 @@ def validate_case(case: dict) -> list[str]:
         return problems
     if not isinstance(expected.get("owner_is_sender", False), bool):
         problems.append("owner_is_sender must be true or false")
+    if not isinstance(expected.get("withdrawn", False), bool):
+        problems.append("withdrawn must be true or false")
     for item in expected.get("vehicles", []):
         if set(item) != set(VEHICLE_KEYS) or item["vehicle_type"] not in (None, "car", "scooter"):
             problems.append(f"vehicles items need {', '.join(VEHICLE_KEYS)}")
@@ -186,6 +188,7 @@ def mock_answer(case: dict) -> dict:
         "vehicle_owner_text": expected["vehicle_owner"],
         "owner_email_text": expected.get("owner_email"),
         "owner_is_sender": expected.get("owner_is_sender", False),
+        "withdrawn": expected.get("withdrawn", False),
         "vehicle_model_text": expected["vehicle_model"],
         "plate_text": _verbatim_plate(expected["plate"], source),
         "start_date_text": _verbatim_date(expected["start_date"], source, today),
@@ -262,6 +265,7 @@ def predicted(analysis: RequestAnalysis) -> dict:
         "vehicle_owner": x.vehicle_owner,
         "owner_email": x.owner_email,
         "owner_is_sender": x.owner_is_sender,
+        "withdrawn": x.withdrawn,
         "vehicle_model": x.vehicle_model,
         "plate": x.plate.normalized if x.plate else None,
         "start_date": x.start_date.value.isoformat()

@@ -1,11 +1,12 @@
 """Approve every vehicle of a request at once (DC-41).
 
 A request for several vehicles (`Extracted.vehicles`) is approved on one screen: one start
-date, a vehicle, space and card per vehicle, and one confirmation email that lists them all,
-so the customer is not sent an email per vehicle. Each vehicle's line is worked out like the
-one-vehicle screen (`approval.proposal` with `vehicle_index`), with the spaces and cards the
-other lines take kept out of its defaults. Approving saves every allocation in one
-transaction (all or none), then sends the one reply and closes the request as Sent.
+date, a vehicle, zone (DC-98: code takes the space) and card per vehicle, and one
+confirmation email that lists them all, so the customer is not sent an email per vehicle.
+Each vehicle's line is worked out like the one-vehicle screen (`approval.proposal` with
+`vehicle_index`), with the spaces and cards the other lines take kept out of its defaults.
+Approving saves every allocation in one transaction (all or none), then sends the one reply
+and closes the request as Sent.
 
 When the customer names more vehicles than they describe ("3 cars", plates for two), the
 lines with no plate in the email can be taken off (`removed`): they get no space or card,
@@ -48,6 +49,7 @@ from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.schemas import (
     ApprovalAll,
     ApprovalAllChoices,
+    ApprovalAllLineChoice,
     ApprovalAllResult,
     ApprovalCheck,
     ApprovalLine,
@@ -162,13 +164,32 @@ def _lines(
     approval, and the lines left for later. A line left for later takes no space or card,
     and staff's picks on it are ignored."""
     by_index = {c.index: c for c in choices.lines if c.index not in later}
-    # Staff's own picks are kept out of every other line's defaults.
-    picked_spaces = {i: c.space_id for i, c in by_index.items() if c.space_id}
+    # Staff's own picks are kept out of every other line's defaults: the cards they typed,
+    # and the space code takes in each zone they picked (DC-98), worked out first.
     picked_cards = {
         i: c.card_code.strip().upper()
         for i, c in by_index.items()
         if c.card_code and c.card_code.strip()
     }
+    picked_spaces: dict[int, uuid.UUID] = {}
+    for vehicle in listed:
+        choice = by_index.get(vehicle.index)
+        if vehicle.index in removed or choice is None or choice.zone_id is None:
+            continue
+        if approval._allocation_for(request, vehicle) is not None:
+            continue
+        first = _proposal(
+            session,
+            tenant_id,
+            request,
+            vehicle.index,
+            choice,
+            choices.start_date,
+            frozenset(picked_spaces.values()),
+            frozenset(c for i, c in picked_cards.items() if i != vehicle.index),
+        )
+        if first.space_id and first.zone_id == choice.zone_id:
+            picked_spaces[vehicle.index] = first.space_id
     taken_spaces: set[uuid.UUID] = set()
     taken_cards: set[str] = set()
     lines: list[ApprovalLine] = []
@@ -177,24 +198,15 @@ def _lines(
         if vehicle.index in removed:
             continue
         choice = by_index.get(vehicle.index)
-        line = approval.proposal(
+        line = _proposal(
             session,
             tenant_id,
-            request.id,
-            vehicle_index=vehicle.index,
-            vehicle_id=choice.vehicle_id if choice else None,
-            space_id=choice.space_id if choice else None,
-            start_date=choices.start_date,
-            card_code=choice.card_code if choice else None,
-            new_vehicle_type=VehicleType(choice.new_vehicle_type)
-            if choice and choice.new_vehicle_type
-            else None,
-            taken_spaces=frozenset(
-                taken_spaces | {s for i, s in picked_spaces.items() if i != vehicle.index}
-            ),
-            taken_cards=frozenset(
-                taken_cards | {c for i, c in picked_cards.items() if i != vehicle.index}
-            ),
+            request,
+            vehicle.index,
+            choice,
+            choices.start_date,
+            frozenset(taken_spaces | {s for i, s in picked_spaces.items() if i != vehicle.index}),
+            frozenset(taken_cards | {c for i, c in picked_cards.items() if i != vehicle.index}),
         )
         done = approval._allocation_for(request, vehicle)
         if done is None and vehicle.index not in later:
@@ -216,6 +228,34 @@ def _lines(
             )
         )
     return lines, waiting
+
+
+def _proposal(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: RequestRead,
+    index: int,
+    choice: ApprovalAllLineChoice | None,
+    start_date: date | None,
+    taken_spaces: frozenset[uuid.UUID],
+    taken_cards: frozenset[str],
+):
+    """One line's proposal with staff's choices for it."""
+    return approval.proposal(
+        session,
+        tenant_id,
+        request.id,
+        vehicle_index=index,
+        vehicle_id=choice.vehicle_id if choice else None,
+        zone_id=choice.zone_id if choice else None,
+        start_date=start_date,
+        card_code=choice.card_code if choice else None,
+        new_vehicle_type=VehicleType(choice.new_vehicle_type)
+        if choice and choice.new_vehicle_type
+        else None,
+        taken_spaces=taken_spaces,
+        taken_cards=taken_cards,
+    )
 
 
 def _can_wait(line: ApprovalLine, lines: list[ApprovalLine]) -> bool:
@@ -502,7 +542,7 @@ def _confirmed(lines: list[ApprovalLine]) -> list[templates.ConfirmedSpace] | No
             if p.vehicle
             else (p.vehicle_to_create.plate if p.vehicle_to_create else None)
         )
-        space = next((s for s in p.spaces if s.space_id == p.space_id), None)
+        space = p.space
         if not (plate and p.vehicle_type and space and p.card_code):
             return None
         out.append(

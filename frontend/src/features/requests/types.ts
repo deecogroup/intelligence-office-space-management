@@ -1,4 +1,4 @@
-import type { ParkedVehicle, SpaceHold } from "@/features/parking/types";
+import type { ParkedVehicle, SpaceHold, ZoneFree } from "@/features/parking/types";
 
 export type StatusGroup = "needs_staff" | "waiting_on_customer" | "closed";
 
@@ -335,6 +335,8 @@ export type RequestDetail = {
   member_role?: "administrator" | "member" | null;
   company_id: string | null;
   company_name: string | null;
+  /** Who a reply greets ("<sender name> - <company>"); null when it stays "Dear Customer,". */
+  greeting_name?: string | null;
   created_at: string;
   closed_at: string | null;
   /** US-17: why staff closed it without a reply from the app. */
@@ -359,6 +361,9 @@ export type RequestDetail = {
   assigned_group: AssignedGroup | null;
   assigned_at: string | null;
   handback_note: string | null;
+  /** US-31: the AI read the latest email as the customer no longer wanting the request
+   * (or declining the spaces held). No reply was sent; staff close it as withdrawn. */
+  withdrawn: boolean;
   ai_results: AiResult[];
   corrections: LabelCorrection[];
   drafts: ReplyDraft[];
@@ -605,9 +610,13 @@ export type ApprovalProposal = {
   earliest_start_date: string;
   first_month: "full" | "half";
   free_count: number;
-  spaces: SpaceCandidate[];
+  /** DC-98: staff pick a zone (null: any zone), never a space. The zones of the vehicle's
+   * type with their free count; `space` is the space code took there, which the reply names
+   * and the approve call sends back as `space_id`. */
+  zones: ZoneFree[];
+  zone_id: string | null;
+  space: SpaceCandidate | null;
   space_id: string | null;
-  space_taken: boolean;
   cards_in_stock: number;
   card_code: string | null;
   card_source: "stock" | "staff" | null;

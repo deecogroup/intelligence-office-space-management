@@ -178,7 +178,9 @@ def test_the_reply_says_the_ai_wrote_and_sent_it(
     _send(session, account, mailbox, request_id, draft_id)
     read = service.get_request(session, account.tenant_id, request_id)
     sent = [m.body_text for m in read.messages if m.direction == "out"]
-    assert sent == [f"{DRAFT}\n\n*{templates.AI_NOTICE[language]}*"]
+    # The thread keeps the email as sent (the greeting has the sender's name).
+    assert sent == [email.body for _, _, email, _ in mailbox.sent]
+    assert sent[0].endswith(f"{DRAFT.split(',', 1)[1]}\n\n*{templates.AI_NOTICE[language]}*")
 
 
 def test_the_notice_is_english_for_other_languages() -> None:

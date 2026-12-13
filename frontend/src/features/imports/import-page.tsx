@@ -129,7 +129,7 @@ const PAGES: Record<ImportPageKind, Page> = {
   },
   spaces: {
     title: "Import parking spaces",
-    lead: "Add zones and parking spaces from a spreadsheet, with the vehicle that holds each space today. The file is checked first; nothing is saved until you load it.",
+    lead: "Add zones and their places from a spreadsheet, with the vehicle that holds each place today. The file is checked first; nothing is saved until you load it.",
     panel: "Parking space list",
     template: "/templates/parking-space-list-template.xlsx",
     drop: "Drop the parking space list here, or click to choose a file",
@@ -137,11 +137,11 @@ const PAGES: Record<ImportPageKind, Page> = {
     facts: [
       [
         "Columns",
-        "Zone and Space number are required. Vehicle type is needed only for a new zone. Holder plate, card code, card issued on, start date and end date describe who holds the space now.",
+        "Zone is required. Vehicle type is needed only for a new zone. Places is the zone's number of places, given on one of its rows (empty: a new zone gets one place per row, a saved zone keeps its places). There is no space number: code numbers the spaces (B1-001). Holder plate, card code, card issued on, start date and end date describe who holds a place now; each holder takes the zone's next free place.",
       ],
       [
         "Holders",
-        "A holder plate registers the space to that vehicle from the start date (dd/mm/yyyy, may be past), with the usual checks: no other registration on those dates, a space not held for the waitlist, the company's space limit. The space still loads if its registration cannot.",
+        "A holder plate registers the zone's next free place to that vehicle from the start date (dd/mm/yyyy, may be past), with the usual checks: no other registration on those dates, the company's space limit. When a zone has more holders than free places, it grows to fit them, with a warning. The place still loads if its registration cannot.",
       ],
       [
         "Cards",
@@ -149,7 +149,7 @@ const PAGES: Record<ImportPageKind, Page> = {
       ],
       [
         "After loading",
-        "New spaces left free are offered to customers on the waitlist, as when a space is added by hand. Saved registrations are never ended, moved or changed.",
+        "New places left free are offered to customers on the waitlist, as when a zone's places are raised on the Zones tab. Saved registrations are never ended, moved or changed.",
       ],
     ],
     links: [
@@ -654,7 +654,7 @@ const WIDTHS: Record<string, number> = {
   role: 110,
   total: 100,
   zone: 110,
-  number: 110,
+  places: 80,
   card_code: 100,
   card_issued_on: 110,
   start_date: 105,

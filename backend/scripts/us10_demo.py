@@ -12,8 +12,8 @@ data)" tenant. Open a Change vehicle request: the "Vehicle change" card shows th
 and "Review and approve" opens the change. All names and plates are fictional seed data.
 Never point this at a shared or production database.
 
-- Giang (S1-01): a new scooter not in Directory yet, from today; staff add it in the modal.
-- Linh (S1-04): the same, but no start date, so the proposal says to ask the customer.
+- Giang (S1-001): a new scooter not in Directory yet, from today; staff add it in the modal.
+- Linh (S1-004): the same, but no start date, so the proposal says to ask the customer.
 - Giang again, with Linh's scooter plate: refused as a transfer of the space.
 """
 

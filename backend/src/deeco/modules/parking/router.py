@@ -31,6 +31,7 @@ from deeco.modules.parking.schemas import (
     CardSummary,
     CompanySpacesHeld,
     CompanyVehicles,
+    ConfirmationDraft,
     HoldDecline,
     OfferFreeSpace,
     ParkedVehicle,
@@ -38,15 +39,8 @@ from deeco.modules.parking.schemas import (
     ParkingSettingsUpdate,
     ReplacementPreview,
     ReplacementReason,
-    SpaceBulkActionResult,
-    SpaceBulkDisable,
-    SpaceBulkResult,
-    SpaceCreate,
-    SpaceDisable,
     SpaceHoldRead,
-    SpaceRangeCreate,
     SpaceRead,
-    SpaceSelection,
     SpaceStatus,
     SwapPreview,
     SwapRequest,
@@ -64,6 +58,7 @@ from deeco.modules.parking.schemas import (
     WaitlistRow,
     WaitlistWithdraw,
     ZoneCreate,
+    ZoneFree,
     ZoneRead,
     ZoneUpdate,
 )
@@ -152,9 +147,22 @@ def list_zones(
     return service.list_zones(session, tenant_id, on_date=on_date)
 
 
+@router.get("/zones/free")
+def free_space_counts(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    vehicle_type: VehicleType,
+    start_date: date | None = None,
+) -> list[ZoneFree]:
+    """DC-98: each zone of the vehicle type with its spaces free from `start_date` (default
+    today), for the zone pickers (registration add and Edit)."""
+    return service.free_space_counts(session, tenant_id, vehicle_type, start_date or _today())
+
+
 @router.post("/zones", status_code=status.HTTP_201_CREATED)
 def add_zone(data: ZoneCreate, tenant_id: TenantIdDep, session: SessionDep) -> ZoneRead:
-    """Add an empty zone for one vehicle type; 409 when the tenant already has that name."""
+    """Add a zone for one vehicle type with its places (`B1-001`...); 409 when the tenant
+    already has that name."""
     return service.add_zone(session, tenant_id, data, STAFF_ACTOR)
 
 
@@ -162,8 +170,8 @@ def add_zone(data: ZoneCreate, tenant_id: TenantIdDep, session: SessionDep) -> Z
 def update_zone(
     zone_id: uuid.UUID, data: ZoneUpdate, tenant_id: TenantIdDep, session: SessionDep
 ) -> ZoneRead:
-    """Rename a zone (409 when the name is taken), or change its vehicle type while it has
-    no spaces (422 otherwise)."""
+    """Rename a zone and its spaces (409 when the name is taken), change its vehicle type
+    while it has no spaces, or set its places (422 when refused)."""
     return service.update_zone(session, tenant_id, zone_id, data, STAFF_ACTOR)
 
 
@@ -186,7 +194,8 @@ def list_spaces(
     company_id: uuid.UUID | None = None,
 ) -> list[SpaceRead]:
     """Spaces with who holds each on `on_date` (default today), its plate and card.
-    `search` matches the space number, company, member or plate."""
+    `search` matches the space number (or its number before DC-98), company, member or
+    plate. Read only: code makes, renames and removes spaces (DC-98)."""
     return service.list_spaces(
         session,
         tenant_id,
@@ -198,62 +207,9 @@ def list_spaces(
     )
 
 
-@router.post("/spaces", status_code=status.HTTP_201_CREATED)
-def add_space(data: SpaceCreate, tenant_id: TenantIdDep, session: SessionDep) -> SpaceRead:
-    """Add a numbered space to a zone; 409 when the zone already has that number."""
-    return service.add_space(session, tenant_id, data, STAFF_ACTOR)
-
-
-@router.post("/spaces/range")
-def add_space_range(
-    data: SpaceRangeCreate, tenant_id: TenantIdDep, session: SessionDep
-) -> SpaceBulkResult:
-    """Add every space from `first` to `last` (e.g. S2-01 to S2-50) to a zone; numbers the
-    zone already has are skipped and listed."""
-    return service.add_space_range(session, tenant_id, data, STAFF_ACTOR)
-
-
-@router.post("/spaces/bulk-disable")
-def disable_spaces(
-    data: SpaceBulkDisable, tenant_id: TenantIdDep, session: SessionDep
-) -> SpaceBulkActionResult:
-    """Block several spaces with one reason; those that cannot be blocked are listed."""
-    return service.disable_spaces(session, tenant_id, data, STAFF_ACTOR)
-
-
-@router.post("/spaces/bulk-enable")
-def enable_spaces(
-    data: SpaceSelection, tenant_id: TenantIdDep, session: SessionDep
-) -> SpaceBulkActionResult:
-    """Put several blocked spaces back in use."""
-    return service.enable_spaces(session, tenant_id, data, STAFF_ACTOR)
-
-
-@router.post("/spaces/bulk-delete")
-def delete_spaces(
-    data: SpaceSelection, tenant_id: TenantIdDep, session: SessionDep
-) -> SpaceBulkActionResult:
-    """Remove spaces added by mistake; a space with registrations or holds is refused."""
-    return service.delete_spaces(session, tenant_id, data, STAFF_ACTOR)
-
-
 @router.get("/spaces/{space_id}")
 def get_space(space_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> SpaceRead:
     return service.get_space(session, tenant_id, space_id)
-
-
-@router.post("/spaces/{space_id}/disable")
-def disable_space(
-    space_id: uuid.UUID, data: SpaceDisable, tenant_id: TenantIdDep, session: SessionDep
-) -> SpaceRead:
-    """Take a space out of use with a reason; refused while a registration runs on it or
-    starts later."""
-    return service.disable_space(session, tenant_id, space_id, data.reason, STAFF_ACTOR)
-
-
-@router.post("/spaces/{space_id}/enable")
-def enable_space(space_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep) -> SpaceRead:
-    return service.enable_space(session, tenant_id, space_id, STAFF_ACTOR)
 
 
 @router.get("/usage")
@@ -406,11 +362,13 @@ def preview_vehicle_change(
     effective_date: date,
     new_vehicle_id: uuid.UUID | None = None,
     card_action: CardAction = "keep",
+    new_card_id: uuid.UUID | None = None,
 ) -> VehicleChangePreview:
     """The review screen before staff approve a vehicle change (US-10): old and new
-    vehicle, the card and the cards in stock, and why it cannot be approved. Saves nothing."""
+    vehicle, the card and the cards in stock, why it cannot be approved, and the
+    confirmation approving would send (#94). Saves nothing."""
     return service.preview_vehicle_change(
-        session, tenant_id, allocation_id, new_vehicle_id, effective_date, card_action
+        session, tenant_id, allocation_id, new_vehicle_id, effective_date, card_action, new_card_id
     )
 
 
@@ -421,9 +379,17 @@ def change_vehicle(
     """Staff approve a vehicle change (US-10): the same allocation continues with the new
     vehicle from the effective date, the card is kept (moved) or replaced in the same
     transaction. A past date or an unverified plate needs its `confirm_*` flag (422
-    `confirmation_required`); a future date is refused. Submitting twice returns the first
-    result."""
+    `confirmation_required`). A future date is booked (#84): the daily pass applies it, card
+    included, on that date. Submitting twice returns the first result."""
     return service.change_vehicle(session, tenant_id, allocation_id, data, STAFF_ACTOR)
+
+
+@router.post("/allocations/{allocation_id}/vehicle-change/cancel")
+def cancel_booked_vehicle_change(
+    allocation_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
+) -> list[VehiclePeriod]:
+    """Staff cancel the vehicle change booked for a later date (#84); returns the history."""
+    return service.cancel_booked_vehicle_change(session, tenant_id, allocation_id, STAFF_ACTOR)
 
 
 @router.post("/allocations/{allocation_id}/void", status_code=status.HTTP_204_NO_CONTENT)
@@ -452,6 +418,23 @@ def preview_swap(
     and an open swap waitlist entry. Saves nothing."""
     start = effective_date or service.earliest_start_date(_today())
     return service.preview_swap(session, tenant_id, allocation_id, new_vehicle_type, start)
+
+
+@router.get("/allocations/{allocation_id}/swap/confirmation")
+def preview_swap_confirmation(
+    allocation_id: uuid.UUID,
+    new_vehicle_type: VehicleType,
+    effective_date: date,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    zone_id: uuid.UUID | None = None,
+) -> list[ConfirmationDraft]:
+    """The confirmation approving the swap would send (US-11), the customer's language first,
+    for the space the swap would take in `zone_id` (any zone when not given; DC-98). Saves
+    nothing; approval checks everything again."""
+    return service.preview_swap_confirmation(
+        session, tenant_id, allocation_id, new_vehicle_type, effective_date, zone_id
+    )
 
 
 @router.post("/allocations/{allocation_id}/swap", response_model=SwapResult, status_code=201)

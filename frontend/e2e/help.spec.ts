@@ -21,11 +21,11 @@ test("help page lists the task flows and opens a fix guide", async ({ page }) =>
 
   await page.getByRole("button", { name: /How to fix: No free space/ }).click();
   const panel = page.getByRole("dialog");
-  await expect(panel.getByText("Pick another space")).toBeVisible();
+  await expect(panel.getByText("Pick a later date")).toBeVisible();
 
   // Switch to Vietnamese inside the panel.
   await panel.getByText("VI", { exact: true }).click();
-  await expect(panel.getByText("Chọn chỗ khác")).toBeVisible();
+  await expect(panel.getByText("Chọn ngày muộn hơn")).toBeVisible();
   await page.screenshot({ path: "test-results/help-panel.png" });
 });
 

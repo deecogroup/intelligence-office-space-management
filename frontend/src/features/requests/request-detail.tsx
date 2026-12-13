@@ -244,6 +244,7 @@ export function RequestDetailPanel({
       )}
       <ApprovedPanel detail={detail} />
       <WaitlistPanel detail={detail} />
+      <WithdrawnPanel tenantId={tenantId} detail={detail} onChanged={changed} />
       <HoldPanel tenantId={tenantId} detail={detail} onChanged={changed} />
       <AttachmentsBanner detail={detail} />
 
@@ -290,6 +291,7 @@ export function RequestDetailPanel({
             messages={detail.messages}
             extracted={detail.extracted}
             language={detail.language}
+            greeting={detail.greeting_name}
           />
         )}
         <RelabelPanel tenantId={tenantId} detail={detail} onChanged={changed} />
@@ -507,6 +509,8 @@ function ActionBar({
           <>
             {STATUS_NAMES[detail.status] ?? detail.status}
             {detail.closed_at ? ` on ${formatDateTime(detail.closed_at)}` : ""}.
+            {detail.status_reason === "customer_withdrew" &&
+              " The customer withdrew it and was told how to ask again."}{" "}
             A new customer message reopens it.
             {detail.handled_note && (
               <>
@@ -1669,6 +1673,110 @@ const HOLD_ANSWERS: Record<string, string> = {
  * US-24 (#70): the spaces held for the customer until they confirm. Approval is blocked until
  * then; staff can mark a confirmation given another way, or release the spaces.
  */
+/** US-31: the customer no longer wants the request. Staff confirm; code sends the
+ * closing email (with the mailbox address), releases held spaces and leaves the waitlist. */
+function WithdrawnPanel({
+  tenantId,
+  detail,
+  onChanged,
+}: {
+  tenantId: string;
+  detail: RequestDetail;
+  onChanged: Changed;
+}) {
+  const { message, modal } = App.useApp();
+  const [busy, setBusy] = useState(false);
+  if (!detail.withdrawn) return null;
+  const queued = detail.waitlist.some((e) => e.position !== null);
+
+  const close = async () => {
+    // The email as it will be sent (greeting with the sender's name), read before closing.
+    setBusy(true);
+    let email: { subject: string; body: string } | null = null;
+    try {
+      email = await tenantRequest<{ subject: string; body: string }>(
+        tenantId,
+        `/v1/requests/${detail.id}/withdraw`,
+      );
+    } catch {
+      email = null; // the dialog still describes it
+    } finally {
+      setBusy(false);
+    }
+    modal.confirm({
+      title: "Close as withdrawn?",
+      width: 640,
+      content: (
+        <>
+          {email ? (
+            <>
+              <p>The customer gets this email:</p>
+              <div className="sr-draft">
+                {email.subject && (
+                  <p>
+                    <b>Subject:</b> {email.subject}
+                  </p>
+                )}
+                <p className="sr-body">
+                  <RichText text={email.body} />
+                </p>
+              </div>
+            </>
+          ) : (
+            <p>
+              The customer gets an email in their language: thank you for the
+              request, it is now closed, and to ask again they can email the
+              parking mailbox.
+            </p>
+          )}
+          {detail.hold && (
+            <p>
+              The {detail.hold.spaces.length === 1 ? "space" : "spaces"} held
+              for this request (
+              {detail.hold.spaces.map((h) => h.space_number).join(", ")}) will
+              be released.
+            </p>
+          )}
+          {queued && <p>The request leaves the waitlist.</p>}
+        </>
+      ),
+      okText: "Send and close",
+      onOk: () => {
+        setBusy(true);
+        return tenantRequest<RequestDetail>(
+          tenantId,
+          `/v1/requests/${detail.id}/withdraw`,
+          "POST",
+        )
+          .then((next) => {
+            onChanged(next);
+            message.success("Request closed. The customer was told.");
+          })
+          .catch((error) =>
+            message.error(errorMessage(error, "Could not close the request.")),
+          )
+          .finally(() => setBusy(false));
+      },
+    });
+  };
+
+  return (
+    <div className="ap-banner ap-amber" role="status">
+      <b>The customer withdrew this request.</b>{" "}
+      {detail.hold?.answer === "decline"
+        ? "They declined the spaces held for them."
+        : "The AI read their latest email as no longer wanting it."}{" "}
+      No reply was sent. Check the email, then close it: the customer is
+      thanked and told how to ask again.
+      <div className="sr-mt">
+        <Button type="primary" loading={busy} onClick={() => void close()}>
+          Close as withdrawn
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function HoldPanel({
   tenantId,
   detail,

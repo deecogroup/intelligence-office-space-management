@@ -432,8 +432,8 @@ class TestAC8_CardFeeLines:
             vat_rate_percent=10,
             vat_amount=12000,
             total_amount=132000,
-            old_card_code="C1-01",
-            new_card_code="C1-02",
+            old_card_code="C1-001",
+            new_card_code="C1-002",
         )
         monkeypatch.setattr(parking_service, "list_card_fee_lines", lambda *a, **k: [fee])
 
@@ -1086,7 +1086,7 @@ class TestVehicleChangeShownOnLine:
             vehicle_type="scooter",
             plate="59-Z2 999.99",
             member_name="Người giữ chỗ",
-            space_number="S1-09",
+            space_number="S1-009",
             start_date=date(2026, 11, 1),
             end_date=None,
             period_plates=["59-Z1 111.11", "59-Z2 999.99"],

@@ -32,58 +32,58 @@ def test_lists_the_tenants_vehicles_with_their_cards(seeded: TestClient) -> None
     # 9 seeded allocations minus the ended and the voided one.
     assert len(rows) == 7
     by_space = {r["space_number"]: r for r in rows}
-    assert set(by_space) == {"C1-01", "C1-02", "C1-03", "S1-01", "S1-02", "S1-03", "S1-04"}
-    c1 = by_space["C1-01"]
+    assert set(by_space) == {"C1-001", "C1-002", "C1-003", "S1-001", "S1-002", "S1-003", "S1-004"}
+    c1 = by_space["C1-001"]
     assert (c1["card_code"], c1["vehicle_type"]) == ("0001", "car")
     # Names, plate and brand come from Directory.
     assert (c1["company_name"], c1["member_name"]) == ("Công ty TNHH Acme", "Nguyễn Văn Anh")
     assert (c1["plate"], c1["brand_model"]) == ("51A-123.45", "Toyota Vios")
-    # S1-03 changed vehicle: the list shows the current one.
-    assert by_space["S1-03"]["plate"] == "59-D3 456.78"
+    # S1-003 changed vehicle: the list shows the current one.
+    assert by_space["S1-003"]["plate"] == "59-D3 456.78"
     # Sorted by company name (CP Lotus before TNHH Acme), then zone and space.
     assert [r["space_number"] for r in rows] == [
-        "C1-03",
-        "S1-02",
-        "S1-03",
-        "C1-01",
-        "C1-02",
-        "S1-01",
-        "S1-04",
+        "C1-003",
+        "S1-002",
+        "S1-003",
+        "C1-001",
+        "C1-002",
+        "S1-001",
+        "S1-004",
     ]
-    assert by_space["C1-03"]["start_date"] == "2027-01-01"  # future start, no card yet
-    assert by_space["C1-03"]["card_code"] is None
-    # S1-02 lost card 0005; only the replacement shows.
-    assert by_space["S1-02"]["card_code"] == "0006"
+    assert by_space["C1-003"]["start_date"] == "2027-01-01"  # future start, no card yet
+    assert by_space["C1-003"]["card_code"] is None
+    # S1-002 lost card 0005; only the replacement shows.
+    assert by_space["S1-002"]["card_code"] == "0006"
 
 
 def test_filters_by_company_and_date(seeded: TestClient) -> None:
     acme = get(seeded, "vehicles", on_date="2026-11-21", company_id=str(ACME)).json()
     assert {r["company_id"] for r in acme} == {str(ACME)}
-    assert sorted(r["space_number"] for r in acme) == ["C1-01", "C1-02", "S1-01", "S1-04"]
+    assert sorted(r["space_number"] for r in acme) == ["C1-001", "C1-002", "S1-001", "S1-004"]
 
     later = get(seeded, "vehicles", on_date="2027-07-01").json()
-    assert "C1-02" not in {r["space_number"] for r in later}  # ended 30 Jun 2027
+    assert "C1-002" not in {r["space_number"] for r in later}  # ended 30 Jun 2027
 
     earlier = get(seeded, "vehicles", on_date="2026-10-01").json()
-    assert "C1-03" in [r["space_number"] for r in earlier if r["card_status"] == "locked"]
+    assert "C1-003" in [r["space_number"] for r in earlier if r["card_status"] == "locked"]
 
 
 def test_filters_by_period(seeded: TestClient) -> None:
-    # 1-30 Nov 2026: C1-03's future allocation (from 1 Jan 2027) is outside the period.
+    # 1-30 Nov 2026: C1-003's future allocation (from 1 Jan 2027) is outside the period.
     rows = get(seeded, "vehicles", on_date="2026-11-01", to_date="2026-11-30").json()
     assert sorted(r["space_number"] for r in rows) == [
-        "C1-01",
-        "C1-02",
-        "S1-01",
-        "S1-02",
-        "S1-03",
-        "S1-04",
+        "C1-001",
+        "C1-002",
+        "S1-001",
+        "S1-002",
+        "S1-003",
+        "S1-004",
     ]
     counts = get(seeded, "companies", on_date="2026-11-01", to_date="2026-11-30").json()
     assert {r["company_id"]: r["vehicle_count"] for r in counts} == {str(ACME): 4, str(LOTUS): 2}
-    # A single day: S1-03 (from 1 Oct, new vehicle from 1 Nov) counts on 1 Nov.
+    # A single day: S1-003 (from 1 Oct, new vehicle from 1 Nov) counts on 1 Nov.
     one_day = get(seeded, "vehicles", on_date="2026-11-01", to_date="2026-11-01").json()
-    assert "S1-03" in {r["space_number"] for r in one_day}
+    assert "S1-003" in {r["space_number"] for r in one_day}
     reversed_period = get(seeded, "vehicles", on_date="2026-11-30", to_date="2026-11-01")
     assert reversed_period.status_code == 422
 

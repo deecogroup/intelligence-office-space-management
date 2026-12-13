@@ -3,7 +3,7 @@
 They run on SQLite and, with TEST_DATABASE_URL, on PostgreSQL.
 
 Seed (BeBee): S1 is full; the scooter queue is Bình (Acme, plate 59F1-999.99) then Mai
-(Orchid, no plate yet). Anh (Acme) holds C1-01. The car queue is empty.
+(Orchid, no plate yet). Anh (Acme) holds C1-001. The car queue is empty.
 """
 
 import logging
@@ -74,7 +74,7 @@ def test_a_swap_entry_names_the_space_its_member_keeps(seeded: TestClient) -> No
     swap = queue(seeded)[2]
     assert (swap["position"], swap["kind"]) == (3, "swap")
     assert swap["member_name"] == "Nguyễn Văn Anh"
-    assert (swap["swap_from_zone_name"], swap["swap_from_space_number"]) == ("C1", "C1-01")
+    assert (swap["swap_from_zone_name"], swap["swap_from_space_number"]) == ("C1", "C1-001")
 
 
 def test_removing_the_first_moves_the_others_up_and_keeps_the_reason(

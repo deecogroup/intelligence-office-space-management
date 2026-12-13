@@ -2,8 +2,8 @@
 
 They run on SQLite and, with TEST_DATABASE_URL, on PostgreSQL.
 
-Seed (BeBee): S1 is full (S1-01 Giang, Acme); the scooter queue is Bình (#1, plate
-59F1-999.99) then Mai (#2, no plate). Car spaces: C1-01 Anh, C1-05 free; nobody waits
+Seed (BeBee): S1 is full (S1-001 Giang, Acme); the scooter queue is Bình (#1, plate
+59F1-999.99) then Mai (#2, no plate). Car spaces: C1-001 Anh, C1-005 free; nobody waits
 for a car.
 """
 
@@ -88,7 +88,7 @@ def test_an_ended_allocation_holds_the_space_for_the_first_in_line(seeded: TestC
     end(seeded, S1_01_ALLOC, YESTERDAY)
     [hold] = holds(seeded)
     assert (hold["space_number"], hold["waitlist_entry_id"], hold["status"]) == (
-        "S1-01",
+        "S1-001",
         BINH,
         "offered",
     )
@@ -142,7 +142,7 @@ def test_declining_offers_the_space_to_the_next_in_line(seeded: TestClient, capl
         "Found parking",
     )
     [second] = holds(seeded)
-    assert (second["waitlist_entry_id"], second["space_number"]) == (MAI, "S1-01")
+    assert (second["waitlist_entry_id"], second["space_number"]) == (MAI, "S1-001")
     assert [(r["id"], r["position"]) for r in queue(seeded)] == [(MAI, 1)]
     audit = [r.getMessage() for r in caplog.records if r.name == "deeco.audit"]
     assert any("action=declined_offer entity=space_hold" in m for m in audit)
@@ -240,39 +240,44 @@ def test_removing_an_offered_customer_passes_the_space_on(seeded: TestClient) ->
     assert released[0]["status_reason"] == "Nhân viên đã đưa khách ra khỏi danh sách chờ."
 
 
-def test_a_new_or_unblocked_space_goes_to_the_queue_first(seeded: TestClient) -> None:
-    for number in ("S1-05", "S1-06"):
-        assert post(seeded, "spaces", {"zone_id": S1, "number": number}).status_code == 201
+def places(client: TestClient, zone: str, count: int):
+    return client.patch(f"{API}/zones/{zone}", json={"capacity": count}, headers=HEADERS)
+
+
+def test_a_new_or_put_back_place_goes_to_the_queue_first(seeded: TestClient) -> None:
+    assert places(seeded, S1, 6).status_code == 200
     assert {(h["space_number"], h["waitlist_entry_id"]) for h in holds(seeded)} == {
-        ("S1-05", BINH),
-        ("S1-06", MAI),
+        ("S1-005", BINH),
+        ("S1-006", MAI),
     }
-    # Nobody else waits: the next new space is simply free.
-    third = post(seeded, "spaces", {"zone_id": S1, "number": "S1-07"}).json()
-    assert third["hold"] is None
-    assert post(seeded, f"spaces/{third['id']}/disable", {"reason": "Paint"}).status_code == 200
+    # Nobody else waits: the next new place is simply free.
+    assert places(seeded, S1, 7).status_code == 200
+    assert len(holds(seeded)) == 2
     with Session(seeded.app.state.engine) as session:
         set_tenant(session, BEBEE)
         joined = service.join_waitlist(
             session,
             BEBEE,
             member_id=uuid.UUID(sid("member:em")),
-            vehicle_type="scooter",
+            vehicle_type="car",
             plate=None,
             request_id=uuid.uuid4(),
             actor="system",
         )
         session.commit()
-    enabled = post(seeded, f"spaces/{third['id']}/enable")
-    assert enabled.status_code == 200, enabled.text
-    assert enabled.json()["hold"]["waitlist_entry_id"] == str(joined.entry.id)
+    # Growing C1 puts back C1-004 (blocked before DC-98), offered to the car customer.
+    grown = places(seeded, sid("zone:C1"), 5)
+    assert grown.status_code == 200, grown.text
+    put_back = {h["space_number"]: h["waitlist_entry_id"] for h in holds(seeded)}
+    assert put_back["C1-004"] == str(joined.entry.id)
 
 
-def test_a_held_space_cannot_be_blocked_or_extended_onto(seeded: TestClient) -> None:
+def test_a_held_space_cannot_be_taken_away_or_extended_onto(seeded: TestClient) -> None:
     end(seeded, S1_01_ALLOC, YESTERDAY)
-    blocked = post(seeded, f"spaces/{S1_01}/disable", {"reason": "Paint"})
-    assert blocked.status_code == 422
-    assert "đang được giữ cho khách trong danh sách chờ" in blocked.json()["detail"]
+    # S1-001 is held for Bình, the others are in use: the zone cannot give up a place.
+    refused = places(seeded, S1, 3)
+    assert refused.status_code == 422
+    assert "sức chứa tối thiểu là 4" in refused.json()["detail"]
     longer = seeded.patch(
         f"{API}/allocations/{S1_01_ALLOC}",
         json={"end_date": str(TODAY + timedelta(days=30))},
@@ -280,7 +285,7 @@ def test_a_held_space_cannot_be_blocked_or_extended_onto(seeded: TestClient) -> 
     )
     assert longer.status_code == 422
     assert longer.json()["detail"] == (
-        f"Chỗ S1-01 đang được giữ cho khách trong danh sách chờ từ {TODAY:%d/%m/%Y}."
+        f"Chỗ S1-001 đang được giữ cho khách trong danh sách chờ từ {TODAY:%d/%m/%Y}."
     )
 
 
@@ -312,13 +317,14 @@ def test_the_swap_entry_takes_its_held_space_and_frees_the_old_one(seeded: TestC
         {
             "new_vehicle_type": "scooter",
             "new_vehicle_id": str(scooter.id),
-            "space_id": S1_01,
+            # No zone: code takes the space held for the swap entry (DC-98).
             "effective_date": str(TODAY),
             # Today leaves no day to register the card (US-11 decision 3).
             "confirm_short_notice": True,
         },
     )
     assert swapped.status_code == 201, swapped.text
+    assert swapped.json()["new_allocation"]["space_id"] == S1_01
     assert get(seeded, f"holds/{hold['id']}")["status"] == "converted"
     assert queue(seeded) == []
 
@@ -348,7 +354,7 @@ def test_staff_can_offer_a_space_that_was_free_already(seeded: TestClient) -> No
         session.commit()
     offered = post(seeded, "waitlist/offer", {"vehicle_type": "scooter"})
     assert offered.status_code == 201, offered.text
-    assert (offered.json()["space_number"], offered.json()["waitlist_entry_id"]) == ("S2-01", BINH)
+    assert (offered.json()["space_number"], offered.json()["waitlist_entry_id"]) == ("S2-001", BINH)
 
 
 def test_listeners_hear_about_holds_after_the_commit(seeded: TestClient) -> None:

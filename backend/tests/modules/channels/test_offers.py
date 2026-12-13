@@ -16,8 +16,7 @@ from deeco.modules.channels import availability, drafting, labelling, offers, se
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.mock_llm import FixedTransport
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.models import Zone
-from deeco.modules.parking.schemas import SpaceCreate, VehicleType
+from deeco.modules.parking.schemas import VehicleType, ZoneCreate
 
 from .conftest import CUSTOMER, MAILBOX
 from .test_availability import ACK
@@ -58,12 +57,10 @@ def waiting_customer(session: Session, account, wired) -> tuple[uuid.UUID, str]:
 
 
 def free_a_space(session: Session, tenant_id: uuid.UUID) -> uuid.UUID:
-    zone = Zone(tenant_id=tenant_id, name="S1", vehicle_type="scooter")
-    session.add(zone)
-    session.commit()
-    space = parking.add_space(
-        session, tenant_id, SpaceCreate(zone_id=zone.id, number="S1-01"), "staff"
+    zone = parking.add_zone(
+        session, tenant_id, ZoneCreate(name="S1", vehicle_type="scooter", capacity=1), "staff"
     )
+    [space] = parking.list_spaces(session, tenant_id, zone_id=zone.id)
     assert space.hold is not None
     return space.hold.id
 
@@ -98,13 +95,13 @@ def test_a_held_space_emails_the_customer_and_staff_once(
     hold = parking.get_hold(session, account.tenant_id, hold_id)
     deadline = hold.expires_at.astimezone(parking.TENANT_TIME_ZONE).date()
     assert f"we are holding it for you until {deadline:%d/%m/%Y}" in reply.body
-    assert "S1-01" not in reply.body  # the space type and the deadline only
+    assert "S1-001" not in reply.body  # the space type and the deadline only
 
     [(_, notice)] = [(k, m) for k, m in sent(mailbox, "new") if k == offers.staff_key(hold_id)]
     assert notice.to == [MAILBOX]
     number = service.get_request(session, account.tenant_id, request_id).request_number
     assert notice.subject == (
-        f"Offer ready: scooter space S1-01 is held for request #{number} until {deadline:%d/%m/%Y}"
+        f"Offer ready: scooter space S1-001 is held for request #{number} until {deadline:%d/%m/%Y}"
     )
     assert "They accepted: approve allocation" in notice.body
     assert "https://staff.example/waitlist" in notice.body
@@ -126,7 +123,7 @@ def test_a_declined_offer_tells_staff_where_the_space_went(
 
     [(_, notice)] = [(k, m) for k, m in sent(mailbox, "new") if k == offers.ended_key(hold_id)]
     number = service.get_request(session, account.tenant_id, request_id).request_number
-    assert notice.subject == f"Offer declined: request #{number} gave up scooter space S1-01"
+    assert notice.subject == f"Offer declined: request #{number} gave up scooter space S1-001"
     assert "Found parking nearby" in notice.body
     assert "Nobody else is waiting, so the space is free again." in notice.body
     assert parking.list_holds(session, account.tenant_id) == []

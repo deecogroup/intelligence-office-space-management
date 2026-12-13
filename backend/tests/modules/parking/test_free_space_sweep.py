@@ -5,9 +5,9 @@ such an event: they are written straight into the table, as the seed's free zone
 as spaces free before US-09 went live were). They run on SQLite and, with
 TEST_DATABASE_URL, on PostgreSQL.
 
-Seed (BeBee): S1 is full; the scooter queue is Bình (#1) then Mai (#2). Car spaces C1-05
-(and C2-01 to C2-10 with the free zones) are free; nobody waits for a car. The free zones
-add S2-01 to S2-15.
+Seed (BeBee): S1 is full; the scooter queue is Bình (#1) then Mai (#2). Car spaces C1-005
+(and C2-001 to C2-10 with the free zones) are free; nobody waits for a car. The free zones
+add S2-001 to S2-15.
 """
 
 from datetime import timedelta
@@ -62,7 +62,7 @@ def test_free_spaces_go_to_everyone_waiting_and_a_second_pass_changes_nothing(
     cars_free = get(client, "availability", vehicle_type="car")["free_count"]
 
     assert run(client) == (0, 0, 2)
-    assert held(client) == {(BINH, "S2-01"), (MAI, "S2-02")}
+    assert held(client) == {(BINH, "S2-001"), (MAI, "S2-002")}
     assert [(r["id"], r["status"]) for r in get(client, "waitlist", vehicle_type="scooter")] == [
         (BINH, "offered"),
         (MAI, "offered"),
@@ -80,12 +80,12 @@ def test_one_free_space_goes_to_the_first_in_line_only(client: TestClient) -> No
     with Session(engine) as session:
         set_tenant(session, BEBEE)
         session.add(
-            Space(tenant_id=BEBEE, zone_id=parking_seed.seed_id(BEBEE, "zone:S1"), number="S1-09")
+            Space(tenant_id=BEBEE, zone_id=parking_seed.seed_id(BEBEE, "zone:S1"), number="S1-009")
         )
         session.commit()
 
     assert run(client) == (0, 0, 1)
-    assert held(client) == {(BINH, "S1-09")}
+    assert held(client) == {(BINH, "S1-009")}
     rows = get(client, "waitlist", vehicle_type="scooter")
     assert [(r["id"], r["status"]) for r in rows] == [(BINH, "offered"), (MAI, "waiting")]
 
@@ -98,14 +98,14 @@ def test_nothing_is_offered_without_a_free_space(client: TestClient) -> None:
 
 def test_a_customer_already_offered_a_space_is_skipped(client: TestClient) -> None:
     seed(client, free_spaces=True)
-    # Ending S1-01 offers it to Bình at once (US-09's own trigger), before any pass.
+    # Ending S1-001 offers it to Bình at once (US-09's own trigger), before any pass.
     response = client.post(
         f"{API}/allocations/{S1_01_ALLOC}/end",
         json={"end_date": str(tenant_today() - timedelta(days=1))},
         headers=HEADERS,
     )
     assert response.status_code == 200, response.text
-    assert held(client) == {(BINH, "S1-01")}
+    assert held(client) == {(BINH, "S1-001")}
 
     assert run(client) == (0, 0, 1)
-    assert held(client) == {(BINH, "S1-01"), (MAI, "S2-01")}
+    assert held(client) == {(BINH, "S1-001"), (MAI, "S2-001")}

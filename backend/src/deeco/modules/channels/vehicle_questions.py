@@ -5,8 +5,9 @@ Worked out by code, never by the AI, from the customer's emails and Parking and 
 - Which vehicle: the company has several vehicles with a space and the emails name none of
   them, neither by a plate parked now, nor by a space number (#87), nor by the owner's name,
   and the sender does not hold exactly one space themselves: the reply asks for the current
-  plate or the space number, and the owner's name only when no one at the company holds
-  several spaces (then a name does not say which). An email may name several (cancel
+  plate (never the space number since DC-98: customers rarely know it), and the owner's
+  name only when no one at the company holds several spaces (then a name does not say
+  which). An email may name several (cancel
   two spaces, change two scooters): each is found, and nothing is asked. A member (not an
   administrator) with one space means that space (DC-84), as the Change vehicle proposal
   already takes it, unless the emails name a plate.
@@ -87,25 +88,24 @@ NO_SPACE: dict[str, dict[str, str]] = {
 
 
 def which_vehicle(kind: str, language: str, *, with_owner: bool = True) -> str:
-    """The "which vehicle" question (#87): the current plate or the space number, and the
-    owner's full name when that alone says which."""
+    """The "which vehicle" question (#87): the current plate, and the owner's full name when
+    that alone says which. Never the space number (DC-98): code numbers the spaces, so
+    customers rarely know theirs. One they write anyway is still matched."""
     subject = _WHICH_SUBJECT[kind][language]
     if language == "vi":
         asked = (
-            "**biển số xe hiện đang đăng ký** gửi tại bãi, **số chỗ đậu** hoặc **họ và tên "
-            "chủ phương tiện**"
+            "**biển số xe hiện đang đăng ký** gửi tại bãi hoặc **họ và tên chủ phương tiện**"
             if with_owner
-            else "**biển số xe hiện đang đăng ký** gửi tại bãi hoặc **số chỗ đậu**"
+            else "**biển số xe hiện đang đăng ký** gửi tại bãi"
         )
         return (
             "Để có cơ sở xử lý yêu cầu, kính mong Quý khách vui lòng cung cấp thêm thông tin "
             f"{subject}, cụ thể là {asked}."
         )
     asked = (
-        "its **current license plate number**, its **parking space number**, or the **full "
-        "name of the registered vehicle owner**"
+        "its **current license plate number** or the **full name of the registered vehicle owner**"
         if with_owner
-        else "either its **current license plate number** or its **parking space number**"
+        else "its **current license plate number**"
     )
     return f"Please kindly provide the details {subject} by specifying {asked}."
 
@@ -205,26 +205,9 @@ def match_vehicles(
     `new_plate_read`: Change vehicle, where the plates the AI read are the new vehicles."""
     if len(rows) == 1:
         return [rows[0]]
-    new_plates = set()
-    if new_plate_read and extracted:
-        new_plates = {
-            p.normalized
-            for p in [extracted.plate, *(v.plate for v in extracted.vehicles)]
-            if p is not None
-        }
-    for text in texts:
-        flat = re.sub(r"[^A-Z0-9]", "", directory.normalize_plate(text))
-        hits = [
-            (flat.index(plate), r)
-            for r in rows
-            if (plate := directory.normalize_plate(r.plate)) not in new_plates
-            and len(plate) >= _MIN_PLATE
-            and plate in flat
-        ]
-        found = [r for _, r in sorted(hits, key=lambda hit: hit[0])]
-        found += _spaces_named(text, [r for r in rows if r not in found])
-        if found:
-            return found
+    found = written_vehicles(rows, texts, extracted, new_plate_read=new_plate_read)
+    if found:
+        return found
 
     owners = [extracted.vehicle_owner] if extracted and extracted.vehicle_owner else []
     owners += [
@@ -247,6 +230,40 @@ def match_vehicles(
         return found
     own = [r for r in rows if r.member_id == sender_member_id]
     return own if len(own) == 1 else []
+
+
+def written_vehicles(
+    rows: Sequence[ParkedVehicle],
+    texts: Sequence[str],
+    extracted: Extracted | None,
+    *,
+    new_plate_read: bool = False,
+) -> list[ParkedVehicle]:
+    """The rows the newest email that writes any names by the plate parked on them or by
+    their space number (#87), plates first, each in the order written. Names and the
+    sender's own space are not looked at. `new_plate_read`: Change vehicle, where the
+    plates the AI read are the new vehicles, not the ones on the spaces."""
+    new_plates = set()
+    if new_plate_read and extracted:
+        new_plates = {
+            p.normalized
+            for p in [extracted.plate, *(v.plate for v in extracted.vehicles)]
+            if p is not None
+        }
+    for text in texts:
+        flat = re.sub(r"[^A-Z0-9]", "", directory.normalize_plate(text))
+        hits = [
+            (flat.index(plate), r)
+            for r in rows
+            if (plate := directory.normalize_plate(r.plate)) not in new_plates
+            and len(plate) >= _MIN_PLATE
+            and plate in flat
+        ]
+        found = [r for _, r in sorted(hits, key=lambda hit: hit[0])]
+        found += _spaces_named(text, [r for r in rows if r not in found])
+        if found:
+            return found
+    return []
 
 
 def named_without_space(

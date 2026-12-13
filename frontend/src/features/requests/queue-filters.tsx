@@ -27,6 +27,8 @@ import {
  * every request, not only the rows loaded.
  * - "Overdue only" (US-18) narrows both lists to requests flagged Overdue.
  * - "With accounting only" (US-15) narrows both lists to requests assigned to accounting.
+ * - "Select all" heads each tick list: it ticks every box, or unticks them all when all are
+ *   ticked; it shows half-ticked when only some are.
  */
 
 const same = (set: Set<string>, list: string[]) =>
@@ -181,6 +183,8 @@ export function QueueFilters({ filter, counts, onChange, search, onSearch, onCle
             pick: () => onChange({ ...filter, types: pickView(filter.types, TYPE_FILTERS, view) }),
           }))}
           pickText="Or tick several types"
+          allCount={typeCount(TYPE_FILTERS)}
+          pickAll={(on) => onChange({ ...filter, types: new Set(on ? TYPE_FILTERS : []) })}
           options={TYPE_FILTERS.map((type) => ({
             key: type,
             chip: <TypeChip type={type === NO_TYPE ? null : type} />,
@@ -210,6 +214,8 @@ export function QueueFilters({ filter, counts, onChange, search, onSearch, onCle
               onChange({ ...filter, statuses: pickView(filter.statuses, ALL_STATUSES, view) }),
           }))}
           pickText="Or tick several statuses"
+          allCount={statusCount(ALL_STATUSES)}
+          pickAll={(on) => onChange({ ...filter, statuses: new Set(on ? ALL_STATUSES : []) })}
           options={STATUSES.map(([status]) => ({
             key: status,
             chip: <StatusChip status={status} />,
@@ -258,6 +264,8 @@ function FilterMenu({
   onOpen,
   views,
   pickText,
+  allCount,
+  pickAll,
   options,
 }: {
   label: string;
@@ -267,10 +275,23 @@ function FilterMenu({
   onOpen: (open: boolean) => void;
   views: MenuView[];
   pickText: string;
+  /** The requests every box together lets through. */
+  allCount: number;
+  /** Tick every box (true) or none (false). */
+  pickAll: (on: boolean) => void;
   options: MenuOption[];
 }) {
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const allBox = useRef<HTMLInputElement>(null);
+  const ticked = options.filter((o) => o.on).length;
+  const allOn = ticked === options.length;
+  const someOn = ticked > 0 && !allOn;
+
+  // "Select all" is half-ticked when only some boxes are; only the DOM property can say so.
+  useEffect(() => {
+    if (allBox.current) allBox.current.indeterminate = someOn;
+  }, [someOn, open]);
 
   // A click outside or Escape closes the list; Escape puts focus back on its button.
   useEffect(() => {
@@ -323,6 +344,17 @@ function FilterMenu({
           </div>
           <div className="sr-menu-sub sr-menu-sep">{pickText}</div>
           <div className="sr-menu-opts">
+            <label className="sr-menu-all">
+              <input
+                ref={allBox}
+                type="checkbox"
+                checked={allOn}
+                aria-checked={someOn ? "mixed" : allOn}
+                onChange={() => pickAll(!allOn)}
+              />
+              <span className="sr-menu-chip">Select all</span>
+              <span className="sr-n">{allCount}</span>
+            </label>
             {options.map((o) => (
               <label key={o.key}>
                 <input type="checkbox" checked={o.on} onChange={o.toggle} />

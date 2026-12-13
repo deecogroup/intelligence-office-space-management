@@ -106,6 +106,19 @@ _FOR_SENDER = (
     "xe cua em",
     "toi dung ten",
 )
+# US-31: a reply that takes the request back. Only on a reply (a thread), as the prompt.
+_WITHDRAW_WORDS = (
+    "khong can nua",
+    "khong dang ky nua",
+    "khong lay cho nua",
+    "huy yeu cau",
+    "no longer need",
+    "not interested",
+    "changed our mind",
+    "changed my mind",
+    "cancel my request",
+    "cancel the request",
+)
 _BRANDS = (
     "Toyota|Honda|Yamaha|Kia|Hyundai|Mazda|Ford|VinFast|Mercedes|BMW|Suzuki|Piaggio|Vespa"
     "|Mitsubishi|Nissan|Lexus|Chevrolet|Peugeot|SYM"
@@ -174,6 +187,7 @@ class MockTransport:
             "notice_number": notice.group(0) if notice else None,
             "missing_fields": [],
             "unclear": False,
+            "withdrawn": "<thread>" in text and any(w in plain for w in _WITHDRAW_WORDS),
         }
         return tool_response("record_request", data, usage=MockUsage(len(text) // 4, 120))
 

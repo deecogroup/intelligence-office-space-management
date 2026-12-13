@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { ApiError, errorMessage } from "@/lib/api";
 import { formatPlate, normalizePlate } from "@/lib/plate";
+import { zoneFreeLabel } from "@/features/parking/types";
 import {
   FIRST_MONTH,
   CheckMark,
@@ -30,8 +31,9 @@ import {
 } from "./types";
 
 /**
- * Approve every vehicle of a request at once (DC-41). One start date; a vehicle, space and
- * card per vehicle; one confirmation listing them all, so the customer gets one email.
+ * Approve every vehicle of a request at once (DC-41). One start date; a vehicle, zone and
+ * card per vehicle (code takes the zone's first free space, leaving out the spaces other
+ * lines take, DC-98); one confirmation listing them all, so the customer gets one email.
  * Code proposes each line like the one-vehicle screen; staff may change any of them.
  * A vehicle the email gave no plate for (the customer named more than they described)
  * can be taken off: it gets no space or card and is left out of the reply.
@@ -44,9 +46,13 @@ import {
 type LineChoice = {
   vehicle_id?: string;
   new_vehicle_type?: "car" | "scooter";
-  space_id?: string;
+  /** DC-98: the zone to take the space in; none for any zone. */
+  zone_id?: string;
   card_code?: string;
 };
+
+/** The zone picker's first choice: code takes the first free space in any zone. */
+const ANY_ZONE = "__any__";
 
 const CLOSED = [
   "sent",
@@ -90,7 +96,7 @@ export function ApproveAll({
         index: Number(index),
         vehicle_id: c.vehicle_id ?? null,
         new_vehicle_type: c.new_vehicle_type ?? null,
-        space_id: c.space_id ?? null,
+        zone_id: c.zone_id ?? null,
         card_code: c.card_code ?? null,
       })),
       removed,
@@ -214,12 +220,15 @@ export function ApproveAll({
 
   // What each line holds, so the other lines cannot pick it too (greyed out).
   const vehicleLine = new Map<string, number>();
-  const spaceLine = new Map<string, number>();
   for (const l of p.lines) {
     const vehicleId = l.already_approved?.vehicle_id ?? l.proposal.vehicle?.id;
-    const spaceId = l.already_approved?.space_id ?? l.proposal.space_id;
     if (vehicleId) vehicleLine.set(vehicleId, l.index);
-    if (spaceId) spaceLine.set(spaceId, l.index);
+  }
+  // The zone of the space code took for each line not yet approved: a zone's free count on
+  // one line leaves out the spaces the other lines took there.
+  const spaceZone = new Map<number, string>();
+  for (const l of p.lines) {
+    if (!l.already_approved && l.proposal.space) spaceZone.set(l.index, l.proposal.space.zone_id);
   }
 
   const submit = () => {
@@ -365,16 +374,8 @@ export function ApproveAll({
                 disabled={allApproved}
                 onChange={(e) => {
                   if (!e.target.value) return;
+                  // Code takes the free spaces again from the new date, in the zones picked.
                   setStartDate(e.target.value);
-                  // Free spaces depend on the date: propose them again.
-                  setChoices((c) =>
-                    Object.fromEntries(
-                      Object.entries(c).map(([i, v]) => [
-                        i,
-                        { ...v, space_id: undefined },
-                      ]),
-                    ),
-                  );
                 }}
               />
               <span className="sr-note">
@@ -391,8 +392,8 @@ export function ApproveAll({
           <section className="ap-card" aria-label="Vehicles">
             <h2>Vehicles</h2>
             <p className="ap-hint">
-              One space and one card per vehicle. The next free spaces and cards
-              in stock are suggested ({p.cards_in_stock} cards in stock).
+              One space and one card per vehicle. Pick a zone or any zone: code
+              takes its next free space. Cards in stock are suggested ({p.cards_in_stock} cards in stock).
             </p>
             <div className="ap-table-wrap">
               <table className="ap-table ap-all">
@@ -423,7 +424,7 @@ export function ApproveAll({
                           : undefined
                       }
                       vehicleLine={vehicleLine}
-                      spaceLine={spaceLine}
+                      spaceZone={spaceZone}
                       onChoose={(patch) => setLine(l.index, patch)}
                       onCard={(value) =>
                         setCardText((c) => ({ ...c, [l.index]: value }))
@@ -611,7 +612,7 @@ function LineRow({
   onRemove,
   onLater,
   vehicleLine,
-  spaceLine,
+  spaceZone,
   onChoose,
   onCard,
   onModel,
@@ -624,9 +625,10 @@ function LineRow({
   onRemove?: () => void;
   // Leave this line for later (only for a vehicle with no space it could take now).
   onLater?: () => void;
-  // Vehicle and space ids picked on a line, with that line's index.
+  // Vehicle ids picked on a line, with that line's index.
   vehicleLine: Map<string, number>;
-  spaceLine: Map<string, number>;
+  // The zone of the space each line not yet approved took, by line index.
+  spaceZone: Map<number, string>;
   onChoose: (patch: LineChoice) => void;
   onCard: (value: string) => void;
   onModel: (value: string) => void;
@@ -677,7 +679,7 @@ function LineRow({
                 }
                 value={q.vehicle?.id}
                 onChange={(id) =>
-                  onChoose({ vehicle_id: id, space_id: undefined })
+                  onChoose({ vehicle_id: id, zone_id: undefined })
                 }
                 options={q.vehicles.map((v) => {
                   const other = otherLine(vehicleLine, v.id);
@@ -713,26 +715,37 @@ function LineRow({
           ) : (
             <>
               <Select
-                aria-label={`Space for vehicle ${line.index + 1}`}
+                aria-label={`Zone for vehicle ${line.index + 1}`}
                 className="ap-select-sm"
-                status={q.space_taken ? "error" : undefined}
-                placeholder={
-                  q.vehicle_type ? "No free space" : "Pick the vehicle first"
+                status={
+                  q.checks.some((c) => c.key === "zone_full")
+                    ? "error"
+                    : undefined
                 }
-                value={q.space_id ?? undefined}
-                onChange={(id) => onChoose({ space_id: id })}
-                options={q.spaces.map((s) => {
-                  const other = otherLine(spaceLine, s.space_id);
-                  return {
-                    value: s.space_id,
-                    disabled: other !== undefined,
-                    label: `${s.number} · ${s.zone_name}${other !== undefined ? ` (vehicle ${other})` : ""}`,
-                  };
-                })}
+                placeholder="Pick the vehicle first"
+                value={q.vehicle_type ? (q.zone_id ?? ANY_ZONE) : undefined}
+                onChange={(id: string) =>
+                  onChoose({ zone_id: id === ANY_ZONE ? undefined : id })
+                }
+                options={[
+                  { value: ANY_ZONE, label: "Any zone" },
+                  ...q.zones.map((z) => {
+                    let taken = 0;
+                    for (const [i, zoneId] of spaceZone) {
+                      if (i !== line.index && zoneId === z.zone_id) taken += 1;
+                    }
+                    return {
+                      value: z.zone_id,
+                      label: zoneFreeLabel({ ...z, free_count: Math.max(0, z.free_count - taken) }),
+                    };
+                  }),
+                ]}
                 disabled={!q.vehicle_type}
               />
               <span className="sr-note ap-under">
-                {q.vehicle_type ? `${q.free_count} free from this date` : ""}
+                {q.vehicle_type
+                  ? `${q.space ? `Space ${q.space.number}` : "No free space"} · ${q.free_count} free from this date`
+                  : ""}
               </span>
             </>
           )}

@@ -10,8 +10,8 @@ Run from backend/ with the database up and migrated, after the seed
 The in-memory mailbox (`FakeMailbox`) stands in for Gmail; ingest, sender match, labelling
 and drafting are the real code. Nothing is sent. Rows go to the "BeBee (sample data)"
 tenant; every email is from Nguyễn Văn Anh, Acme's administrator, and Acme has four parked
-vehicles (C1-01 51A-123.45 Anh, C1-02 51G-678.90 Bình, S1-01 59-B1 234.56 Giang,
-S1-04 59-E4 567.89 Linh). For each type of change, one email names the plate parked now,
+vehicles (C1-001 51A-123.45 Anh, C1-002 51G-678.90 Bình, S1-001 59-B1 234.56 Giang,
+S1-004 59-E4 567.89 Linh). For each type of change, one email names the plate parked now,
 one names the vehicle owner and one names neither (the screen warns and offers "Ask the
 customer in the reply"). All names and plates are fictional seed data. Never point this at
 a shared or production database.
@@ -52,14 +52,14 @@ engine = build_engine(settings.database_url)
 EMAILS = [
     (
         "change_vehicle",
-        "plate → S1-01 Giang",
+        "plate → S1-001 Giang",
         "Đổi xe",
         f"Chào BQL, đổi xe sang Honda Vision biển 59-K2 111.22 từ ngày {today}, "
         "thay cho xe biển 59-B1 234.56. Cảm ơn.",
     ),
     (
         "change_vehicle",
-        "owner → C1-02 Bình",
+        "owner → C1-002 Bình",
         "Đổi xe ô tô",
         f"Chào BQL, đổi xe ô tô sang Toyota Vios biển 51K-222.33 từ ngày {today}.\n"
         "Chủ xe: Trần Thị Bình",
@@ -72,13 +72,13 @@ EMAILS = [
     ),
     (
         "adjust_space",
-        "plate → C1-02 Bình",
+        "plate → C1-002 Bình",
         "Điều chỉnh chỗ",
         f"Chào BQL, điều chỉnh chỗ của xe 51G-678.90 sang chỗ xe máy từ ngày {later}.",
     ),
     (
         "adjust_space",
-        "owner → C1-01 Anh",
+        "owner → C1-001 Anh",
         "Move a space",
         f"Hello, please move this space to a scooter space from {later}.\nOwner: Nguyen Van Anh",
     ),
@@ -90,13 +90,13 @@ EMAILS = [
     ),
     (
         "cancel_space",
-        "plate → C1-01 Anh",
+        "plate → C1-001 Anh",
         "Hủy chỗ",
         f"Chào BQL, hủy chỗ gửi xe biển 51A-123.45 từ ngày {end}.",
     ),
     (
         "cancel_space",
-        "owner → S1-04 Linh",
+        "owner → S1-004 Linh",
         "Ngưng gửi xe",
         f"Chào BQL, ngưng gửi xe từ ngày {end}.\nChủ xe: Ngô Thùy Linh",
     ),

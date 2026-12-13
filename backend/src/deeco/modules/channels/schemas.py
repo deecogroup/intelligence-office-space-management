@@ -7,14 +7,18 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 from deeco.modules.channels.analysis import Extracted, PlateValue, RequestType
 from deeco.modules.directory.schemas import PermissionResult
 from deeco.modules.parking.schemas import (
+    CardAction,
+    ConfirmationDraft,
     MonthBasis,
     ParkedVehicle,
     RequestVehicleChange,
     SpaceCandidate,
     SpaceHoldRead,
     VehicleChangePreview,
+    VehicleChangeRead,
     VehicleSummary,
     WaitlistEntryRead,
+    ZoneFree,
 )
 
 Direction = Literal["in", "out"]
@@ -340,6 +344,9 @@ class RequestRead(BaseModel):
     member_role: str | None = None
     company_id: uuid.UUID | None
     company_name: str | None = None
+    # Who a reply greets ("<sender name> - <company>", `greeting.addressee`): the staff app
+    # puts it in a confirmation's "Dear Customer," so it shows what will be sent.
+    greeting_name: str | None = None
     created_at: datetime
     closed_at: datetime | None
     # US-17: why staff closed it without a reply from the app.
@@ -383,6 +390,10 @@ class RequestRead(BaseModel):
     waitlist: list[WaitlistEntryRead] = Field(default_factory=list)
     # US-24: the spaces held for this request until the customer confirms, if any.
     hold: "RequestHoldRead | None" = None
+    # US-31: the latest customer email takes the request back, or declines the spaces held
+    # (the AI's reading, `service.customer_withdrew`). Only on an open request. Staff
+    # confirm with "Close as withdrawn" (`POST /requests/{id}/withdraw`).
+    withdrawn: bool = False
     # US-18: reminders sent in the current wait on staff; Overdue after the last one.
     overdue: bool = False
     reminder_count: int = 0
@@ -693,9 +704,14 @@ class ApprovalProposal(BaseModel):
     earliest_start_date: date
     first_month: MonthBasis
     free_count: int
-    spaces: list[SpaceCandidate]
+    # DC-98: staff pick a zone (None: any zone), never a space. `zones` lists the zones of
+    # the vehicle's type with their free count; `space` is the space code took there (held
+    # for this request or its waitlist entry first, else the first free one), which the
+    # reply names and the approve call sends back as `space_id`.
+    zones: list[ZoneFree] = Field(default_factory=list)
+    zone_id: uuid.UUID | None = None
+    space: SpaceCandidate | None = None
     space_id: uuid.UUID | None
-    space_taken: bool
     cards_in_stock: int
     card_code: str | None
     # `stock`: the next card in stock; `staff`: typed by staff (taken from stock or added).
@@ -718,7 +734,8 @@ class ApprovalAllLineChoice(BaseModel):
     index: int = Field(ge=0)
     vehicle_id: uuid.UUID | None = None
     new_vehicle_type: Literal["car", "scooter"] | None = None
-    space_id: uuid.UUID | None = None
+    # DC-98: the zone picked for this vehicle; None for any zone.
+    zone_id: uuid.UUID | None = None
     card_code: str | None = Field(default=None, max_length=40)
 
 
@@ -873,6 +890,37 @@ class ApprovalResult(BaseModel):
 
 # Change vehicle (US-10)
 
+
+class VehicleChangeApproveInput(BaseModel):
+    """#94: approve a vehicle change from its request and send the confirmation, as New
+    space does (US-07). `idempotency_key` is made once per screen, so a double click or a
+    retry after a failed send changes nothing twice and sends one email."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allocation_id: uuid.UUID
+    new_vehicle_id: uuid.UUID
+    effective_date: date
+    card_action: CardAction = "keep"
+    new_card_id: uuid.UUID | None = None
+    confirm_past_date: bool = False
+    confirm_unverified_plate: bool = False
+    # The confirmation staff checked (and maybe edited), in the customer's language.
+    reply_body: str = Field(min_length=1, max_length=20000)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+    # "sent" closes the request; "waiting_for_reply" when the reply also asks something.
+    outcome: Literal["sent", "waiting_for_reply"] = "sent"
+
+
+class VehicleChangeApproval(BaseModel):
+    """The change is saved even when the reply could not be sent (`send_error`)."""
+
+    request: RequestRead
+    change: VehicleChangeRead
+    sent: bool
+    send_error: str | None = None
+
+
 ProposalStepCode = Literal[
     "unknown_sender",
     "plate_missing",
@@ -911,6 +959,28 @@ class OfferEmailPreview(BaseModel):
     hold_until: date
 
 
+RefusalReason = Literal["not_in_company", "not_allowed", "not_holders_vehicle", "other_type"]
+
+
+class VehicleChangeRefusal(BaseModel):
+    """#95: the change cannot be done, and the reply that tells the customer why. Written by
+    code (`vehicle_refusal.py`), the customer's language first; it never names another
+    member or company. Staff check it and send it with the usual staff reply."""
+
+    reason: RefusalReason
+    drafts: list[ConfirmationDraft]
+
+
+class VehicleChangeQuestion(BaseModel):
+    """#97: the change needs an answer from the customer first, and the reply that asks it.
+    `same_vehicle`: the "new" plate is already the vehicle on the space, so the reply asks
+    for the new vehicle's plate. Written by code like a refusal; staff send it and the
+    request waits for the customer's answer."""
+
+    reason: Literal["same_vehicle"]
+    drafts: list[ConfirmationDraft]
+
+
 class VehicleChangeProposal(BaseModel):
     """What the AI's reading of a Change vehicle email proposes (US-10). Built by code from
     the request's checked details, Directory and Parking; it never changes data. Staff
@@ -938,6 +1008,12 @@ class VehicleChangeProposal(BaseModel):
     # DC-88: the changes staff already approved from this request, as Parking saved them.
     # A change made in the admin portal is never listed here.
     done_changes: list[RequestVehicleChange] = []
+    # #95: set when code refuses the change (another company's plate, a member asking for a
+    # vehicle not theirs, another person's vehicle, another type), with the reply to send.
+    refusal: VehicleChangeRefusal | None = None
+    # #97: set when the customer must answer first (the plate is the one on the space now),
+    # with the reply that asks; never with a refusal or after this request's change.
+    question: VehicleChangeQuestion | None = None
 
 
 # Defined above NewVehicleInput, which it refers to.

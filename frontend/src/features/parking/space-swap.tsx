@@ -14,7 +14,9 @@ import {
   type ParkedVehicle,
   VEHICLE_TYPE_NAMES,
   type VehicleType,
+  type ZoneFree,
   formatDate,
+  zoneFreeLabel,
 } from "./types";
 import type { CardAction } from "./vehicle-change";
 
@@ -23,8 +25,8 @@ import type { CardAction } from "./vehicle-change";
  * Workflow on this panel:
  * 1. Staff pick the allocation, the new type and the effective date; the API previews the
  *    free spaces of that type, the company's lease limit, the card and an open queue entry.
- * 2. A space is free: staff pick the holder's vehicle of the new type (or add it), the
- *    space and the card choice, and approve. The old allocation ends the day before; the
+ * 2. A space is free: staff pick the holder's vehicle of the new type (or add it), a zone
+ *    (or any zone: code takes the first free space, DC-98) and the card choice, and approve. The old allocation ends the day before; the
  *    new one starts on the date (two allocations, because the rate changes).
  * 3. None is free: staff put the holder in the queue for the new type; they keep their
  *    space. A customer who changes their mind is withdrawn from the queue.
@@ -44,6 +46,8 @@ type SwapPreview = {
   new_vehicle_type: VehicleType;
   effective_date: string;
   availability: Availability;
+  /** DC-98: the zones of the new type with their free count, for the zone picker. */
+  zones: ZoneFree[];
   limit_reason: string | null;
   current_card: string | null;
   in_stock: number;
@@ -58,6 +62,8 @@ type Outcome =
 const OTHER: Record<VehicleType, VehicleType> = { car: "scooter", scooter: "car" };
 /** The "a new car / scooter" choice of the vehicle dropdown: approving adds it to Directory. */
 const NEW_VEHICLE = "__new__";
+/** The zone picker's first choice: the first free space of the new type in any zone. */
+const ANY_ZONE = "__any__";
 
 export function SpaceSwapPanel({
   tenantId,
@@ -67,7 +73,6 @@ export function SpaceSwapPanel({
   askedDate,
   initialAllocationId = null,
   suggestedVehicle = null,
-  proposeIndex = 0,
   refresh = 0,
   onApproved,
   onPlan,
@@ -84,9 +89,6 @@ export function SpaceSwapPanel({
   /** The new vehicle the emails describe (a plate not parked now, and its model), to fill in
    * when the holder has no vehicle of the new type. */
   suggestedVehicle?: { plate: string | null; brand_model: string | null } | null;
-  /** Several vehicles moving at once: this one is proposed the free space at this place, so
-   * two panels do not propose the same space. */
-  proposeIndex?: number;
   /** Changes when another vehicle of the request was approved: free spaces load again. */
   refresh?: number;
   /** Called after an approval, a queue entry or a withdrawal is saved. */
@@ -109,7 +111,8 @@ export function SpaceSwapPanel({
   const [preview, setPreview] = useState<SwapPreview | null>(null);
   const [vehicles, setVehicles] = useState<VehicleListItem[] | null>(null);
   const [vehicleId, setVehicleId] = useState<string | undefined>();
-  const [spaceId, setSpaceId] = useState<string | undefined>();
+  // DC-98: the zone to take the new space in; undefined for any zone of the new type.
+  const [zoneId, setZoneId] = useState<string | undefined>();
   const [cardAction, setCardAction] = useState<CardAction>("replace");
   const [busy, setBusy] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -131,33 +134,32 @@ export function SpaceSwapPanel({
       .then((shown) => {
         if (!live) return;
         setPreview(shown);
-        // Propose a free space (the next one along for a second vehicle); staff can pick another.
-        const candidates = shown.availability.candidates;
-        setSpaceId((candidates[proposeIndex] ?? candidates[0])?.space_id);
+        // A zone picked before stays while it still has a free space; otherwise any zone.
+        setZoneId((id) => (shown.zones.some((z) => z.zone_id === id && z.free_count > 0) ? id : undefined));
       })
       .catch((e) => live && message.error(errorMessage(e, "Could not check the free spaces.")));
     return () => {
       live = false;
     };
-  }, [tenantId, allocationId, newType, date, reload, refresh, proposeIndex, message]);
+  }, [tenantId, allocationId, newType, date, reload, refresh, message]);
 
-  // Every free space of the new type from the date (the preview names only the first few),
-  // so staff pick the zone first, then a space in it. Same rule as the preview's count.
-  const [freeSpaces, setFreeSpaces] = useState<Availability["candidates"] | null>(null);
+  // The confirmation approving would send (DC-96), for the space code would take in the zone
+  // picked (any zone when none; DC-98, same rule as the swap). Stale once any of these change.
+  const confirmFor = allocationId && date ? `${allocationId}|${newType}|${date}|${zoneId ?? ""}|${reload}` : null;
+  const [confirmation, setConfirmation] = useState<{ for: string; drafts: ConfirmationDraft[] } | null>(null);
   useEffect(() => {
-    if (!date) return;
+    if (!onPlan || !confirmFor || !allocationId) return;
     let live = true;
-    const query = new URLSearchParams({ vehicle_type: newType, start_date: date, limit: "500" });
-    tenantRequest<Availability>(tenantId, `/v1/parking/availability?${query}`)
-      .then((shown) => live && setFreeSpaces(shown.candidates))
-      .catch(() => live && setFreeSpaces(null));
+    const query = new URLSearchParams({ new_vehicle_type: newType, effective_date: date });
+    if (zoneId) query.set("zone_id", zoneId);
+    tenantRequest<ConfirmationDraft[]>(tenantId, `/v1/parking/allocations/${allocationId}/swap/confirmation?${query}`)
+      .then((drafts) => live && setConfirmation({ for: confirmFor, drafts }))
+      .catch(() => live && setConfirmation(null));
     return () => {
       live = false;
     };
-  }, [tenantId, newType, date, reload, refresh]);
-  const spaceList = freeSpaces ?? preview?.availability.candidates ?? [];
-  const zones = [...new Set(spaceList.map((c) => c.zone_name))].sort();
-  const zone = spaceList.find((c) => c.space_id === spaceId)?.zone_name ?? zones[0];
+  }, [onPlan, confirmFor, tenantId, allocationId, newType, date, zoneId]);
+  const planDrafts = confirmation && confirmation.for === confirmFor ? confirmation.drafts : undefined;
 
   // The holder's vehicles of the new type (a car does not move onto a scooter space).
   const memberId = preview?.allocation.member_id;
@@ -188,7 +190,6 @@ export function SpaceSwapPanel({
   const planMissing = [
     !allocationId && "the vehicle to adjust",
     !date && "the effective date",
-    ready && (preview?.availability.free_count ?? 0) > 0 && !spaceId && "the new space",
     ready && (needsNew ? !newPlate.trim() && `the new ${typeName}'s plate` : !vehicleId && "the vehicle on the new space"),
     ready && needsNew && !newModel.trim() && `the new ${typeName}'s make and model`,
   ].filter((m): m is string => !!m);
@@ -229,7 +230,7 @@ export function SpaceSwapPanel({
     }>(tenantId, `/v1/parking/allocations/${allocationId}/swap`, "POST", {
       new_vehicle_type: newType,
       new_vehicle_id: newVehicleId,
-      space_id: spaceId,
+      zone_id: zoneId ?? null,
       effective_date: date,
       card_action: cardAction,
       confirm_short_notice: confirm,
@@ -257,8 +258,9 @@ export function SpaceSwapPanel({
         const done = await saveRef.current(confirm);
         return { text: done.text, drafts: done.drafts };
       },
+      drafts: planDrafts,
     });
-  }, [onPlan, allocationId, planKey, planBlocked]);
+  }, [onPlan, allocationId, planKey, planBlocked, planDrafts]);
   useEffect(() => {
     if (!onPlan || !allocationId) return;
     return () => onPlan(allocationId, null);
@@ -423,27 +425,15 @@ export function SpaceSwapPanel({
           />
           <div className="swap-space-pick">
             <label className="filter-field">
-              <Typography.Text type="secondary">Zone</Typography.Text>
+              <Typography.Text type="secondary">Zone (code takes its first free space)</Typography.Text>
               <Select
                 aria-label="Zone"
-                value={zone}
-                // A new zone starts on its first free space.
-                onChange={(z: string) => setSpaceId(spaceList.find((c) => c.zone_name === z)?.space_id)}
-                options={zones.map((z) => {
-                  const count = spaceList.filter((c) => c.zone_name === z).length;
-                  return { value: z, label: `${z} · ${count} available space${count === 1 ? "" : "s"}` };
-                })}
-              />
-            </label>
-            <label className="filter-field">
-              <Typography.Text type="secondary">Space</Typography.Text>
-              <Select
-                aria-label="New space"
-                value={spaceId}
-                onChange={setSpaceId}
-                options={spaceList
-                  .filter((c) => c.zone_name === zone)
-                  .map((c) => ({ value: c.space_id, label: c.number }))}
+                value={zoneId ?? ANY_ZONE}
+                onChange={(id: string) => setZoneId(id === ANY_ZONE ? undefined : id)}
+                options={[
+                  { value: ANY_ZONE, label: "Any zone (the first free space)" },
+                  ...preview.zones.map((z) => ({ value: z.zone_id, label: zoneFreeLabel(z), disabled: z.free_count === 0 })),
+                ]}
               />
             </label>
           </div>

@@ -3,7 +3,7 @@
 Code proposes the vehicle, start date, free space, card and confirmation; staff approve. The
 allocation is saved with its start date and card, the approval is audited and the
 confirmation goes out in the customer's thread. Nothing is allocated without approval.
-Uses the Parking seed (PostgreSQL): C1-05 is the only free car space, car-em
+Uses the Parking seed (PostgreSQL): C1-005 is the only free car space, car-em
 (51A-999.01) has no space, cards 0009 to 0012 are in stock, Anh is Acme's administrator.
 """
 
@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
@@ -23,7 +23,7 @@ from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.models import ReplyDraft, Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelMessage
 from deeco.modules.parking import seed as parking_seed
-from deeco.modules.parking.models import Allocation, Card
+from deeco.modules.parking.models import Allocation, Card, Space
 from deeco.modules.parking.schemas import VehicleType
 from deeco.modules.parking.service import (
     get_hold,
@@ -41,6 +41,7 @@ HEADERS = {"X-Tenant-Id": str(BEBEE)}
 SENDER = "anh@acme.example"
 START = tenant_today() + timedelta(days=3)
 C1_05 = str(parking_seed.seed_id(BEBEE, "space:C1-05"))
+C1 = str(parking_seed.seed_id(BEBEE, "zone:C1"))
 EM_CAR = str(parking_seed.seed_id(BEBEE, "vehicle:car-em"))
 
 
@@ -164,7 +165,7 @@ def test_code_proposes_vehicle_space_card_and_confirmation(client, make_request)
     assert {c["level"] for c in body["checks"]} == {"ok"}
     reply = body["reply"]
     assert reply["to"] == SENDER
-    for value in ("C1-05", START.strftime("%d/%m/%Y"), "0009", "51A-999.01"):
+    for value in ("C1-005", START.strftime("%d/%m/%Y"), "0009", "51A-999.01"):
         assert value in reply["body"]
     basis = "full month" if START.day < 15 else "half a month"
     assert basis in reply["body"]
@@ -188,7 +189,7 @@ def test_approve_saves_the_allocation_and_sends_the_confirmation(
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["sent"] is True
-    assert result["allocation"]["space_number"] == "C1-05"
+    assert result["allocation"]["space_number"] == "C1-005"
     assert result["allocation"]["card_code"] == "0009"
     assert result["allocation"]["start_date"] == START.isoformat()
     assert result["request"]["status"] == statuses.SENT
@@ -223,12 +224,61 @@ def test_space_taken_meanwhile_is_refused_and_nothing_is_saved(
     # The second request was proposed the same space before the first was approved.
     response = approve(client, second, body_second, idempotency_key="approve-key-2")
     assert response.status_code == 409
-    assert "C1-05" in response.json()["detail"]
+    assert "C1-005" in response.json()["detail"]
     assert allocations(client, second) == []
     assert len(mailbox.sent) == 1
-    again = proposal(client, second, space_id=C1_05)
-    assert again["space_taken"] is True
-    assert any(c["key"] == "space" and c["level"] == "block" for c in again["checks"])
+    # C1-005 was the only free car space: nothing is left to take, in C1 or anywhere.
+    for params in ({}, {"zone_id": C1}):
+        again = proposal(client, second, **params)
+        assert again["space_id"] is None and again["space"] is None
+        assert any(c["key"] == "space" and c["level"] == "block" for c in again["checks"])
+
+
+def test_staff_pick_a_zone_and_code_takes_its_first_free_space(client, make_request) -> None:
+    """DC-98: the screen offers the zones of the vehicle's type with their free spaces;
+    staff pick one (or none) and code takes the space, which the reply names."""
+    request_id = make_request()
+    body = proposal(client, request_id)
+    assert [(z["zone_name"], z["free_count"]) for z in body["zones"]] == [("C1", 1)]
+    assert body["zone_id"] is None
+    assert body["space"]["number"] == "C1-005" and body["space_id"] == C1_05
+    with Session(client.app.state.engine) as session:
+        parking_seed.seed_free_spaces(session, BEBEE)
+        session.commit()
+    c2 = str(parking_seed.seed_id(BEBEE, "zone:C2"))
+    picked = proposal(client, request_id, zone_id=c2)
+    assert picked["zone_id"] == c2
+    assert (picked["space"]["number"], picked["space"]["zone_name"]) == ("C2-001", "C2")
+    assert "C2-001" in picked["reply"]["body"]
+    assert [(z["zone_name"], z["free_count"]) for z in picked["zones"]] == [("C1", 1), ("C2", 10)]
+    result = approve(client, request_id, picked).json()
+    assert result["allocation"]["space_number"] == "C2-001"
+
+
+def test_a_full_zone_blocks_and_asks_for_another(client, make_request) -> None:
+    request_id = make_request()
+    with Session(client.app.state.engine) as session:
+        from deeco.modules.parking.schemas import ZoneCreate
+        from deeco.modules.parking.service import add_zone
+
+        set_tenant(session, BEBEE)
+        full = add_zone(
+            session, BEBEE, ZoneCreate(name="C9", vehicle_type="car", capacity=1), "staff"
+        )
+        session.execute(
+            update(Space)
+            .where(Space.zone_id == full.id)
+            .values(status="disabled", disabled_reason="x")
+        )
+        session.commit()
+    body = proposal(client, request_id, zone_id=str(full.id))
+    assert body["space"] is None and body["reply"] is None
+    [check] = [c for c in body["checks"] if c["key"] == "zone_full"]
+    assert check["level"] == "block"
+    assert check["text"] == (f"No free space in zone C9 from {START:%d/%m/%Y}. Pick another zone.")
+    # A zone of another type (or deleted) is no pick: any zone.
+    other = proposal(client, request_id, zone_id=str(parking_seed.seed_id(BEBEE, "zone:S1")))
+    assert other["zone_id"] is None and other["space"]["number"] == "C1-005"
 
 
 def test_failed_send_keeps_the_allocation_and_retry_sends_once(
@@ -310,7 +360,7 @@ def test_a_space_held_for_the_customer_is_proposed_and_converted(
     assert body["space_id"] == C1_05
     held = next(c for c in body["checks"] if c["key"] == "held")
     assert held["level"] == "ok"
-    assert held["text"].startswith("Space C1-05 is held for this customer from the waitlist")
+    assert held["text"].startswith("Space C1-005 is held for this customer from the waitlist")
     # Nobody else is offered the held space.
     assert proposal(client, other_id)["free_count"] == 0
 
@@ -798,18 +848,21 @@ def test_every_vehicle_gets_its_own_space_and_card_and_one_confirmation(
     assert len(allocations(client, request_id)) == 2
 
 
-def test_a_space_picked_twice_is_flagged_and_refused(client, make_request) -> None:
+def test_two_lines_in_one_zone_take_different_spaces(client, make_request) -> None:
     request_id = make_request(extracted=_two_scooters())
     _free_scooters(client)
     body = proposal_all(client, request_id)
     space = body["lines"][0]["proposal"]["space_id"]
+    s2 = str(parking_seed.seed_id(BEBEE, "zone:S2"))
     picked = proposal_all(
         client,
         request_id,
-        {"lines": [{"index": 0, "space_id": space}, {"index": 1, "space_id": space}]},
+        {"lines": [{"index": 0, "zone_id": s2}, {"index": 1, "zone_id": s2}]},
     )
-    keys = [c["key"] for line in picked["lines"] for c in line["proposal"]["checks"]]
-    assert "space_shared" in keys
+    first, second = (line["proposal"] for line in picked["lines"])
+    assert (first["zone_id"], second["zone_id"]) == (s2, s2)
+    assert (first["space"]["number"], second["space"]["number"]) == ("S2-001", "S2-002")
+    # The same space sent for two vehicles is refused.
     payload = _approve_all_body(body)
     payload["lines"][1]["space_id"] = space
     response = client.post(
@@ -817,6 +870,38 @@ def test_a_space_picked_twice_is_flagged_and_refused(client, make_request) -> No
     )
     assert response.status_code == 422, response.text
     assert allocations(client, request_id) == []
+
+
+def test_a_zone_picked_for_a_line_keeps_its_space_from_earlier_lines(client, make_request) -> None:
+    """Staff's zone pick comes first: a line before it with any zone does not take the
+    space that zone has left."""
+    request_id = make_request(extracted=_two_scooters())
+    _free_scooters(client)
+    s2 = str(parking_seed.seed_id(BEBEE, "zone:S2"))
+    with Session(client.app.state.engine) as session:
+        from deeco.modules.parking.schemas import ZoneCreate, ZoneUpdate
+        from deeco.modules.parking.service import (
+            add_zone,
+            leave_waitlist,
+            list_waitlist,
+            update_zone,
+        )
+
+        set_tenant(session, BEBEE)
+        # Nobody waits, so a new place is not offered to the queue.
+        for entry in list_waitlist(session, BEBEE, VehicleType.SCOOTER):
+            leave_waitlist(session, BEBEE, entry.id, status="removed", reason="Test", actor="t")
+        session.commit()
+        # S2 keeps one place; S3 has one more, after S2 by name.
+        update_zone(session, BEBEE, uuid.UUID(s2), ZoneUpdate(capacity=1), "staff")
+        s3 = add_zone(
+            session, BEBEE, ZoneCreate(name="S3", vehicle_type="scooter", capacity=1), "staff"
+        )
+    picked = proposal_all(client, request_id, {"lines": [{"index": 1, "zone_id": s2}]})
+    first, second = (line["proposal"] for line in picked["lines"])
+    assert (first["space"]["number"], second["space"]["number"]) == ("S3-001", "S2-001")
+    assert first["space"]["zone_id"] == str(s3.id)
+    assert picked["reply"] is not None
 
 
 def test_a_plate_written_twice_blocks_approval(client, make_request) -> None:
@@ -898,8 +983,13 @@ def _hold_a_scooter_for(client: TestClient, request_id: str, *, behind: bool = F
     """The request (two scooters) joined the scooter queue for one vehicle, first in it, and
     the one scooter space freed since is held for it (US-09). `behind`: another customer
     (Acme, plate 59X1-999.99, no request) joined the queue after it."""
-    from deeco.modules.parking.schemas import SpaceCreate
-    from deeco.modules.parking.service import add_space, leave_waitlist, list_waitlist
+    from deeco.modules.parking.schemas import ZoneUpdate
+    from deeco.modules.parking.service import (
+        leave_waitlist,
+        list_spaces,
+        list_waitlist,
+        update_zone,
+    )
 
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
@@ -928,12 +1018,10 @@ def _hold_a_scooter_for(client: TestClient, request_id: str, *, behind: bool = F
                 actor="test",
             )
             session.commit()
-        space = add_space(
-            session,
-            BEBEE,
-            SpaceCreate(zone_id=parking_seed.seed_id(BEBEE, "zone:S1"), number="S1-99"),
-            "staff",
-        )
+        # S1 gets a fifth place, S1-005, offered to the first in the queue.
+        s1 = parking_seed.seed_id(BEBEE, "zone:S1")
+        update_zone(session, BEBEE, s1, ZoneUpdate(capacity=5), "staff")
+        space = next(s for s in list_spaces(session, BEBEE, zone_id=s1) if s.number == "S1-005")
         assert space.hold is not None
         return space
 

@@ -48,6 +48,8 @@ export type VehiclePeriod = {
   valid_to: string | null;
   changed_by: string;
   changed_at: string;
+  /** #84: booked for a later date; the daily pass applies it then. Staff can cancel it. */
+  booked?: boolean;
 };
 
 /**
@@ -64,10 +66,20 @@ export type DoneChange = {
   effective_date: string;
   changed_by: string;
   changed_at: string;
+  /** #84: booked for a later date and not applied yet. */
+  booked?: boolean;
 };
 
 /** "Done: space VY-01 (B01) has 59X1-777.09 instead of 59X1-234.56 from 08/12/2026, new card." */
 export function doneText(d: DoneChange): string {
+  if (d.booked) {
+    return (
+      `Booked: from ${formatDate(d.effective_date)}, space ${d.space_number} (${d.zone_name}) will have ` +
+      `${formatPlate(d.new_vehicle.plate)} instead of ${formatPlate(d.old_vehicle.plate)}` +
+      `${d.card_action === "replace" ? ", with a new card from stock on that day" : ", same card"}. ` +
+      "The daily pass applies it on that date."
+    );
+  }
   return (
     `Done: space ${d.space_number} (${d.zone_name}) has ${formatPlate(d.new_vehicle.plate)} ` +
     `instead of ${formatPlate(d.old_vehicle.plate)} from ${formatDate(d.effective_date)}` +
@@ -89,6 +101,8 @@ type VehicleChangePreview = {
   stock_cards: StockCard[];
   blocked_reason: string | null;
   warnings: ChangeWarning[];
+  /** The confirmation the change would send (#94): set once the new vehicle is known. */
+  drafts: ConfirmationDraft[];
 };
 
 type VehicleChangeResult = {
@@ -103,7 +117,15 @@ type VehicleChangeResult = {
   history: VehiclePeriod[];
   already_saved: boolean;
   drafts: ConfirmationDraft[];
+  /** #84: booked for a later date; the space keeps its vehicle and card until then. */
+  booked?: boolean;
 };
+
+/** #94: a change approved from its request, and whether its confirmation went out. */
+type VehicleChangeApproval = { change: VehicleChangeResult; sent: boolean; send_error: string | null };
+
+/** The confirmation's send, after a change approved from a request; `retry` sends it again. */
+type Sending = { sent: boolean; error: string | null; retry: () => Promise<VehicleChangeApproval> };
 
 /** The vehicle to create when the new plate is not in Directory yet (from the request). */
 export type NewVehicleSuggestion = {
@@ -143,6 +165,8 @@ type Prefill = {
   suggestion?: NewVehicleSuggestion | null;
   /** The language the customer wrote in: its confirmation draft comes first (DC-84). */
   language?: string | null;
+  /** Who the reply greets (the request's `greeting_name`): the draft shows it as sent. */
+  greeting?: string | null;
 };
 
 const CARD_ACTION_LABELS: Record<CardAction, string> = {
@@ -169,28 +193,46 @@ export function ChangeVehicleModal({
   onSaved: () => void;
 }) {
   const [result, setResult] = useState<VehicleChangeResult | null>(null);
+  const [sending, setSending] = useState<Sending | null>(null);
+  // The modal stays mounted between rows: forget the last result, or reopening shows it
+  // again instead of the form (#84: no Cancel booking after booking a change).
+  const close = () => {
+    setResult(null);
+    setSending(null);
+    onClose();
+  };
   return (
     <Modal
       title={row ? `Change vehicle · space ${row.space_number}` : ""}
       open={row !== null}
       width={720}
       footer={null}
-      onCancel={onClose}
+      onCancel={close}
       destroyOnHidden
       mask={{ closable: false }}
     >
       {row && (
         <div className="replace-main">
           {result ? (
-            <ChangeDone result={result} language={prefill?.language ?? null} onClose={onClose} />
+            <ChangeDone
+              result={result}
+              sending={sending}
+              language={prefill?.language ?? null}
+              onClose={close}
+              onSent={() => {
+                setSending((old) => old && { ...old, sent: true, error: null });
+                onSaved();
+              }}
+            />
           ) : (
             <ChangeForm
               tenantId={tenantId}
               row={row}
               prefill={prefill}
-              onCancel={onClose}
-              onDone={(done) => {
+              onCancel={close}
+              onDone={(done, sent) => {
                 setResult(done);
+                setSending(sent ?? null);
                 onSaved();
               }}
             />
@@ -202,7 +244,10 @@ export function ChangeVehicleModal({
                 <li>The registration goes on with the new vehicle: same space, same monthly fee.</li>
                 <li>The new vehicle must belong to the same owner and be of the same type as the space.</li>
                 <li>A different vehicle type is an Adjust space request, not a vehicle change.</li>
-                <li>Effective date: today or earlier. Record a later change on that day.</li>
+                <li>
+                  Effective date: today, earlier, or later. A later date is booked: the space keeps its vehicle and card
+                  until that day, then the daily pass makes the change. Cancel a booking in the vehicle history.
+                </li>
                 <li>Keep: the card moves to the new plate. Replace: the old card is locked, a new one comes from stock.</li>
               </ul>
             </details>
@@ -224,7 +269,7 @@ function ChangeForm({
   row: ParkedVehicle;
   prefill?: Prefill;
   onCancel: () => void;
-  onDone: (result: VehicleChangeResult) => void;
+  onDone: (result: VehicleChangeResult, sending?: Sending) => void;
 }) {
   const { message, modal } = App.useApp();
   const [vehicles, setVehicles] = useState<VehicleListItem[] | null>(null);
@@ -238,6 +283,10 @@ function ChangeForm({
   const [saving, setSaving] = useState(false);
   // Set synchronously, so a double click sends one request (the server also dedupes).
   const submitting = useRef(false);
+  // #94: from a request, approving also sends the confirmation (one email per key).
+  const fromRequest = prefill?.sourceRequestId ?? null;
+  const [reply, setReply] = useState("");
+  const key = useRef(`vehicle-change-${crypto.randomUUID()}`);
   const today = localToday();
 
   const loadVehicles = useCallback(
@@ -255,58 +304,116 @@ function ChangeForm({
       .catch(() => setHistory([]));
   }, [tenantId, row.allocation_id, loadVehicles]);
 
+  // #84: cancelling a booked change lets the space take another change: check again.
+  const [checkAgain, setCheckAgain] = useState(0);
+  const cancelBooking = async () => {
+    try {
+      setHistory(
+        await tenantRequest<VehiclePeriod[]>(
+          tenantId,
+          `/v1/parking/allocations/${row.allocation_id}/vehicle-change/cancel`,
+          "POST",
+        ),
+      );
+      setCheckAgain((n) => n + 1);
+      message.success("The booked vehicle change was cancelled.");
+    } catch (error) {
+      message.error(errorMessage(error, "Could not cancel the booking."));
+    }
+  };
+
   useEffect(() => {
     if (!effectiveDate) return;
     let current = true;
     const query = new URLSearchParams({ effective_date: effectiveDate, card_action: cardAction });
     if (newVehicleId) query.set("new_vehicle_id", newVehicleId);
+    // The confirmation names the replacement card staff picked.
+    if (cardAction === "replace" && newCardId) query.set("new_card_id", newCardId);
     tenantRequest<VehicleChangePreview>(tenantId, `/v1/parking/allocations/${row.allocation_id}/vehicle-change?${query}`)
       .then((shown) => current && setPreview(shown))
       .catch((e) => current && message.error(errorMessage(e, "Could not check the change.")));
     return () => {
       current = false;
     };
-  }, [tenantId, row.allocation_id, newVehicleId, effectiveDate, cardAction, message]);
+  }, [tenantId, row.allocation_id, newVehicleId, effectiveDate, cardAction, newCardId, message, checkAgain]);
 
   // Only the owner's other vehicles can take the space.
   const choices = (vehicles ?? []).filter((v) => v.id !== row.vehicle_id);
   const blocked = preview?.blocked_reason ?? null;
+  // #84: a date after today books the change; the daily pass applies it on that date.
+  const later = !!effectiveDate && effectiveDate > today;
   const pickedCardId = newCardId ?? preview?.suggested_card?.id;
-  const canSave = !!preview && !blocked && !!newVehicleId && !!effectiveDate && !saving;
+  const replyText = preview?.drafts.length ? reply.trim() : "";
+  const canSave =
+    !!preview && !blocked && !!newVehicleId && !!effectiveDate && !saving && (!fromRequest || !!replyText);
 
   async function save() {
     if (!preview || submitting.current) return;
     const warnings = preview.warnings;
-    if (warnings.length > 0) {
+    if (warnings.length > 0 || fromRequest) {
       const confirmed = await modal.confirm({
-        title: "Check before approving",
+        title: warnings.length > 0 ? "Check before approving" : "Approve and send this reply?",
         content: (
-          <ul style={{ paddingLeft: 18, margin: 0 }}>
-            {warnings.map((w) => (
-              <li key={w.code}>{w.message}</li>
-            ))}
-          </ul>
+          <>
+            {warnings.length > 0 && (
+              <ul style={{ paddingLeft: 18, margin: 0 }}>
+                {warnings.map((w) => (
+                  <li key={w.code}>{w.message}</li>
+                ))}
+              </ul>
+            )}
+            {fromRequest && (
+              <p style={{ margin: warnings.length > 0 ? "8px 0 0" : 0 }}>
+                The change is saved and the confirmation goes to the customer in the request&apos;s email thread. A
+                sent email cannot be taken back.
+              </p>
+            )}
+          </>
         ),
-        okText: "Approve anyway",
+        okText: warnings.length > 0 ? "Approve anyway" : "Approve and send reply",
         cancelText: "Go back",
       });
       if (!confirmed) return;
     }
     const codes = new Set(warnings.map((w) => w.code));
-    const send = (confirmAll: boolean) =>
-      tenantRequest<VehicleChangeResult>(tenantId, `/v1/parking/allocations/${row.allocation_id}/vehicle-change`, "POST", {
-        new_vehicle_id: newVehicleId,
-        effective_date: effectiveDate,
-        card_action: cardAction,
-        new_card_id: cardAction === "replace" ? (pickedCardId ?? null) : null,
-        confirm_past_date: confirmAll || codes.has("past_date"),
-        confirm_unverified_plate: confirmAll || codes.has("unverified_plate"),
-        source_request_id: prefill?.sourceRequestId ?? null,
+    const change = (confirmAll: boolean) => ({
+      new_vehicle_id: newVehicleId,
+      effective_date: effectiveDate,
+      card_action: cardAction,
+      // #84: a booked change takes its card from stock on the date, not one picked now.
+      new_card_id: cardAction === "replace" && !later ? (pickedCardId ?? null) : null,
+      confirm_past_date: confirmAll || codes.has("past_date"),
+      confirm_unverified_plate: confirmAll || codes.has("unverified_plate"),
+    });
+    const body = replyText;
+    const approve = (confirmAll: boolean) =>
+      tenantRequest<VehicleChangeApproval>(tenantId, `/v1/requests/${fromRequest}/vehicle-change/approve`, "POST", {
+        allocation_id: row.allocation_id,
+        ...change(confirmAll),
+        reply_body: body,
+        idempotency_key: key.current,
       });
+    const send = async (confirmAll: boolean): Promise<{ done: VehicleChangeResult; sending?: Sending }> => {
+      if (!fromRequest) {
+        const done = await tenantRequest<VehicleChangeResult>(
+          tenantId,
+          `/v1/parking/allocations/${row.allocation_id}/vehicle-change`,
+          "POST",
+          change(confirmAll),
+        );
+        return { done };
+      }
+      const approved = await approve(confirmAll);
+      // A retry saves nothing again (Parking returns the saved change) and sends one email.
+      return {
+        done: approved.change,
+        sending: { sent: approved.sent, error: approved.send_error, retry: () => approve(true) },
+      };
+    };
     submitting.current = true;
     setSaving(true);
     try {
-      let done: VehicleChangeResult;
+      let done: { done: VehicleChangeResult; sending?: Sending };
       try {
         done = await send(false);
       } catch (error) {
@@ -321,8 +428,10 @@ function ChangeForm({
         if (!confirmed) return;
         done = await send(true);
       }
-      message.success(`Space ${done.allocation.space_number} now has vehicle ${formatPlate(done.new_vehicle.plate)}.`);
-      onDone(done);
+      const saved = `Space ${done.done.allocation.space_number} now has vehicle ${formatPlate(done.done.new_vehicle.plate)}.`;
+      if (done.sending && !done.sending.sent) message.warning(`${saved} The reply was not sent.`);
+      else message.success(done.sending ? `${saved} The confirmation was sent to the customer.` : saved);
+      onDone(done.done, done.sending);
     } catch (error) {
       message.error(errorMessage(error, "Could not change the vehicle. Please try again."));
     } finally {
@@ -387,7 +496,6 @@ function ChangeForm({
         <Input
           aria-label="Effective date"
           type="date"
-          max={today}
           value={effectiveDate}
           onChange={(e) => setEffectiveDate(e.target.value)}
         />
@@ -407,14 +515,16 @@ function ChangeForm({
             {CARD_ACTION_LABELS.replace}
             <span className="ops-note">
               {" "}
-              · {preview?.current_card ? `card ${preview.current_card.code} is locked, ` : ""}a new card from stock (
-              {preview?.in_stock ?? "…"} in stock)
+              ·{" "}
+              {later
+                ? `${preview?.current_card ? `card ${preview.current_card.code} is locked and ` : ""}a new card comes from stock on ${formatDate(effectiveDate)}`
+                : `${preview?.current_card ? `card ${preview.current_card.code} is locked, ` : ""}a new card from stock (${preview?.in_stock ?? "…"} in stock)`}
             </span>
           </Radio>
         </Radio.Group>
         {/* CONFIRM(#51, BeBee): which one is the rule; both are built, keep by default. */}
       </fieldset>
-      {cardAction === "replace" && preview && preview.stock_cards.length > 0 && (
+      {cardAction === "replace" && !later && preview && preview.stock_cards.length > 0 && (
         <label className="filter-field replace-field">
           <Typography.Text type="secondary">New card from stock</Typography.Text>
           <Select
@@ -452,10 +562,30 @@ function ChangeForm({
             <Alert key={w.code} type="warning" showIcon className="replace-alert" title={w.message} />
           ))}
           <p className="replace-lead">The monthly fee does not change: it stays one registration.</p>
+          {fromRequest && (
+            <>
+              <h3 className="replace-subhead">Reply to the customer</h3>
+              {preview.drafts.length > 0 ? (
+                <>
+                  <p className="ops-note">
+                    Written by code from the change. Check or edit it: approving sends the open tab&apos;s text.
+                  </p>
+                  <DraftTabs
+                    drafts={preview.drafts}
+                    language={prefill?.language ?? null}
+                    greeting={prefill?.greeting ?? null}
+                    onChange={setReply}
+                  />
+                </>
+              ) : (
+                <p className="ops-note">Choose the new vehicle to see the confirmation.</p>
+              )}
+            </>
+          )}
         </>
       )}
 
-      <VehicleHistory history={history} />
+      <VehicleHistory history={history} onCancelBooking={cancelBooking} />
 
       <div className="card-actions replace-buttons">
         <Button onClick={onCancel}>Cancel</Button>
@@ -465,7 +595,7 @@ function ChangeForm({
           disabled={!canSave || (cardAction === "replace" && !pickedCardId)}
           onClick={() => void save()}
         >
-          Approve vehicle change
+          {fromRequest ? "Approve and send reply" : "Approve vehicle change"}
         </Button>
       </div>
     </>
@@ -556,7 +686,15 @@ export function AddVehicle({
   );
 }
 
-function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
+function VehicleHistory({
+  history,
+  onCancelBooking,
+}: {
+  history: VehiclePeriod[];
+  /** #84: cancels the change booked for a later date; shown on its row when given. */
+  onCancelBooking?: () => Promise<void>;
+}) {
+  const [cancelling, setCancelling] = useState(false);
   if (history.length === 0) return null;
   return (
     <>
@@ -571,6 +709,29 @@ function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
           { title: "Make and model", dataIndex: "brand_model", render: (v: string | null) => v ?? "" },
           { title: "From", dataIndex: "valid_from", render: formatDate },
           { title: "To", dataIndex: "valid_to", render: (v: string | null) => (v ? formatDate(v) : "Now") },
+          {
+            title: "",
+            key: "booked",
+            render: (_: unknown, p: VehiclePeriod) =>
+              p.booked ? (
+                <>
+                  <Tag color="blue">Booked</Tag>
+                  {onCancelBooking && (
+                    <Button
+                      size="small"
+                      danger
+                      loading={cancelling}
+                      onClick={() => {
+                        setCancelling(true);
+                        void onCancelBooking().finally(() => setCancelling(false));
+                      }}
+                    >
+                      Cancel booking
+                    </Button>
+                  )}
+                </>
+              ) : null,
+          },
         ]}
       />
     </>
@@ -579,16 +740,47 @@ function VehicleHistory({ history }: { history: VehiclePeriod[] }) {
 
 function ChangeDone({
   result,
+  sending,
   language,
   onClose,
+  onSent,
 }: {
   result: VehicleChangeResult;
+  /** Set when the change was approved from a request: its confirmation's send (#94). */
+  sending: Sending | null;
   language: string | null;
   onClose: () => void;
+  onSent: () => void;
 }) {
-  const card = result.kept_card
-    ? `${result.kept_card.code} kept, now on ${formatPlate(result.kept_card.plate)}`
-    : result.new_card
+  const { message } = App.useApp();
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retry = async () => {
+    if (!sending || retrying) return;
+    setRetrying(true);
+    try {
+      const again = await sending.retry();
+      if (again.sent) {
+        message.success("The confirmation was sent to the customer.");
+        onSent();
+      } else {
+        setRetryError(again.send_error);
+      }
+    } catch (error) {
+      setRetryError(errorMessage(error, "The reply was not sent."));
+    } finally {
+      setRetrying(false);
+    }
+  };
+  const card = result.booked
+    ? result.kept_card
+      ? `${result.kept_card.code} kept; it moves to the new vehicle on ${formatDate(result.effective_date)}`
+      : result.locked_card
+        ? `Old card ${result.locked_card.code} is locked and a new card comes from stock on ${formatDate(result.effective_date)}`
+        : "No card"
+    : result.kept_card
+      ? `${result.kept_card.code} kept, now on ${formatPlate(result.kept_card.plate)}`
+      : result.new_card
       ? `New card ${result.new_card.code}${result.locked_card ? `; old card ${result.locked_card.code} locked (keeps ${formatPlate(result.locked_card.plate)})` : ""}`
       : "No card";
   return (
@@ -600,7 +792,9 @@ function ChangeDone({
         title={
           result.already_saved
             ? "This change was already saved. Nothing was changed again."
-            : `Space ${result.allocation.space_number} now has vehicle ${formatPlate(result.new_vehicle.plate)}.`
+            : result.booked
+              ? `Booked: from ${formatDate(result.effective_date)}, space ${result.allocation.space_number} will have vehicle ${formatPlate(result.new_vehicle.plate)}. The daily pass applies it on that date.`
+              : `Space ${result.allocation.space_number} now has vehicle ${formatPlate(result.new_vehicle.plate)}.`
         }
       />
       <dl className="card-facts replace-facts">
@@ -618,9 +812,35 @@ function ChangeDone({
         <dd>{card}</dd>
       </dl>
       <VehicleHistory history={result.history} />
-      <h3 className="replace-subhead">Confirmation draft</h3>
-      <p className="ops-note">Check the reply, then send it to the customer from the request.</p>
-      <DraftTabs drafts={result.drafts} language={language} />
+      {sending ? (
+        sending.sent ? (
+          <Alert
+            type="success"
+            showIcon
+            className="replace-alert"
+            title="The confirmation was sent to the customer. It is in the request's conversation."
+          />
+        ) : (
+          <Alert
+            type="error"
+            showIcon
+            className="replace-alert"
+            title="The change is saved, but the reply was not sent."
+            description={retryError ?? sending.error}
+            action={
+              <Button size="small" loading={retrying} onClick={() => void retry()}>
+                Send reply
+              </Button>
+            }
+          />
+        )
+      ) : (
+        <>
+          <h3 className="replace-subhead">Confirmation draft</h3>
+          <p className="ops-note">A change made here is not sent to anyone. Copy the draft if the customer asked.</p>
+          <DraftTabs drafts={result.drafts} language={language} />
+        </>
+      )}
       <div className="card-actions replace-buttons">
         <Button type="primary" onClick={onClose}>
           Done
@@ -652,6 +872,7 @@ export function VehicleChangeCard({
   messages = NO_MESSAGES,
   extracted = null,
   language = null,
+  greeting = null,
 }: {
   tenantId: string;
   requestId: string;
@@ -660,6 +881,8 @@ export function VehicleChangeCard({
   extracted?: Extracted | null;
   /** The language the customer wrote in: the confirmation draft in it comes first. */
   language?: string | null;
+  /** Who the reply greets (the request's `greeting_name`). */
+  greeting?: string | null;
 }) {
   const [allocationId, setAllocationId] = useState<string | undefined>();
   const [proposal, setProposal] = useState<VehicleChangeProposal | null>(null);
@@ -788,6 +1011,7 @@ export function VehicleChangeCard({
           sourceRequestId: requestId,
           suggestion: proposal?.vehicle_to_create ?? null,
           language,
+          greeting,
         }}
         onClose={() => setReviewing(false)}
         onSaved={() => setRefresh((n) => n + 1)}

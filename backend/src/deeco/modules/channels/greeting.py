@@ -22,15 +22,29 @@ def personal(body: str, name: str | None, company: str | None) -> str:
     """`body` with its generic first line ("Dear Customer,", "Kính gửi Quý khách,") made
     personal: "Dear Nguyễn Minh Tuấn - Công ty ABC,". Unchanged without a name, or when the
     body does not start with the generic greeting (staff wrote their own)."""
-    name = (name or "").strip()
-    if not name:
+    who = _who(name, company)
+    if not who:
         return body
-    who = f"{name} - {company.strip()}" if company and company.strip() else name
     text = body.lstrip()
     for generic, opening in _GENERIC:
         if text[: len(generic)].casefold() == generic.casefold():
             return f"{opening} {who},{text[len(generic) :]}"
     return body
+
+
+def _who(name: str | None, company: str | None) -> str:
+    """ "Nguyễn Minh Tuấn - Công ty ABC" (the name alone without a company); empty without
+    a name."""
+    name = (name or "").strip()
+    if not name:
+        return ""
+    return f"{name} - {company.strip()}" if company and company.strip() else name
+
+
+def addressee(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> str | None:
+    """Who a reply to the request greets ("Quoc Bao - Norrin Vietnam"), for the staff app to
+    show a code-built confirmation as it will be sent; None when the greeting stays generic."""
+    return _who(*customer(session, tenant_id, request_id)) or None
 
 
 def customer(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> tuple[str, str]:

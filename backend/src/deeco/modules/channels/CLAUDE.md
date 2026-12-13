@@ -186,7 +186,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   on one screen (`POST /requests/{id}/approval-all` reads with staff's choices per line;
   `POST /requests/{id}/approve-all` approves). One start date; each line is
   `approval.proposal(vehicle_index=...)`, with the spaces and cards other lines take kept
-  out of its defaults (`taken_spaces`, `taken_cards`, `parking.next_card_codes`). The lease
+  out of its defaults (`taken_spaces`, `taken_cards`, `parking.next_card_codes`). A line's
+  choice is a `zone_id` (DC-98); the spaces code takes in the zones staff picked are worked
+  out first and kept out of the other lines. The lease
   check counts every vehicle together. Approving creates every allocation in one
   transaction (all or none, `approval._allocate`), then sends one confirmation
   (`templates.allocations_confirmation`) and closes the request as Sent; lines already
@@ -227,6 +229,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   matched member's. Done when a draft is stored, on the approval screens and
   offer preview, and in `outbound.send_reply` for every customer reply (templates too). A
   sender who is not a member, or a greeting staff wrote themselves, is left as it is.
+  Previews show the same greeting: the Change vehicle refusal and question replies
+  (`vehicle_change._greeted`), and `RequestRead.greeting_name` for the staff app to put in
+  Parking's confirmations (`frontend/src/lib/greeting.ts`).
 - Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
   the staff app shows a notice and the file names. Files are not downloaded or read.
 - The draft tells the customer about free spaces (New space with a known type): drafting
@@ -272,8 +277,29 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   builds the proposal from the request's checked details, on request and never stored: new
   plate looked up in Directory (or the vehicle to create), the holder's space (staff choose
   with `allocation_id` when there are several), `check_permission`, and Parking's
-  `preview_vehicle_change`; `steps` lists what is left. Staff approve with Parking's
-  `change_vehicle`; the request status is not changed there (sending, US-17, does it).
+  `preview_vehicle_change`; `steps` lists what is left. Staff approve and send in one step
+  (#94, as New space does, US-07): `vehicle_change.approve_and_send`
+  (`POST /requests/{id}/vehicle-change/approve`) checks the space is one this request's
+  proposal offers, saves Parking's `change_vehicle` with `source_request_id`, then sends the
+  confirmation staff checked through `replying.send_staff_reply` (outcome `sent` by default,
+  one email per `idempotency_key`). A failed send keeps the change and returns `sent: false`
+  with `send_error`; approving again with the same key changes nothing twice and sends once.
+  The confirmation is Parking's `vehicle_change_draft`, built by code and shown before
+  approving (`preview_vehicle_change(...).drafts`), never written by the AI. The review page
+  approves each vehicle through Parking, then sends one reply with every confirmation.
+  A change from the admin portal (no request) sends nothing.
+- Adjust space and Cancel space (US-11, US-12, #96) send the same way on the review page:
+  "Approve and send reply" saves each vehicle through Parking (`swap`, `cancel`, which return
+  the confirmation drafts, written by code), then sends one reply with every confirmation in
+  the language staff pick beside the button ("Reply in", the request's language by default:
+  `vi`, else `en`; all three change tabs) through `POST /requests/{id}/reply` (outcome
+  `sent`, one key per send). A failed send keeps the changes and shows the confirmation,
+  editable, with the language choice (switching writes it again) and "Send reply" (same
+  key, so it sends once). Parking's confirmations start with the generic greeting, so the
+  send greets the sender, not the vehicle's owner (named in the text); with several
+  vehicles the page keeps one greeting and one sign-off around each one's text. Joining or
+  leaving the waitlist
+  from the Adjust panel sends nothing (staff reply as before), nor does the admin portal.
   A new plate not in Directory is for the owner the email names (`owner_email`, else the
   full name), when that is an active member of the sender's company: their space, and the
   vehicle to create under them (#85). The permission is checked on the vehicle now on that
@@ -286,11 +312,32 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   (`parking.list_request_vehicle_changes`) lists what was approved from this request (space,
   old and new vehicle, card action, date, who, when). The staff app shows those as done; a
   change made in the admin portal or from another request is never listed.
+  A refused change (#95) carries `refusal`: the first reason the customer must hear
+  (`not_in_company` from the permission check, `not_allowed`, `not_holders_vehicle` from the
+  DC-84 transfer step or Parking's `other_owner`, `other_type` from Parking's `blocked_code`)
+  and a reply in both languages from `vehicle_refusal.py`, the customer's first. It names
+  only the customer's plate and space, never the other member or company (PDPL). Staff's
+  own blocks (a date, card stock, a vehicle on another space) are not a refusal. The review
+  page reads the proposal for the space staff picked (one vehicle only): its red steps block
+  Approve, and "Refuse and send reply" sends the edited reply (`/reply`, outcome `sent`).
+  A vehicle in Directory never moves to someone else's space (#97, decided 2026-12-11),
+  whoever asks, an administrator included: when the newest email that names spaces names
+  only spaces of the sender's company that are not the holder's (by number or by the plate
+  on them, `vehicle_questions.written_vehicles`), or staff pick such a space, the proposal
+  is a `blocked` step with the `not_holders_vehicle` refusal naming that space, never
+  `same_vehicle`. `approve_and_send` refuses any proposal that carries a refusal.
+  When the "new" plate is the vehicle on the holder's space now (`same_vehicle`) and this
+  request has no change of its own (`done_changes` empty), the proposal carries `question`
+  (#97): a reply by code, both languages, customer's first, that says so and asks for the
+  new vehicle's plate, brand and model (`vehicle_refusal.same_vehicle_drafts`). The review
+  page's "Ask and send reply" sends it with outcome `waiting_for_reply`; the box shows only
+  while the request needs staff, and a note replaces it after.
 - Which vehicle a change is about (`vehicle_questions.py`, DC-51): the plates parked now and
   the space numbers (#87: "C1-02", "c1 02" or "C102"; a number with no letter is not looked
   for) in the emails, else an owner's name, else, for a sender who is a member (not an
   administrator) with exactly one space, that space, but only when the emails name no one
-  (DC-84). Otherwise the reply asks for the current plate or the space number, and the
+  (DC-84). Otherwise the reply asks for the current plate (never the space number since
+  DC-98: code numbers the spaces, so customers rarely know theirs), and the
   owner's name only when no one at the company holds two spaces (`which_vehicle`). The Change
   vehicle proposal uses the same matching to pick one of the holder's spaces.
   Cancel and Adjust space: a plate of the company's that
@@ -350,6 +397,25 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   button once the customer confirmed, and Customer confirmed opens Approve allocation. `run_worker`: a friendly reminder 4 working
   hours before the end (`hold-reminder:`), Parking's `expire_holds` at the end, then
   `templates.hold_released` (`hold-released:`) and `closed_no_reply` if still `space_held`.
+- Customer withdraws (US-31 #91, `withdrawal.py`): `analyze_request.v6` returns
+  `withdrawn` (the latest email takes back what the thread asked for: "không cần nữa",
+  "please cancel my request"); `llm.analyze_request` drops it without a thread, so a first
+  email that says "cancel" stays `cancel_space`. It follows the latest email
+  (`Extracted.withdrawn`, not kept by `merge`). A hold `decline` (US-24) while spaces are
+  held counts too (`service.customer_withdrew`, `RequestRead.withdrawn`, open requests
+  only). On a Cancel space request, asking to cancel is the request itself (`analyze_request.v7`):
+  only keeping the space after all is a withdrawal, and code drops `withdrawn` when the reply
+  gives the date the space stops (`llm.analyze_request`). Drafting writes no automatic draft for it and moves it to `needs_review` (history
+  reason `customer_withdrew`); staff may still draft by hand. Staff "Close as withdrawn"
+  (`POST /requests/{id}/withdraw`, `close_withdrawn`; `GET` the same path,
+  `preview_withdrawn`, gives the email as sent for the confirm dialog) sends `templates.request_withdrawn`
+  (thank you, closed, email the mailbox — the request's channel account address — to ask
+  again; key `withdrawn:<request>:<message>`), then in one transaction releases held spaces
+  (`declined`), takes the request's entries off the waitlist
+  (`request_waitlist.leave_all`, reason `CUSTOMER_WITHDREW_REASON`, not automatic: a
+  request that asks again is left to staff; an entry another request links stays) and
+  closes it (`closed`, `status_reason` `customer_withdrew`, audit `close_withdrawn`). A
+  failed send changes nothing; a closed request is refused.
 - Vehicle owner (DC-41, `analyze_request.v5`): the AI reads the owner's email
   (`owner_email`, grounded, lower case) and `owner_is_sender` (the email says the vehicle is
   the sender's own: "for me", "my car", "xe của tôi"), per vehicle too. New space needs the
@@ -389,6 +455,13 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
   false); approving again sends only the reply. Once approved, the screen shows the saved
   allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
+  DC-98: staff pick a zone, never a space (`?zone_id=`, none for any zone; a zone of another
+  type or deleted counts as none). The proposal returns `zones` (`parking.free_space_counts`:
+  each zone of the type with its free count), `zone_id` and `space` (the `SpaceCandidate`
+  code took with `parking.first_free_space`, the held space first), and `space_id`, which
+  the approve call sends back unchanged so the reply names the space that is saved; a space
+  taken meanwhile is refused by Parking (409). A picked zone with nothing free while others
+  have space gives the `zone_full` block. `spaces` and `space_taken` are gone.
   US-09 (#50): when Parking holds a space for the request's waitlist entry
   (`parking.get_entry_hold`), the screen checks availability `for_entry_id` that entry,
   proposes the held space and adds the "held" check. Approving it converts the hold in
@@ -430,7 +503,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   still a request. A new kind of staff email: add its key prefix there.
 - Emails sent without staff review use the fixed templates in `templates.py`, reached through
   `service.waitlist_email` (US-08), `service.space_held_email` (US-09) and `holds.py` (US-24
-  reminder and release), except the automatic AI reply (DC-41, `auto_reply.py`).
+  reminder and release), except the automatic AI reply (DC-41, `auto_reply.py`). The
+  closing email for a withdrawn request (US-31) is a fixed template too, sent when staff
+  close it.
 - Sending (#41): `outbound.send_reply` (US-17) and `outbound.send_new` (US-16, US-20) send
   one email per idempotency key (`outbound_messages`). The key is claimed and committed
   before the provider call; `sent` is final, `failed` may be sent again, `unknown` (answer

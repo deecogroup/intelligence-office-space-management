@@ -5,6 +5,7 @@ import { Alert, App, Button, Empty, Input, Modal, Radio, Select, Spin, Tabs, Typ
 import { useEffect, useMemo, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
+import { personalDrafts } from "@/lib/greeting";
 import {
   CARD_STATUS_STYLES,
   type CardReplacement,
@@ -416,14 +417,39 @@ const LANGUAGE_NAMES = { vi: "Tiếng Việt", en: "English" } as const;
 /**
  * The confirmation drafts, one tab each; the first is the customer's language. Parking puts
  * the Directory language first; `language` (the request's email, DC-84) wins when given, so
- * a customer who wrote in English gets the English tab first.
+ * a customer who wrote in English gets the English tab first. With `onChange` (DC-94) the
+ * drafts are the reply to send: the open tab's text, as edited, is reported and there is no
+ * Copy button.
  */
-export function DraftTabs({ drafts: given, language }: { drafts: ConfirmationDraft[]; language?: string | null }) {
+export function DraftTabs({
+  drafts: raw,
+  language,
+  greeting,
+  onChange,
+}: {
+  drafts: ConfirmationDraft[];
+  language?: string | null;
+  /** Who the reply greets (a request's `greeting_name`): shown as it will be sent. */
+  greeting?: string | null;
+  onChange?: (text: string) => void;
+}) {
+  const given = useMemo(() => personalDrafts(raw, greeting), [raw, greeting]);
   const drafts = useMemo(
     () => (language ? [...given.filter((d) => d.language === language), ...given.filter((d) => d.language !== language)] : given),
     [given, language],
   );
   const [texts, setTexts] = useState(() => Object.fromEntries(given.map((d) => [d.language, d.body])));
+  const [active, setActive] = useState<string | undefined>(drafts[0]?.language);
+  // New drafts (another vehicle, card or date): start again from them.
+  const [seen, setSeen] = useState(given);
+  if (seen !== given) {
+    setSeen(given);
+    setTexts(Object.fromEntries(given.map((d) => [d.language, d.body])));
+  }
+  const shown = active && texts[active] !== undefined ? active : drafts[0]?.language;
+  useEffect(() => {
+    if (onChange) onChange(shown ? (texts[shown] ?? "") : "");
+  }, [onChange, shown, texts]);
   const { message } = App.useApp();
   const items = useMemo(
     () =>
@@ -439,23 +465,25 @@ export function DraftTabs({ drafts: given, language }: { drafts: ConfirmationDra
               value={texts[d.language]}
               onChange={(e) => setTexts((t) => ({ ...t, [d.language]: e.target.value }))}
             />
-            <div>
-              <Button
-                onClick={() =>
-                  navigator.clipboard
-                    .writeText(`${d.subject}\n\n${texts[d.language]}`)
-                    .then(() => message.success("Draft copied."))
-                    .catch(() => message.error("Could not copy the draft."))
-                }
-              >
-                Copy draft
-              </Button>
-            </div>
+            {!onChange && (
+              <div>
+                <Button
+                  onClick={() =>
+                    navigator.clipboard
+                      .writeText(`${d.subject}\n\n${texts[d.language]}`)
+                      .then(() => message.success("Draft copied."))
+                      .catch(() => message.error("Could not copy the draft."))
+                  }
+                >
+                  Copy draft
+                </Button>
+              </div>
+            )}
           </div>
         ),
       })),
-    [drafts, texts, message],
+    [drafts, texts, message, onChange],
   );
   if (!drafts.length) return <Empty description="No draft." />;
-  return <Tabs items={items} />;
+  return <Tabs items={items} activeKey={shown} onChange={setActive} />;
 }

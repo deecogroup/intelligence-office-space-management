@@ -403,3 +403,25 @@ def hold_released(language: str, *, spaces: str, several: bool = True) -> Render
             "available spaces for you again."
         )
     return RenderedEmail(lang, subject, _wrap(lang, text))
+
+
+def request_withdrawn(language: str, *, mailbox: str) -> RenderedEmail:
+    """US-31: the customer no longer wants the request and staff closed it. `mailbox` is
+    the address the request came in on, where a new request goes."""
+    lang = _language(language)
+    if lang == "vi":
+        subject = "BeBee đã đóng yêu cầu của Quý khách"
+        text = (
+            "Cảm ơn Quý khách đã gửi yêu cầu đến BeBee. Theo mong muốn của Quý khách, **chúng "
+            "tôi đã đóng yêu cầu này**.\n\n"
+            "Nếu Quý khách muốn gửi lại yêu cầu, xin vui lòng gửi email đến "
+            f"**{mailbox}**. Xin cảm ơn Quý khách."
+        )
+    else:
+        subject = "We have closed your request"
+        text = (
+            "Thank you for your request. As you no longer need it, **we have now closed "
+            "it**.\n\n"
+            f"If you would like to make a request again, please email us at **{mailbox}**."
+        )
+    return RenderedEmail(lang, subject, _wrap(lang, text))

@@ -44,6 +44,8 @@ type CancelPreview = {
   last_month: "full" | "half";
   card_locked_from: string;
   reason_required: boolean;
+  /** The confirmation approving would send, the customer's language first. */
+  drafts: ConfirmationDraft[];
 };
 
 type CancelRead = { allocation: ParkedVehicle; card_locked_from: string; drafts: ConfirmationDraft[] };
@@ -127,6 +129,7 @@ export function CancelSpacePanel({
     saveRef.current = save;
   });
   const planKey = planMissing.join("|");
+  const planDrafts = current?.drafts;
   useEffect(() => {
     if (!onPlan || !allocationId) return;
     onPlan(allocationId, {
@@ -140,8 +143,9 @@ export function CancelSpacePanel({
           drafts: done.drafts,
         };
       },
+      drafts: planDrafts,
     });
-  }, [onPlan, allocationId, planKey, planBlocked]);
+  }, [onPlan, allocationId, planKey, planBlocked, planDrafts]);
   useEffect(() => {
     if (!onPlan || !allocationId) return;
     return () => onPlan(allocationId, null);

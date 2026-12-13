@@ -20,6 +20,7 @@ from deeco.modules.channels import (
     analysis,
     blocked_senders,
     events,
+    greeting,
     quoting,
     replies,
     request_waitlist,
@@ -1219,6 +1220,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         if request.member_id
         else None
     )
+    hold = request_hold(session, request)
     return RequestRead(
         id=request.id,
         request_number=request.request_number,
@@ -1230,6 +1232,7 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         member_role=member.role if member else None,
         company_id=request.company_id,
         company_name=company.name if company else None,
+        greeting_name=greeting.addressee(session, tenant_id, request.id),
         handled_note=request.handled_note,
         created_at=request.created_at,
         closed_at=request.closed_at,
@@ -1255,7 +1258,9 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         deactivated_sender=deactivated_sender,
         allocations=parking.list_request_allocations(session, tenant_id, request.id),
         waitlist=request_waitlist.entries(session, tenant_id, request.id),
-        hold=request_hold(session, request),
+        hold=hold,
+        withdrawn=statuses.STATUS_GROUP[request.status] != statuses.GROUP_CLOSED
+        and customer_withdrew(request, extracted, held=hold is not None),
         overdue=is_overdue(request),
         reminder_count=request.reminder_count,
         last_reminder_at=request.last_reminder_at,
@@ -1265,6 +1270,15 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         assigned_at=request.assigned_at,
         handback_note=request.handback_note,
     )
+
+
+def customer_withdrew(request: Request, extracted: Extracted | None, *, held: bool) -> bool:
+    """US-31: the AI read the latest customer email as taking the request back, or as a
+    `decline` of the spaces held for it (`held`: spaces are held now). A suggestion: staff
+    close the request."""
+    if extracted is not None and extracted.withdrawn:
+        return True
+    return held and request.hold_answer == "decline"
 
 
 # US-24: spaces held until the customer confirms. Working hours, Vietnam time.
@@ -1318,9 +1332,19 @@ def _messages_read(
             draft = drafts.get(m.outbound_message_id)
             if draft:
                 item.reply_draft_id = draft[0]
-                item.edited_from_draft = (draft[1] or "").strip() != m.body_text.strip()
+                item.edited_from_draft = _edited(session, tenant_id, m, draft[1] or "")
         read.append(item)
     return read
+
+
+def _edited(session: Session, tenant_id: uuid.UUID, message: RequestMessage, draft: str) -> bool:
+    """Whether staff changed the draft before sending. The thread keeps the email as sent,
+    with the sender's name in the greeting (`outbound.send_reply`), so a draft that still
+    said "Dear Customer," and differs only there was sent unchanged."""
+    sent = message.body_text.strip()
+    if draft.strip() == sent:
+        return False
+    return greeting.for_request(session, tenant_id, message.request_id, draft).strip() != sent
 
 
 def availability_pending(request_type: str | None, extracted: Extracted | None) -> str | None:
