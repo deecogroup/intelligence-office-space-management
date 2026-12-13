@@ -83,8 +83,9 @@ function chip(n: Notice) {
 
 /** The status filter of the list; the export takes the same key (backend
  * `EXPORT_STATUS_FILTERS`), so the file holds the notices the list shows. "All in force"
- * leaves out pending corrections and replaced notices, which have their own choice, so a
- * total never counts a notice twice. */
+ * leaves out pending corrections and replaced notices, which have their own choice; its
+ * export holds each notice's latest version instead, a pending correction in place of the
+ * notice it corrects, so a total never counts a notice twice. */
 const STATUS_FILTERS = [
   { key: "all", label: "All in force", test: (n: Notice) => n.status !== "proposed" && n.status !== "superseded" },
   { key: "ready", label: "Ready to approve", test: (n: Notice) => n.status === "draft" && !isHeld(n) },

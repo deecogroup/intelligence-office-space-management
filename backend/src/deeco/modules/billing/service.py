@@ -2283,10 +2283,11 @@ _LINE_TYPE_VI = {
 
 
 # The notice list's status filter (US-20): the same keys on the screen and in the export,
-# so the file holds exactly the notices staff see. "all" is every notice in force; a pending
-# correction and the notice it replaced are chosen on their own, so no total counts twice.
+# so the file holds the notices staff see. "all" lists every notice in force; its export holds
+# each notice's latest version, a correction waiting for approval in place of the notice it
+# corrects, so no total counts twice.
 EXPORT_STATUS_FILTERS: dict[str, str] = {
-    "all": "Tất cả phiếu đang hiệu lực",
+    "all": "Tất cả phiếu (bản mới nhất)",
     "ready": "Chờ duyệt",
     "held": "Tạm giữ: thiếu giá",
     "approved": "Đã duyệt, chưa gửi",
@@ -2339,8 +2340,9 @@ def _export_rows(
     status: str = "all",
     search: str | None = None,
 ) -> list[dict]:
-    """One row per line of the month's notices under the status filter (`status`, default
-    every notice in force) and the notice number search: what the notices
+    """One row per line of the month's notices under the status filter (`status`; the
+    default holds each notice's latest version, a pending correction in place of the
+    notice it corrects) and the notice number search: what the notices
     charge, card fees and office lines included, with the notice number, status and payment.
     With no filter and no search, a company that has no notice yet is listed from parking,
     priced from today's rates, marked "Chưa lập phiếu"."""
@@ -2357,11 +2359,18 @@ def _export_rows(
     companies = directory.get_companies(
         session, tenant_id, {n.company_id for n in in_month if n.company_id}
     )
-    notices = [
-        n
-        for n in in_month
-        if notice_matches_filter(n, status) and _matches_number(search, n.notice_number)
-    ]
+    if status == "all":
+        # The latest version of each notice (BeBee, 13 Dec 2026): a correction waiting for
+        # approval stands in for the notice it corrects, so each company counts once.
+        replaced = {
+            n.corrects_notice_id
+            for n in in_month
+            if n.corrects_notice_id and n.status in ("proposed", "draft")
+        }
+        latest = [n for n in in_month if n.status != "superseded" and n.id not in replaced]
+    else:
+        latest = [n for n in in_month if notice_matches_filter(n, status)]
+    notices = [n for n in latest if _matches_number(search, n.notice_number)]
     notices = sorted(
         notices,
         key=lambda n: (
@@ -2422,7 +2431,7 @@ def _export_rows(
             )
     if status != "all" or (search or "").strip():
         return rows  # the filter asks for notices: companies without one are not listed
-    billed = {n.company_id for n in in_month if n.status not in ("proposed", "superseded")}
+    billed = {n.company_id for n in notices}
     _, priced = _priced_monthly_vehicles(session, tenant_id, year, month, company_id)
     for v, basis, amt, vat_amt, line_total, rate_missing in priced:
         if v.company_id in billed:
