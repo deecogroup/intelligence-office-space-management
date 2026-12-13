@@ -104,6 +104,25 @@ const STATUS_FILTERS = [
 type StatusFilter = (typeof STATUS_FILTERS)[number]["key"];
 const isStatusFilter = (v: string | null): v is StatusFilter => STATUS_FILTERS.some((f) => f.key === v);
 
+/** The "All in force" list with each correction waiting for accounting right under the notice
+ * it corrects, so staff see both after Sync. The corrections are listed only: the export and
+ * its count keep one version per notice (the latest, in the file). A correction whose notice
+ * is not listed comes last when its own number matches the search. */
+function withPendingCorrections(base: Notice[], pending: Notice[], search: string) {
+  const listed: Notice[] = [];
+  const placed = new Set<string>();
+  for (const n of base) {
+    listed.push(n);
+    for (const c of pending) {
+      if (c.corrects_notice_id === n.id) {
+        listed.push(c);
+        placed.add(c.id);
+      }
+    }
+  }
+  return [...listed, ...pending.filter((c) => !placed.has(c.id) && matchesNumber(c, search))];
+}
+
 /** Notice number search: part of the number, any case (the backend does the same). */
 function matchesNumber(n: Notice, search: string) {
   return (n.notice_number ?? "").toLowerCase().includes(search.trim().toLowerCase());
@@ -222,7 +241,14 @@ function paymentStatus(n: Notice) {
 /** Columns, built with the set of "out of sync" notice ids so the Status cell can flag them. */
 function buildColumns(outOfSync: Set<string>, handEdited: Set<string>): TableColumnsType<Notice> {
   return [
-    { title: "Notice", dataIndex: "notice_number", width: 170 },
+    {
+      title: "Notice",
+      dataIndex: "notice_number",
+      width: 170,
+      // A correction waiting for accounting sits under the notice it corrects.
+      render: (num: string | null, n: Notice) =>
+        n.status === "proposed" && n.corrects_notice_id ? <span style={{ paddingLeft: 12 }}>↳ {num}</span> : num,
+    },
     {
       title: "Company",
       dataIndex: "company_name",
@@ -721,7 +747,10 @@ export function PaymentNoticesPage() {
   // The table and the export: the status filter and the search on top of the company.
   const filterTest = STATUS_FILTERS.find((f) => f.key === statusFilter)?.test ?? STATUS_FILTERS[0].test;
   const shown = inCompany.filter((n) => filterTest(n) && matchesNumber(n, search));
-  const pendingCorrections = count((n) => n.status === "proposed");
+  const listed =
+    statusFilter === "all"
+      ? withPendingCorrections(shown, inCompany.filter((n) => n.status === "proposed"), search)
+      : shown;
   // With no filter, the export also lists companies parked this month that have no notice yet.
   const exportBlocked = shown.length === 0 && (statusFilter !== "all" || search.trim() !== "");
   const missingCarRate =
@@ -863,24 +892,11 @@ export function PaymentNoticesPage() {
       )}
       {batch && <BatchResult result={batch} onClose={() => setBatch(null)} />}
 
-      {statusFilter === "all" && pendingCorrections > 0 && (
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message={`${pendingCorrections} correction(s) waiting for accounting are not in this list.`}
-          action={
-            <Button size="small" onClick={() => setStatusFilter("proposed")}>
-              Show them
-            </Button>
-          }
-        />
-      )}
       <ListCard
         title="Notices"
         toolbar={
           <span className="ops-note">
-            {shown.length} of {inCompany.length} shown
+            {listed.length} of {inCompany.length} shown
           </span>
         }
       >
@@ -888,7 +904,7 @@ export function PaymentNoticesPage() {
           className="cards-table"
           rowKey="id"
           loading={loading}
-          dataSource={shown}
+          dataSource={listed}
           columns={columns}
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           scroll={{ x: 980 }}
