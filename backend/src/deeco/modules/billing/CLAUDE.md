@@ -20,7 +20,13 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   dates) and `position`. The invoice PDF, the vehicle list PDF (`GET /notices/{id}/invoice.pdf`,
   `/vehicle-list.pdf`) and the XLSX export are built from the stored notice, never from
   today's parking. Sync and Out of sync compare amounts (`_money_keys`), office lines included,
-  and leave hand-edited notices and staff's own corrections alone. Notice numbers are unique
+  and leave staff's own corrections alone. Sync makes a hand-edited notice's next version
+  from its latest one (BeBee, 13 Dec 2026): hand-set and hand-added lines
+  (`details["manual"]`) are kept, lines staff deleted stay out
+  (`input_snapshot["removed_sources"]`), the rest follow today's data; a draft changes in
+  place, a sent or approved one gets a correction. `GET /notices/sync-preview` lists each
+  notice's changes, and the page shows it before Sync runs. Generate alone still leaves a
+  hand-edited draft as it is. Notice numbers are unique
   per tenant; corrections are `<root>-C<n>`.
 - Office rent (DC-78, migration 0041): `generate_notices` adds, per room lease running in the
   month (`offices.leases.rent_lines`), an `office_rent` line and, where the lease has a service

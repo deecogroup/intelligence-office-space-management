@@ -396,7 +396,7 @@ class SyncFromParkingResult(BaseModel):
 
     period_year: int
     period_month: int
-    # Draft notices created or rebuilt from parking (a hand-edited draft is left untouched).
+    # Draft notices created or rebuilt from parking (a hand-edited one keeps staff's lines).
     drafts_synced: int
     # Sent/approved notices that now differ from parking and got a new proposed correction.
     corrections_created: int
@@ -406,6 +406,46 @@ class SyncFromParkingResult(BaseModel):
     unchanged: int
     # Hand-edited notices, and open corrections staff made, left alone (not compared).
     skipped_manual: int = 0
+
+
+class SyncPreviewChange(BaseModel):
+    """One line Sync would add, drop or price anew (amounts include VAT)."""
+
+    kind: Literal["added", "removed", "changed"]
+    description: str
+    before: int | None = None
+    after: int | None = None
+
+
+class SyncPreviewNotice(BaseModel):
+    """What Sync would do to one company's notice (BeBee, 13 Dec 2026).
+
+    action: "update_draft" (the draft changes in place), "new_correction" or
+    "update_correction" (a sent or approved notice gets a correction to approve),
+    "new_notice" (a company with no notice yet).
+    """
+
+    notice_id: uuid.UUID | None = None
+    notice_number: str | None = None
+    company_name: str
+    status: str | None = None
+    action: Literal["update_draft", "new_correction", "update_correction", "new_notice"]
+    hand_edited: bool = False
+    # Lines staff set or added by hand that the new version keeps as they are.
+    kept_hand_set: int = 0
+    total_before: int = 0
+    total_after: int = 0
+    changes: list[SyncPreviewChange] = []
+
+
+class SyncPreview(BaseModel):
+    """What "Sync from parking" would change in a month, read before it runs."""
+
+    period_year: int
+    period_month: int
+    notices: list[SyncPreviewNotice]
+    # Notices Sync leaves alone: a correction staff made is open on them.
+    skipped: list[str] = []
 
 
 class NoticeDriftResult(BaseModel):

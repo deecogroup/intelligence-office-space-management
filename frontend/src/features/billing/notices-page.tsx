@@ -335,6 +335,70 @@ async function fetchNotices(tenantId: string, year: number, month: number) {
   return { rows, rates, quota, errors, outOfSync, handEdited };
 }
 
+/** GET /notices/sync-preview: what Sync would change, read before it runs. */
+type SyncPreviewChange = {
+  kind: "added" | "removed" | "changed";
+  description: string;
+  before: number | null;
+  after: number | null;
+};
+type SyncPreviewNotice = {
+  notice_id: string | null;
+  notice_number: string | null;
+  company_name: string;
+  status: string | null;
+  action: "update_draft" | "new_correction" | "update_correction" | "new_notice";
+  hand_edited: boolean;
+  kept_hand_set: number;
+  total_before: number;
+  total_after: number;
+  changes: SyncPreviewChange[];
+};
+type SyncPreview = { notices: SyncPreviewNotice[]; skipped: string[] };
+
+const SYNC_ACTION_LABEL: Record<SyncPreviewNotice["action"], string> = {
+  update_draft: "Draft updated in place",
+  new_correction: "New correction to approve",
+  update_correction: "Correction to approve, refilled",
+  new_notice: "New draft notice",
+};
+const CHANGE_MARK: Record<SyncPreviewChange["kind"], string> = { added: "+", removed: "−", changed: "~" };
+
+/** One notice in the Sync confirm: what its next version changes and what it keeps. */
+function SyncPreviewItem({ n }: { n: SyncPreviewNotice }) {
+  const diff = n.total_after - n.total_before;
+  const shown = n.changes.slice(0, 8);
+  return (
+    <div style={{ borderTop: "1px solid #f0f0f0", padding: "8px 0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+        <Typography.Text strong>
+          {n.notice_number ?? "New"} · {n.company_name}
+        </Typography.Text>
+        <Typography.Text type={diff === 0 ? "secondary" : diff > 0 ? "warning" : "success"}>
+          {formatVnd(String(n.total_before))} → {formatVnd(String(n.total_after))}
+        </Typography.Text>
+      </div>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        {SYNC_ACTION_LABEL[n.action]}
+        {n.hand_edited
+          ? ` · edited by hand: ${n.kept_hand_set} hand-set line(s) kept as they are`
+          : ""}
+      </Typography.Text>
+      <ul style={{ margin: "4px 0 0", paddingLeft: 18, fontSize: 12 }}>
+        {shown.map((c, i) => (
+          <li key={i}>
+            {CHANGE_MARK[c.kind]} {c.description}
+            {c.kind === "changed"
+              ? `: ${formatVnd(String(c.before))} → ${formatVnd(String(c.after))}`
+              : ` (${formatVnd(String(c.after ?? c.before))})`}
+          </li>
+        ))}
+        {n.changes.length > shown.length && <li>… {n.changes.length - shown.length} more line(s)</li>}
+      </ul>
+    </div>
+  );
+}
+
 /** Result of POST /notices/sync-from-parking. */
 type SyncResult = {
   drafts_synced: number;
@@ -454,11 +518,52 @@ export function PaymentNoticesPage() {
     }
   };
 
-  const confirmSyncFromParking = () => {
+  // Show what Sync would change, notice by notice, before it runs (BeBee, 13 Dec 2026).
+  // A hand-edited notice's new version keeps staff's lines; the dialog says how many.
+  const confirmSyncFromParking = async () => {
+    setSyncing(true);
+    let preview: SyncPreview;
+    try {
+      const query = new URLSearchParams({ year: String(year), month: String(monthNumber) });
+      preview = await tenantRequest<SyncPreview>(tenantId, `/v1/billing/notices/sync-preview?${query}`);
+    } catch (err) {
+      message.error(errorMessage(err, "Could not check what Sync would change."));
+      setSyncing(false);
+      return;
+    }
+    setSyncing(false);
+    if (preview.notices.length === 0) {
+      message.info(
+        preview.skipped.length > 0
+          ? `Nothing to sync. Left alone (a correction you made is open): ${preview.skipped.join(", ")}.`
+          : "Already in sync with parking.",
+      );
+      return;
+    }
+    const handEdited = preview.notices.filter((n) => n.hand_edited).length;
     modal.confirm({
-      title: "Sync this month from parking?",
-      content:
-        "Drafts are rebuilt from current parking data. Any sent or approved notice that no longer matches gets a proposed correction for you to review — sent notices are never changed directly.",
+      title: `Sync changes ${preview.notices.length} notice(s)`,
+      width: 640,
+      content: (
+        <div>
+          <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+            Each change is made on the latest version of the notice. Drafts change in place; a sent or
+            approved notice gets a correction to approve and is never changed directly.
+            {handEdited > 0 &&
+              ` ${handEdited} notice(s) were edited by hand: their hand-set lines stay as they are, lines you deleted stay out.`}
+          </Typography.Paragraph>
+          <div style={{ maxHeight: 420, overflowY: "auto" }}>
+            {preview.notices.map((n) => (
+              <SyncPreviewItem key={n.notice_id ?? n.company_name} n={n} />
+            ))}
+          </div>
+          {preview.skipped.length > 0 && (
+            <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+              Left alone (a correction you made is open): {preview.skipped.join(", ")}.
+            </Typography.Paragraph>
+          )}
+        </div>
+      ),
       okText: "Sync",
       cancelText: "Cancel",
       onOk: syncFromParking,

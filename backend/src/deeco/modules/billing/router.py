@@ -41,6 +41,7 @@ from deeco.modules.billing.schemas import (
     SendReadyRequest,
     SendReadyResult,
     SyncFromParkingResult,
+    SyncPreview,
 )
 from deeco.modules.channels import service as channels_service
 from deeco.modules.channels.adapters import ChannelAdapter, gmail_http
@@ -168,6 +169,19 @@ def sync_from_parking(
     )
     session.commit()
     return result
+
+
+@router.get("/notices/sync-preview", response_model=SyncPreview)
+def sync_preview(
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+    year: Annotated[int, Query(ge=2000, le=9999)],
+    month: Annotated[int, Query(ge=1, le=12)],
+):
+    """Read-only: what Sync from parking would change in the month, notice by notice, so
+    staff see it before they confirm. A hand-edited notice keeps staff's lines."""
+    return service.sync_preview(session, tenant_id, year, month)
 
 
 @router.get("/notices/out-of-sync", response_model=NoticeDriftResult)

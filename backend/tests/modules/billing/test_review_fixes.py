@@ -373,9 +373,62 @@ def test_4_1_and_4_2_hand_edited_notice_is_left_alone(priced: TestClient, mailbo
         f"{API}/notices/out-of-sync", params={"year": 2026, "month": 11}, headers=HEADERS
     ).json()
     assert drift == {"out_of_sync": [], "hand_edited": [lotus["id"]]}
+    # Nothing changed in parking: the hand-set line is kept, so there is nothing to correct.
     r = priced.post(f"{API}/notices/sync-from-parking", json=NOVEMBER, headers=HEADERS)
     assert r.status_code == 200, r.text
-    assert r.json()["corrections_created"] == 0 and r.json()["skipped_manual"] == 1
+    assert r.json()["corrections_created"] == 0 and r.json()["unchanged"] == 1
+
+
+def test_sync_corrects_a_hand_edited_notice_from_its_latest_version(
+    priced: TestClient, mailbox
+) -> None:
+    """A sent notice edited by hand gets a correction made from its latest version: the
+    hand-set line keeps staff's amount, the other lines follow today's rates, and the
+    preview says so before Sync runs (BeBee, 13 Dec 2026)."""
+    _generate(priced)
+    lotus = _lotus(priced)
+    lines = [x for x in _detail(priced, lotus["id"])["lines"] if x["line_type"] == "allocation"]
+    hand, other = lines[0], lines[1]
+    assert _edit(priced, lotus["id"], [{"id": hand["id"], "amount": 200000}]).is_success
+    _approve_and_send(priced, lotus["id"])
+    r = priced.put(
+        f"{API}/rate-cards",
+        json={
+            "vehicle_type": other["vehicle_type"],
+            "billing_unit": other["billing_unit"],
+            "amount": int(other["amount"]) + 5000,
+        },
+        headers=HEADERS,
+    )
+    assert r.status_code == 200, r.text
+
+    preview = priced.get(
+        f"{API}/notices/sync-preview", params={"year": 2026, "month": 11}, headers=HEADERS
+    ).json()
+    item = next(n for n in preview["notices"] if n["notice_id"] == lotus["id"])
+    assert item["action"] == "new_correction" and item["hand_edited"] is True
+    assert item["kept_hand_set"] == 1
+    assert any(c["kind"] == "changed" for c in item["changes"])
+    assert _detail(priced, lotus["id"])["status"] == "sent"  # the preview changes nothing
+
+    r = priced.post(f"{API}/notices/sync-from-parking", json=NOVEMBER, headers=HEADERS)
+    assert r.json()["corrections_created"] >= 1
+    correction = next(
+        n
+        for n in priced.get(
+            f"{API}/notices", params={"year": 2026, "month": 11}, headers=HEADERS
+        ).json()
+        if n.get("corrects_notice_id") == lotus["id"]
+    )
+    new_lines = _detail(priced, correction["id"])["lines"]
+    kept = next(x for x in new_lines if x["details"].get("manual"))
+    assert int(kept["amount"]) == 200000
+    remade = next(
+        x
+        for x in new_lines
+        if x["details"].get("allocation_id") == other["details"]["allocation_id"]
+    )
+    assert int(remade["amount"]) == int(other["amount"]) + 5000
 
 
 def test_4_2_sync_keeps_staffs_own_correction(priced: TestClient, mailbox) -> None:
