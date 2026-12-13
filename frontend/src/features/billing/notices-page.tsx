@@ -77,6 +77,12 @@ const isHeld = (n: Notice) => n.status === "draft" && n.missing_rates.length > 0
 const isReady = (n: Notice) =>
   (n.status === "draft" || n.status === "approved" || n.status === "failed") && !isHeld(n) && !!n.email_to;
 
+/** A correction of this notice still waiting for approval, if any: the notice is then not
+ * sent or resent (the backend refuses it too). */
+function pendingCorrectionOf(rows: Notice[], n: Notice) {
+  return rows.find((c) => c.corrects_notice_id === n.id && (c.status === "proposed" || c.status === "draft")) ?? null;
+}
+
 function chip(n: Notice) {
   return isHeld(n) ? { label: "Held: rate missing", tone: "danger" as Tone } : STATUS[n.status];
 }
@@ -697,7 +703,7 @@ export function PaymentNoticesPage() {
   };
 
   // Sending all ready notices covers every company, so it counts them all.
-  const readyRows = rows.filter(isReady);
+  const readyRows = rows.filter((n) => isReady(n) && !pendingCorrectionOf(rows, n));
   const readyDrafts = readyRows.filter((n) => n.status === "draft");
   const readyTotal = readyRows.reduce((sum, n) => sum + Number(n.total), 0);
   const draftTotal = readyDrafts.reduce((sum, n) => sum + Number(n.total), 0);
@@ -765,9 +771,11 @@ export function PaymentNoticesPage() {
 
   // Compute send action labels from the selected row for the modal footer.
   const selectedHeld = selected ? isHeld(selected) : false;
-  const canSend = selected
-    ? (selected.status === "draft" && !selectedHeld) || selected.status === "approved" || selected.status === "failed"
-    : false;
+  const replacedBy = selected ? pendingCorrectionOf(rows, selected) : null;
+  const canSend =
+    selected && !replacedBy
+      ? (selected.status === "draft" && !selectedHeld) || selected.status === "approved" || selected.status === "failed"
+      : false;
   const sendAction = selected
     ? selected.status === "draft"
       ? "Approve and send"
@@ -968,6 +976,7 @@ export function PaymentNoticesPage() {
             onReload={reload}
             onOpenCorrection={openCorrection}
             onEditingChange={setPanelEditing}
+            replacedBy={replacedBy?.notice_number ?? null}
           />
         )}
       </Modal>
@@ -1031,11 +1040,14 @@ function NoticePanel({
   onReload,
   onOpenCorrection,
   onEditingChange,
+  replacedBy = null,
 }: {
   tenantId: string;
   row: Notice;
   onReload: () => void;
   onOpenCorrection: (correction: NoticeDetail) => void;
+  /** The number of a correction of this notice waiting for approval: no send or resend. */
+  replacedBy?: string | null;
   /** The modal widens while lines are edited (the vehicle table needs the room). */
   onEditingChange?: (editing: boolean) => void;
 }) {
@@ -1336,6 +1348,15 @@ function NoticePanel({
         )}
       </Space>
 
+      {replacedBy && (
+        <Alert
+          type="warning"
+          showIcon
+          className="sr-mt"
+          title={`${replacedBy} already corrects this notice, so this notice can no longer be sent.`}
+          description={`Check and approve ${replacedBy}; it replaces this notice and is the one to send.`}
+        />
+      )}
       {!row.email_to && (
         <Alert
           type="error"
@@ -1586,7 +1607,7 @@ function NoticePanel({
       )}
 
       {/* Resend or send to another address, with the send history (sent notices only). */}
-      {row.status === "sent" && !editing && (
+      {row.status === "sent" && !editing && !replacedBy && (
         <ResendControl tenantId={tenantId} notice={row} onReload={onReload} />
       )}
 
