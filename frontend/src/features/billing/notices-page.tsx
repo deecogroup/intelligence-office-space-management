@@ -707,8 +707,12 @@ export function PaymentNoticesPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
+      // The server names the file (with the company's name when one is chosen).
+      const disposition = res.headers.get("content-disposition") ?? "";
+      const utf8Name = /filename\*=UTF-8''([^;]+)/.exec(disposition)?.[1];
       a.download =
-        /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ??
+        (utf8Name && decodeURIComponent(utf8Name)) ??
+        /filename="([^"]+)"/.exec(disposition)?.[1] ??
         `bang_ke_phi_${year}_${String(monthNumber).padStart(2, "0")}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);

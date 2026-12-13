@@ -218,13 +218,19 @@ def export_notices(
     content = service.export_monthly_list(
         session, tenant_id, year, month, company_id, status, number
     )
-    filename = (
-        f"bang_ke_phi_{year}_{month:02d}" + ("" if status == "all" else f"_{status}") + ".xlsx"
-    )
+    from urllib.parse import quote
+
+    filename = service.export_filename(session, tenant_id, year, month, company_id, status)
+    # An ASCII name for old clients, the full (Vietnamese) one in filename*.
+    plain = filename.encode("ascii", "ignore").decode() or "bang_ke_phi.xlsx"
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(filename)}"
+            )
+        },
     )
 
 

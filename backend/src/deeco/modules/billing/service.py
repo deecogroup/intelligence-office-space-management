@@ -3006,6 +3006,27 @@ def build_notice_invoice_pdf(
     )
 
 
+def export_filename(
+    session: Session,
+    tenant_id: uuid.UUID,
+    year: int,
+    month: int,
+    company_id: uuid.UUID | None,
+    status: str,
+) -> str:
+    """The export's file name: `bang_ke_phi_<year>_<month>`, then the company's name when the
+    export is for one company (BeBee, 13 Dec 2026), then the status filter unless "all"."""
+    name = f"bang_ke_phi_{year}_{month:02d}"
+    if company_id is not None:
+        import deeco.modules.directory.service as directory
+
+        company = directory.get_companies(session, tenant_id, {company_id}).get(company_id)
+        safe = re.sub(r'[\\/:*?"<>|]', "", company.name if company else "").strip()
+        if safe:
+            name += f"_{safe}"
+    return name + ("" if status == "all" else f"_{status}") + ".xlsx"
+
+
 def notice_pdf_filenames(company_name: str | None, year: int, month: int) -> tuple[str, str]:
     """File names of the vehicle list and the invoice, as attached to the email."""
     safe = re.sub(r'[\\/:*?"<>|]', "", company_name or "").strip()
