@@ -15,7 +15,7 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   notice is sent again with the same key. `send_ready` approves and sends a month's ready
   notices within `BILLING_DAILY_SEND_LIMIT` per 24 hours (`send_quota`), committing per
   notice. Decisions: `docs/decisions/DC-61-us-20-payment-notices.md`.
-- Frozen documents (migration 0044): a notice's invoice and due dates are set at its first
+- Frozen documents (migration 0045): a notice's invoice and due dates are set at its first
   send (`issued_on`, `due_on`, Vietnam dates) and lines carry `details` (plates, owner, card,
   dates) and `position`. The invoice PDF, the vehicle list PDF (`GET /notices/{id}/invoice.pdf`,
   `/vehicle-list.pdf`) and the XLSX export are built from the stored notice, never from

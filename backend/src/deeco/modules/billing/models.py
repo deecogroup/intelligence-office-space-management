@@ -46,11 +46,11 @@ NOT_IN_FORCE = "status NOT IN ('proposed', 'superseded')"
 
 # Allowed values for notice line type.
 # DC-78: office rent and service charge from Office spaces' room leases.
-# "other": a charge staff add by hand that is none of the above (migration 0044).
+# "other": a charge staff add by hand that is none of the above (migration 0045).
 LINE_TYPES = ("allocation", "card_fee", "office_rent", "office_service", "other")
 OFFICE_LINE_TYPES = ("office_rent", "office_service")
 
-# What kind of line it is decides which of vehicle_type / billing_unit it has (migration 0044).
+# What kind of line it is decides which of vehicle_type / billing_unit it has (migration 0045).
 LINE_KIND = (
     "(line_type = 'allocation' AND vehicle_type IN ('car', 'scooter') "
     "AND billing_unit IN ('full_month', 'half_month')) "
@@ -118,7 +118,7 @@ class Notice(TenantRow, Base):
             postgresql_where=text(NOT_IN_FORCE),
             sqlite_where=text(NOT_IN_FORCE),
         ),
-        # Notice numbers are unique per tenant (migration 0044).
+        # Notice numbers are unique per tenant (migration 0045).
         Index(
             "uq_billing_notices_tenant_id_notice_number",
             "tenant_id",
@@ -180,7 +180,7 @@ class Notice(TenantRow, Base):
     proposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Invoice date and due date (Vietnam dates), set once when the notice is first sent and
-    # never rebuilt, so a resend or reprint shows the same dates (migration 0044).
+    # never rebuilt, so a resend or reprint shows the same dates (migration 0045).
     issued_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
@@ -220,7 +220,7 @@ class NoticeLine(TenantRow, Base):
         ),
         CheckConstraint(_in("line_type", LINE_TYPES), name="ck_billing_notice_lines_line_type"),
         # An allocation line has a vehicle type and a billing unit; any other line has neither
-        # (migration 0044, which replaced two overlapping pairs of checks that let NULL through).
+        # (migration 0045, which replaced two overlapping pairs of checks that let NULL through).
         CheckConstraint(LINE_KIND, name="line_kind"),
         CheckConstraint("amount >= 0", name="amount_non_negative"),
         CheckConstraint("vat_amount >= 0", name="vat_amount_non_negative"),
@@ -244,7 +244,7 @@ class NoticeLine(TenantRow, Base):
     # DC-78: the room lease an office line charges for (Office spaces); NULL otherwise.
     source_id: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
 
-    # What the line was made from, frozen with the notice (migration 0044): for an allocation
+    # What the line was made from, frozen with the notice (migration 0045): for an allocation
     # line the plates, owner, brand, card, space and dates; for a card fee the old and new card;
     # {"manual": true} on a line staff added or changed by hand. NULL on lines made before.
     details: Mapped[dict | None] = mapped_column(JSON, nullable=True)

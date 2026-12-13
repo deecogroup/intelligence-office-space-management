@@ -257,10 +257,10 @@ def vn_today() -> date:
 
 def _issue_dates(notice: Notice) -> tuple[date | None, date | None]:
     """Invoice date and due date. Fixed when the notice is first sent (`issued_on`, `due_on`,
-    migration 0044); before that, None."""
+    migration 0045); before that, None."""
     if notice.issued_on is not None:
         return notice.issued_on, notice.due_on or notice.issued_on + timedelta(days=DUE_DAYS)
-    if notice.sent_at is not None:  # sent before migration 0044 and not backfilled
+    if notice.sent_at is not None:  # sent before migration 0045 and not backfilled
         issued = vn_date(notice.sent_at)
         return issued, issued + timedelta(days=DUE_DAYS)
     return None, None
@@ -1479,7 +1479,7 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
     Uses the same calculate_line function that generated the original lines so the
     two can never drift apart. Returns 'correct', 'mismatch' or 'cannot_tell'.
 
-    A parking line whose start and end dates were frozen with it (`details`, migration 0044)
+    A parking line whose start and end dates were frozen with it (`details`, migration 0045)
     is also checked for full or half month: the unit is worked out again from those dates
     (`fee_basis`), so a line charged a full month for a half-month stay is a mismatch, not
     only a line whose arithmetic is wrong. A line staff set by hand (`details["manual"]`) has
@@ -2814,7 +2814,7 @@ def _vehicle_rows_from_lines(
     notice: Notice, lines: list[NoticeLine]
 ) -> tuple[list, float, float, int]:
     """Vehicle list rows from a notice's stored allocation lines and their frozen details
-    (migration 0044); a line made before that is read from its description. Returns (rows,
+    (migration 0045); a line made before that is read from its description. Returns (rows,
     scooter factor, car factor, fee before VAT)."""
     from deeco.modules.billing.invoice_pdf import VehicleListRow
 
@@ -3452,7 +3452,7 @@ def _line_source(line: NoticeLine) -> str | None:
 def _plate_source(line: NoticeLine) -> str | None:
     """A parking line's plate as a source ("plate:59X210753"), from the start of its text
     ("59-X2 107.53 (owner) · space"). Matches the lines of notices made before lines kept
-    their allocation (migration 0044), which `_line_source` cannot match."""
+    their allocation (migration 0045), which `_line_source` cannot match."""
     if line.line_type != "allocation" or not line.description:
         return None
     head = line.description.split(" (")[0].split(" · ")[0]
