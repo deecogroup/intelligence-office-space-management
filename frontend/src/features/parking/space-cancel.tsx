@@ -4,6 +4,7 @@ import { Alert, App, Button, Input, Select, Spin, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { errorMessage } from "@/lib/api";
+import { HowToFix } from "@/features/help/help-panel";
 import { formatPlate } from "@/lib/plate";
 import { ApproveHint, CHECKING, type PlanReporter, missingText } from "./missing";
 import { DraftTabs } from "./card-replacement";
@@ -117,6 +118,16 @@ export function CancelSpacePanel({
     needsReason && !reason.trim() && "a reason (the last day of use has passed)",
   ].filter((m): m is string => !!m);
   const planBlocked = planMissing.length > 0 ? null : (previewError ?? (current ? null : CHECKING));
+  // DC-85: the "How to fix" guide for what stops the approval, shown in the page's summary.
+  const planGuide = !allocationId
+    ? null
+    : !endDate
+      ? "cancel:no_end_date"
+      : needsReason && !reason.trim()
+        ? "cancel:past_end"
+        : previewError
+          ? "cancel:refused"
+          : null;
 
   // Saves the cancel; the page's Approve calls it through the plan.
   const save = async (): Promise<CancelRead> => {
@@ -135,6 +146,7 @@ export function CancelSpacePanel({
     onPlan(allocationId, {
       missing: planKey ? planKey.split("|") : [],
       blocked: planBlocked,
+      guide: planGuide,
       run: async () => {
         const done = await saveRef.current();
         const ended = done.allocation;
@@ -145,7 +157,7 @@ export function CancelSpacePanel({
       },
       drafts: planDrafts,
     });
-  }, [onPlan, allocationId, planKey, planBlocked, planDrafts]);
+  }, [onPlan, allocationId, planKey, planBlocked, planGuide, planDrafts]);
   useEffect(() => {
     if (!onPlan || !allocationId) return;
     return () => onPlan(allocationId, null);
@@ -240,7 +252,10 @@ export function CancelSpacePanel({
           {askedEnd ? (
             <Typography.Text type="secondary" style={{ marginLeft: 20 }}>AI read {formatDate(askedEnd)}</Typography.Text>
           ) : (
-            <Typography.Text type="danger" style={{ marginLeft: 20 }}>Not in the email</Typography.Text>
+            <>
+              <Typography.Text type="danger" style={{ marginLeft: 20 }}>Not in the email</Typography.Text>
+              {!endDate && <HowToFix guideId="cancel:no_end_date" />}
+            </>
           )}
         </dd>
         {current && (
@@ -263,6 +278,7 @@ export function CancelSpacePanel({
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
               />
+              {!reason.trim() && <HowToFix guideId="cancel:past_end" />}
             </dd>
           </>
         )}
@@ -277,7 +293,15 @@ export function CancelSpacePanel({
         />
       )}
       {endDate && !current && !previewError && <Spin size="small" />}
-      {previewError && <Alert type="warning" showIcon className="sr-mt" title={previewError} />}
+      {previewError && (
+        <Alert
+          type="warning"
+          showIcon
+          className="sr-mt"
+          title={previewError}
+          description={<HowToFix guideId="cancel:refused" />}
+        />
+      )}
 
       {!onPlan && (
         <div className="card-actions sr-mt">

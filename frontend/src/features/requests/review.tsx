@@ -230,6 +230,13 @@ const TABS: { key: Tab; label: string; type: string }[] = [
   { key: "cancel", label: "Cancel space", type: "cancel_space" },
 ];
 
+/** DC-85: the "How to fix" guide when the emails do not say which vehicle, per tab. */
+const NO_VEHICLE_GUIDE: Record<Tab, string> = {
+  vehicle: "warn:no_vehicle",
+  adjust: "adjust:no_vehicle",
+  cancel: "cancel:no_vehicle",
+};
+
 /** US-10 to US-12: change the vehicle, adjust or cancel a space. */
 function ReviewChange(props: ScreenProps) {
   const { tenantId, detail } = props;
@@ -646,7 +653,8 @@ function ReviewChange(props: ScreenProps) {
         <ul className="sr-summary-list">
           {items.map((item) => {
             const saved = done[item.key];
-            const { missing, blocked } = item.plan;
+            const { missing, blocked, guide } = item.plan;
+            const stopped = !saved && (missing.length > 0 || (!!blocked && blocked !== CHECKING));
             return (
               <li key={item.key}>
                 <b>{item.label}</b>
@@ -662,6 +670,7 @@ function ReviewChange(props: ScreenProps) {
                 ) : (
                   <span className="sr-ready">Every required detail is there.</span>
                 )}
+                {stopped && guide && <HowToFix guideId={guide} />}
               </li>
             );
           })}
@@ -765,7 +774,12 @@ function ReviewChange(props: ScreenProps) {
     key: row?.allocation_id ?? `none-${i}`,
     label: itemLabel(row, i),
     plan: !row
-      ? { missing: [missing], blocked: null, run: () => Promise.reject(new Error("No vehicle chosen.")) }
+      ? {
+          missing: [missing],
+          blocked: null,
+          guide: NO_VEHICLE_GUIDE[tab],
+          run: () => Promise.reject(new Error("No vehicle chosen.")),
+        }
       : (plans[row.allocation_id] ?? { missing: [], blocked: CHECKING, run: () => Promise.reject(new Error("Not ready.")) }),
   });
 
@@ -799,7 +813,12 @@ function ReviewChange(props: ScreenProps) {
           type="warning"
           showIcon
           title={`The email names ${unparkedText}, which holds no space`}
-          description={`${unparked.length === 1 ? "This vehicle is" : "These vehicles are"} in Directory but ${unparked.length === 1 ? "has" : "have"} no current allocation, so there is nothing to ${tab === "cancel" ? "cancel" : "adjust"} for ${unparked.length === 1 ? "it" : "them"}. The reply tells the customer and asks for the plate that holds the space. Choose the vehicle if you already know it.`}
+          description={
+            <>
+              {`${unparked.length === 1 ? "This vehicle is" : "These vehicles are"} in Directory but ${unparked.length === 1 ? "has" : "have"} no current allocation, so there is nothing to ${tab === "cancel" ? "cancel" : "adjust"} for ${unparked.length === 1 ? "it" : "them"}. The reply tells the customer and asks for the plate that holds the space. Choose the vehicle if you already know it.`}{" "}
+              <HowToFix guideId="warn:no_space_held" />
+            </>
+          }
         />
       ) : (
         <Alert
@@ -810,7 +829,7 @@ function ReviewChange(props: ScreenProps) {
           description={
             <>
               It names neither the plate parked now nor the vehicle owner, so the reply asks the customer. Choose the vehicle if you already know it.{" "}
-              <HowToFix guideId="warn:no_vehicle" />
+              <HowToFix guideId={NO_VEHICLE_GUIDE[tab]} />
             </>
           }
         />

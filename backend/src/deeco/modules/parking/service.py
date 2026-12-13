@@ -1797,6 +1797,7 @@ def _next_free_hint(
 
 
 _TYPE_NAMES = {"car": "ô tô", "scooter": "xe máy"}
+_TYPE_NAMES_EN = {"car": "car", "scooter": "scooter"}
 
 
 def company_space_use(
@@ -1961,10 +1962,17 @@ def _check_space_limit(
         lock=True,
     )
     if use is not None and use.used >= use.limit:
-        raise BusinessRuleError(
-            f"{company.name} đã dùng {use.used}/{use.limit} chỗ {_TYPE_NAMES[vehicle_type]} "
-            f"theo hợp đồng vào ngày {use.day:%d/%m/%Y}, nên không thể duyệt thêm."
-        )
+        raise BusinessRuleError(_space_limit_text(company.name, vehicle_type, use)["vi"])
+
+
+def _space_limit_text(company_name: str, vehicle_type: str, use: SpaceUse) -> dict[str, str]:
+    """Why the lease limit refuses another space, in English and Vietnamese."""
+    return {
+        "en": f"{company_name} has used {use.used}/{use.limit} {_TYPE_NAMES_EN[vehicle_type]} "
+        f"spaces on its lease on {use.day:%d/%m/%Y}, so no more can be approved.",
+        "vi": f"{company_name} đã dùng {use.used}/{use.limit} chỗ {_TYPE_NAMES[vehicle_type]} "
+        f"theo hợp đồng vào ngày {use.day:%d/%m/%Y}, nên không thể duyệt thêm.",
+    }
 
 
 def _widens(allocation: Allocation, start: date, end: date | None) -> bool:
@@ -3440,6 +3448,9 @@ def cancel_booked_vehicle_change(
     if booked is None:
         raise BusinessRuleError("Chỗ này không có lịch đổi xe nào đang chờ.")
     booked.voided_at = datetime.now(UTC)
+    # Written first: the dates constraint skips voided periods only once the void is saved,
+    # and one flush orders the two updates by their random ids.
+    _flush(session)
     periods[-2].valid_to = allocation.end_date
     _flush(session)
     audit.record(
@@ -4027,15 +4038,25 @@ def _swap_draft(
         )
         return ConfirmationDraft(
             language="vi",
-            subject=f"Đã duyệt đổi chỗ sang {new_type} cho xe {old.plate}",
+            subject=(
+                f"Đã duyệt đổi chỗ đậu cho xe {old.plate}"
+                if old.vehicle_type == new.vehicle_type
+                else f"Đã duyệt đổi chỗ sang {new_type} cho xe {old.plate}"
+            ),
             body=body,
         )
     old_type_en = "scooter" if old.vehicle_type == "scooter" else "car"
     new_type_en = "scooter" if new.vehicle_type == "scooter" else "car"
+    # A move within the same type is a new space, not a change of type.
+    change = (
+        f"to move vehicle {old.plate} (owner: {old.member_name}) to another {new_type_en} space"
+        if old.vehicle_type == new.vehicle_type
+        else f"to change parking space type for vehicle {old.plate} "
+        f"(owner: {old.member_name}) from {old_type_en} to {new_type_en}"
+    )
     body = (
         f"{GENERIC_GREETING['en']}\n\n"
-        f"We have approved your request to change parking space type for vehicle {old.plate} "
-        f"(owner: {old.member_name}) from {old_type_en} to {new_type_en}, effective {day.day} "
+        f"We have approved your request {change}, effective {day.day} "
         f"{_MONTHS_EN[day.month - 1]} {day.year}.\n\n"
         f"Old space: {old.space_number} ({old.zone_name}) — ended "
         f"{(day - timedelta(days=1)).day} {_MONTHS_EN[(day - timedelta(days=1)).month - 1]} "
@@ -4046,7 +4067,11 @@ def _swap_draft(
     )
     return ConfirmationDraft(
         language="en",
-        subject=f"Space type change approved for vehicle {old.plate}",
+        subject=(
+            f"Space change approved for vehicle {old.plate}"
+            if old.vehicle_type == new.vehicle_type
+            else f"Space type change approved for vehicle {old.plate}"
+        ),
         body=body,
     )
 
@@ -4127,17 +4152,21 @@ def _open_swap_entry(
 
 def _limit_reason(
     session: Session, tenant_id: uuid.UUID, allocation: Allocation, vehicle_type: str, start: date
-) -> str | None:
-    """Why the company's lease limit refuses a space of `vehicle_type` from `start`; None
-    when it allows it. Read only: approval checks again with the company row locked."""
+) -> dict[str, str] | None:
+    """Why the company's lease limit refuses a space of `vehicle_type` from `start`, in
+    English and Vietnamese; None when it allows it. Read only: approval checks again with
+    the company row locked."""
+    # The allocation itself ends the day before `start`, so it never counts with the new
+    # space: a move within the same type (car to another car space) frees the one it leaves.
+    use = _space_use(
+        session, tenant_id, allocation.company_id, vehicle_type, start, None, ignore=allocation.id
+    )
+    if use is None or use.used < use.limit:
+        return None
     company = directory.get_companies(session, tenant_id, [allocation.company_id])[
         allocation.company_id
     ]
-    try:
-        _check_space_limit(session, tenant_id, company, vehicle_type, start, None)
-    except BusinessRuleError as exc:
-        return str(exc)
-    return None
+    return _space_limit_text(company.name, vehicle_type, use)
 
 
 def preview_swap(
@@ -4156,6 +4185,7 @@ def preview_swap(
     new_vehicle_type = VehicleType(new_vehicle_type)
     card = _current_card(session, tenant_id, allocation)
     waiting = _open_swap_entry(session, tenant_id, allocation.id)
+    limit = _limit_reason(session, tenant_id, allocation, new_vehicle_type.value, effective_date)
     return SwapPreview(
         allocation=_view(session, tenant_id, allocation.id),
         new_vehicle_type=new_vehicle_type,
@@ -4168,9 +4198,8 @@ def preview_swap(
             effective_date,
             for_entry_id=waiting.id if waiting else None,
         ),
-        limit_reason=_limit_reason(
-            session, tenant_id, allocation, new_vehicle_type.value, effective_date
-        ),
+        limit_reason=(limit or {}).get("en"),
+        limit_reason_vi=(limit or {}).get("vi"),
         current_card=card.code if card else None,
         in_stock=count_cards_in_stock(session, tenant_id),
         waiting=_waitlist_read(session, tenant_id, waiting) if waiting else None,
@@ -4376,11 +4405,20 @@ def swap_allocation(
         )
 
     # The company's lease limit for the new type, as on any approval (decision 4). The old
-    # allocation ends before the new one starts, so it never counts with it.
+    # allocation ends before the new one starts, so it never counts with it, also when the
+    # move stays within the same type.
     company = directory.get_companies(session, tenant_id, [old_allocation.company_id])[
         old_allocation.company_id
     ]
-    _check_space_limit(session, tenant_id, company, new_type, data.effective_date, None)
+    _check_space_limit(
+        session,
+        tenant_id,
+        company,
+        new_type,
+        data.effective_date,
+        None,
+        ignore=old_allocation.id,
+    )
 
     # Card: refuse a replacement with an empty stock before anything changes.
     card = _current_card(session, tenant_id, old_allocation)

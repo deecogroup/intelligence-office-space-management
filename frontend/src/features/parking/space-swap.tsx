@@ -6,6 +6,7 @@ import { tenantRequest } from "@/features/dev-tenant";
 import { formatPlate } from "@/lib/plate";
 import type { VehicleListItem } from "@/features/directory/types";
 import { ApiError, errorMessage } from "@/lib/api";
+import { HowToFix } from "@/features/help/help-panel";
 import { ApproveHint, CHECKING, type PlanReporter, missingText } from "./missing";
 import { DraftTabs } from "./card-replacement";
 import {
@@ -20,7 +21,8 @@ import {
 } from "./types";
 import type { CardAction } from "./vehicle-change";
 
-/* Adjust a space (US-11, #52): switch a space's type, for example car to scooter.
+/* Adjust a space (US-11, #52): move to another space of the same type (car to another car
+ * space), or switch its type, for example car to scooter.
  *
  * Workflow on this panel:
  * 1. Staff pick the allocation, the new type and the effective date; the API previews the
@@ -48,7 +50,9 @@ type SwapPreview = {
   availability: Availability;
   /** DC-98: the zones of the new type with their free count, for the zone picker. */
   zones: ZoneFree[];
+  /** English, the app's language; the same reason in Vietnamese below it. */
   limit_reason: string | null;
+  limit_reason_vi: string | null;
   current_card: string | null;
   in_stock: number;
   waiting: WaitlistEntry | null;
@@ -59,7 +63,6 @@ type Outcome =
   | { kind: "queued"; text: string; drafts: ConfirmationDraft[] }
   | { kind: "withdrawn"; text: string; drafts: ConfirmationDraft[] };
 
-const OTHER: Record<VehicleType, VehicleType> = { car: "scooter", scooter: "car" };
 /** The "a new car / scooter" choice of the vehicle dropdown: approving adds it to Directory. */
 const NEW_VEHICLE = "__new__";
 /** The zone picker's first choice: the first free space of the new type in any zone. */
@@ -103,9 +106,9 @@ export function SpaceSwapPanel({
     initialAllocationId ?? (allocations.length === 1 ? allocations[0].allocation_id : undefined),
   );
   const current = allocations.find((a) => a.allocation_id === allocationId);
-  const [newType, setNewType] = useState<VehicleType>(
-    askedType && current && askedType !== current.vehicle_type ? askedType : OTHER[current?.vehicle_type ?? "car"],
-  );
+  // The type the email asks for; otherwise the vehicle's own type, so "move my car" moves it
+  // to another car space (and a scooter to another scooter space).
+  const [newType, setNewType] = useState<VehicleType>(askedType ?? current?.vehicle_type ?? "car");
   // The date the email gives; without one, staff enter it (or the reply has asked for it).
   const [date, setDate] = useState(askedDate ?? "");
   const [preview, setPreview] = useState<SwapPreview | null>(null);
@@ -163,6 +166,8 @@ export function SpaceSwapPanel({
 
   // The holder's vehicles of the new type (a car does not move onto a scooter space).
   const memberId = preview?.allocation.member_id;
+  // A move within the same type keeps the vehicle on it now, when it is of the new type.
+  const ownVehicleId = preview?.allocation.vehicle_id;
   const loadVehicles = useCallback(
     () =>
       memberId
@@ -171,12 +176,14 @@ export function SpaceSwapPanel({
               const ofType = rows.filter((v) => v.vehicle_type === newType);
               setVehicles(ofType);
               setVehicleId((id) =>
-                id === NEW_VEHICLE || (id && ofType.some((v) => v.id === id)) ? id : ofType[0]?.id,
+                id === NEW_VEHICLE || (id && ofType.some((v) => v.id === id))
+                  ? id
+                  : (ofType.find((v) => v.id === ownVehicleId) ?? ofType[0])?.id,
               );
             })
             .catch(() => setVehicles([]))
         : Promise.resolve(),
-    [tenantId, memberId, newType],
+    [tenantId, memberId, ownVehicleId, newType],
   );
   useEffect(() => {
     void loadVehicles();
@@ -202,6 +209,20 @@ export function SpaceSwapPanel({
           (preview.availability.free_count === 0
             ? `No ${typeName} space is free from ${formatDate(date)}: join the queue instead.`
             : null));
+  // DC-85: the "How to fix" guide for what stops the approval, shown in the page's summary.
+  const planGuide = !allocationId
+    ? null
+    : !date
+      ? "adjust:no_date"
+      : !preview
+        ? null
+        : preview.limit_reason
+          ? "space_limit:block"
+          : preview.availability.free_count === 0
+            ? "adjust:no_free_space"
+            : needsNew && (!newPlate.trim() || !newModel.trim())
+              ? "adjust:new_vehicle"
+              : null;
 
   // Saves the move; the panel's Approve or the page's one calls it.
   const save = async (confirm: boolean): Promise<Outcome> => {
@@ -254,13 +275,14 @@ export function SpaceSwapPanel({
     onPlan(allocationId, {
       missing: planKey ? planKey.split("|") : [],
       blocked: planBlocked,
+      guide: planGuide,
       run: async (confirm) => {
         const done = await saveRef.current(confirm);
         return { text: done.text, drafts: done.drafts };
       },
       drafts: planDrafts,
     });
-  }, [onPlan, allocationId, planKey, planBlocked, planDrafts]);
+  }, [onPlan, allocationId, planKey, planBlocked, planGuide, planDrafts]);
   useEffect(() => {
     if (!onPlan || !allocationId) return;
     return () => onPlan(allocationId, null);
@@ -315,7 +337,22 @@ export function SpaceSwapPanel({
         {head}
         {allocationId && date ? (
           <Spin />
-        ) : onPlan ? null : (
+        ) : onPlan ? (
+          // Review change: without a date nothing loads, so say why and how to go on.
+          allocationId && (
+            <Alert
+              type="warning"
+              showIcon
+              title="The email gives no effective date"
+              description={
+                <>
+                  Enter the first day on the new space if you know it; otherwise the reply asks the customer.{" "}
+                  <HowToFix guideId="adjust:no_date" />
+                </>
+              }
+            />
+          )
+        ) : (
           <div className="card-actions">
             <Button type="primary" disabled>
               Approve new space
@@ -415,7 +452,21 @@ export function SpaceSwapPanel({
       ) : null}
 
       {blocked ? (
-        <Alert type="error" showIcon title={blocked} />
+        <Alert
+          type="error"
+          showIcon
+          title={blocked}
+          description={
+            <>
+              {preview.limit_reason_vi && (
+                <span className="sr-note" lang="vi" style={{ display: "block" }}>
+                  {preview.limit_reason_vi}
+                </span>
+              )}
+              <HowToFix guideId="space_limit:block" />
+            </>
+          }
+        />
       ) : free ? (
         <>
           <Alert
@@ -445,7 +496,13 @@ export function SpaceSwapPanel({
               type="warning"
               showIcon
               title={`${preview.allocation.member_name} has no ${typeName} in Directory`}
-              description={`Enter the ${typeName} below: approving adds it to Directory for ${preview.allocation.member_name} and moves the space onto it. If the email does not give it, the reply asks the customer for its plate and brand and model.`}
+              description={
+                <>
+                  Enter the {typeName} below: approving adds it to Directory for {preview.allocation.member_name} and
+                  moves the space onto it. If the email does not give it, the reply asks the customer for its plate and
+                  brand and model. <HowToFix guideId="adjust:new_vehicle" />
+                </>
+              }
             />
           ) : (
             <label className="filter-field">
@@ -521,7 +578,12 @@ export function SpaceSwapPanel({
             type="warning"
             showIcon
             title={`No ${typeName} space is free from ${formatDate(date)}.`}
-            description="The customer keeps the current space and joins the queue for the new type."
+            description={
+              <>
+                The customer keeps the current space and joins the queue for the new type.{" "}
+                <HowToFix guideId="adjust:no_free_space" />
+              </>
+            }
           />
           {!preview.waiting && (
             <Button type="primary" loading={busy} onClick={() => void queue()}>

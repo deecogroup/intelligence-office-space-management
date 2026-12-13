@@ -881,8 +881,10 @@ class SwapPreview(BaseModel):
     availability: Availability
     # DC-98: the zones of the new type with their free count, for the zone picker.
     zones: list[ZoneFree] = Field(default_factory=list)
-    # Set when the company's lease limit for the new type is reached.
+    # Set when the company's lease limit for the new type is reached: English (the staff
+    # app's language), with the same reason in Vietnamese below it.
     limit_reason: str | None
+    limit_reason_vi: str | None = None
     # The allocation's card, and how many cards are in stock for a replacement.
     current_card: str | None
     in_stock: int

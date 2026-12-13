@@ -26,6 +26,8 @@ export type ApprovalPlan = {
   missing: string[];
   /** Another reason it cannot be approved yet ("Checking…", no free space, a lease limit). */
   blocked: string | null;
+  /** The "How to fix" guide for what stops it (DC-85), when one is written. */
+  guide?: string | null;
   /** Saves it. `confirm`: staff accepted the warnings the backend raised the first time. */
   run: (confirm: boolean) => Promise<ApprovalResult>;
   /** The confirmation approving would send, when the panel can show it beforehand (Cancel space). */

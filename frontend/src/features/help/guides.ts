@@ -497,6 +497,249 @@ export const GUIDES: Record<string, Guide> = {
       },
     ],
   },
+  // Adjust space (US-11) and Cancel space (US-12) on Review change.
+  "adjust:no_vehicle": {
+    id: "adjust:no_vehicle",
+    title: t("The email does not say which vehicle", "Email không nói rõ xe nào"),
+    why: t(
+      "It names neither the plate parked now, the space number nor the vehicle owner.",
+      "Email không có biển số đang đỗ, số chỗ hay tên chủ xe.",
+    ),
+    target: "Vehicle to adjust",
+    steps: [
+      {
+        where: "dropdown",
+        label: t("Vehicle to adjust", "Xe cần điều chỉnh"),
+        text: t(
+          "If you know the vehicle, choose it in this list.",
+          "Nếu biết xe nào, hãy chọn trong danh sách này.",
+        ),
+      },
+      {
+        where: "email",
+        label: t("Otherwise ask", "Nếu không, hỏi lại"),
+        text: t(
+          "Do nothing here. The reply asks the customer for the plate or the space number.",
+          "Không cần làm gì ở đây. Thư trả lời sẽ hỏi khách biển số hoặc số chỗ.",
+        ),
+      },
+    ],
+  },
+  "cancel:no_vehicle": {
+    id: "cancel:no_vehicle",
+    title: t("The email does not say which vehicle", "Email không nói rõ xe nào"),
+    why: t(
+      "It names neither the plate parked now, the space number nor the vehicle owner.",
+      "Email không có biển số đang đỗ, số chỗ hay tên chủ xe.",
+    ),
+    target: "Vehicle whose space ends",
+    steps: [
+      {
+        where: "dropdown",
+        label: t("Vehicle whose space ends", "Xe kết thúc chỗ đỗ"),
+        text: t(
+          "If you know the vehicle, choose it in this list.",
+          "Nếu biết xe nào, hãy chọn trong danh sách này.",
+        ),
+      },
+      {
+        where: "email",
+        label: t("Otherwise ask", "Nếu không, hỏi lại"),
+        text: t(
+          "Do nothing here. The reply asks the customer for the plate or the space number.",
+          "Không cần làm gì ở đây. Thư trả lời sẽ hỏi khách biển số hoặc số chỗ.",
+        ),
+      },
+    ],
+  },
+  "warn:no_space_held": {
+    id: "warn:no_space_held",
+    title: t("The plate in the email holds no space", "Biển số trong email không có chỗ đỗ"),
+    why: t(
+      "The vehicle is in Directory, but it has no current allocation to change.",
+      "Xe có trong Danh bạ nhưng hiện không có chỗ đỗ nào để thay đổi.",
+    ),
+    steps: [
+      {
+        where: "dropdown",
+        label: t("Choose the vehicle", "Chọn xe"),
+        text: t(
+          "If you know which of the company's vehicles the customer means, choose it in the list.",
+          "Nếu biết khách muốn nói xe nào của công ty, hãy chọn trong danh sách.",
+        ),
+      },
+      {
+        where: "email",
+        label: t("Otherwise ask", "Nếu không, hỏi lại"),
+        text: t(
+          "The reply tells the customer and asks for the plate that holds the space. Send it.",
+          "Thư trả lời đã báo khách và hỏi biển số đang giữ chỗ. Hãy gửi đi.",
+        ),
+      },
+    ],
+  },
+  "adjust:no_date": {
+    id: "adjust:no_date",
+    title: t("Effective date missing", "Thiếu ngày hiệu lực"),
+    why: t(
+      "The email does not say from which day the vehicle moves to the new space.",
+      "Email không nói xe chuyển sang chỗ mới từ ngày nào.",
+    ),
+    target: "Effective date",
+    steps: [
+      {
+        where: "date",
+        label: t("Effective date", "Ngày hiệu lực"),
+        text: t(
+          "If the customer told you the day, enter it here. The free spaces then load.",
+          "Nếu khách đã báo ngày, hãy nhập vào đây. Danh sách chỗ trống sẽ hiện ra.",
+        ),
+      },
+      {
+        where: "email",
+        label: t("Otherwise ask", "Nếu không, hỏi lại"),
+        text: t(
+          "The reply asks the customer for the start date. Send it.",
+          "Thư trả lời đã hỏi khách ngày bắt đầu. Hãy gửi đi.",
+        ),
+      },
+    ],
+  },
+  "adjust:no_free_space": {
+    id: "adjust:no_free_space",
+    title: t("No space of the new type is free", "Không còn chỗ trống loại mới"),
+    why: t(
+      "Every space of that type is taken from the effective date.",
+      "Mọi chỗ loại đó đều đã có người từ ngày hiệu lực.",
+    ),
+    target: "Effective date",
+    steps: [
+      {
+        where: "date",
+        label: t("Try a later date", "Thử ngày muộn hơn"),
+        text: t(
+          "A space may free up later. Agree the date with the customer first.",
+          "Có thể sẽ có chỗ trống sau. Hãy thống nhất ngày với khách trước.",
+        ),
+      },
+      {
+        where: "button",
+        label: t("Join the queue", "Vào danh sách chờ"),
+        text: t(
+          "Or put the customer in the queue. They keep the current space until one is free.",
+          "Hoặc đưa khách vào danh sách chờ. Khách giữ chỗ hiện tại đến khi có chỗ trống.",
+        ),
+      },
+    ],
+  },
+  "adjust:new_vehicle": {
+    id: "adjust:new_vehicle",
+    title: t("No vehicle of the new type", "Chưa có xe loại mới"),
+    why: t(
+      "A car moves onto a car space only. The holder has no vehicle of the new type in Directory.",
+      "Ô tô chỉ đỗ ở chỗ ô tô. Chủ xe chưa có xe loại mới trong Danh bạ.",
+    ),
+    target: "New vehicle plate",
+    steps: [
+      {
+        where: "input",
+        label: t("Plate and model", "Biển số và dòng xe"),
+        text: t(
+          "Enter the new vehicle's plate and make and model. Approving adds it to Directory.",
+          "Nhập biển số, hãng và dòng xe mới. Khi duyệt, xe được thêm vào Danh bạ.",
+        ),
+      },
+      {
+        where: "email",
+        label: t("Not in the email? Ask", "Email không có? Hỏi lại"),
+        text: t(
+          "The reply asks the customer for the plate and the make and model. Send it.",
+          "Thư trả lời đã hỏi khách biển số, hãng và dòng xe. Hãy gửi đi.",
+        ),
+      },
+    ],
+  },
+  "cancel:no_end_date": {
+    id: "cancel:no_end_date",
+    title: t("Last day of use missing", "Thiếu ngày sử dụng cuối"),
+    why: t(
+      "A cancel needs the last day the vehicle parks. The email does not give it.",
+      "Hủy chỗ cần ngày cuối xe còn đỗ. Email không có ngày này.",
+    ),
+    target: "Last day of use",
+    steps: [
+      {
+        where: "date",
+        label: t("Last day of use", "Ngày sử dụng cuối"),
+        text: t(
+          "If the customer told you the day, enter it here.",
+          "Nếu khách đã báo ngày, hãy nhập vào đây.",
+        ),
+      },
+      {
+        where: "email",
+        label: t("Otherwise ask", "Nếu không, hỏi lại"),
+        text: t(
+          "The reply asks the customer for the last day. Send it.",
+          "Thư trả lời đã hỏi khách ngày cuối. Hãy gửi đi.",
+        ),
+      },
+    ],
+  },
+  "cancel:past_end": {
+    id: "cancel:past_end",
+    title: t("The last day of use has passed", "Ngày sử dụng cuối đã qua"),
+    why: t(
+      "A last day in the past changes fees already charged, so it needs a reason.",
+      "Ngày cuối trong quá khứ làm thay đổi phí đã tính, nên cần lý do.",
+    ),
+    target: "Reason for a past last day",
+    steps: [
+      {
+        where: "input",
+        label: t("Give a reason", "Nhập lý do"),
+        text: t(
+          "Write why the space ends on a past day, for example the customer left last week.",
+          "Ghi lý do chỗ đỗ kết thúc vào ngày đã qua, ví dụ khách đã rời đi tuần trước.",
+        ),
+      },
+      {
+        where: "date",
+        label: t("Or change the day", "Hoặc đổi ngày"),
+        text: t(
+          "If the day is a mistake, pick today or a later day.",
+          "Nếu ngày bị nhầm, hãy chọn hôm nay hoặc ngày sau.",
+        ),
+      },
+    ],
+  },
+  "cancel:refused": {
+    id: "cancel:refused",
+    title: t("This cancel cannot be saved", "Không thể lưu việc hủy này"),
+    why: t(
+      "The check refused the vehicle or the last day. The message says why.",
+      "Hệ thống từ chối xe hoặc ngày cuối. Thông báo nêu lý do.",
+    ),
+    target: "Last day of use",
+    steps: [
+      {
+        where: "date",
+        label: t("Change the day", "Đổi ngày"),
+        text: t(
+          "A last day before the space starts is refused. Pick a day within the allocation.",
+          "Ngày cuối trước ngày bắt đầu sẽ bị từ chối. Hãy chọn ngày trong thời gian đăng ký.",
+        ),
+      },
+      {
+        where: "dropdown",
+        label: t("Or another vehicle", "Hoặc xe khác"),
+        text: t(
+          "Check the vehicle is the company's and still holds the space.",
+          "Kiểm tra xe thuộc công ty và vẫn đang giữ chỗ.",
+        ),
+      },
+    ],
+  },
   "warn:duplicate_plates": {
     id: "warn:duplicate_plates",
     title: t("Same plate on two vehicles", "Hai xe cùng một biển số"),
@@ -546,6 +789,12 @@ const KEYWORDS: Record<string, string[]> = {
   "sender:block": ["sender", "not a member", "nguoi gui", "quyen"],
   "warn:no_vehicle": ["does not say which", "vehicle to replace", "xe can thay", "khong noi ro"],
   "warn:duplicate_plates": ["same plate", "duplicate", "trung bien", "hai xe cung"],
+  "warn:no_space_held": ["holds no space", "no allocation", "khong co cho do"],
+  "adjust:no_date": ["effective date", "ngay hieu luc"],
+  "adjust:no_free_space": ["join the queue", "new type", "cho trong loai moi"],
+  "adjust:new_vehicle": ["new vehicle", "no car", "no scooter", "xe loai moi"],
+  "cancel:no_end_date": ["last day", "ngay cuoi", "ngay su dung cuoi"],
+  "cancel:past_end": ["has passed", "past day", "da qua"],
 };
 
 function plain(text: string): string {
