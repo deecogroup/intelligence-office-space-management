@@ -4,9 +4,9 @@ Each test is one Given/When/Then of the issue's test scenarios, or one of its ru
 run on SQLite and, with TEST_DATABASE_URL, on PostgreSQL. The database constraints
 (exclusion on the vehicle history, row-level security) are in `test_vehicle_change_db.py`.
 
-Seed (BeBee): Giang (member of Acme) holds S1-01 since 1 May 2026 with scooter 59-B1 234.56
-and card 0004; Anh (administrator of Acme) holds C1-01 with a car and card 0001; Khánh
-changed vehicle on S1-03 on 1 Nov and kept card 0007; cards 0009-0012 are in stock.
+Seed (BeBee): Giang (member of Acme) holds S1-001 since 1 May 2026 with scooter 59-B1 234.56
+and card 0004; Anh (administrator of Acme) holds C1-001 with a car and card 0001; Khánh
+changed vehicle on S1-003 on 1 Nov and kept card 0007; cards 0009-0012 are in stock.
 """
 
 import uuid
@@ -140,7 +140,7 @@ def test_same_allocation_continues_with_the_new_vehicle(seeded: TestClient) -> N
     ]
     assert get(seeded, f"allocations/{S1_01}/vehicles").json() == body["history"]
     # The list of parked vehicles shows the new one, once, on the same space.
-    rows = [r for r in get(seeded, "vehicles").json() if r["space_number"] == "S1-01"]
+    rows = [r for r in get(seeded, "vehicles").json() if r["space_number"] == "S1-001"]
     assert [(r["allocation_id"], r["plate"]) for r in rows] == [(S1_01, "59-K1 777.88")]
 
 
@@ -195,7 +195,7 @@ def test_replace_locks_the_old_card_and_issues_one_from_stock(seeded: TestClient
     assert body["kept_card"] is None
     assert mismatched_cards(seeded) == []
     # The space shows its current card only, not the locked one.
-    rows = [r for r in get(seeded, "vehicles").json() if r["space_number"] == "S1-01"]
+    rows = [r for r in get(seeded, "vehicles").json() if r["space_number"] == "S1-001"]
     assert [(r["card_code"], r["card_status"]) for r in rows] == [("0009", "active")]
     # The old plate still finds the old card.
     assert "0004" in [c["code"] for c in get(seeded, "cards", search=OLD_PLATE).json()]
@@ -311,7 +311,7 @@ def test_a_vehicle_on_another_active_allocation_is_refused(seeded: TestClient) -
         )
     response = change(seeded, S1_01, second)
     assert response.status_code == 409
-    assert "S2-01" in response.json()["detail"]
+    assert "S2-001" in response.json()["detail"]
 
 
 def test_the_current_vehicle_or_an_unknown_one_is_refused(seeded: TestClient) -> None:
@@ -582,7 +582,7 @@ def test_the_old_vehicle_keeps_its_days_on_the_old_space(seeded: TestClient) -> 
             ),
             "staff",
         )
-    assert created.space_number == "S2-01"
+    assert created.space_number == "S2-001"
 
 
 # The history follows the allocation's dates.
@@ -619,7 +619,7 @@ def test_voiding_frees_every_plate_of_the_allocation(seeded: TestClient) -> None
     )
     assert voided.status_code == 204
     assert get(seeded, f"allocations/{S1_01}/vehicles").json() == []
-    # Both scooters can hold S1-01 again from today.
+    # Both scooters can hold S1-001 again from today.
     with Session(seeded.app.state.engine) as session:
         set_tenant(session, BEBEE)
         again = create_allocation(
@@ -696,11 +696,11 @@ def test_confirmation_drafts_in_both_languages(seeded: TestClient) -> None:
     vi, en = body["drafts"]  # Giang's company has no language: Vietnamese first
     assert (vi["language"], en["language"]) == ("vi", "en")
     day = tenant_today().strftime("%d/%m/%Y")
-    assert vi["subject"] == "Xác nhận đổi xe cho chỗ S1-01"
+    assert vi["subject"] == "Xác nhận đổi xe cho chỗ S1-001"
     for text in ("Đặng Hoàng Giang", day, "59-K1 777.88 (Honda Lead)", OLD_PLATE, "0004"):
         assert text in vi["body"]
     assert "không thay đổi" in vi["body"]
-    assert en["subject"] == "Vehicle change confirmed for space S1-01"
+    assert en["subject"] == "Vehicle change confirmed for space S1-001"
     replaced = "59-K1 777.88 (Honda Lead) (owner: Đặng Hoàng Giang) replaces vehicle 59-B1 234.56"
     assert replaced in en["body"]
     assert "does not change" in en["body"]

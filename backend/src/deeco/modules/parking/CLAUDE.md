@@ -13,6 +13,8 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   `source_request_id` and `card_action` in 0043),
   `parking_waitlist_entries` (0021 with US-11; US-08 adds the plate and the one-entry
   indexes in 0023), `parking_space_holds` and `parking_settings` (0027, US-09).
+  0044 (DC-98): `parking_zones.next_space_number`, `parking_spaces.legacy_number`; drops
+  `parking_zones.capacity_only` (0033).
 - Zones, spaces and usage (US-21 #62, Vy; Admin > Parking spaces and Parking usage):
   `list_zones` counts each zone's spaces on a day (held, free by the `check_availability`
   rule, booked from a later day, disabled); `list_spaces` / `get_space` give today's holder
@@ -20,43 +22,54 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   registration as `booked`, since its card is issued on approval. `list_spaces` and `list_cards` take
   `company_id` (Ops Hub's company picker): spaces that company holds on the day, cards its
   vehicles hold. `add_zone` (DC-70, `POST /parking/zones`)
-  adds an empty, active zone for one vehicle type and refuses a name the tenant already has
-  (case-insensitive; the name is trimmed, inner spaces collapsed). `update_zone` (`PATCH`)
+  adds an active zone for one vehicle type with its number of places (1 to
+  `MAX_ZONE_PLACES`), its spaces `<zone>-001`... made at once and each offered to the
+  queue; the name follows `ZONE_PREFIX` and is saved in capitals (DC-98, below), and a
+  name the tenant already has is refused (case-insensitive). `update_zone` (`PATCH`)
   renames a zone any time but changes its vehicle type only while it has no spaces;
   `delete_zone` (`DELETE`, 204) deletes a zone while every space is free (no registration
   runs or starts later, no waitlist hold). Without history (no registration ever, voided
   included, nor hold) the zone and spaces go; with history the spaces are blocked and the zone
   turns `inactive`, renamed "<name> (deleted dd/mm/yyyy)": hidden from `list_zones`,
   `list_spaces` and every zone lookup, kept for registrations and billing. Both
-  lock the zone row so a space added at the same moment waits. `add_space` refuses a number the zone already
-  has (case-insensitive). `disable_space` needs a reason and is refused while a registration
-  runs on the space or starts later; it locks the space row like `create_allocation`, and
-  `update_allocation` refuses to stretch a registration onto a disabled space.
-  `get_usage_by_day` reads one day (the spec's `from, to, zone_id` is not needed by the
-  page); its plates are each registration's current vehicle.
-- Many spaces at once (DC-70, `feature/DC-70.bulk-spaces`): `add_space_range`
-  (`POST /parking/spaces/range`, `zone_id`, `first`, `last`; `space_range_numbers` uses the
-  card-range rule, at most 500) skips numbers the zone has and offers each new space to the
-  queue. `disable_spaces`, `enable_spaces`, `delete_spaces` (`POST /parking/spaces/bulk-*`)
-  share `_disable`, `_enable`, `_delete_space` with the single actions through
-  `_bulk_spaces`: one transaction, rows locked in id order, each refused space left as it
-  was and listed with the reason. `_delete_space` removes only a space that never had a
-  registration (voided included) or a hold; one with history is blocked instead.
-  `create_allocation` without `space_id` takes `_first_free_space` (the `check_availability`
-  order, within `zone_id` when given); `update_allocation` takes `zone_id` the same way.
-  Capacity-only zones (0033 `parking_zones.capacity_only`): staff give a number of places
-  (`ZoneCreate`/`ZoneUpdate.capacity`); `_set_capacity` keeps one numbered space per place
-  (001, 002...): growing re-enables spaces blocked with `CAPACITY_REASON` first, then adds;
-  shrinking removes free spaces from the top (deleted without history, else blocked) and is
-  refused when fewer are free, so no registration, booking or hold moves. Everything else
-  (overlap, holds, waitlist, billing) still works per space.
+  lock the zone row. `get_usage_by_day` reads one day (the spec's `from, to, zone_id` is not
+  needed by the page); its plates are each registration's current vehicle.
+- Zones only, numbers by code (DC-98, decisions in `docs/decisions/DC-98-zone-only-spaces.md`;
+  migration 0044): staff manage zones and their number of places, never single spaces. The
+  zone name is the number prefix (`ZONE_PREFIX`, `zone_prefix_problem` in `schemas.py`:
+  letters without accents, digits and single `-`, at least one letter, at most 12
+  characters, saved in capitals). A space number is `space_number(zone, n)` = `B1-001`
+  (3 digits, more past 999); `parking_zones.next_space_number` is the zone's counter, read
+  and raised only by `_set_capacity` under the zone row lock, so a number is never given
+  twice. `add_zone` (`ZoneCreate.capacity` required, 1 to 500) makes the places;
+  `update_zone` renames a zone and its spaces in one transaction (`_renumber_spaces`, one
+  zone audit entry with `spaces_renumbered`), changes the type only while the zone has no
+  spaces, and sets `capacity` (0 to 500) through `_set_capacity`: growing puts back the
+  zone's disabled spaces first (lowest number first, any reason: a capacity cut, or a staff
+  block from before DC-98), then adds numbers from the counter, each offered to the queue
+  unless `offer=False` (the import); shrinking removes free spaces from the highest number
+  (deleted without history, else blocked with `CAPACITY_REASON`) and is refused when too
+  few are free. `ZoneRead.places` is the active space count. Spaces are read only: no route
+  adds, blocks, unblocks or deletes one; `_disable`, `_enable`, `_delete_space` and
+  `_in_use_reason` serve `_set_capacity` and `delete_zone`. `parking_spaces.legacy_number`
+  keeps the number from before 0044, which `list_spaces` search also matches.
+- Picking a space (DC-98): `first_free_space` (public) is the one rule: the first free space
+  by `check_availability` order, within `zone_id`, leaving out `exclude`, the space held for
+  `for_entry_id` or `for_request_id` first; it returns a `SpaceCandidate` or raises
+  `ConflictError`. `free_space_counts` (`GET /parking/zones/free`) gives each zone of a type
+  with its free count from a day, for the zone pickers. `create_allocation` takes
+  `zone_id` (or nothing); `space_id` stays for callers that fixed the space already
+  (Channels' approval, whose reply names it, and the import). `update_allocation` moves a
+  registration only by `zone_id` (its own zone: no move). `swap_allocation` takes the space
+  held for the holder's swap entry (in the zone picked, if any), else `first_free_space`;
+  `SwapPreview.zones` feeds its picker.
 - Correct a registration (DC-70, Admin > Registration "Edit"; staff also add one by hand
   with `POST /parking/allocations`): `update_allocation` (`PATCH`) takes `vehicle_id`,
-  `space_id` and `card_code` besides the dates. Owner and company always follow the vehicle
+  `zone_id` and `card_code` besides the dates. Owner and company always follow the vehicle
   (from Directory), and the new company's lease limit is checked. The vehicle is corrected
   only while the allocation has one history row (after a US-10 change use Change vehicle);
-  its cards move with it. A space move stays within the vehicle type and needs the space
-  active, free and not held for the dates. `_correct_card` returns a wrongly typed active card
+  its cards move with it. A zone move stays within the vehicle type and takes the zone's
+  first free space. `_correct_card` returns a wrongly typed active card
   to stock (`return_to_stock`, no fee, unlike `replace_card`) and issues the new code; an
   empty code only takes the card back. All in one transaction.
 - Change vehicle (US-10): `change_vehicle` swaps the vehicle inside the same allocation from
@@ -105,15 +118,22 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   `process_ended_allocations`, US-09) locks the card and offers the space to the queue.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `seed.py`, `daily.py`,
   `sheets.py`.
-- Data import (#79, Vy): `sheets.py` checks and loads the Parking spaces sheet for
-  `imports`. A zone or space that is not saved is added (`_add_zone`, `_add_space`: flush
-  only, no offer, no commit), and a holder plate gets a registration through
-  `create_allocation(commit=False, card_issued_on=...)` with the usual overlap, hold and
-  lease checks (the start may be in the past; the card's warranty counts from the day the
-  building gave it). Each row is one savepoint; `offer_new_spaces` offers the new free
-  spaces to the queue after the zone's commit. `_flush` keeps a clash inside a savepoint to
-  that savepoint (the session stays usable); outside one it rolls back and re-raises as
-  before.
+- Data import (#79, Vy; by zone since DC-98): `sheets.py` checks and loads the Parking
+  spaces sheet for `imports`. No space number: Places is the zone's total (once per zone;
+  without it a new zone gets one place per row, a saved zone keeps its places). A new zone
+  is added with `service._add_zone` (name in capitals, prefix rule checked with the rows); a
+  saved one is locked `FOR UPDATE`. Each holder plate gets a registration on the zone's
+  next free place (`first_free_space`, leaving out the places earlier rows took; when none
+  is free the zone grows by one through `_set_capacity(offer=False)`) through
+  `create_allocation(commit=False, card_issued_on=...)` with the usual vehicle and lease
+  checks (the start may be in the past; the card's warranty counts from the day the building
+  gave it). Then the zone gets its Places (`_set_capacity(offer=False)`; a smaller one is
+  refused when too few places are free, an error on the Places row). Matched = same vehicle,
+  zone and start date. Each step is one savepoint; `offer_new_spaces` offers the places added
+  and still free to the queue after the zone's commit. A file's old Space number column is
+  ignored with one sheet warning (`RetiredColumn`). `_flush` keeps a clash inside a
+  savepoint to that savepoint (the session stays usable); outside one it rolls back and
+  re-raises as before.
 - Lease limit: `_check_space_limit` refuses an allocation past the company's limit;
   `company_space_use` (read only, `SpaceUse`) gives the same count for Channels' free-space
   check, draft and approval screen. Both use `_space_use`, so they cannot disagree.
@@ -153,12 +173,13 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   becomes `offered` and keeps its place. The hold runs to the end of the
   `offer_hold_days`-th day (`parking_settings`, 3 by default, `GET`/`PUT /parking/settings`).
   It is called when an allocation's end is processed (`_process_ended`, from the day after
-  the end), an allocation is voided, a space is added or unblocked, and a hold is declined,
+  the end), an allocation is voided, a zone grows (a place added or put back), and a hold
+  is declined,
   expires or is released. An active hold (`offered`/`confirmed`) keeps the space out of
   `check_availability` except for `for_entry_id`. `create_allocation` takes a held space
   only for the entry's own request, and `swap_allocation` only for its swap entry; both
-  convert the hold. `disable_space` and stretching an allocation onto the held period are
-  refused. `confirm_hold` (staff press "They accepted") stops the expiry. `decline_hold`
+  convert the hold. Taking the space away (a zone shrinking) and stretching an allocation
+  onto the held period are refused. `confirm_hold` (staff press "They accepted") stops the expiry. `decline_hold`
   ("Offer to next in line now") and `expire_holds` end the entry as `declined`/`expired`
   and offer the next. An entry leaving another way releases its hold. `on_hold_changed`
   tells listeners (channels emails) after each commit. `daily.run_once`

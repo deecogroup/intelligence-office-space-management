@@ -18,6 +18,7 @@ from deeco.modules.parking.schemas import (
     VehicleChangeRead,
     VehicleSummary,
     WaitlistEntryRead,
+    ZoneFree,
 )
 
 Direction = Literal["in", "out"]
@@ -703,9 +704,14 @@ class ApprovalProposal(BaseModel):
     earliest_start_date: date
     first_month: MonthBasis
     free_count: int
-    spaces: list[SpaceCandidate]
+    # DC-98: staff pick a zone (None: any zone), never a space. `zones` lists the zones of
+    # the vehicle's type with their free count; `space` is the space code took there (held
+    # for this request or its waitlist entry first, else the first free one), which the
+    # reply names and the approve call sends back as `space_id`.
+    zones: list[ZoneFree] = Field(default_factory=list)
+    zone_id: uuid.UUID | None = None
+    space: SpaceCandidate | None = None
     space_id: uuid.UUID | None
-    space_taken: bool
     cards_in_stock: int
     card_code: str | None
     # `stock`: the next card in stock; `staff`: typed by staff (taken from stock or added).
@@ -728,7 +734,8 @@ class ApprovalAllLineChoice(BaseModel):
     index: int = Field(ge=0)
     vehicle_id: uuid.UUID | None = None
     new_vehicle_type: Literal["car", "scooter"] | None = None
-    space_id: uuid.UUID | None = None
+    # DC-98: the zone picked for this vehicle; None for any zone.
+    zone_id: uuid.UUID | None = None
     card_code: str | None = Field(default=None, max_length=40)
 
 

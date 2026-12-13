@@ -61,7 +61,10 @@ def build_templates() -> dict[str, bytes]:
             "Vehicle list", "Members' vehicles", "Vehicles", (VEHICLES,)
         ),
         "parking-space-list-template.xlsx": _directory_template(
-            "Parking space list", "Spaces and who holds them", "Parking spaces", (SPACES,)
+            "Parking space list",
+            "Zones, their places and who holds them",
+            "Parking spaces",
+            (SPACES,),
         ),
         "monthly-parking-list-template.xlsx": _monthly_template(),
     }
@@ -93,14 +96,19 @@ _SHEET_NOTES = {
         "an error.",
     ],
     "spaces": [
-        "One row per space. A saved space (same zone and number) is matched; a zone that is "
-        "not saved yet is added with the Vehicle type of its rows.",
-        "A Holder plate also registers the space to that vehicle from the Start date, with the "
-        "card if one is given; the space still loads if the registration cannot. A row "
-        "without a holder is a free space, offered to customers on the waitlist after loading.",
-        "The registration follows the usual rules: no other registration on the space or the "
-        "vehicle on those dates, and within the company's space limit. Loading never ends, "
-        "moves or changes a saved registration.",
+        "One row per holder or free place of a zone. There is no space number: code numbers "
+        "the spaces (B1-001, B1-002...). Places gives the zone's number of places, on any one "
+        "of its rows; without it a new zone gets one place per row and a saved zone keeps its "
+        "places. A zone that is not saved yet is added with the Vehicle type of its rows.",
+        "A Holder plate registers the zone's next free place to that vehicle from the Start "
+        "date, with the card if one is given. When the holders need more free places than the "
+        "zone has, it grows, with a warning. The same vehicle, zone and start date as a saved "
+        "registration is matched. Places left free are offered to customers on the waitlist "
+        "after loading.",
+        "The registration follows the usual rules: no other registration for the vehicle on "
+        "those dates, and within the company's space limit. A smaller Places takes free places "
+        "away from the highest number, and is refused when too few are free. Loading never "
+        "ends, moves or changes a saved registration.",
     ],
 }
 

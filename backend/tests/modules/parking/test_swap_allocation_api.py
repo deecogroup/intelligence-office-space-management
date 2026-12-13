@@ -5,9 +5,9 @@ the decisions in docs/decisions/DC-52-us-11-adjust-space.md. They run on SQLite 
 TEST_DATABASE_URL, on PostgreSQL.
 
 Seed (BeBee):
-- Anh (administrator of Acme) holds C1-01 with car 51A-123.45 since 1 Jun 2026, card 0001.
-- Acme may hold 3 scooter spaces and holds 2 (S1-01, S1-04); Lotus may hold 2 and holds 2.
-- S1 is full; with `free_spaces=True` zones C2 and S2 add free spaces (S2-01, S2-02 ...).
+- Anh (administrator of Acme) holds C1-001 with car 51A-123.45 since 1 Jun 2026, card 0001.
+- Acme may hold 3 scooter spaces and holds 2 (S1-001, S1-004); Lotus may hold 2 and holds 2.
+- S1 is full; with `free_spaces=True` zones C2 and S2 add free spaces (S2-001, S2-002 ...).
 - Cards 0009 to 0012 are in stock.
 """
 
@@ -37,7 +37,7 @@ def sid(key: str) -> str:
     return str(parking_seed.seed_id(BEBEE, key))
 
 
-C1_01 = sid("allocation:c1-01")  # Anh's car allocation on C1-01
+C1_01 = sid("allocation:c1-01")  # Anh's car allocation on C1-001
 ANH_CAR = sid("vehicle:car-anh")
 
 
@@ -83,7 +83,6 @@ def swap(client: TestClient, allocation_id: str, vehicle_id: str, **body):
     payload = {
         "new_vehicle_type": "scooter",
         "new_vehicle_id": vehicle_id,
-        "space_id": sid("space:S2-01"),
         "effective_date": str(SOON),
         **body,
     }
@@ -128,7 +127,9 @@ def test_a_free_space_of_the_new_type_is_found(seeded_free: TestClient) -> None:
     assert shown.status_code == 200, shown.text
     body = shown.json()
     assert body["availability"]["free_count"] == 15
-    assert body["availability"]["candidates"][0]["number"] == "S2-01"
+    assert body["availability"]["candidates"][0]["number"] == "S2-001"
+    # DC-98: the zone picker, each zone of the new type with its free spaces.
+    assert [(z["zone_name"], z["free_count"]) for z in body["zones"]] == [("S1", 0), ("S2", 15)]
     assert body["limit_reason"] is None
     assert (body["current_card"], body["in_stock"]) == ("0001", 4)
     assert body["waiting"] is None
@@ -141,7 +142,7 @@ def test_swap_ends_the_car_allocation_and_starts_the_scooter_one(seeded_free: Te
     old, new = response.json()["old_allocation"], response.json()["new_allocation"]
     assert (old["end_reason"], old["end_date"]) == ("swapped", str(SOON - timedelta(days=1)))
     assert (new["start_date"], new["end_date"]) == (str(SOON), None)
-    assert (new["space_number"], new["vehicle_type"]) == ("S2-01", "scooter")
+    assert (new["space_number"], new["vehicle_type"]) == ("S2-001", "scooter")
     # Decision 1: the scooter parks on the scooter space, not the car.
     assert new["vehicle_id"] == scooter and new["plate"] == "59-K1 777.88"
     assert old["vehicle_id"] == ANH_CAR
@@ -169,7 +170,7 @@ def test_kept_card_moves_to_the_new_space_and_vehicle_with_its_history(
 def test_drafts_come_in_both_languages(seeded_free: TestClient) -> None:
     drafts = swap(seeded_free, C1_01, add_vehicle(seeded_free)).json()["drafts"]
     assert [d["language"] for d in drafts] == ["vi", "en"]
-    assert "S2-01" in drafts[0]["body"] and "S2-01" in drafts[1]["body"]
+    assert "S2-001" in drafts[0]["body"] and "S2-001" in drafts[1]["body"]
 
 
 # Scenario 3 (as far as it goes without US-09): after the swap, the car space is free for the
@@ -183,7 +184,7 @@ def test_the_old_space_is_free_from_the_effective_date(seeded_free: TestClient) 
         params={"vehicle_type": "car", "start_date": str(SOON), "limit": 50},
         headers=HEADERS,
     ).json()
-    assert "C1-01" in [c["number"] for c in free["candidates"]]
+    assert "C1-001" in [c["number"] for c in free["candidates"]]
 
 
 # Scenario 2 (AC 3): no scooter space: the customer keeps the car space and is #N in the
@@ -237,7 +238,7 @@ def test_a_withdrawn_request_leaves_the_queue_and_keeps_the_space(seeded: TestCl
     assert preview(seeded, C1_01).json()["waiting"] is None
     rows = seeded.get(f"{API}/vehicles", headers=HEADERS).json()
     c1 = next(r for r in rows if r["allocation_id"] == C1_01)
-    assert (c1["space_number"], c1["end_date"], c1["card_code"]) == ("C1-01", None, "0001")
+    assert (c1["space_number"], c1["end_date"], c1["card_code"]) == ("C1-001", None, "0001")
 
 
 def test_withdrawing_needs_a_reason(seeded: TestClient) -> None:
@@ -266,15 +267,26 @@ def test_the_new_vehicle_must_be_the_holders_of_the_new_type(
     assert reason in response.json()["detail"]
 
 
-def test_a_space_of_another_type_is_refused(seeded_free: TestClient) -> None:
-    response = swap(seeded_free, C1_01, add_vehicle(seeded_free), space_id=sid("space:C2-01"))
+def test_code_takes_the_first_free_space_of_the_zone_picked(seeded_free: TestClient) -> None:
+    # DC-98: staff pick a zone (or none), never a space.
+    scooter = add_vehicle(seeded_free)
+    by_space = swap(seeded_free, C1_01, scooter, space_id=sid("space:S2-02"))
+    assert by_space.status_code == 422
+    response = swap(seeded_free, C1_01, scooter, zone_id=sid("zone:S2"))
+    assert response.status_code == 201, response.text
+    assert response.json()["new_allocation"]["space_number"] == "S2-001"
+
+
+def test_a_zone_of_another_type_is_refused(seeded_free: TestClient) -> None:
+    response = swap(seeded_free, C1_01, add_vehicle(seeded_free), zone_id=sid("zone:C2"))
     assert response.status_code == 422
     assert "dành cho ô tô" in response.json()["detail"]
 
 
-def test_a_taken_space_is_refused(seeded: TestClient) -> None:
-    response = swap(seeded, C1_01, add_vehicle(seeded), space_id=sid("space:S1-01"))
+def test_a_full_zone_is_refused(seeded: TestClient) -> None:
+    response = swap(seeded, C1_01, add_vehicle(seeded), zone_id=sid("zone:S1"))
     assert response.status_code == 409
+    assert "trong khu S1" in response.json()["detail"]
 
 
 def test_the_company_lease_limit_applies(seeded_free: TestClient) -> None:
@@ -341,12 +353,10 @@ def test_unknown_allocation_or_vehicle(seeded_free: TestClient) -> None:
     assert waitlist(seeded_free, unknown).status_code == 404
 
 
-def confirmation(client: TestClient, allocation_id: str, space: str, **params):
-    params = {
-        "new_vehicle_type": "scooter",
-        "effective_date": str(SOON),
-        "space_id": sid(f"space:{space}"),
-    } | params
+def confirmation(client: TestClient, allocation_id: str, zone: str | None = None, **params):
+    params = {"new_vehicle_type": "scooter", "effective_date": str(SOON)} | params
+    if zone:
+        params["zone_id"] = sid(f"zone:{zone}")
     return client.get(
         f"{API}/allocations/{allocation_id}/swap/confirmation", params=params, headers=HEADERS
     )
@@ -355,14 +365,19 @@ def confirmation(client: TestClient, allocation_id: str, space: str, **params):
 def test_the_confirmation_shown_before_approving_is_the_one_the_swap_gives(
     seeded_free: TestClient,
 ) -> None:
-    shown = confirmation(seeded_free, C1_01, "S2-01")
+    # DC-98: no space is picked; the preview names the space the swap will take.
+    shown = confirmation(seeded_free, C1_01)
     assert shown.status_code == 200, shown.text
     assert {d["language"] for d in shown.json()} == {"vi", "en"}
-    assert "S2-01" in shown.json()[0]["body"]
+    assert "S2-001" in shown.json()[0]["body"]
     done = swap(seeded_free, C1_01, add_vehicle(seeded_free))
     assert done.status_code == 201, done.text
     assert shown.json() == done.json()["drafts"]
 
 
-def test_no_confirmation_for_a_space_of_another_type(seeded_free: TestClient) -> None:
-    assert confirmation(seeded_free, C1_01, "C2-01").status_code == 422
+def test_the_confirmation_follows_the_zone_picked(seeded_free: TestClient) -> None:
+    assert "S2-001" in confirmation(seeded_free, C1_01, "S2").json()[0]["body"]
+    # A zone of the other type has no space for a scooter.
+    assert confirmation(seeded_free, C1_01, "C2").status_code == 422
+    # A full zone: nothing to preview.
+    assert confirmation(seeded_free, C1_01, "S1").status_code == 409

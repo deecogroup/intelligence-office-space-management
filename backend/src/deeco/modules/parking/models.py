@@ -24,7 +24,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
-    false,
     func,
     text,
 )
@@ -72,6 +71,7 @@ class Zone(TenantRow, Base):
         CheckConstraint(_in("vehicle_type", VEHICLE_TYPES), name="vehicle_type"),
         CheckConstraint(_in("status", ZONE_STATUSES), name="status"),
         CheckConstraint("name = trim(name) AND name <> ''", name="name_trimmed"),
+        CheckConstraint("next_space_number >= 1", name="next_space_number"),
         Index(
             "uq_parking_zones_tenant_id_name", "tenant_id", func.lower(text("name")), unique=True
         ),
@@ -80,8 +80,9 @@ class Zone(TenantRow, Base):
     name: Mapped[str] = mapped_column(Text)
     vehicle_type: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="active")
-    # DC-70: managed by its number of places; the code keeps one numbered space per place.
-    capacity_only: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # DC-98: the number the zone's next new space takes (`<name>-<nnn>`); never given twice,
+    # even after its space is deleted. Read and raised only by `_set_capacity`.
+    next_space_number: Mapped[int] = mapped_column(Integer, server_default="1")
 
 
 class Space(TenantRow, Base):
@@ -112,6 +113,9 @@ class Space(TenantRow, Base):
     number: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="active")
     disabled_reason: Mapped[str | None] = mapped_column(Text)
+    # DC-98: the number before migration 0044 renumbered the space, so the Spaces page
+    # search still finds a number a customer quotes. NULL for spaces made since.
+    legacy_number: Mapped[str | None] = mapped_column(Text)
 
 
 class Allocation(TenantRow, Base):

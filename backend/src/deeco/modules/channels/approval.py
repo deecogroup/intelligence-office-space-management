@@ -5,7 +5,8 @@ Approve allocation screen (`frontend/ui-ux-design/ui-guide.md`, Approve allocati
 proposes everything on it, never the AI: the requester's vehicle matched by plate in
 Directory, the start date read from the email (or the earliest a card can be ready), the
 first free space from Parking and the next card in stock. Staff may pick another vehicle,
-space, date or card code and edit the confirmation before approving.
+zone (DC-98: never a space; code takes the zone's first free space), date or card code and
+edit the confirmation before approving.
 
 `approve` saves the allocation (Parking checks the space again; the database refuses a
 double allocation), issues the card and records the approval in one transaction, then
@@ -56,6 +57,7 @@ from deeco.modules.parking.schemas import (
     SpaceCandidate,
     SpaceUse,
     VehicleType,
+    ZoneFree,
 )
 
 NEW_SPACE = "new_space"
@@ -98,7 +100,7 @@ def proposal(
     request_id: uuid.UUID,
     *,
     vehicle_id: uuid.UUID | None = None,
-    space_id: uuid.UUID | None = None,
+    zone_id: uuid.UUID | None = None,
     start_date: date | None = None,
     card_code: str | None = None,
     new_vehicle_type: VehicleType | None = None,
@@ -110,7 +112,8 @@ def proposal(
     only. A plate that is in no company's vehicles yet is proposed as a new vehicle for the
     vehicle's owner (`owner_of`: the member with the owner's email in the request, or the
     sender when the email says the vehicle is theirs; `new_vehicle_type`: staff's car or
-    scooter for it). `vehicle_index` is one
+    scooter for it). `zone_id` is the zone staff picked (None: any zone); code takes the
+    space there (`parking.first_free_space`). `vehicle_index` is one
     vehicle of a request for several (default the first not approved yet);
     `taken_spaces` and `taken_cards` are what other vehicles of the same approval take."""
     request = _new_space_request(session, tenant_id, request_id)
@@ -185,30 +188,38 @@ def proposal(
     request_holds = request.hold.spaces if request.hold else []
     for_request_id = request.id if request_holds else None
 
-    spaces, free_count, chosen_space, space_taken = [], 0, None, False
+    # DC-98: staff pick a zone or none; code takes the space (the one held for this request
+    # or its waitlist entry first), leaving out the spaces other lines of the approval take.
+    zones: list[ZoneFree] = []
+    free_count, chosen_space, full_zone = 0, None, None
     if vehicle_type is not None:
-        found = parking.check_availability(
+        zones = parking.free_space_counts(
             session,
             tenant_id,
-            VehicleType(vehicle_type),
+            vehicle_type,
             start,
-            limit=parking.MAX_CANDIDATES,
             for_entry_id=entry_id,
             for_request_id=for_request_id,
         )
-        spaces, free_count = found.candidates, found.free_count
-        if space_id is not None:
-            chosen_space = next((c for c in spaces if c.space_id == space_id), None)
-            if chosen_space is None and not _is_free(
-                session, tenant_id, vehicle_type, start, space_id, entry_id, for_request_id
-            ):
-                space_taken = True
-        open_spaces = [c for c in spaces if c.space_id not in taken_spaces]
-        if chosen_space is None and not space_taken and open_spaces:
-            preferred = {h.space_id for h in request_holds if h.vehicle_type == vehicle_type}
-            if hold:
-                preferred.add(hold.space_id)
-            chosen_space = next((c for c in open_spaces if c.space_id in preferred), open_spaces[0])
+        free_count = sum(z.free_count for z in zones)
+        # A zone of another type (the vehicle changed) or deleted meanwhile means any zone.
+        picked = next((z for z in zones if z.zone_id == zone_id), None)
+        zone_id = picked.zone_id if picked else None
+        try:
+            chosen_space = parking.first_free_space(
+                session,
+                tenant_id,
+                vehicle_type,
+                start,
+                zone_id=zone_id,
+                exclude=taken_spaces,
+                for_entry_id=entry_id,
+                for_request_id=for_request_id,
+            )
+        except ConflictError:
+            full_zone = picked
+    else:
+        zone_id = None
 
     # Whose the vehicle is: Directory's owner of the vehicle picked, or the owner the
     # request names for a new one (None while unknown).
@@ -266,7 +277,7 @@ def proposal(
         earliest=earliest,
         free_count=free_count,
         chosen_space=chosen_space,
-        space_taken=space_taken,
+        full_zone=full_zone,
         code=code,
         stock=stock.in_stock,
     )
@@ -291,14 +302,6 @@ def proposal(
                 level="block",
                 text=f'The email\'s start date "{unsure.text}" could be {readings}. Wait for '
                 "the customer's answer to the draft, or pick the date they told you below.",
-            )
-        )
-    if chosen_space is not None and chosen_space.space_id in taken_spaces:
-        checks.append(
-            ApprovalCheck(
-                key="space_shared",
-                level="block",
-                text=f"Space {chosen_space.number} is picked for another vehicle too.",
             )
         )
     if typed and typed in taken_cards:
@@ -387,9 +390,10 @@ def proposal(
         earliest_start_date=earliest,
         first_month=parking.first_month_basis(start),
         free_count=free_count,
-        spaces=spaces,
-        space_id=space_id if space_taken else (chosen_space.space_id if chosen_space else None),
-        space_taken=space_taken,
+        zones=zones,
+        zone_id=zone_id,
+        space=chosen_space,
+        space_id=chosen_space.space_id if chosen_space else None,
         cards_in_stock=stock.in_stock,
         card_code=code,
         card_source=card_source,  # type: ignore[arg-type]
@@ -784,9 +788,8 @@ def _approved(
         earliest_start_date=earliest,
         first_month=parking.first_month_basis(allocation.start_date),
         free_count=0,
-        spaces=[space],
+        space=space,
         space_id=allocation.space_id,
-        space_taken=False,
         cards_in_stock=stock.in_stock,
         card_code=allocation.card_code,
         card_source="stock",
@@ -978,29 +981,6 @@ def _match_plate(
     return next((v for v in vehicles if v.id == found.id), None)
 
 
-def _is_free(
-    session: Session,
-    tenant_id: uuid.UUID,
-    vehicle_type: str,
-    start: date,
-    space_id: uuid.UUID,
-    entry_id: uuid.UUID | None = None,
-    request_id: uuid.UUID | None = None,
-) -> bool:
-    """Whether a space beyond the first candidates shown is still free (a space held for
-    the request's waitlist entry, or for the request itself, counts as free for it)."""
-    found = parking.check_availability(
-        session,
-        tenant_id,
-        VehicleType(vehicle_type),
-        start,
-        limit=500,
-        for_entry_id=entry_id,
-        for_request_id=request_id,
-    )
-    return any(c.space_id == space_id for c in found.candidates)
-
-
 def _checks(
     session: Session,
     tenant_id: uuid.UUID,
@@ -1017,7 +997,7 @@ def _checks(
     earliest: date,
     free_count: int,
     chosen_space: SpaceCandidate | None,
-    space_taken: bool,
+    full_zone: ZoneFree | None,
     code: str | None,
     stock: int,
 ) -> list[ApprovalCheck]:
@@ -1118,11 +1098,11 @@ def _checks(
             if to_create is not None
             else "Car or scooter is not known. Pick the vehicle first.",
         )
-    elif space_taken:
+    elif full_zone is not None and free_count > 0:
         add(
-            "space",
+            "zone_full",
             "block",
-            f"The space you picked is no longer free on {day}. Pick another free space.",
+            f"No free space in zone {full_zone.zone_name} from {day}. Pick another zone.",
         )
     elif chosen_space is None or free_count == 0:
         add(

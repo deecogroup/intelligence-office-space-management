@@ -352,19 +352,14 @@ export const GUIDES: Record<string, Guide> = {
     id: "space:block",
     title: t("No free space", "Không còn chỗ trống"),
     why: t(
-      "The chosen space is taken, or none is free from that date.",
-      "Chỗ đã chọn đã có người, hoặc không còn chỗ từ ngày đó.",
+      "No space of this type is free from that date, in any zone.",
+      "Không còn chỗ loại này từ ngày đó, ở khu nào cũng hết.",
     ),
     target: "Checks before approving",
     steps: [
       {
-        where: "dropdown",
-        label: t("Pick another space", "Chọn chỗ khác"),
-        text: t("Choose a different free space.", "Chọn một chỗ trống khác."),
-      },
-      {
         where: "date",
-        label: t("Or a later date", "Hoặc ngày muộn hơn"),
+        label: t("Pick a later date", "Chọn ngày muộn hơn"),
         text: t(
           "Try a later start date when a space frees up.",
           "Thử ngày bắt đầu muộn hơn khi có chỗ trống.",
@@ -376,6 +371,25 @@ export const GUIDES: Record<string, Guide> = {
         text: t(
           "Nothing free? Put the customer on the waitlist.",
           "Không còn chỗ? Đưa khách vào danh sách chờ.",
+        ),
+      },
+    ],
+  },
+  "zone_full:block": {
+    id: "zone_full:block",
+    title: t("Zone full", "Khu đã hết chỗ"),
+    why: t(
+      "The zone you picked has no free space from that date; other zones do.",
+      "Khu đã chọn không còn chỗ từ ngày đó; khu khác vẫn còn.",
+    ),
+    target: "Checks before approving",
+    steps: [
+      {
+        where: "dropdown",
+        label: t("Pick another zone", "Chọn khu khác"),
+        text: t(
+          "Choose Any zone, or a zone that shows free spaces. Code takes its first free space.",
+          "Chọn Any zone, hoặc khu còn chỗ trống. Hệ thống tự lấy chỗ trống đầu tiên.",
         ),
       },
     ],
@@ -526,6 +540,7 @@ const KEYWORDS: Record<string, string[]> = {
   "details:note": ["details missing", "still needed", "thieu thong tin"],
   "start_date:confirm": ["too soon", "qua gan", "register the card"],
   "space:block": ["no free space", "no space", "space taken", "waitlist", "het cho", "khong con cho", "danh sach cho"],
+  "zone_full:block": ["zone full", "zone is full", "another zone", "khu het cho", "khu khac"],
   "space_limit:block": ["lease", "limit", "han muc", "hop dong"],
   "card:block": ["card", "the xe", "ma the"],
   "sender:block": ["sender", "not a member", "nguoi gui", "quyen"],
@@ -588,7 +603,7 @@ export const FLOWS: Flow[] = [
     title: t("Approve a new space", "Duyệt chỗ đỗ xe mới"),
     steps: [
       { where: "email", label: t("Open the request", "Mở yêu cầu") },
-      { where: "dropdown", label: t("Pick vehicle and space", "Chọn xe và chỗ") },
+      { where: "dropdown", label: t("Pick vehicle and zone", "Chọn xe và khu") },
       { where: "input", label: t("Check the card", "Kiểm tra thẻ") },
       { where: "checkbox", label: t("Read the checks", "Xem các mục kiểm tra") },
       { where: "button", label: t("Approve", "Duyệt") },

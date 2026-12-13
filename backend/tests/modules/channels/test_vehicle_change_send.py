@@ -41,7 +41,7 @@ def mailbox(client: TestClient) -> FakeMailbox:
 
 @pytest.fixture
 def change_request(client: TestClient) -> tuple[str, str]:
-    """Giang's Change vehicle email (S1-01, card 0004) for a Honda Lead already added to
+    """Giang's Change vehicle email (S1-001, card 0004) for a Honda Lead already added to
     Directory: (request id, new vehicle id)."""
     engine = client.app.state.engine
     today = tenant_today()
@@ -142,7 +142,7 @@ def test_the_preview_shows_the_confirmation_before_approving(
     drafts = body["review"]["drafts"]
     assert [d["language"] for d in drafts] == ["vi", "en"]
     text = drafts[0]["body"]
-    assert "S1-01" in text and NEW_PLATE in text
+    assert "S1-001" in text and NEW_PLATE in text
     assert "0004" in text  # the card kept
     assert mailbox.sent == []
 
@@ -208,7 +208,7 @@ def test_a_failed_send_keeps_the_change_and_retry_only_sends(
 
 
 def test_a_space_the_request_is_not_about_is_refused(client, change_request, mailbox) -> None:
-    """Bình's C1-02 is not Giang's: refused, nothing saved or sent."""
+    """Bình's C1-002 is not Giang's: refused, nothing saved or sent."""
     request_id, _ = change_request
     body = proposal(client, request_id)
     before = changes(client)

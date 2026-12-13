@@ -117,7 +117,7 @@ SpaceStatus = Literal["active", "disabled"]
 
 
 class ZoneRead(BaseModel):
-    """A zone with its spaces counted on `on_date`. Capacity is the number of active spaces."""
+    """A zone with its spaces counted on `on_date`. Its places are its active spaces."""
 
     id: uuid.UUID
     name: str
@@ -133,8 +133,8 @@ class ZoneRead(BaseModel):
     # US-09: free spaces held for the first customer in the queue.
     offered_count: int = 0
     disabled_count: int
-    # DC-70: managed by its number of places; `space_count - disabled_count` is that number.
-    capacity_only: bool = False
+    # DC-98: the zone's number of places, its active spaces.
+    places: int
 
 
 class SpaceHolder(BaseModel):
@@ -160,6 +160,8 @@ class SpaceRead(BaseModel):
     zone_name: str
     vehicle_type: VehicleType
     number: str
+    # DC-98: the number before migration 0044 renumbered it; None for spaces made since.
+    legacy_number: str | None = None
     status: SpaceStatus
     disabled_reason: str | None
     # Who holds it on the day; None when nobody does.
@@ -197,65 +199,71 @@ EndReason = Literal["cancelled", "ended_by_staff", "swapped"]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 
 
-# A space number as signs and staff write it: letters without accents, digits, "-" and ".",
-# with at least one digit ("C1-06", "B2.14"). BeBee's real numbering is not known yet, so
-# the zone name is not required as a prefix.
-SPACE_NUMBER = re.compile(r"[A-Z0-9.-]*[0-9][A-Z0-9.-]*")
-SPACE_NUMBER_MAX = 20
+# DC-98: a zone's name is the prefix of its spaces' numbers (`B1` gives `B1-001`), so it is
+# letters without accents, digits and single "-" between them, with at least one letter
+# (a zone named "1" would give "1-001", which Channels never reads as a space), saved in
+# capitals. Migration 0044 checks saved names with the same rule (its own copy).
+ZONE_PREFIX = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")
+ZONE_NAME_MAX = 12
+
+# The most places a zone has; also the most a zone grows or shrinks by at once.
+MAX_ZONE_PLACES = 500
 
 
-ZONE_NAME_MAX = 50
+def zone_prefix_problem(name: str) -> str | None:
+    """Why `name` (trimmed, in capitals) cannot be a zone name; None when it can."""
+    if not name:
+        return "Cần nhập tên khu."
+    if len(name) > ZONE_NAME_MAX:
+        return f"Tên khu tối đa {ZONE_NAME_MAX} ký tự."
+    if not ZONE_PREFIX.fullmatch(name) or not re.search(r"[A-Z]", name):
+        return (
+            "Tên khu chỉ gồm chữ không dấu, chữ số và dấu gạch ngang giữa chúng, có ít nhất "
+            "một chữ cái, không có khoảng trắng (ví dụ B1, B2-XM)."
+        )
+    return None
 
 
-MAX_BULK_SPACES = 500
+def _zone_name(value: str) -> str:
+    name = value.strip().upper()
+    problem = zone_prefix_problem(name)
+    if problem:
+        raise ValueError(problem)
+    return name
+
+
+def space_number(zone_name: str, n: int) -> str:
+    """DC-98: the number of a zone's `n`-th space: `B1-001`, 3 digits, more past 999."""
+    return f"{zone_name}-{n:03d}"
 
 
 class ZoneCreate(BaseModel):
-    """DC-70: a new zone with its vehicle type; every space added to it takes that type.
-    The name is trimmed, inner spaces collapsed, and unique per tenant (case-insensitive)."""
+    """DC-70, DC-98: a new zone with its vehicle type and number of places; code makes its
+    spaces (`B1-001`...). The name is saved in capitals and unique per tenant."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str
     vehicle_type: VehicleType
-    # Capacity-only zone: give its number of places; the spaces are made for it.
-    capacity_only: bool = False
-    capacity: Annotated[int, Field(ge=1, le=MAX_BULK_SPACES)] | None = None
+    # The number of places (JSON `capacity`, kept from DC-70).
+    capacity: Annotated[int, Field(ge=1, le=MAX_ZONE_PLACES)]
 
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
         return _zone_name(value)
 
-    @model_validator(mode="after")
-    def _capacity(self) -> "ZoneCreate":
-        if self.capacity_only and self.capacity is None:
-            raise ValueError("Nhập số chỗ cho khu chỉ quản lý theo sức chứa.")
-        if not self.capacity_only and self.capacity is not None:
-            raise ValueError("Chỉ khu quản lý theo sức chứa mới nhập số chỗ.")
-        return self
-
-
-def _zone_name(value: str) -> str:
-    name = " ".join(value.split())
-    if not name:
-        raise ValueError("Cần nhập tên khu.")
-    if len(name) > ZONE_NAME_MAX:
-        raise ValueError(f"Tên khu tối đa {ZONE_NAME_MAX} ký tự.")
-    return name
-
 
 class ZoneUpdate(BaseModel):
-    """DC-70: fix a zone made by mistake. Only the fields sent change. The vehicle type can
-    change only while the zone has no spaces."""
+    """DC-70, DC-98: change a zone. Only the fields sent change. A new name renames the
+    zone's spaces with it; the vehicle type changes only while the zone has no spaces;
+    `capacity` grows or shrinks the zone to that many places."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = None
     vehicle_type: VehicleType | None = None
-    # DC-70: switch the zone to (or from) capacity-only, and set its number of places.
-    capacity_only: bool | None = None
-    capacity: Annotated[int, Field(ge=0, le=MAX_BULK_SPACES)] | None = None
+    capacity: Annotated[int, Field(ge=0, le=MAX_ZONE_PLACES)] | None = None
 
     @field_validator("name")
     @classmethod
@@ -263,75 +271,14 @@ class ZoneUpdate(BaseModel):
         return None if value is None else _zone_name(value)
 
 
-class SpaceCreate(BaseModel):
-    """US-21: a new space in a zone; the zone gives the vehicle type. The number is saved
-    in capitals."""
-
-    model_config = ConfigDict(extra="forbid")
+class ZoneFree(BaseModel):
+    """DC-98: an active zone of a vehicle type with its spaces free from a day (the
+    `check_availability` rule), for the zone pickers."""
 
     zone_id: uuid.UUID
-    number: str
-
-    @field_validator("number")
-    @classmethod
-    def _number(cls, value: str) -> str:
-        number = value.strip().upper()
-        if not number:
-            raise ValueError("Cần nhập số chỗ.")
-        if len(number) > SPACE_NUMBER_MAX or not SPACE_NUMBER.fullmatch(number):
-            raise ValueError(
-                "Số chỗ chỉ gồm chữ không dấu, chữ số, dấu gạch ngang hoặc dấu chấm, có ít nhất "
-                f"một chữ số và tối đa {SPACE_NUMBER_MAX} ký tự (ví dụ C1-06)."
-            )
-        return number
-
-
-class SpaceRangeCreate(BaseModel):
-    """DC-70: add a run of spaces to a zone at once, such as "S2-01" to "S2-50". Both
-    numbers end in digits and share what comes before them; every number in between is
-    added, keeping the first number's width (leading zeros)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    zone_id: uuid.UUID
-    first: str = Field(max_length=SPACE_NUMBER_MAX)
-    last: str = Field(max_length=SPACE_NUMBER_MAX)
-
-
-class SpaceBulkResult(BaseModel):
-    added: list[str]
-    # Numbers the zone already has: skipped, nothing changed.
-    duplicates: list[str]
-
-
-class SpaceSelection(BaseModel):
-    """DC-70: several spaces for one action (block, unblock, delete)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    space_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=MAX_BULK_SPACES)]
-
-
-class SpaceBulkDisable(SpaceSelection):
-    reason: Reason
-
-
-class SpaceRefused(BaseModel):
-    number: str
-    reason: str
-
-
-class SpaceBulkActionResult(BaseModel):
-    """The spaces changed, and the ones left as they were with the reason."""
-
-    done: list[str]
-    refused: list[SpaceRefused]
-
-
-class SpaceDisable(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    reason: Reason
+    zone_name: str
+    vehicle_type: VehicleType
+    free_count: int
 
 
 class AllocationCreate(BaseModel):
@@ -341,8 +288,9 @@ class AllocationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     vehicle_id: uuid.UUID
-    # DC-70: leave it out to take the first free space of the vehicle's type (lowest
-    # number), within `zone_id` when given.
+    # DC-98: staff pick a zone (or none); code takes the first free space of the vehicle's
+    # type (`first_free_space`), within `zone_id` when given. `space_id` is for callers
+    # that fixed the space already: Channels' approval, whose reply names it, and the import.
     space_id: uuid.UUID | None = None
     zone_id: uuid.UUID | None = None
     start_date: date
@@ -382,9 +330,10 @@ class AllocationUpdate(BaseModel):
     """Correct a wrong entry (Admin > Registration, Edit); a normal ending goes through `end`.
 
     Only the fields sent change. `vehicle_id` corrects which vehicle the registration is for:
-    its owner and company follow the vehicle in Directory. `space_id` moves it to another
-    space of the same vehicle type. `card_code` corrects the card the building issued: the
-    wrong card goes back to stock and this code is issued; an empty code takes the card back.
+    its owner and company follow the vehicle in Directory. `zone_id` moves it to the first
+    free space of another zone of the same vehicle type (its own zone: no move, DC-98).
+    `card_code` corrects the card the building issued: the wrong card goes back to stock and
+    this code is issued; an empty code takes the card back.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -392,8 +341,6 @@ class AllocationUpdate(BaseModel):
     start_date: date | None = None
     end_date: date | None = None
     vehicle_id: uuid.UUID | None = None
-    space_id: uuid.UUID | None = None
-    # DC-70: or move to the first free space of this zone (a capacity-only zone).
     zone_id: uuid.UUID | None = None
     card_code: str | None = Field(default=None, max_length=50)
 
@@ -877,8 +824,10 @@ class SwapRequest(BaseModel):
     # The vehicle that parks on the new space: one of the space holder's own vehicles, of
     # the new type (DC-52 decision 1); a car does not move onto a scooter space.
     new_vehicle_id: uuid.UUID
-    # The specific space to allocate (must be free from effective_date onwards).
-    space_id: uuid.UUID
+    # DC-98: the zone to take the new space in; None for any zone of the new type. Code
+    # takes the space held for the holder's swap entry when there is one, else the first
+    # free space from effective_date (`first_free_space`).
+    zone_id: uuid.UUID | None = None
     # First day on the new space; last day on the old space is effective_date - 1 day.
     effective_date: date
     # A new zone usually needs another card, so replace is the default (DC-52 decision 2).
@@ -930,6 +879,8 @@ class SwapPreview(BaseModel):
     effective_date: date
     # Free spaces of the new type from the effective date (US-05's check).
     availability: Availability
+    # DC-98: the zones of the new type with their free count, for the zone picker.
+    zones: list[ZoneFree] = Field(default_factory=list)
     # Set when the company's lease limit for the new type is reached.
     limit_reason: str | None
     # The allocation's card, and how many cards are in stock for a replacement.

@@ -92,7 +92,7 @@ def test_a_change_in_the_month_keeps_one_allocation_billed_a_full_month(session:
             limit=500,
             with_period_plates=True,
         )
-        if row.space_number == "S2-01"
+        if row.space_number == "S2-001"
     ]
     # One allocation in November, billed from its start: a full month, not 1.5 months.
     assert len(november) == 1
@@ -118,7 +118,7 @@ def history_row(allocation_id, vehicle_id, start, end=None) -> AllocationVehicle
 
 def test_one_plate_cannot_be_on_two_spaces_on_one_day(session: Session) -> None:
     seeded(session)
-    # Giang's scooter is on S1-01 from 1 May 2026; S1-04 is Linh's allocation.
+    # Giang's scooter is on S1-001 from 1 May 2026; S1-004 is Linh's allocation.
     savepoint = session.begin_nested()
     with pytest.raises(IntegrityError, match="ex_parking_allocation_vehicles_vehicle_id_dates"):
         session.add(
@@ -141,7 +141,7 @@ def test_one_allocation_cannot_have_two_vehicles_on_one_day(session: Session) ->
 
 def test_voided_history_rows_are_ignored(session: Session) -> None:
     seeded(session)
-    # C1-05's voided allocation (Em's car, open-ended from 1 Nov) has a voided history row.
+    # C1-005's voided allocation (Em's car, open-ended from 1 Nov) has a voided history row.
     voided = session.scalars(
         select(AllocationVehicle).where(
             AllocationVehicle.allocation_id == sid("allocation:c1-05-voided")
@@ -160,7 +160,7 @@ def test_voided_history_rows_are_ignored(session: Session) -> None:
         ),
         "staff",
     )
-    assert created.space_number == "C1-05"
+    assert created.space_number == "C1-005"
 
 
 def test_another_tenant_sees_no_history_rows(pg_engine: Engine) -> None:

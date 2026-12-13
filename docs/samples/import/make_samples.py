@@ -83,29 +83,26 @@ fill(wb["Vehicles"], [
 ])
 wb.save(OUT / "vehicles.xlsx")
 
-# Parking spaces: zone, vehicle type, space number, holder plate, card code, card issued on, start, end
+# Parking spaces: zone, vehicle type, places, holder plate, card code, card issued on, start, end
 wb = template("parking-space-list-template.xlsx")
 fill(wb["Parking spaces"], [
-    ["C3", "car", "C3-01", "51A-999.01", "0009", "28/11/2026", "01/12/2026"],
-    ["C3", None, "C3-02"],
-    ["C3", None, "C3-03", "51C-202.02", None, None, "01/12/2026"],
-    ["S3", "scooter", "S3-01"],
-    ["S3", None, "S3-02"],
-    ["S3", None, "S3-03"],
-    ["C1", None, "C1-01", "51A-123.45", "0001", None, "01/06/2026"],
-    ["C1", None, "C1-02", "51G-678.90", None, None, "01/07/2026"],
-    ["C1", None, "C1-05", "51F-246.80", "0003", None, "01/12/2026"],
-    ["C1", None, "C1-04", "51K-135.79", None, None, "01/12/2026", "31/12/2026"],
-    ["C2", None, "C2-01", "59-C2 345.67", None, None, "01/12/2026"],
-    ["S2", None, "S2-01", "59-E4 567.89", None, None, "01/12/2026"],
-    ["S2", None, "S2-02", "59-B1 234.56", None, None, "15/01/2027", "01/01/2027"],
-    ["S2", None, "S2-03", "59-D3 456.78", None, None, "1 Dec 2026"],
-    ["S2", None, "S2-04", None, "0010"],
-    ["S1", "car", "S1-09"],
-    ["P9", None, "P9-01"],
-    ["S2", None, "S2/05"],
-    ["S2", None, "S2-06"],
-    ["S2", None, "s2-06"],
+    ["C3", "car", 3, "51A-999.01", "0009", "28/11/2026", "01/12/2026"],
+    ["C3", None, None, "51C-202.02", None, None, "01/12/2026"],
+    ["S3", "scooter", 4],
+    ["C1", None, None, "51A-123.45", "0001", None, "01/06/2026"],
+    ["C1", None, None, "51G-678.90", None, None, "01/07/2026"],
+    ["C1", None, None, "51F-246.80", "0003", None, "01/12/2026"],
+    ["C1", None, 2],
+    ["C2", None, None, "59-C2 345.67", None, None, "01/12/2026"],
+    ["S2", None, None, "59-E4 567.89", None, None, "01/12/2026"],
+    ["S2", None, None, "59-B1 234.56", None, None, "15/01/2027", "01/01/2027"],
+    ["S2", None, None, "59-D3 456.78", None, None, "1 Dec 2026"],
+    ["S2", None, None, None, "0010"],
+    ["S1", "car"],
+    ["P9"],
+    ["S 2"],
+    ["S3", None, 5],
+    ["C2", None, 12],
 ])
 wb.save(OUT / "parking-spaces.xlsx")
 
@@ -149,15 +146,13 @@ fill(wb["Vehicles"], [
 ])
 # Zones C4 and S4, so this file and parking-spaces.xlsx (C3, S3) load in either order.
 fill(wb["Parking spaces"], [
-    ["C4", "car", "C4-01", "51H-777.88", "0010", None, "01/12/2026"],
-    ["C4", None, "C4-02", "51K-246.01", None, None, "01/12/2026"],
-    ["C4", None, "C4-03", "51K-246.02", None, None, "01/12/2026"],
-    ["S4", "scooter", "S4-01", "59-F5 678.12", "BB-3001", "25/11/2026", "01/12/2026", "31/12/2026"],
-    ["S4", None, "S4-02", "59-G2 789.01", None, None, "01/12/2026"],
-    ["S4", None, "S4-03", "59-F7 222.33", None, None, "01/12/2026"],
-    ["S4", None, "S4-04"],
-    ["S4", None, "S4-05"],
-    ["C1", None, "C1-01", "51A-123.45", "0001", None, "01/06/2026"],
+    ["C4", "car", None, "51H-777.88", "0010", None, "01/12/2026"],
+    ["C4", None, None, "51K-246.01", None, None, "01/12/2026"],
+    ["C4", None, None, "51K-246.02", None, None, "01/12/2026"],
+    ["S4", "scooter", 5, "59-F5 678.12", "BB-3001", "25/11/2026", "01/12/2026", "31/12/2026"],
+    ["S4", None, None, "59-G2 789.01", None, None, "01/12/2026"],
+    ["S4", None, None, "59-F7 222.33", None, None, "01/12/2026"],
+    ["C1", None, None, "51A-123.45", "0001", None, "01/06/2026"],
 ])
 month = template("monthly-parking-list-template.xlsx")["Parking Tháng"]
 monthly(month, "12/2026", [

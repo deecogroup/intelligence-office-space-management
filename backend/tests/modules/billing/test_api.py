@@ -5,8 +5,8 @@ staff user, the notice recipients read from a company field that does not exist,
 send route's mailbox lookup and send result. They run on SQLite and, with
 TEST_DATABASE_URL, on PostgreSQL.
 
-Seed (BeBee), November 2026: Acme holds C1-01, C1-02 (cars) and S1-01, S1-04 (scooters)
-and has two notice addresses; Lotus holds S1-02, S1-03 (scooters) and has one.
+Seed (BeBee), November 2026: Acme holds C1-001, C1-002 (cars) and S1-001, S1-004 (scooters)
+and has two notice addresses; Lotus holds S1-002, S1-003 (scooters) and has one.
 """
 
 import pytest

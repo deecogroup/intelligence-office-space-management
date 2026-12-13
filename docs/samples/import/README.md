@@ -9,7 +9,7 @@ All names, emails, plates and tax codes are made up.
 | `companies.xlsx` | Companies | new, filled-in and already-saved companies; bad tax code, language, limit and email |
 | `members.xlsx` | Members | new members, a new company, a same-name member, missing name, unknown role |
 | `vehicles.xlsx` | Vehicles | new and saved vehicles; plate owned elsewhere, unknown owner or company, deactivated owner |
-| `parking-spaces.xlsx` | Parking spaces | new zones and spaces, holders and cards, each holder rule, waitlist offers |
+| `parking-spaces.xlsx` | Parking spaces | new zones and their places, Places, holders and cards, each holder rule, waitlist offers |
 | `monthly-parking-list.xlsx` | Monthly parking list | the list staff keep today ("Parking Tháng") |
 | `whole-workbook.xlsx` | Whole workbook | every sheet together: holders from the file's own sheets, space limit, skipped rows |
 
@@ -31,7 +31,7 @@ uv run --locked python -m deeco.modules.parking.seed
   load in either order. The only overlap: whichever loads first offers its free scooter spaces to
   Bình and Mai on the waitlist.
 - **Dates are in December 2026.** Some results depend on today's date, such as which saved
-  registrations are still running. Checked on 4 December 2026.
+  registrations are still running. Checked on 12 December 2026.
 - **Billing rates:** the seed has none, so monthly-list rows warn that no amount is shown.
   Add rates under Billing rates to see amounts.
 
@@ -77,28 +77,33 @@ Row is the row number in Excel, as on the check screen.
 
 ### parking-spaces.xlsx
 
-The check screen's "What will happen" box shows **2 offers to the waitlist** (S3-01 to Bình,
-S3-02 to Mai).
+There is no space number: code numbers the places (`C3-001`, `C3-002`...), and each holder takes
+the next free place in the zone. Places is the zone's total, given on one of its rows. The seed
+run from the command line has zones C1 (4 places in use, C1-005 free), C2 (10 free car places),
+S1 (full) and S2 (15 free scooter places).
 
-| Row | Space | Loading will | Why |
+The check screen's "What will happen" box shows **2 offers to the waitlist** (S3-001 to Bình,
+S3-002 to Mai).
+
+| Row | Zone | Loading will | Why |
 | --- | --- | --- | --- |
-| 2 | C3-01 | Add space + registration | New zone C3; Võ Thị Em's car, card 0009 issued 28/11/2026 |
-| 3 | C3-02 | Add space | Free; no one waits for a car |
-| 4 | C3-03 | Add space only | No vehicle has plate 51C-202.02 |
-| 5–7 | S3-01 to S3-03 | Add space | New zone S3; the first two are offered to the waitlist |
-| 8 | C1-01 | Already saved | Same holder and card as saved |
-| 9 | C1-02 | Already saved | Warns that the saved end date (30/06/2027) is not changed |
-| 10 | C1-05 | Skip registration | Card 0003 is locked |
-| 11 | C1-04 | Skip registration | The space is disabled |
-| 12 | C2-01 | Skip registration | A scooter in car zone C2 |
-| 13 | S2-01 | Skip registration | The scooter already has a space on these dates |
-| 14 | S2-02 | Skip registration | End date before start date |
-| 15 | S2-03 | Error | Start date `1 Dec 2026` is not dd/mm/yyyy |
-| 16 | S2-04 | Error | Card code without a holder plate |
-| 17 | S1-09 | Error | S1 is a scooter zone, the row says car |
-| 18 | P9-01 | Error | New zone P9 without a vehicle type |
-| 19 | S2/05 | Error | Bad space number |
-| 20–21 | S2-06, s2-06 | Error | The same space twice |
+| 2 | C3 | Add space + registration | New zone C3 with 3 places; Võ Thị Em's car takes C3-001, card 0009 issued 28/11/2026 |
+| 3 | C3 | Add space only | No vehicle has plate 51C-202.02; C3-002 and C3-003 stay free (no one waits for a car) |
+| 4 | S3 | Add space | New zone S3 with 4 places; the first two are offered to the waitlist |
+| 5 | C1 | Already saved | Same holder, zone and start date as saved (warns: on space C1-001) |
+| 6 | C1 | Already saved | Warns that the saved end date (30/06/2027) is not changed |
+| 7 | C1 | Skip registration | Card 0003 is locked |
+| 8 | C1 | Error | Places 2 is too few: 3 places of C1 are in use, so C1 keeps its 4 |
+| 9 | C2 | Skip registration | A scooter in car zone C2 |
+| 10 | S2 | Skip registration | The scooter already has a space on these dates |
+| 11 | S2 | Skip registration | End date before start date |
+| 12 | S2 | Error | Start date `1 Dec 2026` is not dd/mm/yyyy |
+| 13 | S2 | Error | Card code without a holder plate |
+| 14 | S1 | Error | S1 is a scooter zone, the row says car |
+| 15 | P9 | Error | New zone P9 without a vehicle type |
+| 16 | S 2 | Error | A zone name has no blanks: it starts the space numbers |
+| 17 | S3 | Error | Places 5, but row 4 gives S3 4 places |
+| 18 | C2 | Add space | Places 12: C2 grows from 10 to 12 places (C2-011, C2-012) |
 
 ### monthly-parking-list.xlsx
 
@@ -111,9 +116,9 @@ S3-02 to Mai).
 ### whole-workbook.xlsx
 
 Sheets: Companies, Members, Vehicles, Parking spaces, a monthly list tab `Tháng 12`, and a
-`Notes` tab that is skipped. The "What will happen" box shows **2 offers** (S4-04 and S4-05) and
-**2 companies without billing details**: Mây Trắng (notice email, tax code, billing address) and
-Orchid (notice email).
+`Notes` tab that is skipped. The "What will happen" box shows **2 offers** (two of S4's three
+free places) and **2 companies without billing details**: Mây Trắng (notice email, tax code,
+billing address) and Orchid (notice email).
 
 | Sheet | Row | Result |
 | --- | --- | --- |
@@ -129,14 +134,13 @@ Orchid (notice email).
 | Vehicles | 4 | Already saved |
 | Vehicles | 5 | Error: the plate belongs to Trần Thị Bình |
 | Vehicles | 6, 7 | Skipped: the company's or the owner's row has an error |
-| Parking spaces | 2 | C4-01: Add space + registration, Hạnh's car, card 0010 |
-| Parking spaces | 3 | C4-02: Add space + registration, Mây Trắng's first car |
-| Parking spaces | 4 | C4-03: Add space only, past Mây Trắng's car limit of 1 |
-| Parking spaces | 5 | S4-01: Add space + registration, new card BB-3001 issued 25/11/2026, ends 31/12/2026 |
-| Parking spaces | 6 | S4-02: Add space + registration; warns Orchid's waitlist entry stays open |
-| Parking spaces | 7 | S4-03: Add space only, the vehicle's row 7 will not load |
-| Parking spaces | 8, 9 | S4-04, S4-05: Add space, offered to the waitlist |
-| Parking spaces | 10 | C1-01: Already saved |
+| Parking spaces | 2 | C4: Add space + registration, Hạnh's car on C4-001, card 0010 |
+| Parking spaces | 3 | C4: Add space + registration, Mây Trắng's first car on C4-002 |
+| Parking spaces | 4 | C4: Add space only, past Mây Trắng's car limit of 1 (C4-003 stays free) |
+| Parking spaces | 5 | S4 (Places 5): Add space + registration on S4-001, new card BB-3001 issued 25/11/2026, ends 31/12/2026 |
+| Parking spaces | 6 | S4: Add space + registration on S4-002; warns Orchid's waitlist entry stays open |
+| Parking spaces | 7 | S4: Add space only, the vehicle's row 7 will not load; S4-003 to S4-005 stay free, two are offered |
+| Parking spaces | 8 | C1: Already saved |
 | Tháng 12 | 6 | New registration |
 | Tháng 12 | 7 | Already saved |
 | Tháng 12 | 8 | Error: plate missing |
