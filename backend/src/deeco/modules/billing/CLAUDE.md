@@ -23,8 +23,9 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   and leave staff's own corrections alone (a correction is Sync's only while it carries
   `"source": "sync"`; a staff edit removes it). A notice is not sent or resent while a
   correction of it waits for approval; accounting check, edit and approve the latest
-  correction, whatever it charges. The export under "all" holds each notice's latest
-  version: a pending correction in place of the notice it corrects (13 Dec 2026). An approved correction edited again is approved again. Sync makes a hand-edited notice's next version
+  correction, whatever it charges. The page's "All" lists every version of a notice,
+  grouped; the export under "all" holds each notice's latest version only (a pending
+  correction in place of the notice it corrects); each PDF is its own version's (13 Dec 2026). An approved correction edited again is approved again. Sync makes a hand-edited notice's next version
   from its latest one (BeBee, 13 Dec 2026): hand-set and hand-added lines
   (`details["manual"]`) are kept, lines staff deleted stay out
   (`input_snapshot["removed_sources"]`), the rest follow today's data; a draft changes in

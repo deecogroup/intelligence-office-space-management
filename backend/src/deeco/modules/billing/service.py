@@ -2283,9 +2283,10 @@ _LINE_TYPE_VI = {
 
 
 # The notice list's status filter (US-20): the same keys on the screen and in the export,
-# so the file holds the notices staff see. "all" lists every notice in force; its export holds
-# each notice's latest version, a correction waiting for approval in place of the notice it
-# corrects, so no total counts twice.
+# so the file holds the notices staff see. "All" lists every version of each notice on screen;
+# its export holds each notice's latest version only, a correction waiting for approval in
+# place of the notice it corrects, so no total counts twice. Each PDF is built from its own
+# notice's stored lines, so an older version prints as it was.
 EXPORT_STATUS_FILTERS: dict[str, str] = {
     "all": "Tất cả phiếu (bản mới nhất)",
     "ready": "Chờ duyệt",

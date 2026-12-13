@@ -3,7 +3,7 @@
 import { Alert, App, Button, Input, InputNumber, Modal, Select, Space, Spin, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
@@ -88,12 +88,12 @@ function chip(n: Notice) {
 }
 
 /** The status filter of the list; the export takes the same key (backend
- * `EXPORT_STATUS_FILTERS`), so the file holds the notices the list shows. "All in force"
- * leaves out pending corrections and replaced notices, which have their own choice; its
- * export holds each notice's latest version instead, a pending correction in place of the
- * notice it corrects, so a total never counts a notice twice. */
+ * `EXPORT_STATUS_FILTERS`). "All" lists every notice with its related versions grouped
+ * (`groupVersions`); its export holds each notice's latest version only (a pending correction
+ * in place of the notice it corrects), so a total never counts a notice twice. The `all` test
+ * is that latest version, used for the export count. */
 const STATUS_FILTERS = [
-  { key: "all", label: "All in force", test: (n: Notice) => n.status !== "proposed" && n.status !== "superseded" },
+  { key: "all", label: "All", test: (n: Notice) => n.status !== "proposed" && n.status !== "superseded" },
   { key: "ready", label: "Ready to approve", test: (n: Notice) => n.status === "draft" && !isHeld(n) },
   { key: "held", label: "Held: rate missing", test: isHeld },
   { key: "approved", label: "Approved, not sent", test: (n: Notice) => n.status === "approved" },
@@ -110,23 +110,39 @@ const STATUS_FILTERS = [
 type StatusFilter = (typeof STATUS_FILTERS)[number]["key"];
 const isStatusFilter = (v: string | null): v is StatusFilter => STATUS_FILTERS.some((f) => f.key === v);
 
-/** The "All in force" list with each correction waiting for accounting right under the notice
- * it corrects, so staff see both after Sync. The corrections are listed only: the export and
- * its count keep one version per notice (the latest, in the file). A correction whose notice
- * is not listed comes last when its own number matches the search. */
-function withPendingCorrections(base: Notice[], pending: Notice[], search: string) {
-  const listed: Notice[] = [];
-  const placed = new Set<string>();
-  for (const n of base) {
-    listed.push(n);
-    for (const c of pending) {
-      if (c.corrects_notice_id === n.id) {
-        listed.push(c);
-        placed.add(c.id);
-      }
+/** Every version of each notice, grouped (BeBee, 13 Dec 2026): the version in force first,
+ * then a correction waiting for approval, then the versions it replaced, newest first. A group
+ * is listed when any of its numbers matches the search. Returns the rows and the ids listed
+ * under another version of the same notice. */
+function groupVersions(items: Notice[], search: string) {
+  const byId = new Map(items.map((n) => [n.id, n]));
+  const rootOf = (n: Notice) => {
+    let c = n;
+    const seen = new Set<string>();
+    while (c.corrects_notice_id && byId.has(c.corrects_notice_id) && !seen.has(c.id)) {
+      seen.add(c.id);
+      c = byId.get(c.corrects_notice_id)!;
     }
+    return c.id;
+  };
+  const groups = new Map<string, Notice[]>();
+  for (const n of items) {
+    const root = rootOf(n);
+    groups.set(root, [...(groups.get(root) ?? []), n]);
   }
-  return [...listed, ...pending.filter((c) => !placed.has(c.id) && matchesNumber(c, search))];
+  const rank = (n: Notice) =>
+    n.status === "superseded" ? 2 : n.status === "proposed" || (n.status === "draft" && n.corrects_notice_id) ? 1 : 0;
+  const listed: Notice[] = [];
+  const nested = new Set<string>();
+  for (const group of groups.values()) {
+    if (!group.some((n) => matchesNumber(n, search))) continue;
+    const ordered = [...group].sort((a, b) => rank(a) - rank(b) || b.created_at.localeCompare(a.created_at));
+    ordered.forEach((n, i) => {
+      listed.push(n);
+      if (i > 0) nested.add(n.id);
+    });
+  }
+  return { listed, nested };
 }
 
 /** Notice number search: part of the number, any case (the backend does the same). */
@@ -245,15 +261,19 @@ function paymentStatus(n: Notice) {
 }
 
 /** Columns, built with the set of "out of sync" notice ids so the Status cell can flag them. */
-function buildColumns(outOfSync: Set<string>, handEdited: Set<string>): TableColumnsType<Notice> {
+function buildColumns(
+  outOfSync: Set<string>,
+  handEdited: Set<string>,
+  nested: Set<string>,
+): TableColumnsType<Notice> {
   return [
     {
       title: "Notice",
       dataIndex: "notice_number",
       width: 170,
-      // A correction waiting for accounting sits under the notice it corrects.
+      // Another version of the notice above it (a pending correction or a replaced notice).
       render: (num: string | null, n: Notice) =>
-        n.status === "proposed" && n.corrects_notice_id ? <span style={{ paddingLeft: 12 }}>↳ {num}</span> : num,
+        nested.has(n.id) ? <span style={{ paddingLeft: 12 }}>↳ {num}</span> : num,
     },
     {
       title: "Company",
@@ -501,7 +521,6 @@ export function PaymentNoticesPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [panelEditing, setPanelEditing] = useState(false);
   const [year, monthNumber] = month.split("-").map(Number);
-  const columns = useMemo(() => buildColumns(outOfSync, handEdited), [outOfSync, handEdited]);
 
   const fetchData = useCallback(
     () =>
@@ -752,11 +771,13 @@ export function PaymentNoticesPage() {
   const count = (test: (n: Notice) => boolean) => inCompany.filter(test).length;
   // The table and the export: the status filter and the search on top of the company.
   const filterTest = STATUS_FILTERS.find((f) => f.key === statusFilter)?.test ?? STATUS_FILTERS[0].test;
-  const shown = inCompany.filter((n) => filterTest(n) && matchesNumber(n, search));
-  const listed =
-    statusFilter === "all"
-      ? withPendingCorrections(shown, inCompany.filter((n) => n.status === "proposed"), search)
-      : shown;
+  // "All" lists every version, grouped; the export (and its count) holds the latest only.
+  const grouped = statusFilter === "all" ? groupVersions(inCompany, search) : null;
+  const listed = grouped?.listed ?? inCompany.filter((n) => filterTest(n) && matchesNumber(n, search));
+  const shown = grouped
+    ? listed.filter((n) => n.status !== "superseded" && !pendingCorrectionOf(inCompany, n))
+    : listed;
+  const columns = buildColumns(outOfSync, handEdited, grouped?.nested ?? new Set());
   // With no filter, the export also lists companies parked this month that have no notice yet.
   const exportBlocked = shown.length === 0 && (statusFilter !== "all" || search.trim() !== "");
   const missingCarRate =
@@ -829,7 +850,10 @@ export function PaymentNoticesPage() {
             style={{ width: 260 }}
             value={statusFilter}
             onChange={setStatusFilter}
-            options={STATUS_FILTERS.map((f) => ({ value: f.key, label: `${f.label} (${count(f.test)})` }))}
+            options={STATUS_FILTERS.map((f) => ({
+              value: f.key,
+              label: `${f.label} (${f.key === "all" ? inCompany.length : count(f.test)})`,
+            }))}
           />
         </label>
         <label className="filter-field">
