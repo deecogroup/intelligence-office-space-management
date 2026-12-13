@@ -69,7 +69,7 @@ class TestExportEndpoint:
     def test_title_row(self, priced: TestClient):
         rows = _load(_export(priced))
         assert "BẢNG KÊ PHÍ THÁNG 11/2026" in str(rows[0][0])
-        assert "Trạng thái: Tất cả phiếu đang hiệu lực" in str(rows[1][0])
+        assert "Trạng thái: Tất cả phiếu (bản mới nhất)" in str(rows[1][0])
 
     def test_header_columns(self, priced: TestClient):
         rows = _load(_export(priced))

@@ -824,3 +824,30 @@ def test_a_notice_with_a_correction_waiting_is_not_sent(priced: TestClient, mail
     assert lotus["id"] not in [n["id"] for n in batch["sent"]]
     assert batch["awaiting_correction"] == 1
     assert _detail(priced, lotus["id"])["status"] == "approved"
+
+
+def test_the_export_holds_each_notices_latest_version(priced: TestClient, mailbox) -> None:
+    """A correction waiting for approval stands in for the notice it corrects; the file of one
+    company carries its name (BeBee, 13 Dec 2026)."""
+    from urllib.parse import quote
+
+    _generate(priced)
+    lotus = _lotus(priced)
+    _approve_and_send(priced, lotus["id"])
+    correction = priced.post(f"{API}/notices/{lotus['id']}/correction", headers=HEADERS).json()
+    line = next(x for x in correction["lines"] if x["line_type"] == "allocation")
+    assert _edit(priced, correction["id"], [{"id": line["id"], "amount": 1000}]).is_success
+
+    params = {"year": 2026, "month": 11, "company_id": lotus["company_id"]}
+    r = priced.get(f"{API}/notices/export", params=params, headers=HEADERS)
+    assert r.status_code == 200, r.text
+    rows = load_workbook(BytesIO(r.content)).active.iter_rows(min_row=5, values_only=True)
+    numbers = {row[1] for row in rows if isinstance(row[0], int)}
+    assert numbers == {correction["notice_number"]}
+    disposition = r.headers["content-disposition"]
+    assert quote(f"bang_ke_phi_2026_11_{lotus['company_name']}.xlsx") in disposition
+
+    everyone = priced.get(
+        f"{API}/notices/export", params={"year": 2026, "month": 11}, headers=HEADERS
+    )
+    assert 'filename="bang_ke_phi_2026_11.xlsx"' in everyone.headers["content-disposition"]
