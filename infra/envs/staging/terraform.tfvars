@@ -35,10 +35,11 @@ alert_phones = []
 # Scale to zero; no zone redundancy (spec #18 section 4.3).
 app_zone_redundancy_enabled = false
 
-# Container apps (#19). One API replica stays running: scaling to zero (0, spec #19 criterion
-# 12) made the first page after a quiet spell wait about 30 seconds. The worker polls the test
-# mailbox and sends reminders, so it stays on (0 turns it off and saves its share of the cost).
-api_min_replicas    = 1
+# Container apps (#19, DC-92). The API scales to zero when idle (spec #19 criterion 12): the
+# first page after a quiet spell waits about 30 seconds while it starts; set 1 to keep one
+# replica warm. The worker polls the test mailbox and sends reminders, so it stays on (0 turns
+# it off: nothing wakes it, and mailbox polling stops).
+api_min_replicas    = 0
 api_max_replicas    = 2
 worker_min_replicas = 1
 
