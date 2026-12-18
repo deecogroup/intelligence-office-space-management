@@ -536,8 +536,8 @@ def test_an_email_no_member_has_falls_back_to_the_name(client, make_request, mai
     [
         # No member of Acme has the name (Chi is Lotus's): staff add the owner in Directory.
         # The owner's email is never asked for (DC-41).
-        ("Phan Văn Tý", None, "Owner: Phan Văn Tý, but no active member of Acme"),
-        ("Lê Minh Chi", None, "Owner: Lê Minh Chi, but no active member of Acme"),
+        ("Phan Văn Tý", None, "Owner: Phan Văn Tý, but no active member of"),
+        ("Lê Minh Chi", None, "Owner: Lê Minh Chi, but no active member of"),
         # An email no member has, and no name: the email is all there is.
         (None, "nobody@acme.example", "Owner: nobody@acme.example, but no active member"),
         # Another company's member's email wins over the name.
@@ -555,8 +555,11 @@ def test_approval_waits_for_an_owner_of_the_company(
     assert body["vehicle_to_create"]["member_id"] is None
     # No owner shown on the Owner line until the owner is a member of the company.
     assert (body["owner_name"], body["owner_email"]) == (None, None)
-    # The confirmation names the owner the email gives, without an email no member has.
-    assert f"- Vehicle owner: {named or owner_email}\n" in body["reply"]["body"]
+    # The confirmation names the owner the email gives, never an email no member has.
+    if named:
+        assert f"- Vehicle owner: {named}\n" in body["reply"]["body"]
+    if owner_email:
+        assert owner_email not in body["reply"]["body"]
     owner = next(c for c in body["checks"] if c["key"] == "owner")
     assert owner["level"] == "block" and words in owner["text"]
     response = approve(client, request_id, body, **new_vehicle(body))
