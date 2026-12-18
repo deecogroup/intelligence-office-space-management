@@ -149,13 +149,8 @@ def test_missing_fields_union_of_model_and_code() -> None:
         "a car space please",
         TODAY,
     )
-    assert result.missing_fields == [
-        "vehicle_owner",
-        "owner_email",
-        "plate",
-        "vehicle_model",
-        "start_date",
-    ]
+    # The owner's email and the brand and model are never asked for (DC-41).
+    assert result.missing_fields == ["vehicle_owner", "plate", "start_date"]
 
 
 def test_missing_field_the_email_has_is_not_missing() -> None:
