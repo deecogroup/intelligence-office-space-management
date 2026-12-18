@@ -106,7 +106,7 @@ def test_opus_gets_auto_tool_choice_and_the_tool_named_in_the_system_prompt(
     # Claude Opus 5.5 answers a forced tool_choice with a 400 (DC-41).
     opus = SETTINGS.model_copy(update={"llm_model_analyze_request": "claude-opus-5-5"})
     transport = FixedTransport(answer())
-    result = run(session, transport, settings=opus)
+    result, _ = run(session, transport, settings=opus)
     [params] = transport.calls
     assert params["model"] == "claude-opus-5-5"
     assert params["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
