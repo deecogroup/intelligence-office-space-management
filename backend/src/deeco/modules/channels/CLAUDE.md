@@ -106,9 +106,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   and labels it straight away; it does nothing when the request is not stalled. A customer
   reply with text resumes a `no_text` request (`resume.register`, in the worker).
   `not_authorised` has no resolver yet. New stall: add it to `STALLS` and to `resume_request`.
-- `llm.py` is the only module that imports `anthropic`. `call_structured` makes one call with a
-  forced tool, retries timeouts, 429 and 5xx (3 attempts), retries an invalid answer once, and
-  adds one `llm_calls` row (flushed; the caller commits). It raises `LlmUnavailable` (reason
+- `llm.py` is the only module that imports `anthropic`. `call_structured` makes one call that
+  answers through a tool (forced for Haiku; `auto` plus a line naming the tool for every
+  other model, since Claude Opus 5.5 refuses a forced `tool_choice` with a 400; an answer
+  without the tool call is an invalid answer), retries timeouts, 429 and 5xx (3 attempts),
+  retries an invalid answer once, and adds one `llm_calls` row (flushed; the caller commits). It raises `LlmUnavailable` (reason
   `ai_timeout`) or `LlmInvalidOutput` (`ai_invalid`). `analyze_request` builds the input (latest
   message up to 8,000 characters, quoted history cut, up to 3 earlier thread messages, no
   sender name or address) and runs the checks in `analysis.py`. Tools are `strict`: the API

@@ -100,6 +100,28 @@ def test_request_uses_forced_tool_and_no_sampling_params(session: Session) -> No
     assert "<email>" in content and "<today>2026-11-24</today>" in content
 
 
+def test_opus_gets_auto_tool_choice_and_the_tool_named_in_the_system_prompt(
+    session: Session,
+) -> None:
+    # Claude Opus 5.5 answers a forced tool_choice with a 400 (DC-41).
+    opus = SETTINGS.model_copy(update={"llm_model_analyze_request": "claude-opus-5-5"})
+    transport = FixedTransport(answer())
+    result = run(session, transport, settings=opus)
+    [params] = transport.calls
+    assert params["model"] == "claude-opus-5-5"
+    assert params["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert params["tools"][0]["name"] == "record_request"
+    assert params["tools"][0]["strict"] is True
+    assert "calling the `record_request` tool" in params["system"][0]["text"]
+    assert result.type == "new_space"
+
+
+def test_a_haiku_call_says_nothing_more_in_the_system_prompt() -> None:
+    assert llm._tool_choice("claude-haiku-5-5", "t") == {"type": "tool", "name": "t"}
+    assert llm._tool_instruction("claude-haiku-5-5", "t") == ""
+    assert llm._tool_choice("claude-sonnet-5-5", "t")["type"] == "auto"
+
+
 def test_per_task_model_override() -> None:
     settings = Settings(
         _env_file=None, anthropic_api_key="k", llm_model_analyze_request="claude-sonnet-5-5"
