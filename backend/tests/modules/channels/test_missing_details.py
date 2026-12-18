@@ -403,14 +403,7 @@ def test_new_space_without_a_plate_gets_a_draft_asking_for_the_plate_only(
 
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.status == statuses.AI_DRAFT_READY
-    assert read.details_required == [
-        "vehicle_owner",
-        "owner_email",
-        "plate",
-        "vehicle_model",
-        "vehicle_type",
-        "start_date",
-    ]
+    assert read.details_required == ["vehicle_owner", "plate", "vehicle_type", "start_date"]
     assert read.details_missing == ["plate"]
     draft = current_draft(read)
     assert draft.instruction == "ask_missing_details"
@@ -444,11 +437,12 @@ def test_a_vietnamese_question_lists_the_details_in_vietnamese(
     assert draft.language == "vi"
     assert (
         "Chủ xe: Vui lòng cung cấp họ tên người đứng tên đăng ký xe.\n\n"
-        "Email chủ xe: Vui lòng cung cấp địa chỉ email của chủ xe (nếu là xe của Quý khách, "
-        "vui lòng cho chúng tôi biết).\n\n"
         "Biển số xe: Vui lòng cung cấp biển số theo giấy đăng ký xe.\n\n"
-        "Hãng và dòng xe: Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead)."
+        "Trân trọng"
     ) in (draft.body or "")
+    # Never asked for (DC-41): the owner's email, the brand and model.
+    assert "Email chủ xe" not in (draft.body or "")
+    assert "Hãng và dòng xe" not in (draft.body or "")
 
 
 def test_staff_send_the_question_and_the_request_shows_needs_info(
@@ -513,12 +507,13 @@ def test_a_reply_that_answers_one_of_two_gets_a_shorter_follow_up(
     session: Session, account, wired, parking
 ) -> None:
     first = first_message("partial", TWO_MISSING_EMAIL)
-    # Not the sender's own vehicle, and no owner named: the owner and their email are asked.
+    # Not the sender's own vehicle, and no owner named: the owner is asked for (never their
+    # email, DC-41).
     wired.items += [analysed(vehicle_owner_text=None, owner_is_sender=False), {"body": ASK}]
     request_id = ingest(session, account, first)
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.details_missing == ["vehicle_owner", "owner_email", "plate"]
-    both = replies.missing_details(["vehicle_owner", "owner_email", "plate"], "en")
+    assert read.details_missing == ["vehicle_owner", "plate"]
+    both = replies.missing_details(["vehicle_owner", "plate"], "en")
     assert f"reply to this email with:\n{both}\n\nKind regards" in (current_draft(read).body or "")
     drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")
 
@@ -530,12 +525,12 @@ def test_a_reply_that_answers_one_of_two_gets_a_shorter_follow_up(
 
     read = service.get_request(session, account.tenant_id, request_id)
     # Still missing details: the follow-up asks only for those.
-    assert read.details_missing == ["vehicle_owner", "owner_email"]
+    assert read.details_missing == ["vehicle_owner"]
     draft = current_draft(read)
     assert (draft.trigger, draft.instruction) == ("reply", "ask_remaining_details")
     assert "still needs" in draft_call(wired)
     body = draft.body or ""
-    owner = replies.missing_details(["vehicle_owner", "owner_email"], "en")
+    owner = replies.missing_details(["vehicle_owner"], "en")
     assert f"BeBee still needs:\n{owner}\n\nKind regards" in body
     # Staff send the follow-up: the request waits in Needs info again.
     read = drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")

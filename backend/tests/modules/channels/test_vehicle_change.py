@@ -575,8 +575,9 @@ def test_the_plate_on_the_space_comes_with_a_question(seeded: TestClient) -> Non
     assert vi["body"].startswith("Kính gửi Đặng Hoàng Giang - Công ty TNHH Acme,")
     for draft in (vi, en):
         assert GIANGS in draft["body"] and "S1-001" in draft["body"]
-    assert "biển số, hãng và dòng xe của xe mới" in vi["body"]
-    assert "new vehicle's plate number, brand and model" in en["body"]
+    # The plate only (DC-41): the brand and model are never asked for.
+    assert "biển số của xe mới" in vi["body"]
+    assert "new vehicle's plate number." in en["body"]
 
 
 def test_no_question_after_this_requests_change_or_with_a_refusal(seeded: TestClient) -> None:

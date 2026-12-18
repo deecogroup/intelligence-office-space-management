@@ -180,15 +180,15 @@ def test_a_plate_already_in_directory_takes_its_brand_and_model(bebee: Session) 
         )
         return analysis.for_type(bare, "change_vehicle")
 
+    # The brand and model are never asked for (DC-41), but code still fills them in.
     asked = read("51A-999.01")
-    assert "vehicle_model" in asked.missing_fields
+    assert "vehicle_model" not in asked.missing_fields
     filled = owners.fill_from_directory(bebee, BEBEE, acme.company.id, asked, "change_vehicle")
     assert filled.vehicle_model == "Hyundai Accent"
-    assert "vehicle_model" not in filled.missing_fields
 
     other = read("59-C2 345.67")
     kept = owners.fill_from_directory(bebee, BEBEE, acme.company.id, other, "change_vehicle")
-    assert kept.vehicle_model is None and "vehicle_model" in kept.missing_fields
+    assert kept.vehicle_model is None
 
 
 def test_adjust_to_another_type_asks_for_the_new_vehicle(bebee: Session) -> None:
