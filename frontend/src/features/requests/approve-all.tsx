@@ -772,7 +772,6 @@ function LineRow({
           <td colSpan={3}>
             <OwnerLine
               name={q.owner_name}
-              email={q.owner_email}
               warning={ownerWarning(q.checks)}
             />
           </td>

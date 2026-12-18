@@ -482,7 +482,7 @@ def test_the_new_vehicle_is_added_for_the_owner_the_email_names(
     assert owner["level"] == "ok" and "Võ Thị Em" in owner["text"]
     # The screen and the confirmation say whose the vehicle is.
     assert (body["owner_name"], body["owner_email"]) == ("Võ Thị Em", "em@acme.example")
-    assert "Vehicle owner: Võ Thị Em (em@acme.example)" in body["reply"]["body"]
+    assert "Vehicle owner: Võ Thị Em\n" in body["reply"]["body"]
     assert approve(client, request_id, body, **new_vehicle(body)).json()["sent"] is True
     assert _vehicle_owner(client, NEW_PLATE) == "em@acme.example"
     # Approved: the screen still names the owner.
@@ -518,18 +518,29 @@ def test_an_owner_named_without_an_email_is_found_by_name(client, make_request, 
     assert _vehicle_owner(client, NEW_PLATE) == "em@acme.example"
 
 
+def test_an_email_no_member_has_falls_back_to_the_name(client, make_request, mailbox) -> None:
+    # The customer wrote an address no member has; the name still finds Em (DC-41).
+    extracted = _extracted(plate=NEW_PLATE) | {
+        "vehicle_owner": "Võ Thị Em",
+        "owner_email": "nobody@acme.example",
+    }
+    body = proposal(client, make_request(extracted=extracted))
+    assert body["owner_name"] == "Võ Thị Em"
+    owner = next(c for c in body["checks"] if c["key"] == "owner")
+    assert owner["level"] == "ok" and "found by the name" in owner["text"]
+    assert "@" not in owner["text"]
+
+
 @pytest.mark.parametrize(
     ("named", "owner_email", "words"),
     [
-        # No member of Acme has the name (Chi is Lotus's): the email is still asked for.
-        ("Phan Văn Tý", None, "Owner: Phan Văn Tý, but the owner's email is missing."),
-        ("Lê Minh Chi", None, "Owner: Lê Minh Chi, but the owner's email is missing."),
-        # An email the request gives wins over the name.
-        (
-            "Võ Thị Em",
-            "nobody@acme.example",
-            "Owner: Võ Thị Em (nobody@acme.example), but no active member",
-        ),
+        # No member of Acme has the name (Chi is Lotus's): staff add the owner in Directory.
+        # The owner's email is never asked for (DC-41).
+        ("Phan Văn Tý", None, "Owner: Phan Văn Tý, but no active member of Acme"),
+        ("Lê Minh Chi", None, "Owner: Lê Minh Chi, but no active member of Acme"),
+        # An email no member has, and no name: the email is all there is.
+        (None, "nobody@acme.example", "Owner: nobody@acme.example, but no active member"),
+        # Another company's member's email wins over the name.
         ("Võ Thị Em", "chi@lotus.example", "Lotus"),
     ],
 )
@@ -545,7 +556,7 @@ def test_approval_waits_for_an_owner_of_the_company(
     # No owner shown on the Owner line until the owner is a member of the company.
     assert (body["owner_name"], body["owner_email"]) == (None, None)
     # The confirmation names the owner the email gives, without an email no member has.
-    assert f"- Vehicle owner: {named}\n" in body["reply"]["body"]
+    assert f"- Vehicle owner: {named or owner_email}\n" in body["reply"]["body"]
     owner = next(c for c in body["checks"] if c["key"] == "owner")
     assert owner["level"] == "block" and words in owner["text"]
     response = approve(client, request_id, body, **new_vehicle(body))
@@ -561,7 +572,7 @@ def test_another_owner_of_a_registered_vehicle_is_noted(client, make_request) ->
     assert body["vehicle"]["id"] == EM_CAR
     # The vehicle stays Em's in Ops Hub: the screen and the confirmation name Em.
     assert body["owner_name"] == "Võ Thị Em"
-    assert "Vehicle owner: Võ Thị Em (em@acme.example)" in body["reply"]["body"]
+    assert "Vehicle owner: Võ Thị Em\n" in body["reply"]["body"]
     owner = next(c for c in body["checks"] if c["key"] == "owner")
     assert owner["level"] == "note" and "Võ Thị Em" in owner["text"]
 
