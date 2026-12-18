@@ -38,7 +38,10 @@ PROMPTS = Path(__file__).parent / "prompts"
 
 # Waits before the second and third attempt, in seconds (jitter is added).
 BACKOFF_SECONDS = (2.0, 6.0)
-MAX_TOKENS = 1024
+# Room for the longest answer: an email that lists several vehicles gets each one's details
+# plus both summaries, which went past 1024 with three vehicles (every attempt cut off,
+# `max_tokens`, so nothing was read). Only the tokens used are billed.
+MAX_TOKENS = 4096
 
 # Input limits (#41): the latest message up to 8,000 characters, up to 3 earlier messages
 # of the thread, shortened.

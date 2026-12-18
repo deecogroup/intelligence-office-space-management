@@ -119,8 +119,11 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   and the email lacks: `REQUIRED_FIELDS`, plus the model's list for those fields only (the
   model also lists fields the type never needs). The vehicle owner and the brand and model (US-06) are grounded like
   the notice number. `FIELDS` is in the order of BeBee's monthly parking list template.
-- Required details (US-06): `REQUIRED_FIELDS` per type (New space: owner, owner's email,
-  plate, brand and model, car or scooter, start date; CONFIRM with BeBee). `missing_required` is what a
+- Required details (US-06): `REQUIRED_FIELDS` per type (New space: owner, plate, car or
+  scooter, start date; Change vehicle: plate, start date; CONFIRM with BeBee). The owner's
+  email and the brand and model are read when given but never asked for (DC-41, 18 Dec
+  2026), nor by the Adjust new-vehicle and #97 same-vehicle questions; staff screens do not
+  block on them. `missing_required` is what a
   question asks for: only the type's fields, never the model's extras. `start_date_too_soon`
   flags a registration starting tomorrow or earlier for staff; the date is never moved.
 - Labelling (`labelling.py`) also reads a customer reply on a labelled request again
@@ -419,8 +422,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 - Vehicle owner (DC-41, `analyze_request.v5`): the AI reads the owner's email
   (`owner_email`, grounded, lower case) and `owner_is_sender` (the email says the vehicle is
   the sender's own: "for me", "my car", "xe của tôi"), per vehicle too. New space needs the
-  owner's name and email unless `owner_is_sender`; the draft asks for them (a named owner:
-  "the email address of Minh Tran", written by code, `replies._owner_email_line`). A named
+  owner's name unless `owner_is_sender`; the draft asks for it. The email is not asked for
+  (DC-41, 18 Dec 2026; `replies._owner_email_line` stays for an ask that lists it). A named
   owner without an email is looked up by full name (DC-82, `owners.fill_from_directory`,
   after labelling and each reply merge, `directory.service.find_member_by_name`): when
   exactly one active member of the requesting company has the name (case, spacing and

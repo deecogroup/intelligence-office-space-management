@@ -198,7 +198,6 @@ export function SpaceSwapPanel({
     !allocationId && "the vehicle to adjust",
     !date && "the effective date",
     ready && (needsNew ? !newPlate.trim() && `the new ${typeName}'s plate` : !vehicleId && "the vehicle on the new space"),
-    ready && needsNew && !newModel.trim() && `the new ${typeName}'s make and model`,
   ].filter((m): m is string => !!m);
   const planBlocked =
     !allocationId || !date
@@ -220,7 +219,7 @@ export function SpaceSwapPanel({
           ? "space_limit:block"
           : preview.availability.free_count === 0
             ? "adjust:no_free_space"
-            : needsNew && (!newPlate.trim() || !newModel.trim())
+            : needsNew && !newPlate.trim()
               ? "adjust:new_vehicle"
               : null;
 

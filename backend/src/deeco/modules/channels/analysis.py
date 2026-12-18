@@ -60,16 +60,16 @@ FIELDS: tuple[str, ...] = Field_.__args__  # type: ignore[attr-defined]
 # What each type needs before staff can act on it (US-06 #47). A missing one is asked for.
 # CONFIRM(US-06 #47): with BeBee in the requirements workshops. New space follows the
 # template; Change vehicle registers the new vehicle on the same space (its type stays).
+# The owner's email and the brand and model are read when the email gives them, never asked
+# for (DC-41, 18 Dec 2026): approving finds the owner by name too, and staff add the model.
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "new_space": (
         "vehicle_owner",
-        "owner_email",
         "plate",
-        "vehicle_model",
         "vehicle_type",
         "start_date",
     ),
-    "change_vehicle": ("plate", "vehicle_model", "start_date"),
+    "change_vehicle": ("plate", "start_date"),
     "adjust_space": ("start_date",),
     "cancel_space": ("end_date",),
     "fee_dispute": ("notice_number",),
