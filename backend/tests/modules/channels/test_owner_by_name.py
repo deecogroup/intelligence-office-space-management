@@ -137,7 +137,7 @@ def test_a_member_named_as_owner_gets_their_email_and_is_not_asked_for(
     assert "Owner's email" not in (current_draft(read).body or "")
 
 
-def test_an_owner_no_member_has_the_name_of_is_asked_for(
+def test_an_owner_no_member_has_the_name_of_is_not_asked_for_an_email(
     session: Session, account, wired, parking
 ) -> None:
     wired.items += [owner_named(), {"body": ASK}]
@@ -145,5 +145,6 @@ def test_an_owner_no_member_has_the_name_of_is_asked_for(
 
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.extracted is not None and read.extracted.owner_email is None
-    assert read.details_missing == ["owner_email", "plate"]
-    assert "The email address of Jane Doe, the vehicle owner" in (current_draft(read).body or "")
+    # The owner's email is never asked for (DC-41): approving finds the owner by name.
+    assert read.details_missing == ["plate"]
+    assert "The email address of Jane Doe" not in (current_draft(read).body or "")

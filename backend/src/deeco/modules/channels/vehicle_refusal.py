@@ -101,7 +101,7 @@ def _en(reason, plate, space, space_type, vehicle_type) -> ConfirmationDraft:
 
 def same_vehicle_drafts(*, language: str | None, plate: str, space: str) -> list[ConfirmationDraft]:
     """#97: the "new" plate is already the vehicle on the space. The reply says so and asks
-    for the new vehicle's plate, brand and model; nothing else. Customer's language first."""
+    for the new vehicle's plate; nothing else. Customer's language first."""
     vi = ConfirmationDraft(
         language="vi",
         subject=f"Về yêu cầu đổi xe cho chỗ {space}",
@@ -109,7 +109,7 @@ def same_vehicle_drafts(*, language: str | None, plate: str, space: str) -> list
             "Kính gửi Quý khách,\n\n"
             f"Xe biển {plate} hiện đã là xe đang sử dụng chỗ {space}, nên BeBee chưa có thay "
             "đổi nào cần thực hiện. Nếu anh/chị muốn đổi sang một xe khác, vui lòng trả lời "
-            "email này với biển số, hãng và dòng xe của xe mới.\n\n"
+            "email này với biển số của xe mới.\n\n"
             "Trân trọng,\nBan quản lý BeBee"
         ),
     )
@@ -120,7 +120,7 @@ def same_vehicle_drafts(*, language: str | None, plate: str, space: str) -> list
             "Dear Customer,\n\n"
             f"{plate} is already the vehicle using parking space {space}, so there is nothing "
             "for us to change yet. If you would like to change to another vehicle, please "
-            "reply to this email with the new vehicle's plate number, brand and model.\n\n"
+            "reply to this email with the new vehicle's plate number.\n\n"
             "Best regards,\nBeBee Building Management"
         ),
     )

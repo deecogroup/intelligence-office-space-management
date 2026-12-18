@@ -471,7 +471,6 @@ function ReviewChange(props: ScreenProps) {
           !row && "the vehicle to replace",
           // A plate parked now is a vehicle being replaced, never the new one.
           (!plate || parkedPlates.has(plate.normalized)) && "the new plate",
-          !model && "the new brand and model",
           !changeStart && "the effective date",
         ].filter((m): m is string => !!m),
     blocked:
@@ -942,7 +941,8 @@ function ReviewChange(props: ScreenProps) {
                     )}
                   </dd>
                   <dt>New brand and model</dt>
-                  <dd>{model ?? <span className="sr-missing-text">Missing</span>}</dd>
+                  {/* Optional (DC-41): the customer is not asked for it. */}
+                  <dd>{model ?? <span className="sr-note">Not given</span>}</dd>
                   <dt>Effective from</dt>
                   <dd>{changeStart ? formatDate(changeStart) : <span className="sr-missing-text">Missing</span>}</dd>
                   {row && (

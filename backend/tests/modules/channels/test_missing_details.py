@@ -179,7 +179,8 @@ def test_owner_and_model_are_kept_only_when_the_email_has_them() -> None:
     )
     assert (invented.vehicle_owner, invented.vehicle_model) == (None, None)
     assert invented.not_found == ["vehicle_owner", "vehicle_model"]
-    assert invented.missing_fields == ["vehicle_owner", "owner_email", "vehicle_model"]
+    # The brand and model and the owner's email are never asked for (DC-41).
+    assert invented.missing_fields == ["vehicle_owner"]
 
 
 def test_the_owners_email_is_kept_only_when_the_email_has_it() -> None:
@@ -200,14 +201,16 @@ def test_the_owners_email_is_kept_only_when_the_email_has_it() -> None:
         )
         assert invented.owner_email is None
         assert "owner_email" in invented.not_found
-        assert invented.missing_fields == ["owner_email"]
+        # Not asked for (DC-41): approving finds the owner by name.
+        assert invented.missing_fields == []
 
 
 def test_the_sender_is_the_owner_only_when_the_email_says_so() -> None:
     text = "Car space for Jane Doe, Toyota Vios 51A-123.45, from 15/12/2026."
     for_someone = check(output(plate_text="51A-123.45", owner_is_sender=False), text, TODAY)
-    assert for_someone.missing_fields == ["owner_email"]
-    # "For me": neither the owner's name nor the email is asked for.
+    assert for_someone.owner_is_sender is False
+    assert for_someone.missing_fields == []
+    # "For me": the owner's name is not asked for either.
     mine = check(
         output(plate_text="51A-123.45", vehicle_owner_text=None, owner_is_sender=True),
         "Please register my Toyota Vios 51A-123.45 for me from 15/12/2026.",
@@ -217,33 +220,29 @@ def test_the_sender_is_the_owner_only_when_the_email_says_so() -> None:
     assert mine.missing_fields == []
 
 
-def test_the_question_names_the_owner_whose_email_is_missing() -> None:
+def test_the_owners_email_is_never_asked_for() -> None:
+    """DC-41 (18 Dec 2026): a named owner without an email is not asked for it; with no
+    name, only the name is asked for."""
     named = check(
         output(plate_text="51A-123.45", owner_is_sender=False),
         NO_PLATE_EMAIL + " 51A-123.45",
         TODAY,
     )
-    assert named.missing_fields == ["owner_email"]
-    assert replies.questions(named, "new_space", "en") == (
-        "Owner's email: The email address of Jane Doe, the vehicle owner"
-    )
-    assert replies.questions(named, "new_space", "vi") == (
-        "Email chủ xe: Vui lòng cung cấp địa chỉ email của chủ xe Jane Doe."
-    )
-    # No name either: both are asked for, the usual way.
+    assert named.missing_fields == []
     nobody = check(
         output(plate_text="51A-123.45", vehicle_owner_text=None, owner_is_sender=False),
         "Car space for a Toyota Vios 51A-123.45 from 15/12/2026.",
         TODAY,
     )
-    assert replies.questions(nobody, "new_space", "en").split("\n\n")[1] == (
-        replies.detail_line("owner_email", "en")
-    )
+    assert nobody.missing_fields == ["vehicle_owner"]
+    for language in ("en", "vi"):
+        asked = replies.questions(nobody, "new_space", language)
+        assert asked == replies.detail_line("vehicle_owner", language)
 
 
 def test_a_reply_gives_the_owners_email() -> None:
     first = check(output(plate_text="51A-123.45", owner_is_sender=False), NO_PLATE_EMAIL, TODAY)
-    assert "owner_email" in first.missing_fields
+    assert first.owner_email is None
     reply = check(
         output(
             vehicle_owner_text=None,
@@ -271,14 +270,7 @@ def test_missing_fields_follow_the_template_order() -> None:
     result = check(
         output(vehicle_type=None, vehicle_owner_text=None, owner_is_sender=False), "a space", TODAY
     )
-    assert result.missing_fields == [
-        "vehicle_owner",
-        "owner_email",
-        "plate",
-        "vehicle_model",
-        "vehicle_type",
-        "start_date",
-    ]
+    assert result.missing_fields == ["vehicle_owner", "plate", "vehicle_type", "start_date"]
 
 
 def test_the_question_never_asks_for_more_than_the_type_needs() -> None:
@@ -286,7 +278,7 @@ def test_the_question_never_asks_for_more_than_the_type_needs() -> None:
     result = check(output(missing_fields=["end_date"]), NO_PLATE_EMAIL, TODAY)
     assert result.missing_fields == ["plate"]
     assert missing_required(result, "new_space") == ["plate"]
-    assert missing_required(None, "change_vehicle") == ["plate", "vehicle_model", "start_date"]
+    assert missing_required(None, "change_vehicle") == ["plate", "start_date"]
     assert missing_required(None, "other") == []
 
 
@@ -411,14 +403,7 @@ def test_new_space_without_a_plate_gets_a_draft_asking_for_the_plate_only(
 
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.status == statuses.AI_DRAFT_READY
-    assert read.details_required == [
-        "vehicle_owner",
-        "owner_email",
-        "plate",
-        "vehicle_model",
-        "vehicle_type",
-        "start_date",
-    ]
+    assert read.details_required == ["vehicle_owner", "plate", "vehicle_type", "start_date"]
     assert read.details_missing == ["plate"]
     draft = current_draft(read)
     assert draft.instruction == "ask_missing_details"
@@ -452,11 +437,12 @@ def test_a_vietnamese_question_lists_the_details_in_vietnamese(
     assert draft.language == "vi"
     assert (
         "Chủ xe: Vui lòng cung cấp họ tên người đứng tên đăng ký xe.\n\n"
-        "Email chủ xe: Vui lòng cung cấp địa chỉ email của chủ xe (nếu là xe của Quý khách, "
-        "vui lòng cho chúng tôi biết).\n\n"
         "Biển số xe: Vui lòng cung cấp biển số theo giấy đăng ký xe.\n\n"
-        "Hãng và dòng xe: Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead)."
+        "Trân trọng"
     ) in (draft.body or "")
+    # Never asked for (DC-41): the owner's email, the brand and model.
+    assert "Email chủ xe" not in (draft.body or "")
+    assert "Hãng và dòng xe" not in (draft.body or "")
 
 
 def test_staff_send_the_question_and_the_request_shows_needs_info(
@@ -521,12 +507,13 @@ def test_a_reply_that_answers_one_of_two_gets_a_shorter_follow_up(
     session: Session, account, wired, parking
 ) -> None:
     first = first_message("partial", TWO_MISSING_EMAIL)
-    # Not the sender's own vehicle, and no owner named: the owner and their email are asked.
+    # Not the sender's own vehicle, and no owner named: the owner is asked for (never their
+    # email, DC-41).
     wired.items += [analysed(vehicle_owner_text=None, owner_is_sender=False), {"body": ASK}]
     request_id = ingest(session, account, first)
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.details_missing == ["vehicle_owner", "owner_email", "plate"]
-    both = replies.missing_details(["vehicle_owner", "owner_email", "plate"], "en")
+    assert read.details_missing == ["vehicle_owner", "plate"]
+    both = replies.missing_details(["vehicle_owner", "plate"], "en")
     assert f"reply to this email with:\n{both}\n\nKind regards" in (current_draft(read).body or "")
     drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")
 
@@ -538,12 +525,12 @@ def test_a_reply_that_answers_one_of_two_gets_a_shorter_follow_up(
 
     read = service.get_request(session, account.tenant_id, request_id)
     # Still missing details: the follow-up asks only for those.
-    assert read.details_missing == ["vehicle_owner", "owner_email"]
+    assert read.details_missing == ["vehicle_owner"]
     draft = current_draft(read)
     assert (draft.trigger, draft.instruction) == ("reply", "ask_remaining_details")
     assert "still needs" in draft_call(wired)
     body = draft.body or ""
-    owner = replies.missing_details(["vehicle_owner", "owner_email"], "en")
+    owner = replies.missing_details(["vehicle_owner"], "en")
     assert f"BeBee still needs:\n{owner}\n\nKind regards" in body
     # Staff send the follow-up: the request waits in Needs info again.
     read = drafting.mark_details_requested(session, account.tenant_id, request_id, actor="staff-1")
@@ -636,8 +623,8 @@ def test_details_requested_through_the_api(client: TestClient, add_member) -> No
 
 def test_a_corrected_plate_does_not_keep_the_earlier_brand_and_model() -> None:
     """DC-84: the model may have come from Directory for the first plate; a reply with
-    another plate and no model asks for the model again. The same plate written another
-    way keeps it."""
+    another plate and no model drops it (never asked for since DC-41). The same plate
+    written another way keeps it."""
     first = check(
         output(plate_text="51A-999.01", vehicle_model_text="Hyundai Accent"),
         "Change to 51A-999.01, a Hyundai Accent.",
@@ -647,6 +634,6 @@ def test_a_corrected_plate_does_not_keep_the_earlier_brand_and_model() -> None:
     merged = merge(first, corrected, "change_vehicle", TODAY)
     assert merged.plate is not None and merged.plate.normalized == "51A99910"
     assert merged.vehicle_model is None
-    assert "vehicle_model" in missing_required(merged, "change_vehicle")
+    assert "vehicle_model" not in missing_required(merged, "change_vehicle")
     again = check(output(plate_text="51A 999 01"), "The plate is 51A 999 01.", TODAY)
     assert merge(first, again, "change_vehicle", TODAY).vehicle_model == "Hyundai Accent"

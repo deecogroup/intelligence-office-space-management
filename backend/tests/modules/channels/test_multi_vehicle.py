@@ -99,13 +99,11 @@ def test_a_count_without_details_asks_for_each_vehicle() -> None:
         TODAY,
     )
     assert len(extracted.vehicles) == 2
-    assert [v.missing_fields for v in extracted.vehicles] == [
-        ["vehicle_owner", "owner_email", "plate", "vehicle_model"]
-    ] * 2
+    assert [v.missing_fields for v in extracted.vehicles] == [["vehicle_owner", "plate"]] * 2
     text = replies.questions(extracted, "new_space", "vi")
     assert text.split(replies.DETAIL_SEPARATOR) == [
-        "Xe số 1: Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
-        "Xe số 2: Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 1: Chủ xe; Biển số xe",
+        "Xe số 2: Chủ xe; Biển số xe",
         "Ngày bắt đầu gửi xe: Vui lòng cung cấp ngày cụ thể theo định dạng ngày/tháng/năm.",
     ]
 
@@ -190,12 +188,7 @@ def test_a_reply_fills_the_vehicles_in_order() -> None:
         None,
         "59X234567",
     ]
-    assert merged.vehicles[0].missing_fields == [
-        "vehicle_owner",
-        "owner_email",
-        "plate",
-        "vehicle_model",
-    ]
+    assert merged.vehicles[0].missing_fields == ["vehicle_owner", "plate"]
     assert merged.vehicles[1].missing_fields == []
     # The start date from the first email stays.
     assert merged.start_date.value == date(2026, 12, 15)
@@ -247,12 +240,7 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
         ("scooter", 5),
     ]
     assert [v.vehicle_type for v in merged.vehicles] == ["car"] + ["scooter"] * 5
-    assert merged.vehicles[0].missing_fields == [
-        "vehicle_owner",
-        "owner_email",
-        "plate",
-        "vehicle_model",
-    ]
+    assert merged.vehicles[0].missing_fields == ["vehicle_owner", "plate"]
     assert all(v.missing_fields == [] for v in merged.vehicles[1:])
     assert analysis.needs_asking(merged, "new_space")
     asked = replies.questions(merged, "new_space", "en").split(replies.DETAIL_SEPARATOR)
@@ -260,7 +248,7 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
     assert asked[:2] == [
         "Number of vehicles: your request was for 1 car and 5 scooters, but your reply gives "
         "details for 5 scooters. Please confirm how many vehicles of each type you need.",
-        "Vehicle 1 (car): Vehicle owner; Owner's email; Licence plate; Brand and model",
+        "Vehicle 1 (car): Vehicle owner; Licence plate",
     ]
     assert not any(line.startswith("Vehicle 2") for line in asked)
     # A later reply that gives the car clears the check.
@@ -299,8 +287,8 @@ def test_a_reply_about_the_scooters_only_keeps_the_car_and_asks_for_it() -> None
     # Before the reply, the first email's ask names each vehicle's type.
     first_ask = replies.questions(first, "new_space", "vi").split(replies.DETAIL_SEPARATOR)
     assert first_ask[:2] == [
-        "Xe số 1 (ô tô): Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
-        "Xe số 2 (xe máy): Chủ xe; Email chủ xe; Biển số xe; Hãng và dòng xe",
+        "Xe số 1 (ô tô): Chủ xe; Biển số xe",
+        "Xe số 2 (xe máy): Chủ xe; Biển số xe",
     ]
 
 

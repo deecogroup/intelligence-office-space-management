@@ -15,8 +15,9 @@ Worked out by code, never by the AI, from the customer's emails and Parking and 
   the company's that is in Directory but holds no space; the reply says so and asks for the
   plate that holds the space, instead of asking "which vehicle" again.
 - The new vehicle (Adjust space): the move is to a space of the other type and its holder
-  has no vehicle of that type in Directory, nor do the emails give its plate and brand and
-  model: the reply asks for them, since staff cannot approve the move without that vehicle.
+  has no vehicle of that type in Directory, nor do the emails give its plate: the reply asks
+  for it, since staff cannot approve the move without that vehicle (its brand and model are
+  never asked for).
 
 The questions join the missing details (`{{missing_details}}`), so the draft is an ask
 (`replies.ASK_INSTRUCTIONS`), sent like the other asks (DC-41) and the request waits on the
@@ -113,19 +114,15 @@ def which_vehicle(kind: str, language: str, *, with_owner: bool = True) -> str:
 NEW_VEHICLE: dict[str, dict[str, str]] = {
     "car": {
         "vi": "Để có cơ sở xử lý yêu cầu chuyển sang chỗ đậu ô tô, kính mong Quý khách vui "
-        "lòng cung cấp thêm thông tin về xe ô tô sẽ gửi tại bãi, cụ thể là **biển số xe** và "
-        "**hãng và dòng xe** (ví dụ: Toyota Vios).",
-        "en": "To process your request for a car space, please kindly provide the details of "
-        "the car to be parked, namely its **license plate number** and its **make and model** "
-        "(for example, Toyota Vios).",
+        "lòng cung cấp **biển số** của xe ô tô sẽ gửi tại bãi.",
+        "en": "To process your request for a car space, please kindly provide the **license "
+        "plate number** of the car to be parked.",
     },
     "scooter": {
         "vi": "Để có cơ sở xử lý yêu cầu chuyển sang chỗ đậu xe máy, kính mong Quý khách vui "
-        "lòng cung cấp thêm thông tin về xe máy sẽ gửi tại bãi, cụ thể là **biển số xe** và "
-        "**hãng và dòng xe** (ví dụ: Honda Lead).",
-        "en": "To process your request for a scooter space, please kindly provide the details "
-        "of the scooter to be parked, namely its **license plate number** and its **make and "
-        "model** (for example, Honda Lead).",
+        "lòng cung cấp **biển số** của xe máy sẽ gửi tại bãi.",
+        "en": "To process your request for a scooter space, please kindly provide the **license "
+        "plate number** of the scooter to be parked.",
     },
 }
 
@@ -341,11 +338,11 @@ def _needs_new_vehicle(
     )
     if any(_type(v.vehicle_type) == new_type for v in owned):
         return False
-    # The emails already describe it: a plate that is not one parked now, and its model.
+    # The emails already give it: a plate that is not one parked now.
     parked = {directory.normalize_plate(r.plate) for r in rows}
     plate = extracted.plate if extracted else None
     given = plate is not None and plate.normalized not in parked
-    return not (given and extracted is not None and extracted.vehicle_model)
+    return not given
 
 
 def _member_sender(session: Session, request: Request) -> uuid.UUID | None:
