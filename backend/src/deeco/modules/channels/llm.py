@@ -40,8 +40,9 @@ PROMPTS = Path(__file__).parent / "prompts"
 BACKOFF_SECONDS = (2.0, 6.0)
 # Room for the longest answer: an email that lists several vehicles gets each one's details
 # plus both summaries, which went past 1024 with three vehicles (every attempt cut off,
-# `max_tokens`, so nothing was read). Only the tokens used are billed.
-MAX_TOKENS = 4096
+# `max_tokens`, so nothing was read). Models that always think (Claude Opus 5.5) count their
+# thinking in it too, so there is room for that as well. Only the tokens used are billed.
+MAX_TOKENS = 16_000
 
 # Input limits (#41): the latest message up to 8,000 characters, up to 3 earlier messages
 # of the thread, shortened.
@@ -180,7 +181,7 @@ def call_structured[T: BaseModel](
     sleep: Callable[[float], None] = time.sleep,
     validation_context: dict | None = None,
 ) -> StructuredResult[T]:
-    """One structured call with forced tool use; returns the validated tool input.
+    """One structured call that answers through `tool`; returns the validated tool input.
 
     Up to `llm_max_attempts` attempts for timeouts, rate limits (429), server errors and
     connection failures, with waits of about 2 s and 6 s; client errors are not retried.
@@ -197,11 +198,17 @@ def call_structured[T: BaseModel](
         "model": model,
         "max_tokens": MAX_TOKENS,
         # Stable first, so a long system prompt can be cached between calls.
-        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+        "system": [
+            {
+                "type": "text",
+                "text": system + _tool_instruction(model, tool.name),
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
         "messages": messages,
         "tools": [tool.param()],
-        # Forced tool use. No `temperature`: Claude Haiku 5.5 rejects non-default sampling.
-        "tool_choice": {"type": "tool", "name": tool.name},
+        # No `temperature`: Claude Haiku 5.5 rejects non-default sampling.
+        "tool_choice": _tool_choice(model, tool.name),
     }
 
     def finish(status: str, error_type: str | None) -> LlmCall | None:
@@ -284,6 +291,28 @@ def call_structured[T: BaseModel](
             continue
         finish("invalid", problem)
         raise LlmInvalidOutput(problem)
+
+
+def _forces_tool(model: str) -> bool:
+    """Whether the call may force the tool. Claude Opus 5.5 (and Sonnet 5.5, Fable 5.1 and
+    later) refuse a forced `tool_choice` with a 400 (DC-41: every staging call failed after
+    the switch to Opus). Haiku still takes it; any other model, a new one included, gets
+    `auto`, which every model takes, and the system prompt names the tool. `strict` keeps the
+    input to the schema either way, and an answer without the tool call is tried once more.
+    """
+    return not model.startswith("claude-") or model.startswith("claude-haiku-")
+
+
+def _tool_choice(model: str, tool_name: str) -> dict:
+    if _forces_tool(model):
+        return {"type": "tool", "name": tool_name}
+    return {"type": "auto", "disable_parallel_tool_use": True}
+
+
+def _tool_instruction(model: str, tool_name: str) -> str:
+    if _forces_tool(model):
+        return ""
+    return f"\n\nGive your answer by calling the `{tool_name}` tool once. Write no other text."
 
 
 def _classify(exc: anthropic.APIError) -> tuple[str, bool]:

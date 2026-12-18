@@ -58,8 +58,8 @@ class FixedTransport:
         if isinstance(item, BaseException):
             raise item
         if isinstance(item, dict):
-            # The forced tool of this call, so one transport serves analyse and draft calls.
-            name = params.get("tool_choice", {}).get("name", self.tool_name)
+            # The tool of this call, so one transport serves analyse and draft calls.
+            name = called_tool(params) or self.tool_name
             return tool_response(name, item, usage=MockUsage(100, 50))
         return item
 
@@ -136,13 +136,23 @@ def _ascii(text: str) -> str:
     ).casefold()
 
 
+def called_tool(params: dict) -> str | None:
+    """The tool a call answers through: the forced one, else the only one it offers."""
+    forced = params.get("tool_choice", {}).get("name")
+    if forced:
+        return forced
+    tools = params.get("tools") or []
+    return tools[0].get("name") if len(tools) == 1 else None
+
+
 class MockTransport:
     def create(self, **params: Any) -> MockResponse:
-        if params.get("tool_choice", {}).get("name") == "write_reply":
+        tool = called_tool(params)
+        if tool == "write_reply":
             return _mock_draft(params["messages"][-1]["content"])
-        if params.get("tool_choice", {}).get("name") == "pick_guide":
+        if tool == "pick_guide":
             return _mock_help(params["messages"][-1]["content"])
-        if params.get("tool_choice", {}).get("name") == "record_hold_answer":
+        if tool == "record_hold_answer":
             return _mock_hold_answer(params["messages"][-1]["content"])
         text = params["messages"][-1]["content"]
         email = text.split("<email>", 1)[-1]
