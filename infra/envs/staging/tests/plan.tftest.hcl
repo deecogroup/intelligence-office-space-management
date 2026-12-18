@@ -197,6 +197,26 @@ run "staging_plan_with_office_settings" {
   }
 }
 
+run "staging_plan_with_request_models" {
+  command = plan
+
+  variables {
+    llm_model_analyze_request = "claude-opus-5-5"
+    llm_model_draft_reply     = "claude-opus-5-5"
+    llm_timeout_seconds       = 90
+  }
+
+  assert {
+    condition = alltrue([
+      for app in [azurerm_container_app.api, azurerm_container_app.worker] :
+      one([for e in app.template[0].container[0].env : e.value if e.name == "LLM_MODEL_ANALYZE_REQUEST"]) == "claude-opus-5-5" &&
+      one([for e in app.template[0].container[0].env : e.value if e.name == "LLM_MODEL_DRAFT_REPLY"]) == "claude-opus-5-5" &&
+      one([for e in app.template[0].container[0].env : e.value if e.name == "LLM_TIMEOUT_SECONDS"]) == "90"
+    ])
+    error_message = "Set request models must reach both apps as LLM_MODEL_ANALYZE_REQUEST and LLM_MODEL_DRAFT_REPLY (DC-41)."
+  }
+}
+
 run "office_settings_unset_keep_app_defaults" {
   command = plan
 

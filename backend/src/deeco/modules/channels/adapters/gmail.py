@@ -163,10 +163,15 @@ def parse_message(raw: dict, account: ChannelAccountRead) -> ChannelMessage:
     subject = headers.get("subject")
 
     plain, html_body, attachments = _walk(payload)
-    if plain is not None:
+    from_html = html_to_text(html_body) if html_body is not None else None
+    if plain is not None and from_html is not None and _lines(from_html) > _lines(plain):
+        # Some mail apps write a plain part that loses the lines the sender wrote (one
+        # vehicle per line run together, cut at 76 characters); the HTML part keeps them.
+        body_text, body_raw = from_html, html_body
+    elif plain is not None:
         body_text, body_raw = plain, plain
-    elif html_body is not None:
-        body_text, body_raw = html_to_text(html_body), html_body
+    elif from_html is not None:
+        body_text, body_raw = from_html, html_body
     else:
         body_text, body_raw = "", None
 
@@ -272,6 +277,11 @@ class _TextExtractor(HTMLParser):
     def handle_data(self, data):
         if not self._skip:
             self.parts.append(data)
+
+
+def _lines(text: str) -> int:
+    """Line breaks in a body, blank lines included (CRLF counts once)."""
+    return text.replace("\r\n", "\n").strip().count("\n")
 
 
 def html_to_text(value: str) -> str:
