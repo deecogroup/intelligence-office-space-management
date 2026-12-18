@@ -56,6 +56,10 @@ locals {
     # suggest max seats. Set in terraform.tfvars to change them without a new image.
     LLM_MODEL_DETECT_ROOMS = var.llm_model_detect_rooms
     OFFICES_M2_PER_SEAT    = var.offices_m2_per_seat == null ? null : tostring(var.offices_m2_per_seat)
+    # Requests (DC-41): the models that read a customer's email and write the reply.
+    LLM_MODEL_ANALYZE_REQUEST = var.llm_model_analyze_request
+    LLM_MODEL_DRAFT_REPLY     = var.llm_model_draft_reply
+    LLM_TIMEOUT_SECONDS       = var.llm_timeout_seconds == null ? null : tostring(var.llm_timeout_seconds)
   }
 
   app_env_vars = merge(

@@ -67,3 +67,10 @@ staging_test_user = true
 # offices_m2_per_seat = 2
 # The Claude model that reads floor plans (app default claude-opus-5-5).
 # llm_model_detect_rooms = "claude-opus-5-5"
+
+# Requests (DC-41): Opus reads the customer's email and writes the reply (app default
+# claude-haiku-5-5). Slower and dearer per email than Haiku; remove to go back.
+llm_model_analyze_request = "claude-opus-5-5"
+llm_model_draft_reply     = "claude-opus-5-5"
+# Seconds per Claude call (app default 30): Opus writes more slowly than Haiku.
+llm_timeout_seconds = 90

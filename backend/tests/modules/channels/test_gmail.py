@@ -105,6 +105,46 @@ def test_html_only_body_is_converted_to_text() -> None:
     assert message.body_raw == "<div>Xe&nbsp;51A</div><br>Hi"
 
 
+def test_a_plain_part_that_lost_its_lines_gives_way_to_the_html_part() -> None:
+    # The sender wrote one vehicle per line; their mail app's plain part ran them together
+    # and cut at 76 characters (staging #66). Gmail shows the HTML part.
+    plain = (
+        "Đăng ký thẻ xe từ 25/12/2026 HONDA - BKS: 76E1-59803 Võ Thị A Janus - BKS:\r\n"
+        "76G1-45799 Đào Thị B"
+    )
+    html = (
+        "<div>Đăng ký thẻ xe từ 25/12/2026</div><div><br></div>"
+        "<div>HONDA - BKS: 76E1-59803 Võ Thị A</div><div><br></div>"
+        "<div>Janus - BKS: 76G1-45799 Đào Thị B</div>"
+    )
+    raw = gmail_message(
+        parts=[
+            {"mimeType": "text/plain", "body": {"data": _b64(plain)}},
+            {"mimeType": "text/html", "body": {"data": _b64(html)}},
+        ]
+    )
+    message = parse_message(raw, ACCOUNT)
+    assert message.body_text == (
+        "Đăng ký thẻ xe từ 25/12/2026\n\n"
+        "HONDA - BKS: 76E1-59803 Võ Thị A\n\n"
+        "Janus - BKS: 76G1-45799 Đào Thị B"
+    )
+    assert message.body_raw == html
+
+
+def test_a_plain_part_with_its_lines_is_kept() -> None:
+    plain = "Xin chào,\r\n\r\nĐăng ký xe 51A-123.45.\r\n\r\nCảm ơn"
+    html = "<div>Xin chào,</div><div>Đăng ký xe 51A-123.45.</div><div>Cảm ơn</div>"
+    raw = gmail_message(
+        parts=[
+            {"mimeType": "text/plain", "body": {"data": _b64(plain)}},
+            {"mimeType": "text/html", "body": {"data": _b64(html)}},
+        ]
+    )
+    message = parse_message(raw, ACCOUNT)
+    assert message.body_text == plain
+
+
 def test_attachments_only_mail_has_no_text() -> None:
     raw = gmail_message(
         mime="multipart/mixed",

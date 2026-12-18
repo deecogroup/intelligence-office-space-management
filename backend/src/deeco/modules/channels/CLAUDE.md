@@ -29,6 +29,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `assigned_group`. `requests.assigned_to` (a staff user, 0006) is still unused.
 - Adapters in `adapters/` turn provider messages into the channel-neutral `ChannelMessage`;
   provider-only fields go in `channel_data`, never in shared columns.
+  Gmail's body is the text/plain part, unless the text of the text/html part has more line
+  breaks (DC-41: some mail apps write a plain part that runs the sender's lines together);
+  then the HTML text is stored, with the HTML as `body_raw`.
 - Gmail (#41, `docs/gmail-setup.md`): `adapters/gmail_http.GmailHttpApi` is the signed-in
   client behind `GmailApi`: OAuth for the one parking mailbox (`GMAIL_*` settings), scopes
   `gmail.readonly` and `gmail.send` only. It trades the refresh token for access tokens and

@@ -238,6 +238,29 @@ variable "llm_model_detect_rooms" {
   default     = null
 }
 
+variable "llm_model_analyze_request" {
+  description = "Claude model that reads a customer's email: type, vehicles, dates (DC-41, LLM_MODEL_ANALYZE_REQUEST); null keeps the app default, LLM_MODEL (claude-haiku-5-5)."
+  type        = string
+  default     = null
+}
+
+variable "llm_model_draft_reply" {
+  description = "Claude model that writes the reply to a customer (DC-41, LLM_MODEL_DRAFT_REPLY); null keeps the app default, LLM_MODEL (claude-haiku-5-5)."
+  type        = string
+  default     = null
+}
+
+variable "llm_timeout_seconds" {
+  description = "Seconds one Claude call for a request may take (DC-41, LLM_TIMEOUT_SECONDS); null keeps the app default, 30. Opus needs more than Haiku."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.llm_timeout_seconds == null || (var.llm_timeout_seconds >= 10 && var.llm_timeout_seconds <= 300)
+    error_message = "llm_timeout_seconds must be between 10 and 300."
+  }
+}
+
 variable "offices_m2_per_seat" {
   description = "Floor area per seat, to suggest a room's max seats from its area (DC-76, OFFICES_M2_PER_SEAT); null keeps the app default, 2. Staff always confirm the number."
   type        = number
