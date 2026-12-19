@@ -744,8 +744,8 @@ function BlockSenderModal({
         onChanged(next);
         message.success(
           scope === "domain"
-            ? `Blocked @${domain}. The request is closed.`
-            : `Blocked ${address}. The request is closed.`,
+            ? `Blocked @${domain}. Its open requests are closed.`
+            : `Blocked ${address}. Its open requests are closed.`,
         );
         onClose();
       })
@@ -769,10 +769,11 @@ function BlockSenderModal({
     >
       <p>
         Later emails from the sender are ignored: no request, no AI reply and
-        no staff email. This request is closed as handled manually. Nothing is
+        no staff email. This request and the other open requests from the
+        address (or the domain) are closed as handled manually. Nothing is
         sent to the sender. Unblocking in{" "}
         <Link href="/admin/blocked-senders">Settings &gt; Blocked senders</Link>{" "}
-        puts this request back in Unknown sender.
+        puts the ones from the past 30 days back in Unknown sender.
       </p>
       <Radio.Group
         value={scope}

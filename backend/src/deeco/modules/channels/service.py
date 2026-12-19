@@ -659,17 +659,21 @@ def reopen_blocked_requests(
     tenant_id: uuid.UUID,
     sender_matches: Callable[[str], bool],
     actor: str,
+    *,
+    since: datetime,
 ) -> tuple[list[uuid.UUID], list[events.SenderMatched]]:
-    """DC-82, unblock: requests closed by "Block sender" whose sender `sender_matches` go
-    back to `unknown_sender` (reason worked out again from Directory), or continue at once
-    when the sender is an active member by now. Flush-only; the caller commits, then
-    publishes the events. Returns the requests reopened."""
+    """DC-82, unblock: requests closed by blocking whose sender `sender_matches` and last
+    wrote at or after `since` go back to `unknown_sender` (reason worked out again from
+    Directory), or continue at once when the sender is an active member by now. Older ones
+    stay closed. Flush-only; the caller commits, then publishes the events. Returns the
+    requests reopened."""
     closed = session.scalars(
         select(Request)
         .where(
             Request.tenant_id == tenant_id,
             Request.status == statuses.HANDLED_MANUALLY,
             Request.status_reason == statuses.REASON_SENDER_BLOCKED,
+            func.coalesce(Request.last_customer_message_at, Request.created_at) >= since,
         )
         .order_by(Request.request_number)
         .with_for_update()

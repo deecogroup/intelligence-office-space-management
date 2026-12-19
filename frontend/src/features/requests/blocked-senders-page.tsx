@@ -40,11 +40,17 @@ export function BlockedSendersPage() {
     if (!value.trim()) return;
     setSaving(true);
     try {
-      const row = await tenantRequest<BlockedSender>(tenantId, PATH, "POST", {
-        value: value.trim(),
-        note: note.trim() || null,
-      });
-      message.success(`Blocked ${blockedLabel(row)}.`);
+      const row = await tenantRequest<BlockedSender & { closed_request_ids: string[] }>(
+        tenantId,
+        PATH,
+        "POST",
+        { value: value.trim(), note: note.trim() || null },
+      );
+      const n = row.closed_request_ids.length;
+      message.success(
+        `Blocked ${blockedLabel(row)}` +
+          (n === 0 ? "." : n === 1 ? "; 1 open request from it is closed." : `; ${n} open requests from it are closed.`),
+      );
       setValue("");
       setNote("");
       await load();
@@ -103,7 +109,7 @@ export function BlockedSendersPage() {
       render: (_, row) => (
         <Popconfirm
           title={`Unblock ${blockedLabel(row)}?`}
-          description="New emails become requests again, and the requests closed by blocking it go back to Unknown sender. Emails ignored meanwhile stay ignored."
+          description="New emails become requests again, and the requests closed by blocking it from the past 30 days go back to Unknown sender. Emails ignored meanwhile stay ignored."
           okText="Unblock"
           cancelText="Cancel"
           onConfirm={() => unblock(row)}
@@ -175,8 +181,13 @@ export function BlockedSendersPage() {
             <li>Emails from an active member always get through, even when their domain is blocked.</li>
             <li>Replies in an existing request&apos;s thread from a blocked sender are ignored too.</li>
             <li>
-              Unblocking: new emails become requests again, and the requests closed with &ldquo;Block sender&rdquo;
-              go back to Unknown sender. Emails ignored while it was blocked stay ignored.
+              Blocking closes every open request from the address or domain as handled manually
+              (&ldquo;Sender blocked&rdquo;). Spaces held for them are released.
+            </li>
+            <li>
+              Unblocking: new emails become requests again, and the requests closed by blocking whose
+              sender last wrote in the past 30 days go back to Unknown sender. Older ones stay closed,
+              and emails ignored while it was blocked stay ignored.
             </li>
           </ul>
         </Panel>

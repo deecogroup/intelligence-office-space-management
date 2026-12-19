@@ -82,7 +82,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `address` or `domain`, optional note) adds the address or its domain to
   `blocked_senders` and closes the request as handled manually ("Sender blocked[: note]",
   `replying.close_manually`, flush-only) in one transaction, with audit `block_sender`.
-  Nothing is sent to the sender. Ingest checks the list before the thread lookup, so a new
+  Blocking, from a request or from Settings, also closes every other open request from the
+  address or domain the same way (`blocked_senders._close_open_requests`; an active
+  member's requests are skipped); `POST /requests/blocked-senders` returns
+  `closed_request_ids`. Nothing is sent to the sender. Ingest checks the list before the thread lookup, so a new
   email and a reply in a request's thread are both stored in `inbound_ignored` (reason
   `service.BLOCKED_SENDER`): no request, no AI call, no staff email. Lower case; a domain
   (`example.com`) blocks every address at it, not subdomains. An active member's address,
@@ -92,8 +95,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   The closed request keeps `status_reason` `sender_blocked`. Admin > Settings > Blocked
   senders: `GET/POST /requests/blocked-senders`, `DELETE /requests/blocked-senders/{id}`.
   Unblocking lets new mail in (mail ignored meanwhile stays ignored) and puts the requests
-  "Block sender" closed for it back in `unknown_sender`
-  (`service.reopen_blocked_requests`, history reason `sender_unblocked`, note cleared), or
+  blocking closed for it, whose sender last wrote in the past 30 days
+  (`blocked_senders.REOPEN_WITHIN`, `last_customer_message_at` else `created_at`), back in
+  `unknown_sender` (`service.reopen_blocked_requests`, history reason `sender_unblocked`,
+  note cleared; older ones stay closed), or
   continues them when the sender is an active member by now; not while another entry still
   blocks the sender (the domain after its address is unblocked);
   `GET /requests/blocked-senders/match?email=` lets the Add member form warn first. Audit
