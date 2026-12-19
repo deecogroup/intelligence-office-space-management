@@ -270,9 +270,16 @@ class BlockedSenderRead(BaseModel):
     created_at: datetime
 
 
+class BlockResult(BlockedSenderRead):
+    """The new entry, and the open requests from it that blocking closed."""
+
+    closed_request_ids: list[uuid.UUID]
+
+
 class UnblockResult(BaseModel):
-    """DC-82: the requests "Block sender" had closed that are back with staff, in
-    `unknown_sender` (or continuing, when the sender is an active member by now)."""
+    """DC-82: the requests blocking had closed (sender's last email in the past 30 days)
+    that are back with staff, in `unknown_sender` (or continuing, when the sender is an
+    active member by now)."""
 
     reopened_request_ids: list[uuid.UUID]
 

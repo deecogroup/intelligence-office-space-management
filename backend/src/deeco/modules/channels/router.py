@@ -41,6 +41,7 @@ from deeco.modules.channels.schemas import (
     ApproveInput,
     BlockedSenderInput,
     BlockedSenderRead,
+    BlockResult,
     BlockSenderInput,
     ChannelAccountRead,
     DraftLanguageInput,
@@ -249,8 +250,9 @@ def match_blocked_sender(
 @router.post("/blocked-senders", status_code=201)
 def block_sender(
     data: BlockedSenderInput, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
-) -> BlockedSenderRead:
-    """Block an address (`name@example.com`) or a domain (`@example.com`)."""
+) -> BlockResult:
+    """Block an address (`name@example.com`) or a domain (`@example.com`), closing the open
+    requests from it."""
     return blocked_senders.block(session, tenant_id, data.value, note=data.note, actor=user.id)
 
 
@@ -258,8 +260,9 @@ def block_sender(
 def unblock_sender(
     blocked_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep, user: StaffUserDep
 ) -> UnblockResult:
-    """Unblock: new mail from it becomes requests again, and the requests "Block sender"
-    closed for it are back in Unknown sender. Ignored mail stays ignored."""
+    """Unblock: new mail from it becomes requests again, and the requests blocking closed
+    for it (sender's last email in the past 30 days) are back in Unknown sender. Ignored
+    mail stays ignored."""
     return blocked_senders.unblock(session, tenant_id, blocked_id, actor=user.id)
 
 

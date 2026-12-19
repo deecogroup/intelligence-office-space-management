@@ -2,7 +2,7 @@
 its whole domain, is ignored at ingest."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,8 +15,12 @@ from deeco.modules.channels import blocked_senders, events, replying, service, s
 from deeco.modules.channels.models import InboundIgnored, Request
 from deeco.modules.channels.schemas import ChannelMessage
 
+from .conftest import T0
+
 SPAM = "news@spam.example"
 STAFF = "staff-1"
+# Unblocking reopens what the sender wrote in the past 30 days, counted from here.
+SOON = T0 + timedelta(days=1)
 
 
 def _of(published: list, event_type: type) -> list:
@@ -165,7 +169,7 @@ def test_unblock_puts_the_blocked_request_back_in_unknown_sender(
     service.get_request(session, account.tenant_id, other.request_id)
     [row] = blocked_senders.list_blocked(session, account.tenant_id)
 
-    result = blocked_senders.unblock(session, account.tenant_id, row.id, actor=STAFF)
+    result = blocked_senders.unblock(session, account.tenant_id, row.id, actor=STAFF, now=SOON)
     assert result.reopened_request_ids == [first.request_id]
     request = service.get_request(session, account.tenant_id, first.request_id)
     assert request.status == statuses.UNKNOWN_SENDER
@@ -174,7 +178,7 @@ def test_unblock_puts_the_blocked_request_back_in_unknown_sender(
     assert request.stall is not None
     # Unblocking twice finds nothing.
     with pytest.raises(NotFoundError):
-        blocked_senders.unblock(session, account.tenant_id, row.id, actor=STAFF)
+        blocked_senders.unblock(session, account.tenant_id, row.id, actor=STAFF, now=SOON)
 
 
 def test_unblock_keeps_requests_closed_by_hand_or_still_blocked(
@@ -185,22 +189,24 @@ def test_unblock_keeps_requests_closed_by_hand_or_still_blocked(
         session, account, make_message(sender_external_id="other@spam.example")
     )
     by_hand = service.ingest(session, account, make_message(sender_external_id="hand@spam.example"))
+    replying.handle_manually(
+        session, account.tenant_id, by_hand.request_id, note="Called them", actor=STAFF
+    )
     blocked_senders.block_request_sender(
         session, account.tenant_id, by_address.request_id, scope="address", note=None, actor=STAFF
     )
     blocked_senders.block_request_sender(
         session, account.tenant_id, by_domain.request_id, scope="domain", note=None, actor=STAFF
     )
-    replying.handle_manually(
-        session, account.tenant_id, by_hand.request_id, note="Called them", actor=STAFF
-    )
     rows = {r.value: r for r in blocked_senders.list_blocked(session, account.tenant_id)}
 
     # The domain still blocks the address: its request stays closed.
-    kept = blocked_senders.unblock(session, account.tenant_id, rows[SPAM].id, actor=STAFF)
+    kept = blocked_senders.unblock(session, account.tenant_id, rows[SPAM].id, actor=STAFF, now=SOON)
     assert kept.reopened_request_ids == []
     # The domain goes: both blocked requests come back; the one closed by hand does not.
-    back = blocked_senders.unblock(session, account.tenant_id, rows["spam.example"].id, actor=STAFF)
+    back = blocked_senders.unblock(
+        session, account.tenant_id, rows["spam.example"].id, actor=STAFF, now=SOON
+    )
     assert back.reopened_request_ids == [by_address.request_id, by_domain.request_id]
     closed = service.get_request(session, account.tenant_id, by_hand.request_id)
     assert closed.status == statuses.HANDLED_MANUALLY
@@ -216,11 +222,87 @@ def test_unblock_continues_a_request_whose_sender_is_a_member_by_now(
     member = add_member(session, account.tenant_id, "Acme", "new@acme.example")
     [row] = blocked_senders.list_blocked(session, account.tenant_id)
     published.clear()
-    blocked_senders.unblock(session, account.tenant_id, row.id, actor=STAFF)
+    blocked_senders.unblock(session, account.tenant_id, row.id, actor=STAFF, now=SOON)
     request = service.get_request(session, account.tenant_id, first.request_id)
     assert request.status == statuses.NEW
     assert request.member_id == member.id
     assert [e.request_id for e in _of(published, events.SenderMatched)] == [first.request_id]
+
+
+def test_unblock_reopens_only_the_past_month(account, session, make_message) -> None:
+    old = service.ingest(
+        session,
+        account,
+        make_message(sender_external_id=SPAM, received_at=T0 - timedelta(days=31)),
+    )
+    recent = service.ingest(
+        session, account, make_message(sender_external_id="b@spam.example", received_at=T0)
+    )
+    row = blocked_senders.block(session, account.tenant_id, "@spam.example", note=None, actor=STAFF)
+    assert row.closed_request_ids == [old.request_id, recent.request_id]
+
+    result = blocked_senders.unblock(session, account.tenant_id, row.id, actor=STAFF, now=SOON)
+    assert result.reopened_request_ids == [recent.request_id]
+    still = service.get_request(session, account.tenant_id, old.request_id)
+    assert still.status == statuses.HANDLED_MANUALLY
+    assert still.status_reason == statuses.REASON_SENDER_BLOCKED
+
+
+# Blocking closes the open requests from the sender.
+
+
+def test_block_closes_the_open_requests_from_the_domain(account, session, make_message) -> None:
+    first = service.ingest(session, account, make_message(sender_external_id=SPAM))
+    second = service.ingest(session, account, make_message(sender_external_id="B@Spam.example"))
+    by_hand = service.ingest(session, account, make_message(sender_external_id="c@spam.example"))
+    replying.handle_manually(
+        session, account.tenant_id, by_hand.request_id, note="Called them", actor=STAFF
+    )
+    others = [
+        service.ingest(session, account, make_message(sender_external_id=sender)).request_id
+        for sender in ("a@notspam.example", "a@mail.spam.example", "a@spam_example")
+    ]
+
+    row = blocked_senders.block(
+        session, account.tenant_id, "@spam.example", note="Ads", actor=STAFF
+    )
+    assert row.value == "spam.example"
+    assert row.closed_request_ids == [first.request_id, second.request_id]
+    for request_id in row.closed_request_ids:
+        request = service.get_request(session, account.tenant_id, request_id)
+        assert request.status == statuses.HANDLED_MANUALLY
+        assert request.status_reason == statuses.REASON_SENDER_BLOCKED
+        assert request.handled_note == "Sender blocked: Ads"
+    # Closed by hand keeps its note; other domains and subdomains stay open.
+    kept = service.get_request(session, account.tenant_id, by_hand.request_id)
+    assert kept.handled_note == "Called them"
+    for request_id in others:
+        request = service.get_request(session, account.tenant_id, request_id)
+        assert request.status == statuses.UNKNOWN_SENDER
+
+
+def test_block_from_stall_closes_the_senders_other_requests(
+    account, session, make_message, add_member
+) -> None:
+    blocked_senders.block(session, account.tenant_id, "@spam.example", note=None, actor=STAFF)
+    # A member added after the domain was blocked; their request is not closed.
+    add_member(session, account.tenant_id, "Spam Co", "boss@spam.example")
+    member = service.ingest(session, account, make_message(sender_external_id="boss@spam.example"))
+    first = service.ingest(session, account, make_message(sender_external_id="a@other.example"))
+    second = service.ingest(session, account, make_message(sender_external_id="b@other.example"))
+
+    blocked_senders.block_request_sender(
+        session, account.tenant_id, first.request_id, scope="domain", note=None, actor=STAFF
+    )
+    request = service.get_request(session, account.tenant_id, second.request_id)
+    assert request.status == statuses.HANDLED_MANUALLY
+    assert request.status_reason == statuses.REASON_SENDER_BLOCKED
+
+    # The domain was already blocked: blocking from a request there skips the member.
+    third = service.ingest(session, account, make_message(sender_external_id="c@spam.example"))
+    assert third.outcome == "ignored"
+    still = service.get_request(session, account.tenant_id, member.request_id)
+    assert statuses.STATUS_GROUP[still.status] != statuses.GROUP_CLOSED
 
 
 # Member addresses cannot be blocked.
@@ -343,6 +425,7 @@ def test_block_sender_endpoints(client: TestClient, add_member) -> None:
     )
     assert added.status_code == 201
     assert added.json()["kind"] == "address"
+    assert added.json()["closed_request_ids"] == []
     refused = client.post(
         "/api/v1/requests/blocked-senders", json={"value": "anh@acme.example"}, headers=headers
     )
