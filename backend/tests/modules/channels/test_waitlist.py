@@ -345,6 +345,12 @@ def test_the_waitlist_sentence_in_both_languages() -> None:
     assert "waitlist" not in replies.availability_sentence(found, None, "en")
 
 
+TWO_SCOOTERS_EMAIL = (
+    "Hello, I would like two scooter spaces from 15/12/2026: a Honda Vision, plate "
+    "59A-111.11, and a Honda Lead, plate 59A-222.22. Owner: Jane Doe."
+)
+
+
 def two_scooters(**fields) -> dict:
     return scooter(
         plate_text=None,
@@ -373,7 +379,7 @@ def test_several_vehicles_with_no_space_get_their_places_in_the_one_ai_reply(
     """DC-41: the AI reply lists every waiting vehicle's place, so the fixed waitlist email
     with the same places is not sent as well."""
     wired.items += [two_scooters(), {"body": ACK}]
-    request_id = ingest(session, account, email())
+    request_id = ingest(session, account, email(TWO_SCOOTERS_EMAIL))
 
     read = service.get_request(session, account.tenant_id, request_id)
     assert [e.position for e in read.waitlist] == [1, 2]
@@ -389,7 +395,7 @@ def test_several_vehicles_with_automatic_replies_off_get_the_fixed_email(
     session: Session, account, wired_manual, mailbox
 ) -> None:
     wired_manual.items += [two_scooters(), {"body": ACK}]
-    request_id = ingest(session, account, email())
+    request_id = ingest(session, account, email(TWO_SCOOTERS_EMAIL))
 
     [(key, fixed)] = sent(mailbox, "reply")
     assert key.startswith(waitlist.customer_key(request_id))
