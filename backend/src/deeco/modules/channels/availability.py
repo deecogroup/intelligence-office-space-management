@@ -198,37 +198,40 @@ def waitlist_for_draft(
     found: list[tuple[str, int, int, SpaceUse | None]],
     *,
     join: bool,
-) -> int | None:
-    """US-08 in the reply: the customer's place in the queue, for the draft's free-space
-    paragraph, so the customer gets one email instead of the reply and the fixed waitlist
-    email. `found` is `free_spaces`' answer. Only when the request asks for one vehicle,
-    none is free and the lease has room (as `check_request` joins); a request for several
-    gets the fixed email with each vehicle's place. With `join` (an automatic draft) the
-    customer joins the queue now, as `check_request` would right after the draft, and that
-    is committed before the AI call; `WaitlistJoined` still comes from the check (staff
-    notice). None when there is no place to tell."""
-    if len(found) != 1:
+) -> list[tuple[str, str | None, int]] | None:
+    """US-08 in the reply: each waiting vehicle's (type, plate as the customer wrote it or
+    None, place in the queue), for the draft's free-space paragraph, so the customer gets
+    one email instead of the reply and the fixed waitlist email. `found` is `free_spaces`'
+    answer. Only when some type has fewer free spaces than asked for and every type's lease
+    has room for what was asked (as `check_request` joins); otherwise the fixed email tells
+    the places. With `join` (an automatic draft) the vehicles join the queue now, as
+    `check_request` would right after the draft, and that is committed before the AI call;
+    `WaitlistJoined` still comes from the check (staff notice). None when there is no place
+    to tell."""
+    if not found or all(free >= count for _, count, free, _ in found):
         return None
-    vehicle_type, count, free, use = found[0]
-    if count != 1 or free != 0 or (use is not None and use.room == 0):
+    if any(use is not None and use.room < count for _, count, _, use in found):
         return None
     tenant_id = request.tenant_id
-    queued = [
-        e
-        for e in request_waitlist.active(request_waitlist.entries(session, tenant_id, request.id))
-        if e.vehicle_type.value == vehicle_type
+    queued = request_waitlist.active(request_waitlist.entries(session, tenant_id, request.id))
+    if not queued and join:
+        start, _ = _start_date(extracted, parking.tenant_today())
+        free = {vehicle_type: free for vehicle_type, _, free, _ in found}
+        if _sync_waitlist(session, request, extracted, free, start, SYSTEM_ACTOR) is None:
+            return None
+        session.commit()
+        queued = request_waitlist.active(request_waitlist.entries(session, tenant_id, request.id))
+    if not queued:
+        return None
+    plates = {v.plate.normalized: v.plate.text for v in analysis.vehicle_list(extracted) if v.plate}
+    return [
+        (
+            e.vehicle_type.value,
+            plates.get(e.plate, e.plate) if e.plate else None,
+            e.position or 1,
+        )
+        for e in queued
     ]
-    if queued:
-        return queued[0].position
-    if not join:
-        return None
-    start, _ = _start_date(extracted, parking.tenant_today())
-    synced = _sync_waitlist(session, request, extracted, {vehicle_type: 0}, start, SYSTEM_ACTOR)
-    if synced is None or not synced.joined or synced.joined[0].entry.position is None:
-        return None
-    position = synced.joined[0].entry.position
-    session.commit()
-    return position
 
 
 # Helpers

@@ -189,13 +189,15 @@ def draft_request(
         found, start = checked or availability.free_spaces(
             session, tenant_id, extracted, request.company_id
         )
-        # US-08: no space, so the paragraph tells the customer their place in the queue
-        # too: one email instead of this reply and the fixed waitlist email.
-        waitlist_position = availability.waitlist_for_draft(
+        # US-08: no space, so the paragraph tells the customer each vehicle's place in the
+        # queue too: one email instead of this reply and the fixed waitlist email.
+        waitlist = availability.waitlist_for_draft(
             session, request, extracted, found, join=automatic
         )
+        if waitlist:
+            waitlist_position = waitlist[0][2]
         extra["free_spaces"] = replies.availability_sentence(
-            found, start, target, waitlist_position=waitlist_position
+            found, start, target, waitlist=waitlist
         )
     free_spaces = "free_spaces" in extra
     facts = replies.facts_for(extracted, target, extra)
