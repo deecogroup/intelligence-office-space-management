@@ -9,9 +9,9 @@ Parking's waitlist in the same transaction as its result, one entry each (DC-81)
   language (`vi` or `en`), as a reply in the request's thread. Only the places, never a
   date. A customer already waiting who writes in a new thread gets it on that thread too,
   with their current place (no second entry). Not sent when the AI reply tells them instead
-  (its free-space paragraph carries the place of a request for one vehicle, `reply_drafts.
-  waitlist_position`), so the customer gets one email, not two: a reply already sent, or
-  one the automatic reply (DC-41) is about to send;
+  (its free-space paragraph carries every waiting vehicle's place, `reply_drafts.
+  waitlist_position`; `told_in_reply`), so the customer gets one email, not two: a reply
+  already sent, or one the automatic reply (DC-41) is about to send;
 - **staff**: an English notice with the request number, company, and each vehicle's type
   and queue number, and a link to the request, through the staff notification service
   (`notifications.notify`, US-16 #57) to the tenant's staff recipient list.
@@ -119,7 +119,7 @@ def notify(
 ) -> WaitlistNotice | None:
     """Send the customer's and staff's waitlist emails for a request, each at most once per
     newest entry (`queued_entries`). The customer's is skipped when the AI reply tells them
-    their place (`_told_in_reply`). None when there is nothing to send: no entry in the
+    their place (`told_in_reply`). None when there is nothing to send: no entry in the
     queue, no customer email to answer, or no client for the mailbox. Commits."""
     request = session.scalar(
         select(Request).where(Request.tenant_id == tenant_id, Request.id == request_id)
@@ -169,16 +169,15 @@ def notify(
                 for e in queued
             ],
         )
-    # The AI reply carries the place of a request for one vehicle only.
-    in_reply = (
-        len(queued) == 1
-        and key_entry is None
-        and _told_in_reply(session, tenant_id, request_id, auto_send_ai_replies)
+    in_reply = told_in_reply(
+        session, tenant_id, request_id, queued, key_entry, auto_send_ai_replies
     )
     if len(queued) == 1:
         subject, body = _staff_email(session, request, entry, app_base_url, in_reply=in_reply)
     else:
-        subject, body = _staff_email_several(session, request, queued, app_base_url)
+        subject, body = _staff_email_several(
+            session, request, queued, app_base_url, in_reply=in_reply
+        )
     message_id = latest.id
     session.rollback()  # the send path manages its own transactions
 
@@ -261,6 +260,8 @@ def _staff_email_several(
     request: Request,
     queued: list[WaitlistEntryRead],
     app_base_url: str | None,
+    *,
+    in_reply: bool = False,
 ) -> tuple[str, str]:
     """English (internal), for several vehicles waiting: each one's type, plate and queue
     number, and whether the customer was already waiting from another request."""
@@ -285,7 +286,12 @@ def _staff_email_several(
             first = _request_number(session, request.tenant_id, entry.request_id)
             line += f", already waiting since request #{first}" if first else ", already waiting"
         lines.append(line)
-    lines += ["", "The customer was emailed each vehicle's place in the queue automatically."]
+    lines += [
+        "",
+        "The automatic reply to the customer tells them each vehicle's place in the queue."
+        if in_reply
+        else "The customer was emailed each vehicle's place in the queue automatically.",
+    ]
     if app_base_url:
         lines += ["", f"Open the request: {app_base_url.rstrip('/')}/requests?request={request.id}"]
     subject = f"Waitlist: request #{number} has {len(queued)} vehicles on the waitlist"
@@ -345,27 +351,50 @@ def _request_number(
     )
 
 
-def _told_in_reply(
-    session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID, auto_send_ai_replies: bool
+def told_in_reply(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    queued: list[WaitlistEntryRead],
+    key_entry: uuid.UUID | None,
+    auto_send_ai_replies: bool,
 ) -> bool:
-    """The AI reply tells the customer their place in the queue: a draft with
-    `waitlist_position` that was sent, or (automatic replies on) is current, so the
-    automatic reply sends it. With automatic replies off a current draft waits for staff,
-    and the fixed email goes out meanwhile, as before."""
+    """The AI reply tells the customer every queued vehicle's place (`queued_entries`): a
+    draft with `waitlist_position` that was sent, or (automatic replies on) is current, so
+    the automatic reply sends it. With automatic replies off a current draft waits for
+    staff, and the fixed email goes out meanwhile, as before. Several entries, or one that
+    joined after the first (`key_entry`), count only when the draft was written after the
+    newest of them was linked: it read every place then (`availability.waitlist_for_draft`)."""
     statuses = ("sent", "current") if auto_send_ai_replies else ("sent",)
-    return (
-        session.scalar(
-            select(ReplyDraft.id)
-            .where(
+    drafts = list(
+        session.scalars(
+            select(ReplyDraft.created_at).where(
                 ReplyDraft.tenant_id == tenant_id,
                 ReplyDraft.request_id == request_id,
                 ReplyDraft.waitlist_position.is_not(None),
                 ReplyDraft.status.in_(statuses),
             )
-            .limit(1)
         )
-        is not None
     )
+    if not drafts:
+        return False
+    if len(queued) == 1 and key_entry is None:
+        return True
+    linked = session.scalar(
+        select(RequestWaitlistEntry.created_at).where(
+            RequestWaitlistEntry.tenant_id == tenant_id,
+            RequestWaitlistEntry.request_id == request_id,
+            RequestWaitlistEntry.entry_id == queued[-1].id,
+        )
+    )
+    if linked is None:
+        return False
+    return any(_utc(written) >= _utc(linked) for written in drafts)
+
+
+def _utc(moment: datetime) -> datetime:
+    # SQLite gives naive datetimes back; both columns are written in UTC.
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 # Event wiring and retries, until the job queue (#21)
@@ -472,11 +501,7 @@ def _unsent(
         if not queued:
             continue
         customer = customer_key(request_id, key_entry)
-        if (
-            len(queued) == 1
-            and key_entry is None
-            and _told_in_reply(session, tenant_id, request_id, auto_send_ai_replies)
-        ):
+        if told_in_reply(session, tenant_id, request_id, queued, key_entry, auto_send_ai_replies):
             customer = ""
         due[request_id] = (customer, staff_key(request_id, key_entry))
     if not due:

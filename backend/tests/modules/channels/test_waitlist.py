@@ -335,11 +335,81 @@ def test_a_company_at_its_lease_limit_is_not_queued(
 
 def test_the_waitlist_sentence_in_both_languages() -> None:
     found = [("car", 1, 0, None)]
-    en = replies.availability_sentence(found, None, "en", waitlist_position=2)
+    en = replies.availability_sentence(found, None, "en", waitlist=[("car", None, 2)])
     assert "**We currently have no car parking space available.**" in en
     assert "**you are number 2 in the queue for car spaces.**" in en
     assert "subject to confirmation by BeBee staff" in en
-    vi = replies.availability_sentence(found, None, "vi", waitlist_position=2)
+    vi = replies.availability_sentence(found, None, "vi", waitlist=[("car", None, 2)])
     assert "vị trí số 2 trong danh sách chờ chỗ ô tô" in vi
     # Without a place, the paragraph is as before.
     assert "waitlist" not in replies.availability_sentence(found, None, "en")
+
+
+TWO_SCOOTERS_EMAIL = (
+    "Hello, I would like two scooter spaces from 15/12/2026: a Honda Vision, plate "
+    "59A-111.11, and a Honda Lead, plate 59A-222.22. Owner: Jane Doe."
+)
+
+
+def two_scooters(**fields) -> dict:
+    return scooter(
+        plate_text=None,
+        vehicle_counts=[{"vehicle_type": "scooter", "count": 2, "count_text": "2 scooters"}],
+        vehicles=[
+            {
+                "vehicle_type": "scooter",
+                "vehicle_owner_text": "Jane Doe",
+                "vehicle_model_text": "Honda Vision",
+                "plate_text": "59A-111.11",
+            },
+            {
+                "vehicle_type": "scooter",
+                "vehicle_owner_text": "Jane Doe",
+                "vehicle_model_text": "Honda Lead",
+                "plate_text": "59A-222.22",
+            },
+        ],
+        **fields,
+    )
+
+
+def test_several_vehicles_with_no_space_get_their_places_in_the_one_ai_reply(
+    session: Session, account, wired, mailbox
+) -> None:
+    """DC-41: the AI reply lists every waiting vehicle's place, so the fixed waitlist email
+    with the same places is not sent as well."""
+    wired.items += [two_scooters(), {"body": ACK}]
+    request_id = ingest(session, account, email(TWO_SCOOTERS_EMAIL))
+
+    read = service.get_request(session, account.tenant_id, request_id)
+    assert [e.position for e in read.waitlist] == [1, 2]
+    [(key, reply)] = sent(mailbox, "reply")
+    assert key.startswith("ai-reply:")
+    assert "scooter 59A-111.11: **number 1 in the queue for scooter spaces**" in reply.body
+    assert "scooter 59A-222.22: **number 2 in the queue for scooter spaces**" in reply.body
+    [(_, notice)] = sent(mailbox, "new")
+    assert "The automatic reply to the customer tells them each vehicle's place" in notice.body
+
+
+def test_several_vehicles_with_automatic_replies_off_get_the_fixed_email(
+    session: Session, account, wired_manual, mailbox
+) -> None:
+    wired_manual.items += [two_scooters(), {"body": ACK}]
+    request_id = ingest(session, account, email(TWO_SCOOTERS_EMAIL))
+
+    [(key, fixed)] = sent(mailbox, "reply")
+    assert key.startswith(waitlist.customer_key(request_id))
+    assert "number 2 in the queue for scooter spaces" in fixed.body
+
+
+def test_the_waitlist_list_in_both_languages() -> None:
+    found = [("scooter", 3, 0, None)]
+    places = [("scooter", "76 E1 - 59803", 1), ("scooter", None, 2)]
+    vi = replies.availability_sentence(found, None, "vi", waitlist=places)
+    assert "Hiện tại, bãi xe không còn chỗ trống dành cho xe máy." in vi
+    assert "Chúng tôi đã đưa các xe sau vào danh sách chờ:" in vi
+    assert "- xe máy 76 E1 - 59803: **vị trí số 1 trong danh sách chờ chỗ xe máy**" in vi
+    assert "- xe máy: **vị trí số 2 trong danh sách chờ chỗ xe máy**" in vi
+    en = replies.availability_sentence(found, None, "en", waitlist=places)
+    assert "- scooter 76 E1 - 59803: **number 1 in the queue for scooter spaces**" in en
+    assert "We will email you as soon as a space is free." in en
