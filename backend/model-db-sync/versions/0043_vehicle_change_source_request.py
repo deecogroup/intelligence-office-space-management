@@ -22,11 +22,13 @@ def upgrade() -> None:
         "parking_allocation_vehicles", sa.Column("source_request_id", sa.Uuid(), nullable=True)
     )
     op.add_column("parking_allocation_vehicles", sa.Column("card_action", sa.Text(), nullable=True))
-    op.create_check_constraint(
-        "ck_parking_allocation_vehicles_card_action",
-        "parking_allocation_vehicles",
-        "card_action IS NULL OR card_action IN ('keep', 'replace')",
-    )
+    # Batch mode so SQLite (the default test database) can add the constraint; on
+    # PostgreSQL it is the same ALTER TABLE.
+    with op.batch_alter_table("parking_allocation_vehicles") as batch:
+        batch.create_check_constraint(
+            "ck_parking_allocation_vehicles_card_action",
+            "card_action IS NULL OR card_action IN ('keep', 'replace')",
+        )
     op.create_index(
         "ix_parking_allocation_vehicles_source_request_id",
         "parking_allocation_vehicles",
@@ -39,8 +41,7 @@ def downgrade() -> None:
         "ix_parking_allocation_vehicles_source_request_id",
         table_name="parking_allocation_vehicles",
     )
-    op.drop_constraint(
-        "ck_parking_allocation_vehicles_card_action", "parking_allocation_vehicles", type_="check"
-    )
+    with op.batch_alter_table("parking_allocation_vehicles") as batch:
+        batch.drop_constraint("ck_parking_allocation_vehicles_card_action", type_="check")
     op.drop_column("parking_allocation_vehicles", "card_action")
     op.drop_column("parking_allocation_vehicles", "source_request_id")
