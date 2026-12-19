@@ -442,7 +442,9 @@ def test_the_confirmation_names_each_vehicles_owner() -> None:
     from deeco.modules.channels import templates
 
     hoa = templates.owner_text("Lê Thị Hoa", "hoa@acme.vn")
-    assert hoa == "Lê Thị Hoa (hoa@acme.vn)"
+    # The name only: the owner's email is not written (DC-41).
+    assert hoa == "Lê Thị Hoa"
+    assert templates.owner_text(None, "hoa@acme.vn") == "hoa@acme.vn"
     assert templates.owner_text("Lê Thị Hoa", None) == "Lê Thị Hoa"
     assert templates.owner_text(None, None) is None
     spaces = [
@@ -451,14 +453,14 @@ def test_the_confirmation_names_each_vehicles_owner() -> None:
     ]
     common = {"subject": None, "request_number": 44, "start_date": date(2026, 12, 1)}
     vi = templates.allocations_confirmation("vi", spaces=spaces, first_month="full", **common)
-    assert "mã thẻ xe C-101, chủ xe Lê Thị Hoa (hoa@acme.vn)" in vi.body
+    assert "mã thẻ xe C-101, chủ xe Lê Thị Hoa" in vi.body
     en = templates.allocations_confirmation("en", spaces=spaces, first_month="full", **common)
     assert "parking card C-102, owner Nam" in en.body
     one_vi = templates.allocations_confirmation(
         "vi", spaces=spaces[:1], first_month="full", **common
     )
-    assert "- Chủ xe: Lê Thị Hoa (hoa@acme.vn)\n- Chỗ đậu: S3-001" in one_vi.body
+    assert "- Chủ xe: Lê Thị Hoa\n- Chỗ đậu: S3-001" in one_vi.body
     one_en = templates.allocations_confirmation(
         "en", spaces=spaces[:1], first_month="full", **common
     )
-    assert "- Vehicle owner: Lê Thị Hoa (hoa@acme.vn)\n- Space: S3-001" in one_en.body
+    assert "- Vehicle owner: Lê Thị Hoa\n- Space: S3-001" in one_en.body

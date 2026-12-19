@@ -875,17 +875,20 @@ class Owner(NamedTuple):
 
 def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Owner:
     """The vehicle's owner, from what the request says (one vehicle's details): the active
-    member of the requesting company with the owner's email written in the request, else the
-    one active member of that company with the owner's name the request gives, else the
+    member of the requesting company with the owner's email written in the request, else
+    (no email, or one no active member has) the one active member of that company with the
+    owner's name the request gives, else the
     sender when the email says the vehicle is theirs ("for me") and names no other owner.
-    Without any, approval waits for the owner's email (the draft asks for it)."""
+    Without any, approval waits: staff add the named owner in Directory, or the customer
+    names the owner (the draft asks for the name). The owner's email is never asked for
+    (DC-41), and the check texts name the owner without it."""
     extracted = request.extracted
     company = request.company_name or "the company"
     email = extracted.owner_email if extracted else None
     # The owner's name as the email writes it, to say who is meant while the owner is not
     # found yet. Every text starts with "Owner:": the screens show it as the Owner line.
     named = extracted.vehicle_owner if extracted else None
-    who = f"{named} ({email})" if named and email else (named or email)
+    who = named or email
 
     def owner(level: str, text: str, member=None) -> Owner:
         check = ApprovalCheck(key="owner", level=level, text=text)  # type: ignore[arg-type]
@@ -893,21 +896,24 @@ def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Ow
             return Owner(None, None, email, check)
         return Owner(member.id, member.full_name, email or member.email, check)
 
-    if email:
-        member = directory.find_member_by_identity(session, tenant_id, "email", email)
-        if member is None:
-            return owner(
-                "block",
-                f"Owner: {who}, but no active member of {company} has this email. Add the "
-                "owner as a member of the company in Directory, then check again.",
-            )
-        if member.company.id != request.company_id:
-            return owner(
-                "block",
-                f"Owner: {who}, but this email is {member.full_name}'s at "
-                f"{member.company.name}, not {company}. Check the owner with the customer.",
-            )
-        return owner("ok", f"Owner: {member.full_name} ({email}), a member of {company}", member)
+    # An email no active member has falls back to the name the email gives, if any.
+    by_email = (
+        directory.find_member_by_identity(session, tenant_id, "email", email) if email else None
+    )
+    if by_email is not None and by_email.company.id != request.company_id:
+        return owner(
+            "block",
+            f"Owner: {who}, but this email is {by_email.full_name}'s at "
+            f"{by_email.company.name}, not {company}. Check the owner with the customer.",
+        )
+    if by_email is not None:
+        return owner("ok", f"Owner: {by_email.full_name}, a member of {company}", by_email)
+    if email and not named:
+        return owner(
+            "block",
+            f"Owner: {who}, but no active member of {company} has this email. Add the "
+            "owner as a member of the company in Directory, then check again.",
+        )
     if named and request.company_id is not None:
         # The owner the email names, without their email: the one active member of the
         # company with that full name (a member staff added after the email was read too).
@@ -915,8 +921,8 @@ def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Ow
         if member is not None:
             return owner(
                 "ok",
-                f"Owner: {member.full_name} ({member.email or 'no email'}), a member of "
-                f"{company}, found by the name the email gives",
+                f"Owner: {member.full_name}, a member of {company}, found by the name the "
+                "email gives",
                 member,
             )
     if extracted is not None and extracted.owner_is_sender and request.member_id is not None:
@@ -925,15 +931,17 @@ def owner_of(session: Session, tenant_id: uuid.UUID, request: RequestRead) -> Ow
             return owner(
                 "ok", f"Owner: the sender, {member.full_name} (the email says it is theirs)", member
             )
-    wait = (
-        "Wait for the customer's answer (the draft asks for it), or pick one of the company's "
-        "vehicles below."
-    )
     if named:
-        return owner("block", f"Owner: {named}, but the owner's email is missing. {wait}")
+        return owner(
+            "block",
+            f"Owner: {named}, but no active member of {company} has this name (or more than "
+            "one has it). Add the owner as a member of the company in Directory, then check "
+            "again, or pick one of the company's vehicles below.",
+        )
     return owner(
         "block",
-        f"Owner: not known. The email gives neither the owner's name nor their email. {wait}",
+        "Owner: not known. The email does not name the owner. Wait for the customer's answer "
+        "(the draft asks for the owner's name), or pick one of the company's vehicles below.",
     )
 
 

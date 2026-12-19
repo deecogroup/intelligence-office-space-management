@@ -118,9 +118,7 @@ export function NewVehicleBox({
       />
       <span className="sr-note">
         Approving adds it to {company ?? "the company"} in Ops Hub, for{" "}
-        {suggestion.owner_name
-          ? `${suggestion.owner_name}${suggestion.owner_email ? ` (${suggestion.owner_email})` : ""}`
-          : "its owner, once the owner is known"}
+        {suggestion.owner_name ?? "its owner, once the owner is known"}
         .
       </span>
     </div>
@@ -128,19 +126,17 @@ export function NewVehicleBox({
 }
 
 /** Whose the vehicle is: the owner it is (or will be) registered to in Ops Hub, also
- * written in the confirmation. */
+ * written in the confirmation. By name only: the owner's email is not asked for (DC-41). */
 export function OwnerLine({
   name,
-  email,
   warning,
 }: {
   name: string | null | undefined;
-  email: string | null | undefined;
   /** The owner check's text when it blocks: why the owner is not known. */
   warning?: string;
 }) {
-  const known = Boolean(name || email);
-  const who = name && email ? `${name} (${email})` : (name ?? email);
+  const known = Boolean(name);
+  const who = name;
   // A line like the checks: ✓ and the owner, or ✗ and why the owner is not known.
   return (
     <ul className="ap-checks ap-owner">
@@ -149,7 +145,7 @@ export function OwnerLine({
         <span>
           {known
             ? `Owner: ${who}`
-            : (warning ?? "Owner: not known. The email gives neither the owner's name nor their email.")}
+            : (warning ?? "Owner: not known. The email does not name the owner.")}
           {!known && (
             <span className="sr-visually-hidden"> (blocks approval)</span>
           )}

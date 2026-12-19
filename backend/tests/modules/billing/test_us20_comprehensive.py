@@ -1032,13 +1032,12 @@ class TestInvoiceDates:
         """invoice_date passed to renderer is today (the date the PDF is built), not a fixed date.
         DC-61 changed from 1st-of-next-month to send-date (today).
         """
-        from datetime import date
-
         captured = self._capture_renderer(monkeypatch)
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         lotus_id = uuid.UUID(lotus["id"])
-        today = date.today()
+        # The app's date (Vietnam time), not the machine's: they differ 00:00-07:00 in Vietnam.
+        today = billing_service.vn_today()
         with Session(priced.app.state.engine) as session:
             set_tenant(session, BEBEE)
             billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)
@@ -1046,13 +1045,14 @@ class TestInvoiceDates:
 
     def test_due_date_is_nine_days_after_invoice_date(self, priced: TestClient, monkeypatch):
         """due_date = invoice_date + 9 days (10-day inclusive window). DC-61 changed from 10th."""
-        from datetime import date, timedelta
+        from datetime import timedelta
 
         captured = self._capture_renderer(monkeypatch)
         _generate(priced)
         lotus = next(n for name, n in _notices(priced).items() if "Lotus" in name)
         lotus_id = uuid.UUID(lotus["id"])
-        today = date.today()
+        # The app's date (Vietnam time), not the machine's: they differ 00:00-07:00 in Vietnam.
+        today = billing_service.vn_today()
         with Session(priced.app.state.engine) as session:
             set_tenant(session, BEBEE)
             billing_service.build_notice_invoice_pdf(session, BEBEE, lotus_id)

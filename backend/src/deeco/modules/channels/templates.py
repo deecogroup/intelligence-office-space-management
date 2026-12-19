@@ -240,9 +240,9 @@ class ConfirmedSpace:
 
 
 def owner_text(name: str | None, email: str | None) -> str | None:
-    """The vehicle's owner as the confirmation writes it: "Lan Pham (lan@acme.vn)"."""
-    if name and email:
-        return f"{name} ({email})"
+    """The vehicle's owner as the confirmation writes it: the name only, "Lan Pham". The
+    email is not written (DC-41): it is no longer asked for, and the name says who is meant;
+    it stands in only when there is no name."""
     return name or email
 
 

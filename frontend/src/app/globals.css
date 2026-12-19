@@ -268,7 +268,8 @@ body { margin: 0; background: var(--ops-bg); color: var(--ops-text); font-family
 .sr-facts dd { margin: 0; }
 .sr-panel .sr-checkline { margin-bottom: 6px; }
 .sr-checklist { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.sr-checklist li { padding: 2px 8px; font-size: 12px; font-weight: 600; }
+/* Text centred in each box: a box without How to fix is as tall as one with it. */
+.sr-checklist li { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
 .sr-found { background: #ddf0e3; color: #1f5a33; }
 .sr-missing { background: #fbe4e1; color: #7a2018; }
 .sr-vehicles { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -589,7 +590,9 @@ td .ap-checks { margin-top: 12px; }
 .lease-quote { margin: 0 0 12px; font-size: 14px; }
 
 /* Help: the visual manual and the "How to fix" panel (DC-85). */
-.hp-fix { padding: 0 4px; height: auto; margin-left: 6px; }
+/* An inline link in the line's own height and baseline, so the line is no taller than its
+   text and stays level with the check's icon. */
+.ant-btn.hp-fix { padding: 0 4px; height: auto; margin-left: 6px; border: 0; font-size: inherit; line-height: inherit; vertical-align: baseline; }
 .hp-body { display: flex; flex-direction: column; gap: 16px; }
 .hp-why { margin: 0; color: var(--ops-muted); }
 .hp-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 18px; }
