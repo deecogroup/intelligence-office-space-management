@@ -11,7 +11,7 @@ BeBee asked for as few emails to the customer as possible, ideally one, and no c
 from the customer. The customer gets one automatic reply that either asks for missing
 details or confirms the request: staff are reviewing it; for New space with free spaces
 (`holds.py`) also the price and when to collect the card at the staff room (3 working hours
-after the reply, `service.CARD_READY_WORKING_HOURS`). Code holds the spaces and confirms the
+after the reply, `service.CARD_READY_WORKING_HOURS`; the email gives the time only). Code holds the spaces and confirms the
 hold itself, so it never ends and approval is never blocked. After that confirmation a new
 customer email gets no automatic reply (`drafting._told_before`, reason
 `customer_told_before`; an ask still goes out). The reply has no free-space paragraph and no
