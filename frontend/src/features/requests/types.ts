@@ -214,6 +214,9 @@ export const REASON_NAMES: Record<string, string> = {
   ai_invalid: "The AI gave an answer that could not be used.",
   empty_body: "The email has no text.",
   details_requested: "Staff asked the customer for the missing details.",
+  // DC-41 (one reply): no second automatic reply after the confirming one.
+  customer_told_before: "Customer wrote again after the confirmation",
+  approved: "Approved, nothing sent",
 };
 
 export type PlateValue = {
@@ -386,7 +389,7 @@ export type RequestDetail = {
   /** US-08: the request's waitlist entries, one per vehicle still without a space (DC-81),
    * oldest first; `position` is null once an entry left the queue. */
   waitlist: RequestWaitlistEntry[];
-  /** US-24: spaces held for this request until the customer confirms. */
+  /** US-24: spaces held for this request while staff review it (DC-41). */
   hold: RequestHold | null;
 };
 
@@ -402,17 +405,22 @@ export type RequestWaitlistEntry = {
 };
 
 /**
- * US-24 (#70): the spaces held for a request. Approval is blocked until `confirmed`: the AI
- * read a confirmation in the customer's reply, or staff marked it. Times are UTC.
+ * US-24 (#70): the spaces held for a request. Approval is blocked until `confirmed`. Times
+ * are UTC. DC-41 (one reply): code confirms a new hold itself when it is placed
+ * (`answered_by` "system"), so it never ends; `expires_at` is then the time the parking
+ * card is ready at the staff room (3 working hours after the reply), not a deadline. Holds
+ * from before DC-41 can still wait unconfirmed for the customer's answer.
  */
 export type RequestHold = {
   spaces: SpaceHold[];
   expires_at: string;
-  /** The friendly reminder to the customer, 4 working hours before the end. */
+  /** The friendly reminder to the customer, 4 working hours before the end (unconfirmed
+   * holds from before DC-41 only). */
   reminder_at: string;
   confirmed: boolean;
   answer: "confirm" | "decline" | "unclear" | null;
-  /** "ai", or the staff member who marked it. */
+  /** "system" (confirmed by code when placed, DC-41), "ai", or the staff member who
+   * marked it. */
   answered_by: string | null;
   answered_at: string | null;
 };
@@ -680,6 +688,8 @@ export type ApprovalAll = {
   later: EmailVehicle[];
 };
 
+/** DC-41 (one reply): approving sends no email, so `sent` is always false and
+ * `send_error` null. */
 export type ApprovalAllResult = {
   request: RequestDetail;
   allocations: ParkedVehicle[];
@@ -699,6 +709,8 @@ export type EmailVehicle = {
   duplicate_plate: boolean;
 };
 
+/** DC-41 (one reply): approving sends no email, so `sent` is always false and
+ * `send_error` null. */
 export type ApprovalResult = {
   request: RequestDetail;
   allocation: ParkedVehicle;

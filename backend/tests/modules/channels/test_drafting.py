@@ -40,12 +40,12 @@ FR_EMAIL = (
 
 VI_DRAFT = (
     "Kính gửi Quý khách,\n\nChúng tôi đã nhận được yêu cầu đăng ký chỗ "
-    "{{vehicle_type}} cho xe biển số {{plate}} từ ngày {{start_date}}.\n\n{{free_spaces}}\n\n"
+    "{{vehicle_type}} cho xe biển số {{plate}} từ ngày {{start_date}}.\n\n"
     "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm.\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
 )
 EN_DRAFT = (
     "Dear customer,\n\nThank you for your request: a {{vehicle_type}} space for "
-    "plate {{plate}} from {{start_date}}.\n\n{{free_spaces}}\n\nBeBee staff will check it and "
+    "plate {{plate}} from {{start_date}}.\n\nBeBee staff will check it and "
     "reply soon.\n\nKind regards,\nBeBee Parking"
 )
 

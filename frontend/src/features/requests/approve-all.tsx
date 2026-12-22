@@ -16,7 +16,6 @@ import {
   ownerWarning,
   RegisteredBox,
   VEHICLE_NAMES,
-  newKey,
 } from "./approve-shared";
 import { guideForCheck } from "@/features/help/guides";
 import { HowToFix } from "@/features/help/help-panel";
@@ -33,13 +32,13 @@ import {
 /**
  * Approve every vehicle of a request at once (DC-41). One start date; a vehicle, zone and
  * card per vehicle (code takes the zone's first free space, leaving out the spaces other
- * lines take, DC-98); one confirmation listing them all, so the customer gets one email.
+ * lines take, DC-98). Approving sends the customer no email (DC-41, one reply: the automatic
+ * reply already told them the price and when to collect the cards).
  * Code proposes each line like the one-vehicle screen; staff may change any of them.
  * A vehicle the email gave no plate for (the customer named more than they described)
- * can be taken off: it gets no space or card and is left out of the reply.
+ * can be taken off: it gets no space or card.
  * A vehicle with no space it could take now (no type yet, or every free space is on another
- * line) can be left for later: the others are approved, the reply says it is not confirmed
- * yet, and the request stays open. Each vehicle waits on its own waitlist entry (DC-81):
+ * line) can be left for later: the others are approved and the request stays open. Each vehicle waits on its own waitlist entry (DC-81):
  * a vehicle on a space held from the waitlist is approved here, the others keep their places.
  */
 
@@ -79,12 +78,8 @@ export function ApproveAll({
   const [later, setLater] = useState<number[]>([]);
   const [proposal, setProposal] = useState<ApprovalAll | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [edit, setEdit] = useState<{ text: string; from: string } | null>(null);
-  const [source, setSource] = useState<"confirmation" | "draft" | null>(null);
   const [confirmSoon, setConfirmSoon] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const key = useRef(newKey());
   const backHref = `/requests?request=${requestId}`;
 
   const latestCall = useRef(0);
@@ -148,13 +143,6 @@ export function ApproveAll({
     return () => clearTimeout(timer);
   }, [cardText]);
 
-  const confirmationBody = proposal?.reply?.body ?? "";
-  const draftBody = proposal?.ai_draft?.body ?? "";
-  const using =
-    source ?? (confirmationBody || !draftBody ? "confirmation" : "draft");
-  const replyBody = using === "draft" ? draftBody : confirmationBody;
-  const text = edit?.text ?? replyBody;
-
   if (loadError && !proposal) {
     return (
       <main className="ap-page">
@@ -178,20 +166,16 @@ export function ApproveAll({
   const needsConfirm = [...p.checks, ...lineChecks].some(
     (c) => c.level === "confirm",
   );
-  const replyChanged =
-    using === "confirmation" &&
-    edit !== null &&
-    replyBody !== "" &&
-    edit.from !== replyBody;
   const blockedReason = allApproved
     ? null
     : blocks.length > 0
       ? `Approve is off: ${blocks[0].text}`
-      : !text.trim()
-        ? "Approve is off: the reply is empty."
-        : needsConfirm && !confirmSoon
-          ? "Approve is off until you confirm the short-notice start date."
-          : null;
+      : needsConfirm && !confirmSoon
+        ? "Approve is off until you confirm the short-notice start date."
+        : null;
+  // Every vehicle approved but the request still open, none left for later: an approval
+  // from before DC-41 whose confirmation did not go through. Approving again closes it.
+  const closeOnly = allApproved && !closed && p.later.length === 0;
 
   const setLine = (index: number, patch: LineChoice) =>
     setChoices((c) => ({ ...c, [index]: { ...c[index], ...patch } }));
@@ -216,7 +200,7 @@ export function ApproveAll({
   const waitingNote =
     p.later.length === 0
       ? ""
-      : ` ${p.later.length === 1 ? "Vehicle" : "Vehicles"} ${p.later.map((v) => v.index + 1).join(", ")} ${p.later.length === 1 ? "is" : "are"} left for later: the reply says ${p.later.length === 1 ? "it is" : "they are"} not confirmed yet, and the request stays open.`;
+      : ` ${p.later.length === 1 ? "Vehicle" : "Vehicles"} ${p.later.map((v) => v.index + 1).join(", ")} ${p.later.length === 1 ? "is" : "are"} left for later, and the request stays open.`;
 
   // What each line holds, so the other lines cannot pick it too (greyed out).
   const vehicleLine = new Map<string, number>();
@@ -276,22 +260,17 @@ export function ApproveAll({
         lines,
         removed,
         confirm_short_notice: confirmSoon,
-        reply_body: text,
-        idempotency_key: key.current,
-        draft_id: using === "draft" ? (p.ai_draft?.id ?? null) : null,
       },
     )
       .then((result) => {
-        if (result.sent) {
-          const n = result.allocations.length;
-          message.success(
-            `Approved ${n} vehicle${n === 1 ? "" : "s"}. One confirmation was sent.`,
-          );
-          router.push(backHref);
-          return;
-        }
-        setSendError(result.send_error);
-        void load();
+        const done = result.allocations
+          .map(
+            (a) =>
+              `space ${a.space_number} for ${formatPlate(a.plate)} from ${formatDate(a.start_date)}, card ${a.card_code ?? "none"}`,
+          )
+          .join("; ");
+        message.success(`Approved: ${done}. No email was sent.`);
+        router.push(backHref);
       })
       .catch((error) => {
         message.error(
@@ -302,19 +281,18 @@ export function ApproveAll({
       .finally(() => setBusy(false));
   };
 
+  // DC-41 (one reply): approving saves and closes; the customer gets no email.
   const approve = () =>
     modal.confirm({
-      title: allApproved
-        ? `Send the confirmation to ${p.reply?.to ?? p.sender}?`
-        : `Approve ${vehicles}?`,
-      content: allApproved
-        ? `${p.later.length > 0 ? "The approved vehicles stay as they are." : "Every vehicle is already approved."} Only the reply is sent.${waitingNote}`
-        : `Each vehicle gets its space and card from ${formatDate(p.start_date)}, and one reply listing them all goes to ${p.reply?.to ?? p.sender}. All are approved together, or none.${waitingNote} A sent email cannot be taken back.`,
-      okText: allApproved
-        ? "Send reply"
+      title: closeOnly ? "Close this request?" : `Approve ${vehicles}?`,
+      content: closeOnly
+        ? "Every vehicle is already approved. The request closes. No email is sent to the customer."
+        : `Each vehicle gets its space and card from ${formatDate(p.start_date)}. All are approved together, or none.${waitingNote} No email is sent to the customer: the first reply already told them the price and when to collect the cards.`,
+      okText: closeOnly
+        ? "Close request"
         : p.later.length > 0
-          ? `Approve ${vehicles} and send`
-          : "Approve all and send",
+          ? `Approve ${vehicles}`
+          : "Approve all",
       onOk: submit,
     });
 
@@ -344,17 +322,16 @@ export function ApproveAll({
           className="ap-banner"
           type="success"
           showIcon
-          title="Every vehicle is approved and the confirmation was sent."
+          title="Every vehicle is approved. No email was sent."
         />
       )}
-      {p.approved.length > 0 &&
-        !closed &&
-        (sendError || (allApproved && p.later.length === 0)) && (
-        <div role="alert" className="ap-banner ap-red">
-          <strong>Approved, but the reply was not sent.</strong>{" "}
-          {sendError ?? "The last send did not go through."} The spaces are
-          held. Send the reply again, or reply by hand from the request.
-        </div>
+      {closeOnly && (
+        <Alert
+          className="ap-banner"
+          type="info"
+          showIcon
+          title="Every vehicle is approved. The request is still open; close it below."
+        />
       )}
 
       <div className="ap-cols">
@@ -442,7 +419,7 @@ export function ApproveAll({
                 {p.removed.map((v) => (
                   <li key={v.index}>
                     Vehicle {v.index + 1} taken off: the email gave no plate for
-                    it. It gets no space and is left out of the reply.{" "}
+                    it. It gets no space.{" "}
                     {!allApproved && (
                       <button
                         type="button"
@@ -467,8 +444,7 @@ export function ApproveAll({
                       ? ` (${formatPlate(normalizePlate(v.plate_text))})`
                       : ""}{" "}
                     left for later: no space for it now. It is not approved
-                    here, the reply says it is not confirmed yet, and the
-                    request stays open.
+                    here, and the request stays open.
                     {" It keeps its place on the waitlist, or joins it in this request's place (unless the company's lease is full)."}{" "}
                     {!allApproved && (
                       <button
@@ -504,72 +480,22 @@ export function ApproveAll({
         </div>
 
         <aside className="ap-side">
-          <section className="ap-card" aria-label="Reply to customer">
-            <h2>Reply to customer</h2>
+          <section className="ap-card" aria-label="Customer">
+            <h2>Customer</h2>
             <p className="ap-hint">
-              One email for all the vehicles. Spaces, cards, date and fee basis
-              are filled in by code; you can edit it first.
+              No email is sent when you approve. The first automatic reply
+              already told {p.sender} the price and when to collect the cards
+              at the staff room.
             </p>
-            {p.reply ? (
-              <p className="sr-note">
-                {using === "draft" ? "AI draft" : "Confirmation"} · To{" "}
-                <b>{p.reply.to}</b> · {p.reply.subject} ·{" "}
-                {p.reply.language === "vi" ? "Vietnamese" : "English"}
-              </p>
-            ) : (
-              <p className="sr-note">
-                The confirmation is written once every vehicle has a vehicle, a
-                space and a card.
-              </p>
-            )}
-            {p.ai_draft && p.reply && !(allApproved && closed) && (
-              <p className="sr-note">
-                <button
-                  type="button"
-                  className="sr-link"
-                  onClick={() => {
-                    setSource(using === "draft" ? "confirmation" : "draft");
-                    setEdit(null);
-                  }}
-                >
-                  {using === "draft"
-                    ? "Use the confirmation instead"
-                    : "Use the AI draft instead"}
-                </button>
-              </p>
-            )}
-            <Input.TextArea
-              aria-label="Reply text"
-              value={text}
-              onChange={(e) => {
-                setSource(using);
-                setEdit({
-                  text: e.target.value,
-                  from: edit?.from ?? replyBody,
-                });
-              }}
-              autoSize={{ minRows: 10, maxRows: 24 }}
-              maxLength={20000}
-              disabled={busy || (allApproved && closed)}
-            />
-            {replyChanged && (
-              <p className="sr-note sr-mt">
-                Your choices changed since you edited the reply.{" "}
-                <button
-                  type="button"
-                  className="sr-link"
-                  onClick={() => setEdit(null)}
-                >
-                  Use the updated confirmation
-                </button>
-              </p>
-            )}
           </section>
 
           <section className="ap-card" aria-label="Decision">
             <h2>Decision</h2>
-            {allApproved && closed ? (
-              <Link href={backHref}>Back to the request</Link>
+            {allApproved && !closeOnly ? (
+              <>
+                <Link href={backHref}>Back to the request</Link>
+                {!closed && <p className="sr-note">{`Approved.${waitingNote}`}</p>}
+              </>
             ) : (
               <div className="ap-decide">
                 <Button
@@ -579,9 +505,11 @@ export function ApproveAll({
                   disabled={!allApproved && blockedReason !== null}
                   onClick={approve}
                 >
-                  {allApproved
-                    ? "Send reply"
-                    : `Approve ${vehicles} and send one reply`}
+                  {closeOnly
+                    ? "Close request"
+                    : p.later.length > 0
+                      ? `Approve ${vehicles}`
+                      : "Approve all"}
                 </Button>
                 <Link href={backHref} className="ap-center">
                   Ask customer for more information (reply from the request)
@@ -590,10 +518,10 @@ export function ApproveAll({
                   Back to the request
                 </Link>
                 <p className="sr-note">
-                  {allApproved
-                    ? `Already approved. Only the reply is left to send.${waitingNote}`
+                  {closeOnly
+                    ? "Already approved. Only closing the request is left."
                     : (blockedReason ??
-                      "Approving holds every space, issues the cards and sends the reply above.")}
+                      "Approving saves every space and issues the cards. No email is sent.")}
                 </p>
               </div>
             )}

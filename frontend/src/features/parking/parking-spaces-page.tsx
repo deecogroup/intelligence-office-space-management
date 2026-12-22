@@ -60,6 +60,11 @@ function HolderCell({ space }: { space: ParkingSpace }) {
     );
   }
   if (space.hold) {
+    // US-24, DC-41 (one reply): a hold for a service request is confirmed by code at once and
+    // waits for staff to approve; it does not end by itself.
+    if (space.hold.request_id && space.hold.status === "confirmed") {
+      return <>Held for a request · waiting for staff approval</>;
+    }
     return space.hold.status === "confirmed" ? (
       <>Held for the waitlist · accepted, waiting for approval</>
     ) : (

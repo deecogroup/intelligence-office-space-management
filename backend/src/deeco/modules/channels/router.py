@@ -503,6 +503,18 @@ def send_reply(
     )
 
 
+@router.post("/{request_id}/close-approved")
+def close_approved(
+    request_id: uuid.UUID,
+    tenant_id: TenantIdDep,
+    session: SessionDep,
+    user: StaffUserDep,
+) -> RequestRead:
+    """DC-41 (one reply): staff saved the change on the review page (Adjust space, Cancel
+    space, Change vehicle through Parking); the request closes and nothing is sent."""
+    return replying.close_approved(session, tenant_id, request_id, done=True, actor=user.id)
+
+
 @router.post("/{request_id}/handle-manually")
 def handle_manually(
     request_id: uuid.UUID,

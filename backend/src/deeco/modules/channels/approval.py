@@ -9,10 +9,10 @@ zone (DC-98: never a space; code takes the zone's first free space), date or car
 edit the confirmation before approving.
 
 `approve` saves the allocation (Parking checks the space again; the database refuses a
-double allocation), issues the card and records the approval in one transaction, then
-sends the confirmation in the customer's thread (`replying.send_staff_reply`, one email per
-idempotency key) and closes the request as Sent. Nothing is allocated without this staff
-action. If the send fails the allocation stays saved and the screen offers to send again.
+double allocation), issues the card and records the approval in one transaction, and closes
+the request (`replying.close_approved`). DC-41 (one reply, 22 Dec 2026): no email goes to
+the customer; the automatic reply already told them the price and when to collect the
+card. Nothing is allocated without this staff action.
 """
 
 import uuid
@@ -461,10 +461,10 @@ def approve(
     actor_name: str,
     adapter_for: Callable[[ChannelAccountRead], ChannelAdapter | None],
 ) -> ApprovalResult:
-    """Allocate the space, issue the card and send the confirmation (staff action only).
+    """Allocate the space and issue the card (staff action only). No email (DC-41).
 
-    Approving again with the same vehicle after a failed send does not allocate twice: the
-    saved allocation is kept and only the reply is sent. Commits.
+    Approving again with the same vehicle does not allocate twice: the saved allocation is
+    kept. Commits.
     """
     request = _new_space_request(session, tenant_id, request_id)
     listed = _email_vehicles(request)
@@ -501,27 +501,10 @@ def approve(
         service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
 
-    try:
-        read = replying.send_staff_reply(
-            session,
-            tenant_id,
-            request.id,
-            body=data.reply_body,
-            outcome=outcome,
-            idempotency_key=data.idempotency_key,
-            actor=actor,
-            adapter_for=adapter_for,
-            draft_id=data.draft_id,
-        )
-    except (BusinessRuleError, ConflictError) as exc:
-        session.rollback()
-        return ApprovalResult(
-            request=service.get_request(session, tenant_id, request.id),
-            allocation=allocation,
-            sent=False,
-            send_error=str(exc),
-        )
-    return ApprovalResult(request=read, allocation=allocation, sent=True)
+    read = replying.close_approved(
+        session, tenant_id, request.id, done=outcome == "sent", actor=actor
+    )
+    return ApprovalResult(request=read, allocation=allocation)
 
 
 def _allocate(

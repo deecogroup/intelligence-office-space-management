@@ -1,7 +1,8 @@
 """#96: Cancel space (and Adjust space) from the review page: Parking saves the change and
-returns the confirmation, written by code; the page then sends it in the request's thread
-through the staff reply (outcome `sent`). A failed send keeps the change; the same key again
-sends once."""
+returns the confirmation, written by code. DC-41 (one reply): the page then closes the
+request without an email (`close-approved`). Staff may still send a reply by hand through
+the staff reply (outcome `sent`): a failed send keeps the change; the same key again sends
+once."""
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
@@ -104,15 +105,35 @@ def _send(client: TestClient, request_id: str, body: str, key: str):
     )
 
 
+def _close(client: TestClient, request_id: str):
+    """What "Approve" on the review page does once every vehicle is saved (DC-41)."""
+    return client.post(f"/api/v1/requests/{request_id}/close-approved", headers=HEADERS)
+
+
 def _vietnamese(drafts: list[dict]) -> str:
     return next(d["body"] for d in drafts if d["language"] == "vi")
 
 
-def test_cancel_gives_a_confirmation_and_sending_it_closes_the_request(
+def test_cancel_then_approve_closes_the_request_and_sends_nothing(
     client, cancel_request, mailbox
 ) -> None:
     done = _cancel(client)
     assert {d["language"] for d in done["drafts"]} == {"vi", "en"}
+
+    response = _close(client, cancel_request)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == statuses.CLOSED
+    assert response.json()["status_reason"] == statuses.REASON_APPROVED
+    assert mailbox.sent == []
+    # Again (a double click): the closed request is left as it is.
+    again = _close(client, cancel_request)
+    assert again.status_code == 200 and again.json()["status"] == statuses.CLOSED
+    assert mailbox.sent == []
+
+
+def test_staff_can_still_send_the_confirmation_by_hand(client, cancel_request, mailbox) -> None:
+    done = _cancel(client)
     body = _vietnamese(done["drafts"])
 
     response = _send(client, cancel_request, body, f"change-confirm-{uuid.uuid4()}")
@@ -172,9 +193,7 @@ def test_a_failed_send_keeps_the_cancel_and_the_retry_sends_once(
     assert len(mailbox.sent) == 1
 
 
-def test_an_adjustment_gives_a_confirmation_and_sending_it_closes_the_request(
-    client, mailbox
-) -> None:
+def test_an_adjustment_then_approve_closes_the_request_and_sends_nothing(client, mailbox) -> None:
     """Adjust space: Anh moves from the car space C1-001 to a scooter space (S2-001)."""
     request_id = _request(
         client, "adjust_space", "Em muốn đổi chỗ ô tô sang chỗ xe máy ạ.", free_spaces=True
@@ -207,9 +226,8 @@ def test_an_adjustment_gives_a_confirmation_and_sending_it_closes_the_request(
     body = _vietnamese(swapped.json()["drafts"])
     assert body.startswith("Kính gửi Quý khách,") and "(chủ xe: Nguyễn Văn Anh)" in body
 
-    response = _send(client, request_id, body, f"change-confirm-{uuid.uuid4()}")
+    response = _close(client, request_id)
 
     assert response.status_code == 200, response.text
-    assert response.json()["status"] == statuses.SENT
-    assert len(mailbox.sent) == 1 and "S2-001" in mailbox.sent[0][2].body
-    assert mailbox.sent[0][2].body.startswith("Kính gửi Anh - Công ty TNHH Acme,")
+    assert response.json()["status"] == statuses.CLOSED
+    assert mailbox.sent == []

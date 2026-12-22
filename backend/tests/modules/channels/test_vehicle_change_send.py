@@ -1,6 +1,6 @@
-"""#94: approve a vehicle change from its request and send the confirmation in one step,
-as New space does (US-07). The preview shows the confirmation before approving; a failed
-send keeps the change and the same call again only sends."""
+"""#94: approve a vehicle change from its request in one step, as New space does (US-07).
+DC-41 (one reply): approving closes the request and sends the customer nothing; the
+preview still shows Parking's confirmation text for staff."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import service, statuses
-from deeco.modules.channels.adapters import SendError
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.analysis import DateValue, Extracted, PlateValue
 from deeco.modules.channels.models import Request
@@ -147,24 +146,24 @@ def test_the_preview_shows_the_confirmation_before_approving(
     assert mailbox.sent == []
 
 
-def test_approve_and_send_saves_the_change_and_sends_once(client, change_request, mailbox) -> None:
+def test_approve_saves_the_change_and_sends_nothing(client, change_request, mailbox) -> None:
     request_id, vehicle_id = change_request
     body = proposal(client, request_id)
     before = changes(client)
     response = approve(client, request_id, body, key="vc-key-0001")
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["sent"] is True
+    assert result["sent"] is False
     assert result["change"]["new_vehicle"]["vehicle_id"] == vehicle_id
-    assert result["request"]["status"] == statuses.SENT
+    assert result["request"]["status"] == statuses.CLOSED
+    assert result["request"]["status_reason"] == statuses.REASON_APPROVED
     assert changes(client) == before + 1
-    assert len(mailbox.sent) == 1
-    # Approving again once sent: the request is closed, as for New space; nothing is
-    # changed or sent twice.
+    assert mailbox.sent == []
+    # Approving again: the request is closed, as for New space; nothing is changed twice.
     again = approve(client, request_id, body, key="vc-key-0001")
     assert again.status_code == 422 and "closed" in again.json()["detail"]
     assert changes(client) == before + 1
-    assert len(mailbox.sent) == 1
+    assert mailbox.sent == []
 
 
 def test_a_future_date_is_approved_now_and_booked(client, change_request, mailbox) -> None:
@@ -184,27 +183,28 @@ def test_a_future_date_is_approved_now_and_booked(client, change_request, mailbo
     draft = body["review"]["drafts"][0]["body"]
     assert f"từ ngày {day:%d/%m/%Y}" in draft and "sẽ thay cho" in draft
     result = approve(client, request_id, body, key="vc-key-0010").json()
-    assert result["sent"] is True and result["change"]["booked"] is True
+    assert result["change"]["booked"] is True
     [done] = proposal(client, request_id)["done_changes"]
     assert done["booked"] is True and done["effective_date"] == day.isoformat()
 
 
-def test_a_failed_send_keeps_the_change_and_retry_only_sends(
-    client, change_request, mailbox
-) -> None:
+def test_approving_needs_no_reply_text(client, change_request, mailbox) -> None:
+    """DC-41: the screen no longer posts a reply; the change is saved all the same."""
     request_id, _ = change_request
     body = proposal(client, request_id)
     before = changes(client)
-    mailbox.fail_next = SendError("invalid_recipient")
-    failed = approve(client, request_id, body, key="vc-key-0002").json()
-    assert failed["sent"] is False and failed["send_error"]
-    assert failed["change"]["already_saved"] is False
+    payload = {
+        "allocation_id": body["allocation_id"],
+        "new_vehicle_id": body["new_vehicle"]["vehicle_id"],
+        "effective_date": body["effective_date"],
+    }
+    response = client.post(
+        f"/api/v1/requests/{request_id}/vehicle-change/approve", json=payload, headers=HEADERS
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["change"]["already_saved"] is False
     assert changes(client) == before + 1
     assert mailbox.sent == []
-    retry = approve(client, request_id, body, key="vc-key-0002").json()
-    assert retry["sent"] is True and retry["change"]["already_saved"] is True
-    assert changes(client) == before + 1
-    assert len(mailbox.sent) == 1
 
 
 def test_a_space_the_request_is_not_about_is_refused(client, change_request, mailbox) -> None:

@@ -36,8 +36,8 @@ NO_TYPE_EMAIL = (
 )
 
 ACK = (
-    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\nBeBee "
-    "staff will check it and reply soon.\n\nKind regards,\nBeBee Parking"
+    "Dear customer,\n\nThank you for your request. BeBee staff are reviewing it."
+    "\n\nKind regards,\nBeBee Parking"
 )
 # US-06: the question carries the list code writes of what is missing.
 ASK = (
@@ -175,10 +175,11 @@ def test_free_car_spaces_are_recorded_with_candidates(
     assert [c.number for c in result.candidates] == ["01", "02"]
     assert result.checked_at is not None
     assert [(e.request_id, e.free_count) for e in checked] == [(request_id, 2)]
-    # The draft only acknowledges: the AI places code's paragraph but never sees it.
+    # The draft only acknowledges. DC-41 (one reply): the customer is not told the free
+    # spaces; the AI never sees them either.
     [draft] = read.drafts
     assert draft.instruction == "acknowledge"
-    assert "**We currently have a car parking space available" in (draft.body or "")
+    assert "We currently have" not in (draft.body or "")
     assert "We currently have" not in draft_call(wired)
 
 
@@ -351,7 +352,7 @@ MULTI_EMAIL = (
 
 
 ASK_WITH_SPACES = (
-    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\n"
+    "Dear customer,\n\nThank you for your request.\n\n"
     "Please reply with these details:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 
@@ -393,15 +394,13 @@ def test_each_requested_type_is_checked_and_the_draft_tells_the_customer(
     assert [
         (c.vehicle_type, c.requested_count, c.free_count) for c in read.availability_checks
     ] == [("scooter", 3, 3), ("car", 2, 1)]
-    # Code writes the free-space paragraph; the AI only places it, right after the thanks.
+    # DC-41 (one reply): the ask only asks; no free-space paragraph.
     [draft] = [d for d in read.drafts if d.status == "current"]
     assert draft.body is not None
-    assert (
-        ".\n\n**We currently have parking spaces available for the 3 scooters from 15/12/2026.** "
-        "**We currently have only 1 car parking space available, which is not enough for the 2 "
-        "cars you requested.** Please note that all parking requests are subject to "
-        "confirmation by BeBee staff.\n\nPlease reply with these details:\nVehicle "
-    ) in draft.body
+    assert "We currently have" not in draft.body
+    assert "Thank you for your request.\n\nPlease reply with these details:\nVehicle " in (
+        draft.body
+    )
     # Details for the first vehicle only: the other four are asked for one by one.
     # Cars and scooters mixed: each line names the vehicle's type.
     assert "\n\nVehicle 2 (scooter): Vehicle owner" in draft.body

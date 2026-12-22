@@ -6,13 +6,12 @@ same path as a staff send (`replying.send_staff_reply`, actor `system`):
 
 - a draft asking for details (US-06) moves the request to `needs_info`, waiting for the
   customer;
-- a draft telling the customer that spaces are held for them (US-24 #70, `holds.py`) moves
-  it to `space_held`, waiting for the customer's confirmation; it is sent only while the
-  hold is still active;
-- any other draft (acknowledge, with the free-space paragraph for New space) moves it to
-  `needs_review`: the request stays with staff, and the reminder clock keeps running,
+- any other draft confirms the request (DC-41, one reply: staff are reviewing it; for New
+  space with spaces held, `holds.py`, the price and when to collect the card) and moves it
+  to `needs_review`: the request stays with staff, and the reminder clock keeps running,
   until staff take the step that changes data (approve the allocation, the vehicle change,
-  the fee check).
+  the fee check). Approving sends nothing. A hold reply is sent only while the hold is
+  still active.
 
 The AI still writes no data: code fills every value in the text (placeholders), the
 instructions never let it promise, approve or refuse, and approving stays with staff. Drafts
@@ -77,11 +76,7 @@ def send_draft(
         session.rollback()
         return None
     outcome: replying.ReplyOutcome = (
-        "waiting_for_reply"
-        if draft.instruction in _ASKS
-        else "space_held"
-        if draft.instruction == replies.CONFIRM_HOLD
-        else "needs_review"
+        "waiting_for_reply" if draft.instruction in _ASKS else "needs_review"
     )
     body = templates.with_ai_notice(draft.body or "", draft.language)
     session.rollback()

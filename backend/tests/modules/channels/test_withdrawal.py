@@ -1,9 +1,9 @@
 """US-31 (#91): close a request the customer withdraws.
 
-The AI reads a reply that takes the request back (`withdrawn`), or a `decline` of the spaces
-held for it. No ordinary reply goes out; the request waits with staff. "Close as withdrawn"
-sends the fixed closing email naming the mailbox, releases held spaces, leaves the waitlist
-and closes the request.
+The AI reads a reply that takes the request back (`withdrawn`), or a `decline` of spaces
+held before DC-41 (code now confirms a hold itself, so no answer is read). No ordinary
+reply goes out; the request waits with staff. "Close as withdrawn" sends the fixed closing
+email naming the mailbox, releases held spaces, leaves the waitlist and closes the request.
 """
 
 import uuid
@@ -186,22 +186,28 @@ def test_staff_may_still_draft_a_reply_themselves(account, session, make_message
     assert draft is not None and draft.status == "current"
 
 
-def test_a_declined_hold_gets_no_draft(account, session, make_message, mailbox) -> None:
+def test_a_withdrawal_on_held_spaces_gets_no_draft(account, session, make_message, mailbox) -> None:
+    """DC-41: code confirms the hold itself, so the reply is not read as a hold answer; the
+    request analysis reads the withdrawal (US-31) and no reply goes out."""
     request_id = _held_request(session, account, make_message, mailbox)
     _reply(session, account, make_message, request_id, "No thanks, we found another place.")
+    request = session.get(Request, request_id)
+    request.extracted = {**_extracted(), "withdrawn": True}
+    session.commit()
     draft = drafting.draft_request(
         session,
         account.tenant_id,
         request_id,
         settings=SETTINGS,
         trigger="reply",
-        transport=FixedTransport({"answer": "decline"}),
+        transport=FixedTransport(),
     )
     assert draft is None
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.withdrawn and read.hold is not None and read.hold.answer == "decline"
+    assert read.withdrawn and read.hold is not None
     # The spaces stay held until staff close the request.
     assert parking.check_availability(session, account.tenant_id, "car", START).free_count == 1
+    assert len(mailbox.sent) == 1
 
 
 # Close as withdrawn

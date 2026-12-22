@@ -1287,6 +1287,9 @@ def customer_withdrew(request: Request, extracted: Extracted | None, *, held: bo
 
 # US-24: spaces held until the customer confirms. Working hours, Vietnam time.
 HOLD_WORKING_HOURS = 8
+# DC-41 (one reply): the card is ready at the staff room this many working hours after the
+# reply that tells the customer.
+CARD_READY_WORKING_HOURS = 3
 HOLD_REMINDER_WORKING_HOURS = 4
 
 

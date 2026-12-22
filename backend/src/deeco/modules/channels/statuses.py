@@ -99,3 +99,8 @@ REASON_SPACE_HELD = "space_held"
 REASON_HOLD_EXPIRED = "hold_expired"
 # US-31: the customer no longer wants the request; staff closed it (`closed`).
 REASON_CUSTOMER_WITHDREW = "customer_withdrew"
+# DC-41 (one reply): the customer wrote again after the reply that confirmed the request;
+# no second automatic reply, the request waits with staff.
+REASON_TOLD_BEFORE = "customer_told_before"
+# DC-41: staff approved the change; no email (the customer was told by the first reply).
+REASON_APPROVED = "approved"

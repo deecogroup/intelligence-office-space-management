@@ -1,12 +1,13 @@
 """Approve every vehicle of a request at once (DC-41).
 
 A request for several vehicles (`Extracted.vehicles`) is approved on one screen: one start
-date, a vehicle, zone (DC-98: code takes the space) and card per vehicle, and one
-confirmation email that lists them all, so the customer is not sent an email per vehicle.
+date, a vehicle, zone (DC-98: code takes the space) and card per vehicle. DC-41 (one
+reply, 22 Dec 2026): approving sends the customer nothing; the automatic reply already told
+them the price and when to collect the cards.
 Each vehicle's line is worked out like the one-vehicle screen (`approval.proposal` with
 `vehicle_index`), with the spaces and cards the other lines take kept out of its defaults.
-Approving saves every allocation in one transaction (all or none), then sends the one reply
-and closes the request as Sent.
+Approving saves every allocation in one transaction (all or none) and closes the request
+(`replying.close_approved`).
 
 When the customer names more vehicles than they describe ("3 cars", plates for two), the
 lines with no plate in the email can be taken off (`removed`): they get no space or card,
@@ -14,7 +15,7 @@ are left out of the lease check and the confirmation, and do not keep the reques
 
 A vehicle with no space it could take now (no type yet, or every free space of its type is
 on another line, `ApprovalLine.can_wait`) can be left for later (`later`): the others are
-approved, the confirmation says the rest are not confirmed yet, and the request stays open
+approved, and the request stays open
 with staff. This is how a request that joined the waitlist for one vehicle and then asked
 for more is approved on the space held for it (US-09).
 
@@ -34,7 +35,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from deeco.core import audit
-from deeco.core.exceptions import BusinessRuleError, ConflictError
+from deeco.core.exceptions import BusinessRuleError
 from deeco.modules.channels import (
     approval,
     greeting,
@@ -285,9 +286,9 @@ def approve_all(
     actor_name: str,
     adapter_for: Callable[[ChannelAccountRead], ChannelAdapter | None],
 ) -> ApprovalAllResult:
-    """Allocate every line's space and card in one transaction, then send the one
-    confirmation. Nothing is saved if any line is refused. Approving again after a failed
-    send keeps the saved allocations and only sends the reply. Commits."""
+    """Allocate every line's space and card in one transaction. No email (DC-41, one
+    reply). Nothing is saved if any line is refused. Approving again keeps the saved
+    allocations. Commits."""
     request = approval._new_space_request(session, tenant_id, request_id)
     listed = approval._email_vehicles(request)
     if not listed:
@@ -367,28 +368,9 @@ def approve_all(
             approval.release_unused_holds(session, tenant_id, request, actor)
         service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
-    try:
-        read = replying.send_staff_reply(
-            session,
-            tenant_id,
-            request.id,
-            body=data.reply_body,
-            # Vehicles left out stay with staff; with all approved the request is Sent.
-            outcome="needs_review" if waiting else "sent",
-            idempotency_key=data.idempotency_key,
-            actor=actor,
-            adapter_for=adapter_for,
-            draft_id=data.draft_id,
-        )
-    except (BusinessRuleError, ConflictError) as exc:
-        session.rollback()
-        return ApprovalAllResult(
-            request=service.get_request(session, tenant_id, request.id),
-            allocations=allocations,
-            sent=False,
-            send_error=str(exc),
-        )
-    return ApprovalAllResult(request=read, allocations=allocations, sent=True)
+    # Vehicles left out stay with staff; with all approved the request closes.
+    read = replying.close_approved(session, tenant_id, request.id, done=not waiting, actor=actor)
+    return ApprovalAllResult(request=read, allocations=allocations)
 
 
 def _queue_waiting(

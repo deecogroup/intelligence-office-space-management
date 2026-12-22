@@ -28,7 +28,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundError
+from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.modules.channels import greeting, replying, service, statuses
 from deeco.modules.channels.adapters import ChannelAdapter
 from deeco.modules.channels.analysis import Extracted
@@ -327,11 +327,12 @@ def approve_and_send(
     actor: str,
     adapter_for: Callable[[ChannelAccountRead], ChannelAdapter | None],
 ) -> VehicleChangeApproval:
-    """Save the vehicle change and send the confirmation (#94, staff action only). Commits.
+    """Save the vehicle change and close the request (#94, staff action only). No email
+    (DC-41, one reply). Commits.
 
     The space must be one this request's proposal offers. Parking checks the change again
-    and refuses it with nothing saved. Approving again after a failed send changes nothing
-    twice (Parking returns the saved change) and sends one email (`idempotency_key`)."""
+    and refuses it with nothing saved. Approving again changes nothing twice (Parking
+    returns the saved change)."""
     request = service.get_request(session, tenant_id, request_id)
     if request.type != PROPOSED_TYPE:
         raise BusinessRuleError("Chỉ yêu cầu Đổi xe mới duyệt đổi xe.")
@@ -362,26 +363,8 @@ def approve_and_send(
     if not change.already_saved:
         service.mark_staff_action(session, tenant_id, request.id)
         session.commit()
-    try:
-        read = replying.send_staff_reply(
-            session,
-            tenant_id,
-            request.id,
-            body=data.reply_body,
-            outcome=data.outcome,
-            idempotency_key=data.idempotency_key,
-            actor=actor,
-            adapter_for=adapter_for,
-        )
-    except (BusinessRuleError, ConflictError) as exc:
-        session.rollback()
-        return VehicleChangeApproval(
-            request=service.get_request(session, tenant_id, request.id),
-            change=change,
-            sent=False,
-            send_error=str(exc),
-        )
-    return VehicleChangeApproval(request=read, change=change, sent=True)
+    read = replying.close_approved(session, tenant_id, request.id, done=True, actor=actor)
+    return VehicleChangeApproval(request=read, change=change)
 
 
 def _effective_date(extracted: Extracted | None, steps: list[ProposalStep]):

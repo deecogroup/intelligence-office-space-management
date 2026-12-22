@@ -133,8 +133,9 @@ export const GUIDES: Record<string, Guide> = {
         where: "button",
         label: t("Approve", "Duyệt"),
         text: t(
-          "Approve. The confirmation tells the customer the date.",
-          "Duyệt. Thư xác nhận sẽ báo ngày cho khách.",
+          // DC-41 (one reply): approving sends the customer no email.
+          "Approve. No email is sent: the first reply already told the customer.",
+          "Duyệt. Hệ thống không gửi email: thư trả lời đầu tiên đã báo cho khách.",
         ),
       },
     ],
