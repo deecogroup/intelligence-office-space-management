@@ -287,7 +287,10 @@ otherwise, this section wins.
   type: straight after the scan (`RequestDetailsUpdated(source="attachment")`, so the
   free-space check and the draft follow) or in `labelling.label_request`. The rows merge
   like a reply (`analysis.check` then `analysis.merge`: what the file gives wins, the
-  earliest start date, owners from Directory). Approving stays with staff. A scan with
+  earliest start date, owners from Directory). A row whose plate is not Vietnamese format
+  or whose start date is not a real day is still added; the reply asks the customer to check
+  it (`attachment_files.flagged_rows`, `replies.file_row_line`: file name, row number, the
+  values as written), only for the files of the email it answers. Approving stays with staff. A scan with
   nothing to use raises `AttachmentsSettled`. While a scan is pending (up to `SCAN_WAIT`
   30 min), or found rows wait for a type, no automatic draft is written
   (`attachment_files.holds_reply`, checked in `drafting.draft_request`), so the reply does

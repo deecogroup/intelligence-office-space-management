@@ -19,6 +19,7 @@ from deeco.modules.channels import (
     drafting,
     events,
     labelling,
+    replies,
     service,
 )
 from deeco.modules.channels.adapters.fake import FakeMailbox
@@ -526,3 +527,65 @@ def test_settled_files_publish_one_event(account, session, make_message, mailbox
         assert len(seen) == 1
     finally:
         events.unsubscribe(events.AttachmentsSettled, seen.append)
+
+
+def _list_with_bad_row() -> bytes:
+    """Two vehicles; the second has a plate that is not Vietnamese and a day that does not
+    exist."""
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["STT", "Chủ xe", "Số xe", "Loại nhãn hiệu xe", "Xe 04 bánh", "Ngày bắt đầu"])
+    sheet.append([1, "Nguyễn Văn An", "51K-123.45", "Toyota Vios", "x", "04/01/2027"])
+    sheet.append([2, "Lê Văn Cường", "ABC-123", "Mazda 3", "x", "31/02/2027"])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
+def test_the_reply_asks_the_customer_to_check_a_flagged_row(
+    account, session, make_message, engine, mailbox, wired
+) -> None:
+    wired.items += [analysed()]
+    message = make_message(body_text=EMAIL, attachments=files(("list.xlsx", XLSX)))
+    mailbox.files[(message.external_message_id, "att-0")] = _list_with_bad_row()
+    result = service.ingest(session, account, message)
+    session.rollback()
+
+    # The row is still in the details; the reply asks about it, in the customer's language.
+    [draft] = drafts(session, result.request_id)
+    assert draft.instruction in replies.ASK_INSTRUCTIONS
+    assert draft.body is not None
+    assert (
+        'Tệp "list.xlsx", dòng 2: biển số "ABC-123" không phải là biển số Việt Nam hợp lệ; '
+        'ngày bắt đầu "31/02/2027" không phải là ngày hợp lệ.'
+    ) in draft.body
+    assert "dòng 1" not in draft.body
+
+
+def test_a_flagged_row_line_in_english_names_only_its_problems() -> None:
+    row = {"plate": "ABC-123", "start_date_text": "04/01/2027", "problems": ["plate_format"]}
+    assert replies.file_row_line("cars.csv", 3, row, "en") == (
+        'File "cars.csv", row 3: the plate "ABC-123" is not a valid Vietnamese plate. '
+        "Please check and send the correct details (dates as day/month/year, dd/mm/yyyy)."
+    )
+
+
+def test_only_rows_in_the_details_from_the_answered_email_are_asked_about(
+    account, session, make_message, engine, mailbox
+) -> None:
+    message = make_message(body_text=EMAIL, attachments=files(("list.xlsx", XLSX)))
+    mailbox.files[(message.external_message_id, "att-0")] = _list_with_bad_row()
+    first = service.ingest(session, account, message)
+    session.commit()
+    scan(session, account, mailbox, first.message_id)
+    session.commit()
+    # Not in the details yet (no type): nothing to ask.
+    assert attachment_files.flagged_rows(session, account.tenant_id, first.message_id) == []
+    for row in scans(session, first.request_id):
+        row.decision = "continue"
+    session.commit()
+    [flagged] = attachment_files.flagged_rows(session, account.tenant_id, first.message_id)
+    assert flagged[:2] == ("list.xlsx", 2)
+    # The rows are flagged on the file's email only.
+    other = uuid.uuid4()
+    assert attachment_files.flagged_rows(session, account.tenant_id, other) == []

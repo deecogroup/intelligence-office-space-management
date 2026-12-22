@@ -140,6 +140,12 @@ def draft_request(
     # DC-51: a change that names no vehicle, or a move to a type the holder has no vehicle
     # of, is asked about like a missing detail (code decides, from Parking and Directory).
     vehicle_lines = vehicle_questions.questions(session, request, extracted, target)
+    # US-32: a row of the email's files with a plate or date code could not accept is still
+    # in the details; the customer is asked to check it.
+    vehicle_lines += [
+        replies.file_row_line(name, number, row, target)
+        for name, number, row in attachment_files.flagged_rows(session, tenant_id, message.id)
+    ]
     to_ask = analysis.needs_asking(extracted, request.type) or bool(vehicle_lines)
     if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not to_ask):
         # Nothing left to ask (for example a language switch after the reply came): the

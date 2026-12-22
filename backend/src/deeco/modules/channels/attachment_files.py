@@ -131,3 +131,32 @@ def holds_reply(
 ) -> bool:
     """Whether the request's attached files hold its automatic reply (`holding`)."""
     return request_id in holding(session, tenant_id, [request_id], now=now)
+
+
+# Row problems the reply asks the customer to check. A past start date is not here: the
+# earliest date is the request's, and the reply already asks again for a past one.
+ASKED_PROBLEMS = ("plate_format", "date_invalid")
+
+
+def flagged_rows(
+    session: Session, tenant_id: uuid.UUID, message_id: uuid.UUID
+) -> list[tuple[str, int, dict]]:
+    """The rows put in the details from this email's files whose plate or start date code
+    could not accept: (file name, row number from 1, row), in file then row order. Only the
+    email being answered, so a later email (the customer's corrections) is not asked again."""
+    scans = session.scalars(
+        select(AttachmentScan)
+        .where(
+            AttachmentScan.tenant_id == tenant_id,
+            AttachmentScan.message_id == message_id,
+            AttachmentScan.status == "found",
+            AttachmentScan.decision == "continue",
+        )
+        .order_by(AttachmentScan.attachment_index)
+    ).all()
+    return [
+        (scan.name, number, row)
+        for scan in scans
+        for number, row in enumerate(scan.rows or [], start=1)
+        if any(p in ASKED_PROBLEMS for p in row.get("problems", ()))
+    ]
