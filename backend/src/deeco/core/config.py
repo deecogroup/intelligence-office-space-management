@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     llm_model_draft_reply: str | None = None
     # The staff help assistant (DC-85); empty uses `llm_model`.
     llm_model_answer_help: str | None = None
+    # Reading a customer's attached image or PDF (US-32 #99); empty uses `llm_model`. A
+    # file takes longer to read than an email, so it has its own timeout.
+    llm_model_read_attachment: str | None = None
+    llm_timeout_read_attachment_seconds: float = 90.0
     # Help questions that may reach the AI per staff user per day (DC-85); questions the
     # saved answers cover do not count.
     help_questions_per_day: int = 30

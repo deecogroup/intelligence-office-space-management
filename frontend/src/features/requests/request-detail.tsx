@@ -375,22 +375,29 @@ function Conversation({ detail }: { detail: RequestDetail }) {
 }
 
 /**
- * The customer sent files (an Excel list of vehicles, a driving licence, vehicle papers).
- * The app keeps only their names: staff open them in Gmail.
+ * The customer sent files. PNG, JPEG, CSV, Excel and PDF files are read for the vehicle
+ * details (US-32), and code puts the rows in the request's details without a staff step.
+ * Every other file, and a file that could not be read, keeps its name only: staff open it
+ * in Gmail.
  */
 function AttachmentsBanner({ detail }: { detail: RequestDetail }) {
-  const files = detail.messages
+  const read = new Set(
+    (detail.attachment_scans ?? [])
+      .filter((s) => s.status === "found" || s.status === "pending")
+      .map((s) => `${s.message_id}:${s.attachment_index}`),
+  );
+  const others = detail.messages
     .filter((m) => m.direction === "in")
-    .flatMap((m) => m.attachments ?? []);
-  if (files.length === 0) return null;
+    .flatMap((m) =>
+      (m.attachments ?? []).filter((_, i) => !read.has(`${m.id}:${i}`)),
+    );
+  if (others.length === 0) return null;
   return (
     <div className="ap-banner ap-amber" role="status">
-      <b>
-        📎 The customer sent {files.length}{" "}
-        {files.length === 1 ? "attachment" : "attachments"}
-      </b>{" "}
-      ({files.map((f) => f.name).join(", ")}). The AI does not read files yet:
-      open the email in Gmail to check them.
+      The customer sent {others.length}{" "}
+      {others.length === 1 ? "other file" : "other files"} (
+      {others.map((f) => f.name).join(", ")}). Please open the email in Gmail to
+      see the details of the file(s).
     </div>
   );
 }

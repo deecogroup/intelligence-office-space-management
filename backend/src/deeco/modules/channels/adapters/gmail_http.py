@@ -23,7 +23,12 @@ from collections.abc import Callable, Iterable
 import httpx
 
 from deeco.core.config import Settings
-from deeco.modules.channels.adapters import SendError, SendOutcomeUnknown, SendRateLimited
+from deeco.modules.channels.adapters import (
+    AttachmentUnavailable,
+    SendError,
+    SendOutcomeUnknown,
+    SendRateLimited,
+)
 from deeco.modules.channels.adapters.gmail import GmailAdapter
 from deeco.modules.channels.schemas import ChannelAccountRead
 
@@ -98,6 +103,19 @@ class GmailHttpApi:
     def get_message(self, mailbox: str, message_id: str) -> dict:
         self._check_mailbox(mailbox)
         return self._read("GET", f"/messages/{message_id}", params={"format": "full"})
+
+    def get_attachment(self, mailbox: str, message_id: str, attachment_id: str) -> dict:
+        self._check_mailbox(mailbox)
+        try:
+            return self._read(
+                "GET", f"/messages/{message_id}/attachments/{attachment_id}", params={}
+            )
+        except GmailAuthError as exc:
+            raise AttachmentUnavailable(f"auth_{exc.code}") from exc
+        except GmailApiError as exc:
+            raise AttachmentUnavailable(f"http_{exc.status}") from exc
+        except httpx.TransportError as exc:
+            raise AttachmentUnavailable("connection") from exc
 
     def send_message(self, mailbox: str, raw: str, thread_id: str | None) -> dict:
         self._check_mailbox(mailbox)

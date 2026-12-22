@@ -708,6 +708,111 @@ def read_hold_answer(
     return result.output.answer
 
 
+# read_attachment (US-32 #99)
+
+ATTACHMENT_TASK = "read_attachment"
+ATTACHMENT_PROMPT_VERSION = "read_attachment.v1"
+
+ATTACHMENT_TOOL = Tool(
+    name="record_attachment",
+    description=(
+        "Record every vehicle an attached file shows: owner name, plate, start date, brand "
+        "and type, as the file writes them. Use null for anything it does not show."
+    ),
+    input_schema={
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["rows"],
+        "properties": {
+            "rows": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": [
+                        "owner_name_text",
+                        "plate_text",
+                        "start_date_text",
+                        "brand_text",
+                        "vehicle_type",
+                    ],
+                    "properties": {
+                        "owner_name_text": _nullable(_TEXT),
+                        "plate_text": _nullable(_TEXT),
+                        "start_date_text": _nullable(_TEXT),
+                        "brand_text": _nullable(_TEXT),
+                        "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
+                    },
+                },
+            }
+        },
+    },
+)
+
+
+class AttachmentRowOutput(BaseModel):
+    owner_name_text: str | None = None
+    plate_text: str | None = None
+    start_date_text: str | None = None
+    brand_text: str | None = None
+    vehicle_type: analysis.VehicleType | None = None
+
+
+class AttachmentOutput(BaseModel):
+    rows: list[AttachmentRowOutput]
+
+
+def read_attachment(
+    session: Session | None,
+    ctx: LlmContext,
+    *,
+    media_type: str,
+    data: str,
+    settings: Settings,
+    transport: Transport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[AttachmentRowOutput]:
+    """The vehicles a customer's image or PDF shows (US-32), as the file writes them.
+    `data` is the file in base64; `media_type` is `image/png`, `image/jpeg` or
+    `application/pdf`. Suggestions only: code checks every plate and date, and staff decide
+    whether the rows are used. The model sees the file only, never the email, a name or an
+    address from our data. Raises `LlmUnavailable` or `LlmInvalidOutput`."""
+    block_type = "document" if media_type == "application/pdf" else "image"
+    content = [
+        {"type": block_type, "source": {"type": "base64", "media_type": media_type, "data": data}},
+        {"type": "text", "text": "Record the vehicles with the record_attachment tool."},
+    ]
+    if transport is None:
+        transport = _attachment_transport(settings)
+    result = call_structured(
+        session,
+        task=ATTACHMENT_TASK,
+        system=_prompt(ATTACHMENT_PROMPT_VERSION),
+        messages=[{"role": "user", "content": content}],
+        tool=ATTACHMENT_TOOL,
+        output_type=AttachmentOutput,
+        ctx=ctx,
+        prompt_version=ATTACHMENT_PROMPT_VERSION,
+        settings=settings,
+        model=settings.llm_model_read_attachment,
+        transport=transport,
+        sleep=sleep,
+    )
+    return result.output.rows
+
+
+def _attachment_transport(settings: Settings) -> Transport:
+    """A file takes longer to read than an email: its own timeout."""
+    if settings.mock_llm:
+        return default_transport(settings)
+    if settings.anthropic_api_key is None or not settings.anthropic_api_key.get_secret_value():
+        raise LlmUnavailable("no_api_key")
+    return _anthropic_transport(
+        settings.anthropic_api_key.get_secret_value(),
+        settings.llm_timeout_read_attachment_seconds,
+    )
+
+
 # answer_help (DC-85)
 
 HELP_TASK = "answer_help"

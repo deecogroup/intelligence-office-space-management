@@ -46,6 +46,8 @@ export function AiCheckingChip({ pending }: { pending: AiPending }) {
 export const AI_PENDING_TEXT: Record<AiPending, string> = {
   reading: "The AI is reading the email: type, details and summary.",
   drafting: "The AI is checking free spaces and writing the draft reply.",
+  scanning:
+    "The attached files are being read for vehicle details; the reply waits for them.",
 };
 
 function TagIcon() {

@@ -18,6 +18,7 @@ from deeco.core.exceptions import BusinessRuleError, ConflictError, NotFoundErro
 from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import (
     analysis,
+    attachment_files,
     blocked_senders,
     events,
     greeting,
@@ -32,6 +33,7 @@ from deeco.modules.channels import (
 from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import (
     ASSIGNED_GROUPS,
+    AttachmentScan,
     ChannelAccount,
     ChannelPollState,
     InboundIgnored,
@@ -47,6 +49,7 @@ from deeco.modules.channels.models import (
 from deeco.modules.channels.schemas import (
     AiPending,
     AiResultRead,
+    AttachmentScanRead,
     AvailabilityCheckRead,
     ChannelAccountRead,
     ChannelMessage,
@@ -544,6 +547,8 @@ def _store_message(
     )
     session.add(stored)
     session.flush()
+    # US-32: a pending scan per attached image, list or PDF, before any handler runs.
+    attachment_files.add_pending(session, stored)
     return stored
 
 
@@ -967,6 +972,7 @@ def list_requests(
     ).all()
     firsts = _first_messages(session, tenant_id, [row[0].id for row in rows])
     drafted = _with_drafts(session, tenant_id, [row[0].id for row in rows])
+    files = attachment_files.holding(session, tenant_id, [row[0].id for row in rows])
     companies = directory_service.get_companies(
         session, tenant_id, {row[0].company_id for row in rows if row[0].company_id}
     )
@@ -998,7 +1004,9 @@ def list_requests(
                 overdue=is_overdue(request),
                 reminder_count=request.reminder_count,
                 waiting_on_staff_since=request.waiting_on_staff_since,
-                ai_pending=ai_pending(request, has_draft=request.id in drafted),
+                ai_pending=ai_pending(
+                    request, has_draft=request.id in drafted, files=files.get(request.id)
+                ),
                 assigned_group=request.assigned_group,
                 assigned_at=request.assigned_at,
             )
@@ -1006,15 +1014,22 @@ def list_requests(
     return items
 
 
-def ai_pending(request: Request, *, has_draft: bool) -> AiPending | None:
+def ai_pending(
+    request: Request, *, has_draft: bool, files: attachment_files.Holding | None = None
+) -> AiPending | None:
     """What the AI is still doing on a request with a known sender in `new`: reading it
-    (no type yet) or writing the draft (labelled, no draft yet, not even a failed one).
-    None once it is done or stopped; a stall explains itself."""
+    (no type yet), reading an attached file before the draft (US-32), or writing the draft
+    (labelled, no draft yet, not even a failed one). None once it is done or stopped, and
+    while a file's rows wait for staff; a stall explains itself."""
     if request.status != statuses.NEW or request.member_id is None:
         return None
     if request.type is None:
         return "reading"
-    return None if has_draft else "drafting"
+    if has_draft:
+        return None
+    if files == "deciding":
+        return None
+    return "scanning" if files == "scanning" else "drafting"
 
 
 def _with_drafts(
@@ -1269,7 +1284,30 @@ def get_request(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -
         reminder_count=request.reminder_count,
         last_reminder_at=request.last_reminder_at,
         waiting_on_staff_since=request.waiting_on_staff_since,
-        ai_pending=ai_pending(request, has_draft=bool(drafts)),
+        ai_pending=ai_pending(
+            request,
+            has_draft=bool(drafts),
+            files=attachment_files.holding(session, tenant_id, [request.id]).get(request.id),
+        ),
+        attachment_scans=[
+            AttachmentScanRead.model_validate(s)
+            for s in session.scalars(
+                select(AttachmentScan)
+                .join(
+                    RequestMessage,
+                    (RequestMessage.tenant_id == AttachmentScan.tenant_id)
+                    & (RequestMessage.id == AttachmentScan.message_id),
+                )
+                .where(
+                    AttachmentScan.tenant_id == tenant_id, AttachmentScan.request_id == request_id
+                )
+                .order_by(
+                    RequestMessage.received_at,
+                    RequestMessage.created_at,
+                    AttachmentScan.attachment_index,
+                )
+            )
+        ],
         assigned_group=request.assigned_group,
         assigned_at=request.assigned_at,
         handback_note=request.handback_note,

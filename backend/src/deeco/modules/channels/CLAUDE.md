@@ -37,7 +37,8 @@ otherwise, this section wins.
   replaced by `request_waitlist_entries` in 0032);
   `staff_notification_recipients` and `staff_notifications` (0025); `help_questions` (0037);
   `requests.assigned_group`, `assigned_at`, `handback_note` (0026);
-  `reply_drafts.waitlist_position` (0031); `blocked_senders` (0034).
+  `reply_drafts.waitlist_position` (0031); `blocked_senders` (0034); `attachment_scans`
+  (0046).
 - Assignment to a group (US-15 #56, `assignment.py`): `assign_to_group` sends the holding
   reply (US-17, one email per key), sets `assigned_group` (`accounting` only), keeps the
   request with staff (`needs_review`, so the US-18 clock runs) and emails the group
@@ -265,8 +266,36 @@ otherwise, this section wins.
   Previews show the same greeting: the Change vehicle refusal and question replies
   (`vehicle_change._greeted`), and `RequestRead.greeting_name` for the staff app to put in
   Parking's confirmations (`frontend/src/lib/greeting.ts`).
-- Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
-  the staff app shows a notice and the file names. Files are not downloaded or read.
+- Attachments (US-32 #99, `attachment_files.py`, `attachments.py`): metadata is in
+  `request_messages.attachments`. A customer email's PNG, JPEG, CSV, Excel (.xlsx) or PDF
+  file gets a pending `attachment_scans` row at ingest (`attachment_files.add_pending`, the
+  same transaction; at most `MAX_FILES` 5 per email, the rest `too_many_files`). The worker
+  (`attachments.register`, subscribed before labelling, Gmail only) downloads each file
+  (`ChannelAdapter.fetch_attachment`, Gmail `messages.attachments.get`; never stored) and
+  lists every vehicle: owner name, plate, start date, brand, and car or scooter when the
+  file says. CSV and .xlsx are read by code (header found by its text, English and
+  Vietnamese, the monthly list's tick columns, total rows skipped); images and PDFs by the
+  AI (`llm.read_attachment`, prompt `read_attachment.v1`, tool `record_attachment`, model
+  `LLM_MODEL_READ_ATTACHMENT` or `LLM_MODEL`, timeout
+  `LLM_TIMEOUT_READ_ATTACHMENT_SECONDS`; the file only, no email text). Code checks every
+  row (`check_row`: Directory's plate format, dates day first, `date_past`,
+  `date_invalid`). `.xls`, files with a password, damaged files and files over 10 MB are
+  `unreadable`; a failed download or AI call stays `pending` and is tried again
+  (`run_worker`, 3 attempts in a day), then `failed`. A scan with rows is `found`, and code
+  puts the rows in the details without staff (`attachments.apply_scans`, decided by
+  `system`, audit `attachment_used`; decided 22 Dec 2026) once the request has a
+  type: straight after the scan (`RequestDetailsUpdated(source="attachment")`, so the
+  free-space check and the draft follow) or in `labelling.label_request`. The rows merge
+  like a reply (`analysis.check` then `analysis.merge`: what the file gives wins, the
+  earliest start date, owners from Directory). Approving stays with staff. A scan with
+  nothing to use raises `AttachmentsSettled`. While a scan is pending (up to `SCAN_WAIT`
+  30 min), or found rows wait for a type, no automatic draft is written
+  (`attachment_files.holds_reply`, checked in `drafting.draft_request`), so the reply does
+  not ask for what the file gives; `drafting.draft_after_files` writes it once they
+  settle, only if the latest customer email has no draft yet. `RequestRead.attachment_scans`
+  is read by the staff app only for its notice naming the files not used (other types,
+  unreadable, failed; open in Gmail); `ai_pending` `scanning` while a scan holds the draft. Logs carry ids,
+  kinds and codes only.
 - (Not since DC-41's one reply: the paragraph is no longer put in a draft; the check and the
   waitlist join still run.) The draft tells the customer about free spaces (New space with a known type): drafting
   asks Parking itself (`availability.free_spaces`, reads only, so the order of the

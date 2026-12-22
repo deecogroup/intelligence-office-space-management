@@ -38,7 +38,47 @@ export type RequestListItem = {
 export type AssignedGroup = "accounting";
 
 /** What the AI is still doing on a request: reading it (labelling) or writing the draft. */
-export type AiPending = "reading" | "drafting";
+export type AiPending = "reading" | "drafting" | "scanning";
+
+/** US-32: one vehicle read from an attached file, checked by code. */
+export type AttachmentRow = {
+  owner_name: string | null;
+  plate: string | null;
+  plate_normalized: string | null;
+  /** yyyy-mm-dd, when the date could be read. */
+  start_date: string | null;
+  start_date_text: string | null;
+  brand: string | null;
+  vehicle_type: "car" | "scooter" | null;
+  /** plate_format, date_invalid, date_past */
+  problems: string[];
+};
+
+export type AttachmentScanStatus =
+  | "pending"
+  | "found"
+  | "nothing_found"
+  | "unreadable"
+  | "failed";
+
+/** US-32: what was read from one attached file (PNG, JPEG, CSV, Excel or PDF). */
+export type AttachmentScan = {
+  id: string;
+  message_id: string;
+  attachment_index: number;
+  name: string;
+  kind: "spreadsheet" | "csv" | "image" | "pdf";
+  status: AttachmentScanStatus;
+  reason: string | null;
+  rows: AttachmentRow[];
+  /** Which of owner_name, plate, start_date, brand any row gives. */
+  fields_found: string[];
+  rows_cut: number;
+  scanned_at: string | null;
+  decision: "continue" | "ignore" | null;
+  decided_by: string | null;
+  decided_at: string | null;
+};
 
 /** How many requests have this status and type (`type` null: no type yet). */
 export type RequestCount = {
@@ -359,6 +399,8 @@ export type RequestDetail = {
   waiting_on_staff_since: string | null;
   /** The AI is still working on it; the page checks back meanwhile. */
   ai_pending: AiPending | null;
+  /** US-32: what was read from the customer's attached files, oldest email first. */
+  attachment_scans: AttachmentScan[];
   /** US-15: the group it is assigned to, since when, and the group's note when it handed
    * the request back to staff. */
   assigned_group: AssignedGroup | null;
