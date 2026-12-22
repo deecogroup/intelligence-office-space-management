@@ -67,10 +67,6 @@ export function CheckMark({ level }: { level: ApprovalCheck["level"] }) {
   );
 }
 
-export function newKey() {
-  return `approve-${crypto.randomUUID()}`;
-}
-
 /** The plate is new: the vehicle approving adds to the company in Ops Hub, from the email. */
 export function NewVehicleBox({
   suggestion,

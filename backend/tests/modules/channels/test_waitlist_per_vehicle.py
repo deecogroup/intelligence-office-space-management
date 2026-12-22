@@ -2,7 +2,8 @@
 
 Each vehicle of a request with no free space waits in its own type's queue, at the request's
 time: a reply that adds a vehicle queues it, one that drops a vehicle withdraws its entry,
-and the customer and staff get each vehicle's place, once per vehicle joining.
+and staff get each vehicle's place, once per vehicle joining. DC-41 (one reply): the
+customer is not emailed their places.
 """
 
 import uuid
@@ -102,16 +103,11 @@ def test_a_second_vehicle_joins_in_the_request_s_place(
     assert (second.request_vehicle, second.position, second.plate) == (2, 2, None)
     assert parking.get_waitlist_entry(session, account.tenant_id, other.entry.id).position == 3
 
-    # The customer is told both places, once; staff too.
-    [(key, email)] = [
-        (k, m)
-        for k, m in waitlist_emails(mailbox)
-        if k == waitlist.customer_key(request_id, second.id)
-    ]
-    assert "number 1 in the queue for scooter spaces" in email.body
-    assert "number 2 in the queue for scooter spaces" in email.body
-    staff = [k for k, _ in sent(mailbox, "new") if k == waitlist.staff_key(request_id, second.id)]
+    # Staff are told both places, once; the customer gets no waitlist email (DC-41).
+    assert waitlist_emails(mailbox) == []
+    staff = [m for k, m in sent(mailbox, "new") if k == waitlist.staff_key(request_id, second.id)]
     assert len(staff) == 1
+    assert "number 1" in staff[0].body and "number 2" in staff[0].body
 
     # Another check and the retry pass send nothing more.
     before = len(mailbox.sent)
@@ -130,8 +126,9 @@ def test_a_scooter_and_a_car_wait_in_both_queues(session: Session, account, wire
         (VehicleType.SCOOTER, 1),
         (VehicleType.CAR, 1),
     ]
-    [(_, email)] = waitlist_emails(mailbox, f"waitlist-joined:{request_id}:")
-    assert "number 1 in the queue for car spaces" in email.body
+    assert waitlist_emails(mailbox) == []
+    [notice] = [m for k, m in sent(mailbox, "new") if k.startswith(f"waitlist-staff:{request_id}:")]
+    assert "car" in notice.body and "number 1" in notice.body
 
 
 def test_a_changed_vehicle_type_moves_queue(session: Session, account, wired) -> None:

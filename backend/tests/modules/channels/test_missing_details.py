@@ -45,15 +45,15 @@ NO_PLATE_EMAIL = (
 TWO_MISSING_EMAIL = "Hello, please register a car space for my Toyota Vios from 15/12/2026."
 
 ASK = (
-    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\nTo go "
+    "Dear customer,\n\nThank you for your request.\n\nTo go "
     "on, please reply to this email with:\n{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 FOLLOW_UP = (
-    "Dear customer,\n\nThank you for the details.\n\n{{free_spaces}}\n\nBeBee still needs:\n"
+    "Dear customer,\n\nThank you for the details.\n\nBeBee still needs:\n"
     "{{missing_details}}\n\nKind regards,\nBeBee Parking"
 )
 ACK = (
-    "Dear customer,\n\nThank you for your request.\n\n{{free_spaces}}\n\nBeBee "
+    "Dear customer,\n\nThank you for your request.\n\nBeBee "
     "staff will check it and reply soon.\n\nKind regards,\nBeBee Parking"
 )
 
@@ -422,7 +422,7 @@ def test_a_vietnamese_question_lists_the_details_in_vietnamese(
 ) -> None:
     body = "Đăng ký chỗ ô tô từ ngày 15/12/2026."
     vi_ask = (
-        "Kính gửi Quý khách,\n\n{{free_spaces}}\n\nXin Quý khách vui lòng phản hồi với thông tin "
+        "Kính gửi Quý khách,\n\nXin Quý khách vui lòng phản hồi với thông tin "
         "sau:\n"
         "{{missing_details}}\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
     )
@@ -548,7 +548,7 @@ def test_a_language_switch_after_the_reply_does_not_ask_again(
     service.ingest(session, account, reply_to(first, 1, "Plate 51A-123.45, Toyota Vios."))
 
     vi_ack = (
-        "Kính gửi Quý khách,\n\n{{free_spaces}}\n\nBộ phận quản lý bãi xe sẽ kiểm tra và phản "
+        "Kính gửi Quý khách,\n\nBộ phận quản lý bãi xe sẽ kiểm tra và phản "
         "hồi sớm."
         "\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
     )

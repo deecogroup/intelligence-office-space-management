@@ -471,10 +471,12 @@ def _duplicate_line(plate: str, numbers: list[int], language: ReplyLanguage) -> 
 
 # What the reply should do. Keys are stored on the draft; the text is ours, not staff's.
 INSTRUCTIONS: dict[str, str] = {
+    # DC-41 (one reply): the request is with staff now; BeBee does not write again.
     "acknowledge": (
         "Thank the customer for their request and confirm in one or two sentences what they "
-        "asked for. Say that BeBee staff will review the request and reply to them. Do not "
-        "promise, approve or refuse anything, and do not ask for anything."
+        "asked for. Say that the request is now being reviewed by BeBee staff. Do not say "
+        "that BeBee will reply or write again, do not promise, approve or refuse anything, "
+        "and do not ask for anything."
     ),
     # US-06 (#47): ask for every missing template detail in one email.
     "ask_missing_details": (
@@ -505,15 +507,18 @@ INSTRUCTIONS: dict[str, str] = {
         "or refuse anything."
     ),
 }
-# US-24 (#70): every detail is in and there are free spaces, so code held them.
+# US-24 (#70): every detail is in and there are free spaces, so code held them. DC-41 (one
+# reply): the customer confirms nothing; the paragraph says staff are reviewing the request,
+# the price and when to collect the card.
 INSTRUCTIONS["confirm_hold"] = (
     "Thank the customer and confirm in one sentence what they asked for. Put "
     "{{hold_details}} on its own lines, exactly once, right after that sentence; it already "
-    "says which spaces BeBee holds, the price, until when and that the customer must reply "
-    "to confirm, so do not repeat any of it yourself. Ask for nothing else, and do not "
-    "promise, approve or refuse anything beyond it."
+    "says that BeBee staff are reviewing the request, the price and when to collect the "
+    "parking card, so do not repeat any of it yourself. Ask for nothing, do not ask the "
+    "customer to reply or confirm, and do not promise, approve or refuse anything beyond it."
 )
-# US-24: the customer confirmed the spaces held for them.
+# US-24: the customer confirmed the spaces held for them. Not chosen since DC-41 (no
+# confirmation is asked for); kept so drafts written with it can be written again.
 INSTRUCTIONS["hold_confirmed"] = (
     "Thank the customer for confirming, in one sentence. Say that BeBee staff will now "
     "finish the registration and send the confirmation with the space and the parking card. "

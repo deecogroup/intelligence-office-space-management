@@ -1,24 +1,20 @@
-"""US-24 (#70): hold the spaces for a customer until they confirm.
+"""US-24 (#70), one reply (DC-41, 22 Dec 2026): hold the spaces while staff review.
 
 When a New space request has every detail it needs, there are free spaces for every vehicle
 and the company's lease has room, code holds one free space per vehicle in Parking
 (`parking.hold_spaces_for_request`) while the automatic reply is drafted (`drafting.py`).
-That reply (instruction `confirm_hold`) carries `{{hold_details}}`, written here by code:
-the spaces held, the monthly fee from the billing rate cards (and the first month when it
-is half), the hold of 1 working day (8 working hours, `working_hours.py`), its exact end,
-and that the customer must reply to confirm or the spaces are released. Once it is sent the
-request is `space_held` (Waiting on customer).
+BeBee asked for as few replies as possible and no confirmation from the customer: the hold
+is confirmed by code at once (`place`), so it never ends by itself and waits for staff to
+approve or close the request. That reply (instruction `confirm_hold`) carries
+`{{hold_details}}`, written here by code: the request is being reviewed by BeBee staff, the
+monthly fee from the billing rate cards (and the first month when it is half), and that the
+customer collects the parking card at the staff room after a time 3 working hours from now
+(`working_hours.py`). Once it is sent the request is `needs_review`, with staff. No
+reminder, release or approval email follows.
 
-The customer's reply is read by the AI as `confirm`, `decline` or `unclear` (a suggestion,
-`read_answer`). `confirm` confirms the hold in Parking (it no longer ends) and lets staff
-approve; nothing else changes data. Staff can mark the confirmation themselves (`confirm`)
-or release the spaces (`release`). Approving converts the held spaces (Parking).
-
-Each worker pass (`run_once`): a friendly reminder (`templates.hold_reminder`) 4 working
-hours before the end while unconfirmed, once per hold (`reminder_key`); at the end,
-Parking expires the holds (the spaces go to the waitlist, or are free), and the customer
-gets `templates.hold_released` once (`released_key`); a request still `space_held` closes
-as `closed_no_reply`, and a later reply reopens it.
+Holds placed before that change wait for the customer's answer (`read_answer`, `confirm`,
+`release`) and, unconfirmed, still get the reminder and the release email from the worker
+pass (`run_once`) until they end.
 
 No hold when anything is missing or unsure: the request follows the earlier flow (US-05).
 """
@@ -65,6 +61,9 @@ logger = logging.getLogger("deeco.channels.holds")
 SYSTEM_ACTOR = service.SYSTEM_ACTOR
 HELD_TYPE = "new_space"
 HOLD_WORKING_HOURS = service.HOLD_WORKING_HOURS
+# DC-41: the customer collects the card at the staff room this many working hours after
+# the reply.
+CARD_READY_WORKING_HOURS = service.CARD_READY_WORKING_HOURS
 AI_ANSWERER = "ai"
 
 AdapterFor = Callable[[ChannelAccountRead], ChannelAdapter | None]
@@ -141,7 +140,9 @@ def plan(
     prices = _prices(session, tenant_id, wanted, start)
     if prices is None:
         return None
-    expires_at = working_hours.add(now or datetime.now(UTC), HOLD_WORKING_HOURS)
+    # The hold is confirmed when placed, so this end never comes; it is the time the card is
+    # ready, shown on the request.
+    expires_at = working_hours.add(now or datetime.now(UTC), CARD_READY_WORKING_HOURS)
     return HoldPlan(wanted=wanted, start=start, expires_at=expires_at, prices=prices)
 
 
@@ -196,17 +197,21 @@ def _prices(
 def details(hold: HoldPlan, language: ReplyLanguage) -> str:
     """`{{hold_details}}`: every word and value written by code, in the reply language.
 
-    DC-71: one point per paragraph (an empty line between them), the totals, the first
-    month and the end of the hold in bold, the release warning in italic (`rich_text`), and
-    "space" or "spaces" by how many are held."""
+    DC-41 (one reply): the request is with BeBee staff, the price, and when to collect the
+    card at the staff room (`hold.expires_at`, 3 working hours after the reply). No
+    confirmation is asked for. DC-71: one point per paragraph, the totals, the first month
+    and the card time in bold (`rich_text`), "space" or "spaces" by how many."""
     vnd = replies.format_vnd
     spaces = replies.spaces_text(hold.wanted, language)
     start = replies.format_date(hold.start)
-    until = working_hours.format_local(hold.expires_at, language)
+    ready = working_hours.format_local(hold.expires_at, language)
     several = sum(count for _, count in hold.wanted) > 1
     paragraphs: list[str] = []
     if language == "vi":
-        paragraphs.append(f"BeBee đang giữ **{spaces}** cho Quý khách, bắt đầu từ ngày {start}.")
+        paragraphs.append(
+            f"Yêu cầu đăng ký **{spaces}** từ ngày {start} của Quý khách đang được nhân viên "
+            "BeBee xem xét."
+        )
         fees = ["Phí gửi xe hằng tháng cho mỗi chỗ (đã cộng VAT 10%):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["vi"].capitalize()
@@ -225,16 +230,14 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
                 )
             paragraphs.append("\n".join(firsts))
         paragraphs.append(
-            "BeBee giữ chỗ trong 1 ngày làm việc (8 giờ làm việc), đến **" + until + "**."
-        )
-        paragraphs.append(
-            "Kính mong Quý khách trả lời email này để xác nhận đăng ký trước thời điểm trên. "
-            "*Nếu BeBee không nhận được xác nhận trong thời gian này, chỗ đỗ xe sẽ được trả "
-            "lại.*"
+            "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau **"
+            + ready
+            + "** (3 giờ làm việc kể từ thời điểm này)."
         )
     else:
-        it = "the spaces" if several else "the space"
-        paragraphs.append(f"BeBee is holding **{spaces}** for you, starting on {start}.")
+        paragraphs.append(
+            f"Your request for **{spaces}** from {start} is now being reviewed by BeBee staff."
+        )
         fees = ["Monthly fee per space (10% VAT added):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["en"].capitalize()
@@ -255,10 +258,10 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
                     f"**{vnd(p.first + p.first_vat, 'en')}**"
                 )
             paragraphs.append("\n".join(firsts))
-        paragraphs.append(f"We hold {it} for 1 working day (8 working hours), until **{until}**.")
+        cards = "parking cards" if several else "parking card"
         paragraphs.append(
-            "Please reply to this email to confirm the registration before then. *If we do "
-            f"not receive your confirmation by that time, {it} will be released.*"
+            f"Please come to the BeBee staff room to collect your {cards} after **{ready}** "
+            "(3 working hours from now)."
         )
     return "\n\n".join(paragraphs)
 
@@ -266,8 +269,10 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
 def place(
     session: Session, request: Request, hold: HoldPlan, *, actor: str = SYSTEM_ACTOR
 ) -> list[SpaceHoldRead]:
-    """Hold the spaces in Parking and start a fresh answer (flushes; the caller commits
-    with the draft). Raises `BusinessRuleError` when Parking can no longer hold them."""
+    """Hold the spaces in Parking, confirmed at once (DC-41: the customer is not asked to
+    confirm, so the hold waits for staff and never ends by itself). Flushes; the caller
+    commits with the draft. Raises `BusinessRuleError` when Parking can no longer hold
+    them."""
     assert request.company_id is not None
     held = parking.hold_spaces_for_request(
         session,
@@ -279,10 +284,6 @@ def place(
         expires_at=hold.expires_at,
         actor=actor,
     )
-    request.hold_answer = None
-    request.hold_answered_by = None
-    request.hold_answered_at = None
-    request.hold_answer_message_id = None
     audit.record(
         tenant_id=request.tenant_id,
         actor=actor,
@@ -295,7 +296,9 @@ def place(
             "expires_at": hold.expires_at,
         },
     )
-    return held
+    # Confirmed by code, not by the customer: approval is no longer blocked.
+    _store_answer(session, request, "confirm", actor, None)
+    return parking.get_request_holds(session, request.tenant_id, request.id)
 
 
 # The customer's answer

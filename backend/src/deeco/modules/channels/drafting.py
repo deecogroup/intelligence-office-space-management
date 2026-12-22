@@ -88,6 +88,8 @@ def draft_request(
     Commits. An automatic draft is skipped when the request cannot be drafted or already
     has a draft; a draft after a customer reply (`reply`) replaces the current one, since
     that answered an older email. A staff draft raises `BusinessRuleError` instead.
+    DC-41 (one reply): an automatic draft that would ask for nothing is skipped once the
+    customer has the reply that confirms the request; staff read the new email.
     """
     if instruction is not None and instruction not in replies.INSTRUCTIONS:
         raise BusinessRuleError(f"Unknown reply instruction: {instruction}")
@@ -112,7 +114,7 @@ def draft_request(
     if automatic and _withdrawn(session, request):
         # US-31: the customer no longer wants it. No ordinary reply goes out: staff close
         # the request, and code sends the closing email then (`withdrawal.py`).
-        _hand_to_staff(session, request)
+        _hand_to_staff(session, request, statuses.REASON_CUSTOMER_WITHDREW)
         return None
     message = _latest_customer_message(session, tenant_id, request_id)
     if message is None:
@@ -160,8 +162,6 @@ def draft_request(
             hold_plan = holds.plan_from_held(session, tenant_id, held)
             if hold_plan is None:
                 instruction = replies.DEFAULT_INSTRUCTION
-        elif instruction == replies.DEFAULT_INSTRUCTION and request.hold_answer == "confirm":
-            instruction = replies.HOLD_CONFIRMED
     elif automatic and settings.auto_send_ai_replies and instruction == replies.DEFAULT_INSTRUCTION:
         # The hold starts with the email that tells the customer, so only when it is sent
         # without staff (DC-41).
@@ -173,9 +173,18 @@ def draft_request(
     elif instruction == replies.CONFIRM_HOLD:
         # Staff redraft a hold email after the hold ended: the plain acknowledgement.
         instruction = replies.DEFAULT_INSTRUCTION
+    if (
+        automatic
+        and instruction not in (*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE)
+        and _told_before(session, request)
+    ):
+        # DC-41 (one reply): the customer already has the reply that confirms the request;
+        # nothing is asked, so no second one. Staff read the new email.
+        _hand_to_staff(session, request, statuses.REASON_TOLD_BEFORE, keep=True)
+        return None
     if instruction == replies.CONFIRM_HOLD and hold_plan is not None:
         extra["hold_details"] = holds.details(hold_plan, target)
-    # The spaces held for the customer would read as taken in the free-space paragraph.
+    # Spaces held for the customer are not checked again.
     hold_paragraph = "hold_details" in extra or bool(held)
     waitlist_position: int | None = None
     if (
@@ -183,22 +192,18 @@ def draft_request(
         and request.type == availability.CHECKED_TYPE
         and analysis.requested_vehicles(extracted)
     ):
-        # US-05: code tells the customer whether there are enough free spaces per type; the
-        # model only places the paragraph, before anything the draft asks for.
+        # US-05: code checks whether there are enough free spaces per type. DC-41 (one
+        # reply): the customer is no longer told; a reply only asks or confirms.
         assert extracted is not None
-        found, start = checked or availability.free_spaces(
+        found, _start = checked or availability.free_spaces(
             session, tenant_id, extracted, request.company_id
         )
-        # US-08: no space, so the paragraph tells the customer each vehicle's place in the
-        # queue too: one email instead of this reply and the fixed waitlist email.
+        # US-08: no space, so the vehicles join the queue (no email about it, DC-41).
         waitlist = availability.waitlist_for_draft(
             session, request, extracted, found, join=automatic
         )
         if waitlist:
             waitlist_position = waitlist[0][2]
-        extra["free_spaces"] = replies.availability_sentence(
-            found, start, target, waitlist=waitlist
-        )
     free_spaces = "free_spaces" in extra
     facts = replies.facts_for(extracted, target, extra)
     view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
@@ -444,19 +449,40 @@ def _withdrawn(session: Session, request: Request) -> bool:
     return service.customer_withdrew(request, extracted, held=held)
 
 
-def _hand_to_staff(session: Session, request: Request) -> None:
-    """A withdrawn request waits with staff (`needs_review`). Commits."""
-    if request.status != statuses.NEEDS_REVIEW:
+def _hand_to_staff(session: Session, request: Request, reason: str, *, keep: bool = False) -> None:
+    """No automatic draft: the request waits with staff (`needs_review`). `keep`: the
+    reason stays on the request (`status_reason`) for the staff app. Commits."""
+    if request.status != statuses.NEEDS_REVIEW or keep:
         service.set_request_status(
             session,
             request.tenant_id,
             request.id,
             statuses.NEEDS_REVIEW,
             SYSTEM_ACTOR,
-            reason=statuses.REASON_CUSTOMER_WITHDREW,
+            reason=reason,
+            status_reason=reason if keep else None,
         )
     session.commit()
-    logger.info("draft skipped request=%s reason=customer_withdrew", request.id)
+    logger.info("draft skipped request=%s reason=%s", request.id, reason)
+
+
+def _told_before(session: Session, request: Request) -> bool:
+    """DC-41: a reply that asked for nothing (the confirmation) was sent for the request."""
+    return (
+        session.scalar(
+            select(ReplyDraft.id)
+            .where(
+                ReplyDraft.tenant_id == request.tenant_id,
+                ReplyDraft.request_id == request.id,
+                ReplyDraft.status == "sent",
+                ReplyDraft.instruction.not_in(
+                    [*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE]
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
 
 
 def _request(

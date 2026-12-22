@@ -16,7 +16,6 @@ import {
   ownerWarning,
   RegisteredBox,
   VEHICLE_NAMES,
-  newKey,
 } from "./approve-shared";
 import { ApproveAll } from "./approve-all";
 import { guideForCheck } from "@/features/help/guides";
@@ -32,9 +31,10 @@ import {
 /**
  * Approve allocation (US-07, ui-guide.md). Opened from an AI draft ready New space request
  * on Service requests ("Review and approve"). Code proposes the vehicle, start date, free
- * space, card and confirmation; staff may change any of them (the space by its zone: code
- * takes the zone's first free space, DC-98) and edit the reply. Approving
- * saves the allocation and sends the reply; nothing is allocated before that.
+ * space and card; staff may change any of them (the space by its zone: code takes the
+ * zone's first free space, DC-98). Approving saves the allocation and closes the request;
+ * nothing is allocated before that. DC-41 (one reply): approving sends the customer no
+ * email, the automatic reply already told them the price and when to collect the card.
  */
 
 /** The zone picker's first choice: code takes the first free space in any zone. */
@@ -64,7 +64,7 @@ export function ApproveAllocationPage() {
       </main>
     );
   }
-  // A new tenant or request starts a fresh screen (choices, reply, send key).
+  // A new tenant or request starts a fresh screen (choices).
   return (
     <ApproveAllocation
       key={`${tenantId}:${requestId}`}
@@ -87,17 +87,10 @@ function ApproveAllocation({
   const [cardText, setCardText] = useState<string | null>(null);
   const [proposal, setProposal] = useState<ApprovalProposal | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Staff's own reply text, and the text it was edited from; none until they type.
-  const [edit, setEdit] = useState<{ text: string; from: string } | null>(null);
-  // Which text fills the reply box; by default the confirmation once code can write it,
-  // and the AI draft until then.
-  const [source, setSource] = useState<"confirmation" | "draft" | null>(null);
   const [confirmSoon, setConfirmSoon] = useState(false);
   // Staff's brand and model for the new vehicle; the email's until they type.
   const [newModel, setNewModel] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const key = useRef(newKey());
   const backHref = `/requests?request=${requestId}`;
 
   // The typed card code waits until typing pauses, so each key press is not a call.
@@ -135,18 +128,6 @@ function ApproveAllocation({
     void load();
   }, [load]);
 
-  // The confirmation follows the choices until staff edit it.
-  const confirmationBody = proposal?.reply?.body ?? "";
-  const draftBody = proposal?.ai_draft?.body ?? "";
-  const using =
-    source ?? (confirmationBody || !draftBody ? "confirmation" : "draft");
-  const replyBody = using === "draft" ? draftBody : confirmationBody;
-  const text = edit?.text ?? replyBody;
-  const pickText = (next: "confirmation" | "draft") => {
-    setSource(next);
-    setEdit(null);
-  };
-
   if (loadError && !proposal) {
     return (
       <main className="ap-page">
@@ -160,7 +141,7 @@ function ApproveAllocation({
   if (!proposal) return <Spin />;
 
   if (proposal.email_vehicles.length > 0) {
-    // Several vehicles: approve them together, with one confirmation.
+    // Several vehicles: approve them together.
     return <ApproveAll tenantId={tenantId} requestId={requestId} />;
   }
   const p = proposal;
@@ -178,21 +159,14 @@ function ApproveAllocation({
   const cardBlocked = p.checks.some(
     (c) => c.key === "card" && c.level === "block",
   );
-  const replyChanged =
-    using === "confirmation" &&
-    edit !== null &&
-    replyBody !== "" &&
-    edit.from !== replyBody;
 
   const blockedReason = approved
     ? null
     : blocks.length > 0
       ? `Approve is off: ${blocks[0].text}`
-      : !text.trim()
-        ? "Approve is off: the reply is empty."
-        : needsConfirm && !confirmSoon
-          ? "Approve is off until you confirm the short-notice start date."
-          : null;
+      : needsConfirm && !confirmSoon
+        ? "Approve is off until you confirm the short-notice start date."
+        : null;
 
   const submit = () => {
     setBusy(true);
@@ -215,9 +189,6 @@ function ApproveAllocation({
       start_date: approved?.start_date ?? p.start_date,
       card_code: approved?.card_code ?? p.card_code,
       confirm_short_notice: confirmSoon,
-      reply_body: text,
-      idempotency_key: key.current,
-      draft_id: using === "draft" ? (p.ai_draft?.id ?? null) : null,
     };
     return tenantRequest<ApprovalResult>(
       tenantId,
@@ -226,15 +197,11 @@ function ApproveAllocation({
       body,
     )
       .then((result) => {
-        if (result.sent) {
-          message.success(
-            `Approved: space ${result.allocation.space_number} from ${formatDate(result.allocation.start_date)}. The confirmation was sent.`,
-          );
-          router.push(backHref);
-          return;
-        }
-        setSendError(result.send_error);
-        void load();
+        const a = result.allocation;
+        message.success(
+          `Approved: space ${a.space_number} for ${formatPlate(a.plate)} from ${formatDate(a.start_date)}, card ${a.card_code ?? "none"}. No email was sent.`,
+        );
+        router.push(backHref);
       })
       .catch((error) => {
         message.error(
@@ -246,15 +213,14 @@ function ApproveAllocation({
       .finally(() => setBusy(false));
   };
 
+  // DC-41 (one reply): approving saves and closes; the customer gets no email.
   const approve = () =>
     modal.confirm({
-      title: approved
-        ? `Send the confirmation to ${p.reply?.to ?? p.sender}?`
-        : "Approve this allocation?",
+      title: approved ? "Close this request?" : "Approve this allocation?",
       content: approved
-        ? "The allocation is already approved. Only the reply is sent."
-        : `Space ${p.space?.number ?? ""} goes to ${formatPlate(p.vehicle?.plate ?? p.vehicle_to_create?.plate)} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the reply is sent to ${p.reply?.to ?? p.sender}. A sent email cannot be taken back.`,
-      okText: approved ? "Send reply" : "Approve and send",
+        ? "The allocation is already approved. The request closes. No email is sent to the customer."
+        : `Space ${p.space?.number ?? ""} goes to ${formatPlate(p.vehicle?.plate ?? p.vehicle_to_create?.plate)} from ${formatDate(p.start_date)}, card ${p.card_code} is issued, and the request closes. No email is sent to the customer: the first reply already told them the price and when to collect the card.`,
+      okText: approved ? "Close request" : "Approve",
       onOk: submit,
     });
 
@@ -298,26 +264,18 @@ function ApproveAllocation({
           className="ap-banner"
           type="success"
           showIcon
-          title={`Approved: space ${approved.space_number} for ${formatPlate(approved.plate)} from ${formatDate(approved.start_date)}, card ${approved.card_code ?? "none"}. The confirmation was sent.`}
+          title={`Approved: space ${approved.space_number} for ${formatPlate(approved.plate)} from ${formatDate(approved.start_date)}, card ${approved.card_code ?? "none"}. No email was sent.`}
         />
       )}
       {approved && !closed && (
-        <div role="alert" className="ap-banner ap-red">
-          <strong>Allocation approved, but the reply was not sent.</strong>{" "}
-          {sendError ?? "The last send did not go through."} Space{" "}
-          {approved.space_number} is held for {approved.company_name}. Send the
-          reply again, or reply by hand from the request.
-          <div className="sr-mt">
-            <Button
-              danger
-              loading={busy}
-              onClick={approve}
-              disabled={!text.trim()}
-            >
-              Try sending again
-            </Button>
-          </div>
-        </div>
+        // An approval from before DC-41 whose confirmation did not go through: the
+        // allocation is saved, only closing the request is left.
+        <Alert
+          className="ap-banner"
+          type="info"
+          showIcon
+          title={`Allocation approved: space ${approved.space_number} for ${approved.company_name}. The request is still open; close it below.`}
+        />
       )}
       {!approved && cardBlocked && (
         <div role="alert" className="ap-banner ap-amber">
@@ -536,79 +494,13 @@ function ApproveAllocation({
         </div>
 
         <aside className="ap-side">
-          <section className="ap-card" aria-label="Reply to customer">
-            <h2>Reply to customer</h2>
+          <section className="ap-card" aria-label="Customer">
+            <h2>Customer</h2>
             <p className="ap-hint">
-              {approved
-                ? "The confirmation to send."
-                : "Sent when you approve. Space, date, card and fee basis are filled in by code; you can edit it first."}
+              No email is sent when you approve. The first automatic reply
+              already told {p.sender} the price and when to collect the card at
+              the staff room.
             </p>
-            {using === "draft" && p.ai_draft ? (
-              <p className="sr-note">
-                AI draft · To <b>{p.reply?.to ?? p.sender}</b> ·{" "}
-                {p.ai_draft.language === "vi" ? "Vietnamese" : "English"}
-                {!p.reply &&
-                  ". The confirmation is written once a vehicle, a space and a card are chosen."}
-              </p>
-            ) : p.reply ? (
-              <p className="sr-note">
-                Confirmation · To <b>{p.reply.to}</b> · {p.reply.subject} ·{" "}
-                {p.reply.language === "vi" ? "Vietnamese" : "English"}
-              </p>
-            ) : (
-              <p className="sr-note">
-                The confirmation is written once a vehicle, a space and a card
-                are chosen.
-              </p>
-            )}
-            {p.ai_draft && p.reply && !(approved && closed) && (
-              <p className="sr-note">
-                {using === "draft" ? (
-                  <button
-                    type="button"
-                    className="sr-link"
-                    onClick={() => pickText("confirmation")}
-                  >
-                    Use the confirmation (space, date and card) instead
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="sr-link"
-                    onClick={() => pickText("draft")}
-                  >
-                    Use the AI draft instead
-                  </button>
-                )}
-              </p>
-            )}
-            <Input.TextArea
-              aria-label="Reply text"
-              value={text}
-              onChange={(e) => {
-                // Typing keeps the text it started from, even when a confirmation appears.
-                setSource(using);
-                setEdit({
-                  text: e.target.value,
-                  from: edit?.from ?? replyBody,
-                });
-              }}
-              autoSize={{ minRows: 10, maxRows: 22 }}
-              maxLength={20000}
-              disabled={busy || (approved !== null && closed)}
-            />
-            {replyChanged && (
-              <p className="sr-note sr-mt">
-                Your choices changed since you edited the reply.{" "}
-                <button
-                  type="button"
-                  className="sr-link"
-                  onClick={() => setEdit(null)}
-                >
-                  Use the updated confirmation
-                </button>
-              </p>
-            )}
           </section>
 
           <section className="ap-card" aria-label="Decision">
@@ -624,7 +516,7 @@ function ApproveAllocation({
                   disabled={!approved && blockedReason !== null}
                   onClick={approve}
                 >
-                  {approved ? "Send reply" : "Approve and send reply"}
+                  {approved ? "Close request" : "Approve"}
                 </Button>
                 <Button
                   size="large"
@@ -641,9 +533,9 @@ function ApproveAllocation({
                 </Link>
                 <p className="sr-note">
                   {approved
-                    ? "Already approved. Only the reply is left to send."
+                    ? "Already approved. Only closing the request is left."
                     : (blockedReason ??
-                      "Approving holds the space, issues the card and sends the reply above.")}
+                      "Approving saves the space, issues the card and closes the request. No email is sent.")}
                 </p>
                 {!approved && (
                   <p className="sr-note">

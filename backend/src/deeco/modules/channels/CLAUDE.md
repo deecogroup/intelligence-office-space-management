@@ -5,6 +5,26 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 (US-03 #44), reply drafts in the customer's language (US-04 #45), the free-space check
 (US-05 #46) and the question for missing details (US-06 #47) run after ingest.
 
+## One reply (DC-41, BeBee 22 Dec 2026)
+
+BeBee asked for as few emails to the customer as possible, ideally one, and no confirmation
+from the customer. The customer gets one automatic reply that either asks for missing
+details or confirms the request: staff are reviewing it; for New space with free spaces
+(`holds.py`) also the price and when to collect the card at the staff room (3 working hours
+after the reply, `service.CARD_READY_WORKING_HOURS`). Code holds the spaces and confirms the
+hold itself, so it never ends and approval is never blocked. After that confirmation a new
+customer email gets no automatic reply (`drafting._told_before`, reason
+`customer_told_before`; an ask still goes out). The reply has no free-space paragraph and no
+waitlist place; the fixed waitlist email is not sent (staff still get their notice).
+Approving sends nothing (one vehicle, approve all, Change vehicle) and closes the request
+(`replying.close_approved`, `closed` with reason `approved`); the review page calls `POST
+/requests/{id}/close-approved` after Parking saves Adjust or Cancel space. The approve
+inputs still accept `reply_body`/`idempotency_key` and ignore them; `sent` is always false.
+Still sent: staff's own replies (`POST /requests/{id}/reply`), refusals and questions on the
+review page, the waitlist offer (`offers.py`), "Close as withdrawn" (`withdrawal.py`) and
+Billing's fee-dispute holding reply (`assignment.py`, US-15). Where a paragraph below says
+otherwise, this section wins.
+
 ## Owns
 
 - Incoming requests (for example email to the parking mailbox) and the AI agent that reads them.
@@ -247,7 +267,8 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   Parking's confirmations (`frontend/src/lib/greeting.ts`).
 - Attachments: metadata only (`request_messages.attachments`, `MessageRead.attachments`);
   the staff app shows a notice and the file names. Files are not downloaded or read.
-- The draft tells the customer about free spaces (New space with a known type): drafting
+- (Not since DC-41's one reply: the paragraph is no longer put in a draft; the check and the
+  waitlist join still run.) The draft tells the customer about free spaces (New space with a known type): drafting
   asks Parking itself (`availability.free_spaces`, reads only, so the order of the
   handlers does not matter), code writes `replies.availability_sentence` (enough or not per
   type; the free count only when short; ends with "staff confirm") as `{{free_spaces}}`.
@@ -293,15 +314,17 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   `preview_vehicle_change`; `steps` lists what is left. Staff approve and send in one step
   (#94, as New space does, US-07): `vehicle_change.approve_and_send`
   (`POST /requests/{id}/vehicle-change/approve`) checks the space is one this request's
-  proposal offers, saves Parking's `change_vehicle` with `source_request_id`, then sends the
-  confirmation staff checked through `replying.send_staff_reply` (outcome `sent` by default,
+  proposal offers, saves Parking's `change_vehicle` with `source_request_id`, then (before
+  DC-41's one reply; now it closes the request and sends nothing) sent the confirmation
+  staff checked through `replying.send_staff_reply` (outcome `sent` by default,
   one email per `idempotency_key`). A failed send keeps the change and returns `sent: false`
   with `send_error`; approving again with the same key changes nothing twice and sends once.
   The confirmation is Parking's `vehicle_change_draft`, built by code and shown before
   approving (`preview_vehicle_change(...).drafts`), never written by the AI. The review page
   approves each vehicle through Parking, then sends one reply with every confirmation.
   A change from the admin portal (no request) sends nothing.
-- Adjust space and Cancel space (US-11, US-12, #96) send the same way on the review page:
+- Adjust space and Cancel space (US-11, US-12, #96; since DC-41 "Approve" saves and calls
+  `close-approved`, no email) sent the same way on the review page:
   "Approve and send reply" saves each vehicle through Parking (`swap`, `cancel`, which return
   the confirmation drafts, written by code), then sends one reply with every confirmation in
   the language staff pick beside the button ("Reply in", the request's language by default:
@@ -391,7 +414,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   notice). `adapters/gmail.build_reply_raw` sends a text/plain part (marks removed) and a
   text/html part, and joins a line broken mid-sentence; the staff app shows the marks as
   bold and italic (`frontend/src/features/requests/rich-text.tsx`).
-- Hold until confirmed (US-24 #70, `holds.py`, `working_hours.py`): an automatic draft
+- Hold until confirmed (US-24 #70, `holds.py`, `working_hours.py`; since DC-41's one reply
+  the hold is confirmed by code when placed, the text is staff reviewing, price and card time,
+  the request goes to `needs_review`; the rest applies to holds placed before): an automatic draft
   (with `AUTO_SEND_AI_REPLIES` on) for a New space request with every detail, free spaces
   and lease room for every vehicle, and a billing rate card for the fee, holds one space per
   vehicle in Parking (`parking.hold_spaces_for_request`, in the draft's transaction) and is
@@ -466,8 +491,9 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
   code and first-month fee basis). Query values carry staff's choices. `POST
   /requests/{id}/approve` creates the allocation through `parking.service.create_allocation`
   (`commit=False`, `source_request_id`, the card code staff entered), records the
-  `approve_allocation` audit entry and commits, then sends the confirmation with
-  `replying.send_staff_reply` (outcome `sent`). A failed send keeps the allocation (`sent`
+  `approve_allocation` audit entry and commits, then (before DC-41's one reply) sent the
+  confirmation with `replying.send_staff_reply` (outcome `sent`); now it closes the request
+  with `replying.close_approved` and sends nothing. A failed send keeps the allocation (`sent`
   false); approving again sends only the reply. Once approved, the screen shows the saved
   allocation, not a new proposal. `RequestRead.allocations` lists what was approved.
   DC-98: staff pick a zone, never a space (`?zone_id=`, none for any zone; a zone of another

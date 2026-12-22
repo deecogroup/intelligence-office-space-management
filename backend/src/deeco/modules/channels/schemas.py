@@ -825,8 +825,9 @@ class ApproveAllLine(BaseModel):
 
 
 class ApproveAllInput(BaseModel):
-    """Approve the vehicles together and send one confirmation. Lines already approved are
-    kept as they are (a retry after a failed send)."""
+    """Approve the vehicles together. DC-41 (one reply): nothing is sent to the customer, so
+    `reply_body`, `idempotency_key` and `draft_id` are accepted and not used. Lines already
+    approved are kept as they are (a retry)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -835,15 +836,17 @@ class ApproveAllInput(BaseModel):
     # Vehicles staff took off (no plate in the email): not approved, and not waiting.
     removed: list[int] = Field(default_factory=list, max_length=20)
     confirm_short_notice: bool = False
-    reply_body: str = Field(min_length=1, max_length=20000)
-    idempotency_key: str = Field(min_length=8, max_length=100)
+    reply_body: str | None = Field(default=None, max_length=20000)
+    idempotency_key: str | None = Field(default=None, max_length=100)
     draft_id: uuid.UUID | None = None
 
 
 class ApprovalAllResult(BaseModel):
+    """DC-41: `sent` is always false (approving sends no email)."""
+
     request: RequestRead
     allocations: list[ParkedVehicle]
-    sent: bool
+    sent: bool = False
     send_error: str | None = None
 
 
@@ -860,8 +863,8 @@ class NewVehicleInput(BaseModel):
 
 
 class ApproveInput(BaseModel):
-    """Approve and send the confirmation. `idempotency_key` is made once per screen, so a
-    double click or a retry sends one email."""
+    """Approve the allocation. DC-41 (one reply): nothing is sent to the customer, so
+    `reply_body`, `idempotency_key` and `draft_id` are accepted and not used."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -872,9 +875,8 @@ class ApproveInput(BaseModel):
     start_date: date
     card_code: str = Field(min_length=1, max_length=40)
     confirm_short_notice: bool = False
-    reply_body: str = Field(min_length=1, max_length=20000)
-    idempotency_key: str = Field(min_length=8, max_length=100)
-    # The AI draft the reply started from, when staff used it: it is then marked sent.
+    reply_body: str | None = Field(default=None, max_length=20000)
+    idempotency_key: str | None = Field(default=None, max_length=100)
     draft_id: uuid.UUID | None = None
     # Which vehicle of a request for several (`EmailVehicle.index`); None for one vehicle.
     vehicle_index: int | None = Field(default=None, ge=0)
@@ -887,11 +889,11 @@ class ApproveInput(BaseModel):
 
 
 class ApprovalResult(BaseModel):
-    """The allocation is saved even when the reply could not be sent (`send_error`)."""
+    """The saved allocation. DC-41: `sent` is always false (approving sends no email)."""
 
     request: RequestRead
     allocation: ParkedVehicle
-    sent: bool
+    sent: bool = False
     send_error: str | None = None
 
 
@@ -899,9 +901,9 @@ class ApprovalResult(BaseModel):
 
 
 class VehicleChangeApproveInput(BaseModel):
-    """#94: approve a vehicle change from its request and send the confirmation, as New
-    space does (US-07). `idempotency_key` is made once per screen, so a double click or a
-    retry after a failed send changes nothing twice and sends one email."""
+    """#94: approve a vehicle change from its request. DC-41 (one reply): nothing is sent
+    to the customer, so `reply_body`, `idempotency_key` and `outcome` are accepted and not
+    used. Approving again changes nothing twice."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -912,19 +914,17 @@ class VehicleChangeApproveInput(BaseModel):
     new_card_id: uuid.UUID | None = None
     confirm_past_date: bool = False
     confirm_unverified_plate: bool = False
-    # The confirmation staff checked (and maybe edited), in the customer's language.
-    reply_body: str = Field(min_length=1, max_length=20000)
-    idempotency_key: str = Field(min_length=8, max_length=100)
-    # "sent" closes the request; "waiting_for_reply" when the reply also asks something.
+    reply_body: str | None = Field(default=None, max_length=20000)
+    idempotency_key: str | None = Field(default=None, max_length=100)
     outcome: Literal["sent", "waiting_for_reply"] = "sent"
 
 
 class VehicleChangeApproval(BaseModel):
-    """The change is saved even when the reply could not be sent (`send_error`)."""
+    """The saved change. DC-41: `sent` is always false (approving sends no email)."""
 
     request: RequestRead
     change: VehicleChangeRead
-    sent: bool
+    sent: bool = False
     send_error: str | None = None
 
 

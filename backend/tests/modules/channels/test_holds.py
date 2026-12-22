@@ -1,10 +1,10 @@
-"""US-24 (#70): hold the spaces until the customer confirms.
+"""US-24 (#70) with DC-41's one reply: hold the spaces while staff review.
 
 Every detail in, a free space and a rate card: code holds the space while the AI reply is
-drafted, the reply carries the price and the end of the hold (8 working hours), and once
-sent the request is `space_held`. The customer's reply is read as confirm / decline /
-unclear; approval is blocked until a confirmation. A friendly reminder 4 working hours
-before the end, and at the end the space is released and the customer told.
+drafted and confirms the hold at once (the customer is not asked). The reply says staff are
+reviewing the request, the price, and when to collect the card (3 working hours later);
+once sent the request is `needs_review`. Approval is not blocked, no reminder or release
+email goes out, and a later customer email gets no second automatic reply.
 """
 
 import uuid
@@ -44,7 +44,7 @@ HOLD_DRAFT = (
     "Kind regards,\nBeBee Parking"
 )
 THREAD = "hold-thread"
-ACK = "Dear customer,\n\nThank you.\n\n{{free_spaces}}\n\nKind regards"
+ACK = "Dear customer,\n\nThank you. BeBee staff are reviewing your request.\n\nKind regards"
 
 
 def _body(sent) -> str:
@@ -103,10 +103,19 @@ def _plan(wanted: list[tuple[str, int]], start: date = date(2026, 12, 20)) -> ho
     return holds.HoldPlan(wanted, start, _vn(2026, 12, 7, 15, 0), prices)
 
 
-def test_hold_details_say_the_space_for_one_held_space() -> None:
+def test_three_working_hours_to_the_card() -> None:
+    # Friday 15:00: 2 h on Friday, 1 h on Monday morning.
+    assert working_hours.add(_vn(2026, 12, 4, 15, 0), 3) == _vn(2026, 12, 7, 9, 0)
+    # 11:00: 1 h before lunch, 2 h after it.
+    assert working_hours.add(_vn(2026, 12, 1, 11, 0), 3) == _vn(2026, 12, 1, 15, 0)
+
+
+def test_hold_details_say_in_review_the_price_and_the_card_for_one_space() -> None:
     text = holds.details(_plan([("car", 1)]), "en")
     paragraphs = text.split("\n\n")
-    assert paragraphs[0] == "BeBee is holding **1 car space** for you, starting on 20/12/2026."
+    assert paragraphs[0] == (
+        "Your request for **1 car space** from 20/12/2026 is now being reviewed by BeBee staff."
+    )
     assert paragraphs[1] == (
         "Monthly fee per space (10% VAT added):\n"
         "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**"
@@ -116,20 +125,20 @@ def test_hold_details_say_the_space_for_one_held_space() -> None:
         "- Car: VND 600,000 + VAT VND 60,000 = **VND 660,000**"
     )
     assert paragraphs[3] == (
-        "We hold the space for 1 working day (8 working hours), until **15:00, Monday 07/12/2026**."
+        "Please come to the BeBee staff room to collect your parking card after "
+        "**15:00, Monday 07/12/2026** (3 working hours from now)."
     )
-    assert paragraphs[4].endswith(
-        "*If we do not receive your confirmation by that time, the space will be released.*"
-    )
+    assert len(paragraphs) == 4
+    # Nothing asks the customer to confirm, and nothing is released.
+    assert "confirm" not in text and "released" not in text
     assert "the spaces" not in text
 
 
-def test_hold_details_say_the_spaces_for_two_held_spaces() -> None:
+def test_hold_details_say_the_spaces_and_the_cards_for_two_held_spaces() -> None:
     text = holds.details(_plan([("car", 2)]), "en")
-    assert "BeBee is holding **2 car spaces** for you" in text
+    assert "Your request for **2 car spaces** from" in text
     assert "as the spaces start on or after the 15th" in text
-    assert "We hold the spaces for 1 working day" in text
-    assert "the spaces will be released.*" in text
+    assert "collect your parking cards after" in text
     assert "the space " not in text
 
 
@@ -137,13 +146,15 @@ def test_hold_details_in_vietnamese_have_the_same_paragraphs() -> None:
     text = holds.details(_plan([("car", 1), ("scooter", 1)]), "vi")
     paragraphs = text.split("\n\n")
     assert paragraphs[0] == (
-        "BeBee đang giữ **1 chỗ ô tô và 1 chỗ xe máy** cho Quý khách, bắt đầu từ ngày 20/12/2026."
+        "Yêu cầu đăng ký **1 chỗ ô tô và 1 chỗ xe máy** từ ngày 20/12/2026 của Quý khách "
+        "đang được nhân viên BeBee xem xét."
     )
     assert "- Ô tô: 1.200.000 đ + VAT 120.000 đ = **1.320.000 đ/tháng**" in paragraphs[1]
-    assert paragraphs[-2] == (
-        "BeBee giữ chỗ trong 1 ngày làm việc (8 giờ làm việc), đến **15:00, Thứ Hai 07/12/2026**."
+    assert paragraphs[-1] == (
+        "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau "
+        "**15:00, Thứ Hai 07/12/2026** (3 giờ làm việc kể từ thời điểm này)."
     )
-    assert paragraphs[-1].endswith("chỗ đỗ xe sẽ được trả lại.*")
+    assert "xác nhận" not in text
 
 
 def test_the_reminder_and_release_say_the_space_or_the_spaces() -> None:
@@ -275,28 +286,32 @@ def _reply(session, account, make_message, request_id, text: str):
 # The hold and the email
 
 
-def test_complete_request_holds_a_space_and_tells_the_price_and_the_end(
+def test_complete_request_holds_a_space_and_tells_the_price_and_the_card(
     account, session, make_message, mailbox
 ) -> None:
+    before = datetime.now(UTC)
     request_id = _held_request(session, account, make_message, mailbox)
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.status == statuses.SPACE_HELD
-    assert read.status_group == statuses.GROUP_WAITING_ON_CUSTOMER
-    assert read.hold is not None and not read.hold.confirmed
+    # With staff, not waiting on the customer: nothing is asked of them.
+    assert read.status == statuses.NEEDS_REVIEW
+    assert read.hold is not None and read.hold.confirmed
+    assert read.hold.answer == "confirm" and read.hold.answered_by == holds.SYSTEM_ACTOR
     assert [h.space_number for h in read.hold.spaces] == ["01"]
+    # The card time is 3 working hours after the reply.
+    assert read.hold.expires_at >= working_hours.add(before, 3) - timedelta(seconds=5)
+    assert read.hold.expires_at <= working_hours.add(datetime.now(UTC), 3)
     # The held space is no longer free for anyone else.
     free = parking.check_availability(session, account.tenant_id, "car", START)
     assert free.free_count == 1
     sent = _body(mailbox.sent[0])
-    assert "BeBee is holding **1 car space** for you" in sent
+    assert "Your request for **1 car space** from" in sent
+    assert "is now being reviewed by BeBee staff." in sent
     assert "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**" in sent
-    assert "We hold the space for 1 working day (8 working hours)" in sent
-    assert f"until **{working_hours.format_local(read.hold.expires_at, 'en')}**." in sent
-    assert "*If we do not receive your confirmation by that time, the space will be released.*" in (
-        sent
-    )
+    card_time = working_hours.format_local(read.hold.expires_at, "en")
+    assert f"collect your parking card after **{card_time}** (3 working hours from now)." in sent
     draft = next(d for d in read.drafts if d.status == "sent")
     assert draft.instruction == replies.CONFIRM_HOLD
+    assert len(mailbox.sent) == 1
 
 
 def test_no_rate_card_means_no_hold(account, session, make_message) -> None:
@@ -320,7 +335,7 @@ def test_missing_details_are_asked_and_nothing_is_held(account, session, make_me
     _rates(session, account.tenant_id)
     extracted = {**_extracted(), "plate": None, "missing_fields": ["plate"]}
     request_id = _request(session, account, make_message, extracted=extracted)
-    ask = "Dear customer,\n\n{{free_spaces}}\n\nPlease send:\n{{missing_details}}\n\nThanks"
+    ask = "Dear customer,\n\nPlease send:\n{{missing_details}}\n\nThanks"
     draft = _draft(session, account, request_id, {"body": ask})
     assert draft.instruction == replies.ASK_MISSING_DETAILS
     assert parking.get_request_holds(session, account.tenant_id, request_id) == []
@@ -340,59 +355,42 @@ def test_half_month_start_states_the_first_month(account, session, make_message)
     assert "- Car: VND 600,000 + VAT VND 60,000 = **VND 660,000**" in draft.body
 
 
-# The customer's answer and approval
+# No confirmation from the customer (DC-41)
 
 
-def test_approval_is_blocked_until_the_customer_confirms(
+def test_approval_is_not_blocked_and_no_customer_answer_is_read(
     account, session, make_message, mailbox
 ) -> None:
     request_id = _held_request(session, account, make_message, mailbox)
     read = service.get_request(session, account.tenant_id, request_id)
-    check = approval.hold_check(read)
-    assert check is not None and check.key == "hold_not_confirmed" and check.level == "block"
-    with pytest.raises(BusinessRuleError):
-        approval.check_hold_confirmed(read)
+    assert approval.hold_check(read).level == "ok"
+    approval.check_hold_confirmed(read)
+    _reply(session, account, make_message, request_id, "Thank you!")
+    # The hold is confirmed already: the AI does not read the reply as an answer.
+    assert holds.read_answer(session, account.tenant_id, request_id, settings=SETTINGS) is None
 
-    _reply(session, account, make_message, request_id, "Yes, please go ahead. Thanks!")
-    answer = holds.read_answer(
+
+def test_a_later_customer_email_gets_no_second_reply(
+    account, session, make_message, mailbox
+) -> None:
+    request_id = _held_request(session, account, make_message, mailbox)
+    _reply(session, account, make_message, request_id, "Thank you, see you tomorrow.")
+    draft = drafting.draft_request(
         session,
         account.tenant_id,
         request_id,
         settings=SETTINGS,
-        transport=FixedTransport({"answer": "confirm"}),
+        trigger="reply",
+        transport=FixedTransport({"body": ACK}),
+        sleep=lambda _: None,
     )
-    assert answer == "confirm"
-    read = service.get_request(session, account.tenant_id, request_id)
-    assert read.hold is not None and read.hold.confirmed
-    assert read.hold.answer == "confirm" and read.hold.answered_by == "ai"
-    assert approval.hold_check(read).level == "ok"
-    approval.check_hold_confirmed(read)
-    # Read once per email.
-    assert holds.read_answer(session, account.tenant_id, request_id, settings=SETTINGS) is None
-
-
-def test_an_unclear_reply_keeps_the_block_and_staff_can_confirm(
-    account, session, make_message, mailbox
-) -> None:
-    request_id = _held_request(session, account, make_message, mailbox)
-    _reply(session, account, make_message, request_id, "Can I pay quarterly?")
-    assert (
-        holds.read_answer(
-            session,
-            account.tenant_id,
-            request_id,
-            settings=SETTINGS,
-            transport=FixedTransport({"answer": "unclear"}),
-        )
-        == "unclear"
-    )
+    assert draft is None
     read = service.get_request(session, account.tenant_id, request_id)
     assert read.status == statuses.NEEDS_REVIEW
-    assert approval.hold_check(read).level == "block"
-
-    read = holds.confirm(session, account.tenant_id, request_id, actor="staff-1")
-    assert read.hold.confirmed and read.hold.answered_by == "staff-1"
-    assert approval.hold_check(read).level == "ok"
+    assert read.status_reason == statuses.REASON_TOLD_BEFORE
+    # No AI call and no new draft: staff read the email.
+    assert [d.status for d in read.drafts] == ["sent"]
+    assert len(mailbox.sent) == 1
 
 
 def test_staff_release_frees_the_space(account, session, make_message, mailbox) -> None:
@@ -419,59 +417,29 @@ def test_mock_reads_confirm_and_decline() -> None:
     assert answer("How much is a scooter?") == "unclear"
 
 
-# Reminder and release
+# No reminder and no release
 
 
-def test_one_friendly_reminder_four_working_hours_before_the_end(
-    account, session, make_message, mailbox
-) -> None:
+def test_no_reminder_and_the_hold_never_ends(account, session, make_message, mailbox) -> None:
     request_id = _held_request(session, account, make_message, mailbox)
     hold = service.get_request(session, account.tenant_id, request_id).hold
-    before = hold.reminder_at - timedelta(minutes=1)
-    assert holds.remind_tenant(session, account.tenant_id, lambda a: mailbox, now=before) == 0
-    at = hold.reminder_at + timedelta(minutes=1)
-    assert holds.remind_tenant(session, account.tenant_id, lambda a: mailbox, now=at) == 1
-    assert "friendly reminder" in _body(mailbox.sent[-1])
-    assert working_hours.format_local(hold.expires_at, "en") in _body(mailbox.sent[-1])
-    # Never a second one for the same hold.
-    holds.remind_tenant(session, account.tenant_id, lambda a: mailbox, now=at)
-    assert len(mailbox.sent) == 2
-
-
-def test_no_reminder_once_confirmed(account, session, make_message, mailbox) -> None:
-    request_id = _held_request(session, account, make_message, mailbox)
-    holds.confirm(session, account.tenant_id, request_id, actor="staff-1")
-    hold = service.get_request(session, account.tenant_id, request_id).hold
-    at = hold.reminder_at + timedelta(minutes=1)
-    assert holds.remind_tenant(session, account.tenant_id, lambda a: mailbox, now=at) == 0
-
-
-def test_unconfirmed_hold_is_released_at_the_end(account, session, make_message, mailbox) -> None:
-    request_id = _held_request(session, account, make_message, mailbox)
-    hold = service.get_request(session, account.tenant_id, request_id).hold
-    after = hold.expires_at + timedelta(minutes=1)
-    assert parking.expire_holds(session, account.tenant_id, after) == 1
-    assert holds.notify_released(session, account.tenant_id, hold.spaces[0].id, lambda a: mailbox)
+    later = hold.expires_at + timedelta(days=30)
+    assert holds.remind_tenant(session, account.tenant_id, lambda a: mailbox, now=later) == 0
+    assert parking.expire_holds(session, account.tenant_id, later) == 0
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.hold is None
-    assert read.status == statuses.CLOSED_NO_REPLY
-    assert "released" in _body(mailbox.sent[-1])
-    assert parking.check_availability(session, account.tenant_id, "car", START).free_count == 2
-    # Once only.
-    holds.notify_released(session, account.tenant_id, hold.spaces[0].id, lambda a: mailbox)
-    assert len(mailbox.sent) == 2
+    assert read.hold is not None and read.status == statuses.NEEDS_REVIEW
+    assert len(mailbox.sent) == 1
 
 
-def test_closing_the_request_releases_even_confirmed_spaces(
+def test_closing_the_request_releases_the_held_spaces(
     account, session, make_message, mailbox
 ) -> None:
     request_id = _held_request(session, account, make_message, mailbox)
-    holds.confirm(session, account.tenant_id, request_id, actor="staff-1")
     read = replying.handle_manually(
         session, account.tenant_id, request_id, note="Customer cancelled by phone.", actor="s"
     )
     assert read.status == statuses.HANDLED_MANUALLY
     assert read.hold is None
     assert parking.check_availability(session, account.tenant_id, "car", START).free_count == 2
-    # Nothing goes to the customer: only the hold email was sent.
+    # Nothing goes to the customer: only the first reply was sent.
     assert len(mailbox.sent) == 1

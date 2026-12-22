@@ -42,6 +42,7 @@ import {
   type DateValue,
   type DraftLanguage,
   FIELD_NAMES,
+  REASON_NAMES,
   REQUEST_TYPES,
   type ReplyDraft,
   type RequestDetail,
@@ -290,8 +291,6 @@ export function RequestDetailPanel({
             requestId={detail.id}
             messages={detail.messages}
             extracted={detail.extracted}
-            language={detail.language}
-            greeting={detail.greeting_name}
           />
         )}
         <RelabelPanel tenantId={tenantId} detail={detail} onChanged={changed} />
@@ -510,7 +509,10 @@ function ActionBar({
             {STATUS_NAMES[detail.status] ?? detail.status}
             {detail.closed_at ? ` on ${formatDateTime(detail.closed_at)}` : ""}.
             {detail.status_reason === "customer_withdrew" &&
-              " The customer withdrew it and was told how to ask again."}{" "}
+              " The customer withdrew it and was told how to ask again."}
+            {/* DC-41 (one reply): approving closes the request without an email. */}
+            {detail.status_reason === "approved" &&
+              " Approved by staff; no email was sent (the first reply told the customer)."}{" "}
             A new customer message reopens it.
             {detail.handled_note && (
               <>
@@ -519,6 +521,10 @@ function ActionBar({
               </>
             )}
           </>
+        ) : detail.status_reason === "customer_told_before" ? (
+          // DC-41 (one reply): the customer already had the reply that confirmed the
+          // request, so no second automatic reply went out.
+          "The customer wrote again after the confirmation. No automatic reply was sent: read their message and reply by hand if needed."
         ) : detail.status === "needs_info" ? (
           `Waiting for the customer to send ${detail.details_missing.map((f) => FIELD_NAMES[f] ?? f).join(", ") || "the details"}. Their reply is read automatically.`
         ) : detail.status === "waiting_for_reply" ? (
@@ -1606,7 +1612,7 @@ function DraftHistory({ drafts }: { drafts: ReplyDraft[] }) {
 
 /**
  * US-07: an AI draft ready New space request is approved on its own screen, which proposes
- * the space, card and confirmation. Shown on every open New space request; when it cannot be
+ * the space and card (DC-41: approving sends no email). Shown on every open New space request; when it cannot be
  * approved yet the line beside it says why (principle 6).
  */
 function ReviewAndApprove({ detail }: { detail: RequestDetail }) {
@@ -1617,7 +1623,8 @@ function ReviewAndApprove({ detail }: { detail: RequestDetail }) {
     detail.allocations.length > 0
   )
     return null;
-  // US-24: spaces held for the customer are approved once they confirm.
+  // US-24: spaces held before DC-41 are approved once the customer confirms; holds placed
+  // since are confirmed by code at once (one reply), so approval is open.
   const heldUnconfirmed = detail.hold !== null && !detail.hold.confirmed;
   const ready =
     !heldUnconfirmed &&
@@ -1654,10 +1661,6 @@ const HOLD_ANSWERS: Record<string, string> = {
   unclear: "Reply does not clearly confirm",
 };
 
-/**
- * US-24 (#70): the spaces held for the customer until they confirm. Approval is blocked until
- * then; staff can mark a confirmation given another way, or release the spaces.
- */
 /** US-31: the customer no longer wants the request. Staff confirm; code sends the
  * closing email (with the mailbox address), releases held spaces and leaves the waitlist. */
 function WithdrawnPanel({
@@ -1762,6 +1765,13 @@ function WithdrawnPanel({
   );
 }
 
+/**
+ * US-24 (#70): the spaces held for the request. DC-41 (one reply): code confirms a new hold
+ * at once, so it waits for staff and never ends by itself; `expires_at` is when the parking
+ * card is ready at the staff room. A hold from before DC-41 may still wait for the customer
+ * to confirm: staff can mark a confirmation given another way. Staff can release the spaces
+ * either way.
+ */
 function HoldPanel({
   tenantId,
   detail,
@@ -1823,7 +1833,9 @@ function HoldPanel({
         `${h.vehicle_type === "car" ? "Car" : "Scooter"} ${h.zone_name} · ${h.space_number}`,
     )
     .join(", ");
-  const answer = hold.answer ? HOLD_ANSWERS[hold.answer] : null;
+  // Confirmed by code when the hold was placed (DC-41): no customer answer to show.
+  const bySystem = hold.answered_by === "system";
+  const answer = hold.answer && !bySystem ? HOLD_ANSWERS[hold.answer] : null;
   const by =
     hold.answered_by === "ai" ? "read by the AI" : "marked by staff";
 
@@ -1834,14 +1846,28 @@ function HoldPanel({
     >
       <div className="sr-panel-head">
         <h3>
-          {hold.confirmed
-            ? "Spaces held: customer confirmed"
-            : "Spaces held until the customer confirms"}
+          {!hold.confirmed
+            ? "Spaces held until the customer confirms"
+            : bySystem
+              ? "Spaces held for this request"
+              : "Spaces held: customer confirmed"}
         </h3>
       </div>
       <ul className="sr-checklist">
         <li>{spaces}</li>
-        {hold.confirmed ? (
+        {hold.confirmed && bySystem ? (
+          <>
+            <li>
+              Card ready at the staff room after{" "}
+              {formatDateTime(hold.expires_at)}, as the reply told the
+              customer.
+            </li>
+            <li>
+              The hold does not end by itself. Approve the allocation when
+              ready; approving sends no email.
+            </li>
+          </>
+        ) : hold.confirmed ? (
           <li>The hold no longer ends. Approve the allocation when ready.</li>
         ) : (
           <>
@@ -1873,17 +1899,18 @@ function HoldPanel({
           </li>
         )}
       </ul>
-      {/* Once the customer confirmed, the spaces are theirs: approve, nothing to release. */}
-      {!hold.confirmed && (
-        <div className="sr-acts">
+      {/* "Customer confirmed" only for a hold from before DC-41 still waiting for the
+          customer; releasing stays open while staff review. */}
+      <div className="sr-acts">
+        {!hold.confirmed && (
           <Button loading={busy === "confirm"} onClick={confirm}>
             Customer confirmed
           </Button>
-          <Button danger onClick={() => setReleasing(true)}>
-            Release spaces
-          </Button>
-        </div>
-      )}
+        )}
+        <Button danger onClick={() => setReleasing(true)}>
+          Release spaces
+        </Button>
+      </div>
       <Modal
         open={releasing}
         title="Release the held spaces"
@@ -1966,26 +1993,15 @@ function WaitlistPanel({ detail }: { detail: RequestDetail }) {
   );
 }
 
-/** US-07: what was approved from this request, and whether the confirmation went out. A
- * request for several vehicles may have some left for later: they are listed, with the
- * way back to the approve screen. */
+/** US-07: what was approved from this request. DC-41 (one reply): approving sends no
+ * email; the request closes once every vehicle is approved. A request for several vehicles
+ * may have some left for later: they are listed, with the way back to the approve screen. */
 function ApprovedPanel({ detail }: { detail: RequestDetail }) {
   if (detail.allocations.length === 0) return null;
   const waiting = vehiclesWaiting(detail);
-  // The confirmation went out when the request closed, or a reply was sent after the last
-  // approval (a part approval keeps the request open).
-  const approvedAt = detail.allocations
-    .map((a) => a.approved_at ?? "")
-    .sort()
-    .at(-1);
-  const replied =
-    !!approvedAt &&
-    detail.messages.some(
-      (m) =>
-        m.direction === "out" &&
-        new Date(m.received_at) >= new Date(approvedAt),
-    );
-  const sent = detail.status_group === "closed" || replied;
+  // Every vehicle approved but the request still open: an approval from before DC-41
+  // whose confirmation did not go through. Only closing it is left.
+  const leftOpen = detail.status_group !== "closed" && waiting.length === 0;
   const total = detail.allocations.length + waiting.length;
   const approved =
     waiting.length > 0
@@ -1993,12 +2009,11 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
       : "Allocation approved";
   return (
     <section
-      className={`sr-panel ${sent ? "" : "sr-stop"}`}
+      className={`sr-panel ${leftOpen ? "sr-stop" : ""}`}
       aria-label="Approved allocation"
-      role={sent ? undefined : "alert"}
     >
       <div className="sr-panel-head">
-        <h3>{sent ? approved : `${approved}, but the reply was not sent`}</h3>
+        <h3>{leftOpen ? `${approved}, request still open` : approved}</h3>
       </div>
       <ul className="sr-checklist">
         {detail.allocations.map((a) => (
@@ -2008,12 +2023,10 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
           </li>
         ))}
       </ul>
+      <p className="sr-note">No email is sent when staff approve.</p>
       {waiting.length > 0 && (
         <>
-          <p className="sr-note sr-mt">
-            Left for later, not approved yet
-            {sent ? " (the confirmation told the customer)" : ""}:
-          </p>
+          <p className="sr-note sr-mt">Left for later, not approved yet:</p>
           <ul className="sr-checklist" aria-label="Vehicles left for later">
             {waiting.map((v) => (
               <li key={v.index}>
@@ -2026,26 +2039,25 @@ function ApprovedPanel({ detail }: { detail: RequestDetail }) {
               </li>
             ))}
           </ul>
-          {sent && (
-            <div className="sr-acts">
-              <Link href={`/requests/approve?request=${detail.id}`}>
-                Approve the rest
-              </Link>
-              <span className="sr-note">
-                When a space is offered from the waitlist, or the customer sends
-                what is missing.
-              </span>
-            </div>
-          )}
+          <div className="sr-acts">
+            <Link href={`/requests/approve?request=${detail.id}`}>
+              Approve the rest
+            </Link>
+            <span className="sr-note">
+              When a space is offered from the waitlist, or the customer sends
+              what is missing.
+            </span>
+          </div>
         </>
       )}
-      {!sent && (
+      {leftOpen && (
         <div className="sr-acts">
           <Link href={`/requests/approve?request=${detail.id}`}>
-            Try sending again
+            Close the request
           </Link>
           <span className="sr-note">
-            The space is held. Only the confirmation is left to send.
+            The space is saved. Only closing the request is left; nothing is
+            sent.
           </span>
         </div>
       )}
@@ -2251,7 +2263,7 @@ function HistoryPanel({ detail }: { detail: RequestDetail }) {
                 <StatusChip status={h.to_status} />
               </span>
               <span className="sr-note">
-                {h.reason ? `${h.reason} · ` : ""}
+                {h.reason ? `${REASON_NAMES[h.reason] ?? h.reason} · ` : ""}
                 {h.created_by}, {formatDateTime(h.created_at)}
               </span>
             </li>

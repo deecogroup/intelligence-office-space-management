@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import request_waitlist, service, statuses
-from deeco.modules.channels.adapters import SendError
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.models import ReplyDraft, Request, RequestMessage
 from deeco.modules.channels.schemas import ChannelMessage
@@ -179,25 +178,25 @@ def test_reply_is_in_vietnamese_for_a_vietnamese_request(client, make_request) -
     assert reply["language"] == "vi" and "Mã thẻ xe: 0009" in reply["body"]
 
 
-def test_approve_saves_the_allocation_and_sends_the_confirmation(
-    client, make_request, mailbox
-) -> None:
+def test_approve_saves_the_allocation_and_sends_nothing(client, make_request, mailbox) -> None:
+    """DC-41 (one reply): the customer was told by the first reply; approving closes the
+    request and sends no email, whatever reply text the screen still posts."""
     request_id = make_request()
     body = proposal(client, request_id)
     edited = body["reply"]["body"].replace("Thank you", "Many thanks")
     response = approve(client, request_id, body, reply_body=edited)
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["sent"] is True
+    assert result["sent"] is False and result["send_error"] is None
     assert result["allocation"]["space_number"] == "C1-005"
     assert result["allocation"]["card_code"] == "0009"
     assert result["allocation"]["start_date"] == START.isoformat()
-    assert result["request"]["status"] == statuses.SENT
+    assert result["request"]["status"] == statuses.CLOSED
+    assert result["request"]["status_reason"] == statuses.REASON_APPROVED
     assert [a["allocation_id"] for a in result["request"]["allocations"]] == [
         result["allocation"]["allocation_id"]
     ]
-    [(_, kind, reply, _)] = mailbox.sent
-    assert (kind, reply.to, reply.body) == ("reply", SENDER, edited)
+    assert mailbox.sent == []
     [saved] = allocations(client, request_id)
     assert saved.approved_by == "dev-staff"
 
@@ -226,7 +225,7 @@ def test_space_taken_meanwhile_is_refused_and_nothing_is_saved(
     assert response.status_code == 409
     assert "C1-005" in response.json()["detail"]
     assert allocations(client, second) == []
-    assert len(mailbox.sent) == 1
+    assert mailbox.sent == []
     # C1-005 was the only free car space: nothing is left to take, in C1 or anywhere.
     for params in ({}, {"zone_id": C1}):
         again = proposal(client, second, **params)
@@ -281,26 +280,19 @@ def test_a_full_zone_blocks_and_asks_for_another(client, make_request) -> None:
     assert other["zone_id"] is None and other["space"]["number"] == "C1-005"
 
 
-def test_failed_send_keeps_the_allocation_and_retry_sends_once(
-    client, make_request, mailbox
-) -> None:
+def test_approving_again_keeps_the_one_allocation(client, make_request, mailbox) -> None:
     request_id = make_request()
     body = proposal(client, request_id)
-    mailbox.fail_next = SendError("invalid_recipient")
     result = approve(client, request_id, body).json()
-    assert result["sent"] is False and result["send_error"]
-    assert result["request"]["status"] == statuses.AI_DRAFT_READY
-    assert len(allocations(client, request_id)) == 1
-    # The screen now shows what was saved, so the reply confirms the same space and card.
+    assert result["request"]["status"] == statuses.CLOSED
+    # The screen now shows what was saved.
     after = proposal(client, request_id)
     assert after["approved"] and after["space_id"] == body["space_id"]
-    assert after["reply"]["body"] == body["reply"]["body"]
-    # Try sending again: the allocation is kept, not made twice.
-    retry = approve(client, request_id, after).json()
-    assert retry["sent"] is True
-    assert retry["allocation"]["allocation_id"] == result["allocation"]["allocation_id"]
+    # Approving again (a double click) keeps the allocation, not made twice.
+    response = approve(client, request_id, after)
+    assert response.status_code == 422
     assert len(allocations(client, request_id)) == 1
-    assert len(mailbox.sent) == 1
+    assert mailbox.sent == []
 
 
 def test_approving_a_waiting_customer_takes_them_off_the_queue(
@@ -327,7 +319,7 @@ def test_approving_a_waiting_customer_takes_them_off_the_queue(
     assert proposal(client, request_id)  # the screen still opens for a waiting request
 
     result = approve(client, request_id, proposal(client, request_id)).json()
-    assert result["sent"] is True
+    assert result["request"]["status"] == statuses.CLOSED
     [waiting] = result["request"]["waitlist"]
     assert (waiting["status"], waiting["position"]) == ("allocated", None)
 
@@ -365,7 +357,7 @@ def test_a_space_held_for_the_customer_is_proposed_and_converted(
     assert proposal(client, other_id)["free_count"] == 0
 
     result = approve(client, request_id, body).json()
-    assert result["sent"] is True
+    assert result["request"]["status"] == statuses.CLOSED
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
         assert get_hold(session, BEBEE, hold.id).status == "converted"
@@ -445,19 +437,16 @@ def test_staff_choose_car_or_scooter_for_the_new_vehicle(client, make_request) -
 def test_approving_adds_the_new_vehicle_and_its_space_once(client, make_request, mailbox) -> None:
     request_id = make_request(extracted=_extracted(plate=NEW_PLATE))
     body = proposal(client, request_id)
-    # The reply fails first: the vehicle and the allocation are kept.
-    mailbox.fail_next = SendError("invalid_recipient")
     first = approve(client, request_id, body, **new_vehicle(body)).json()
-    assert first["sent"] is False
+    assert first["request"]["status"] == statuses.CLOSED
     [vehicle] = directory_vehicles(client, NEW_PLATE)
     assert (vehicle.vehicle_type, vehicle.brand_model) == ("car", "Hyundai Accent")
     [allocation] = allocations(client, request_id)
     assert allocation.space_id == uuid.UUID(C1_05)
-    # Approving again with the same new vehicle only sends the reply.
-    again = approve(client, request_id, body, **new_vehicle(body)).json()
-    assert again["sent"] is True
-    assert again["allocation"]["allocation_id"] == first["allocation"]["allocation_id"]
+    # Approving again with the same new vehicle adds nothing twice (the request is closed).
+    assert approve(client, request_id, body, **new_vehicle(body)).status_code == 422
     assert len(directory_vehicles(client, NEW_PLATE)) == 1
+    assert len(allocations(client, request_id)) == 1
     assert len(allocations(client, request_id)) == 1
 
 
@@ -483,7 +472,7 @@ def test_the_new_vehicle_is_added_for_the_owner_the_email_names(
     # The screen and the confirmation say whose the vehicle is.
     assert (body["owner_name"], body["owner_email"]) == ("Võ Thị Em", "em@acme.example")
     assert "Vehicle owner: Võ Thị Em\n" in body["reply"]["body"]
-    assert approve(client, request_id, body, **new_vehicle(body)).json()["sent"] is True
+    assert approve(client, request_id, body, **new_vehicle(body)).status_code == 200
     assert _vehicle_owner(client, NEW_PLATE) == "em@acme.example"
     # Approved: the screen still names the owner.
     assert proposal(client, request_id)["owner_name"] == "Võ Thị Em"
@@ -500,7 +489,7 @@ def test_the_sender_is_the_owner_only_when_the_email_says_it_is_theirs(
     request_id = make_request(extracted=extracted)
     body = proposal(client, request_id)
     assert body["vehicle_to_create"]["owner_email"] == SENDER
-    assert approve(client, request_id, body, **new_vehicle(body)).json()["sent"] is True
+    assert approve(client, request_id, body, **new_vehicle(body)).status_code == 200
     assert _vehicle_owner(client, NEW_PLATE) == SENDER
 
 
@@ -514,7 +503,7 @@ def test_an_owner_named_without_an_email_is_found_by_name(client, make_request, 
     assert (body["owner_name"], body["owner_email"]) == ("Võ Thị Em", "em@acme.example")
     owner = next(c for c in body["checks"] if c["key"] == "owner")
     assert owner["level"] == "ok" and "found by the name" in owner["text"]
-    assert approve(client, request_id, body, **new_vehicle(body)).json()["sent"] is True
+    assert approve(client, request_id, body, **new_vehicle(body)).status_code == 200
     assert _vehicle_owner(client, NEW_PLATE) == "em@acme.example"
 
 
@@ -684,22 +673,18 @@ def test_the_ai_draft_is_offered_beside_the_confirmation(client, make_request) -
     assert picked["reply"] is not None and picked["ai_draft"]["id"] == draft_id
 
 
-def test_approving_with_the_ai_draft_marks_it_sent(client, make_request, mailbox) -> None:
+def test_approving_sends_nothing_even_with_the_ai_draft(client, make_request, mailbox) -> None:
+    """DC-41: the AI draft is no longer sent on approval; it stays for staff."""
     request_id = make_request()
     draft_id = add_draft(client, request_id)
     body = proposal(client, request_id)
     response = approve(client, request_id, body, reply_body=DRAFT_BODY, draft_id=draft_id)
     assert response.status_code == 200, response.text
-    assert response.json()["sent"] is True
-    [(_, _, reply, _)] = mailbox.sent
-    # The greeting names the member and company (code, `greeting.py`); the rest is the
-    # draft as written.
-    first, rest = reply.body.split("\n", 1)
-    assert first.startswith("Dear ") and first != DRAFT_BODY.split("\n", 1)[0]
-    assert rest == DRAFT_BODY.split("\n", 1)[1]
+    assert response.json()["sent"] is False
+    assert mailbox.sent == []
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
-        assert session.get(ReplyDraft, uuid.UUID(draft_id)).status == "sent"
+        assert session.get(ReplyDraft, uuid.UUID(draft_id)).status == "current"
 
 
 def test_any_member_of_the_company_may_ask_for_a_space(client, make_request, mailbox) -> None:
@@ -826,7 +811,7 @@ def _approve_all_body(body: dict) -> dict:
     }
 
 
-def test_every_vehicle_gets_its_own_space_and_card_and_one_confirmation(
+def test_every_vehicle_gets_its_own_space_and_card_and_no_email(
     client, make_request, mailbox
 ) -> None:
     request_id = make_request(extracted=_two_scooters())
@@ -847,12 +832,12 @@ def test_every_vehicle_gets_its_own_space_and_card_and_one_confirmation(
     )
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["sent"] is True
-    assert result["request"]["status"] == statuses.SENT
+    assert result["sent"] is False
+    assert result["request"]["status"] == statuses.CLOSED
     assert sorted(a["card_code"] for a in result["allocations"]) == ["0009", "0010"]
     assert len(allocations(client, request_id)) == 2
-    # One email for both vehicles.
-    assert len(mailbox.sent) == 1
+    # DC-41 (one reply): no email on approval.
+    assert mailbox.sent == []
 
     # Approving again sends nothing more and allocates nothing more.
     again = client.post(
@@ -987,9 +972,8 @@ def test_a_vehicle_the_email_did_not_describe_can_be_taken_off(
     )
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["sent"] is True
     # Nothing is left waiting: the request is done.
-    assert result["request"]["status"] == statuses.SENT
+    assert result["request"]["status"] == statuses.CLOSED
     assert len(allocations(client, request_id)) == 2
 
 
@@ -1085,7 +1069,7 @@ def test_a_vehicle_with_no_space_is_left_for_later(client, make_request, mailbox
     )
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["sent"] is True
+    assert result["sent"] is False
     # The second vehicle keeps the request open with staff, and is queued on its own, in
     # the request's place: ahead of the customer who joined after it.
     assert result["request"]["status"] == statuses.NEEDS_REVIEW
@@ -1104,7 +1088,7 @@ def test_a_vehicle_with_no_space_is_left_for_later(client, make_request, mailbox
     with Session(client.app.state.engine) as session:
         set_tenant(session, BEBEE)
         assert get_hold(session, BEBEE, space.hold.id).status == "converted"
-    assert len(mailbox.sent) == 1
+    assert mailbox.sent == []
 
 
 def test_a_vehicle_with_a_free_space_is_not_left_for_later(client, make_request) -> None:
@@ -1127,48 +1111,26 @@ def test_the_waiting_paragraph_in_both_languages() -> None:
     assert templates.waiting_text("vi", 3).startswith("3 xe còn lại trong yêu cầu")
 
 
-def test_after_a_failed_send_the_reply_goes_out_with_the_rest_left_for_later(
-    client, make_request, mailbox
-) -> None:
-    """Vehicle 1 approved, the reply failed: vehicle 2 (still no space) can wait, so only
-    the reply is sent, once; the request page sees when the vehicle was approved."""
+def test_a_part_approval_stays_with_staff_and_sends_nothing(client, make_request, mailbox) -> None:
+    """Vehicle 1 approved, vehicle 2 (still no space) left for later: the request stays
+    with staff, nothing is sent (DC-41), and the request page sees when the vehicle was
+    approved."""
     request_id = make_request(extracted=_two_scooters())
     _hold_a_scooter_for(client, request_id)
-    mailbox.fail_next = SendError("refused")
     first = client.post(
         f"/api/v1/requests/{request_id}/approve-all",
         json=_approve_all_body(proposal_all(client, request_id, {"later": [1]})),
         headers=HEADERS,
     ).json()
     assert first["sent"] is False
+    assert first["request"]["status"] == statuses.NEEDS_REVIEW
     assert first["request"]["allocations"][0]["approved_at"]
 
     body = proposal_all(client, request_id)
     assert body["lines"][0]["already_approved"] is not None
     assert [line["can_wait"] for line in body["lines"]] == [False, True]
-    later = proposal_all(client, request_id, {"later": [1]})
-    assert "The other vehicle in your request is not confirmed yet." in later["reply"]["body"]
-    done = later["lines"][0]["already_approved"]
-    payload = {
-        "start_date": later["start_date"],
-        "lines": [
-            {
-                "index": 0,
-                "vehicle_id": done["vehicle_id"],
-                "space_id": done["space_id"],
-                "card_code": done["card_code"],
-            }
-        ],
-        "reply_body": later["reply"]["body"],
-        "idempotency_key": "approve-all-key-2",
-    }
-    result = client.post(
-        f"/api/v1/requests/{request_id}/approve-all", json=payload, headers=HEADERS
-    ).json()
-    assert result["sent"] is True
-    assert result["request"]["status"] == statuses.NEEDS_REVIEW
     assert len(allocations(client, request_id)) == 1
-    assert len(mailbox.sent) == 1
+    assert mailbox.sent == []
 
 
 def test_a_vehicle_left_for_later_is_not_queued_when_the_lease_is_full(
@@ -1184,6 +1146,5 @@ def test_a_vehicle_left_for_later_is_not_queued_when_the_lease_is_full(
         json=_approve_all_body(later),
         headers=HEADERS,
     ).json()
-    assert result["sent"] is True
     assert result["request"]["status"] == statuses.NEEDS_REVIEW
     assert [e["status"] for e in result["request"]["waitlist"]] == ["allocated"]

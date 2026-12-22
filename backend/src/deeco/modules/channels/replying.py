@@ -15,6 +15,8 @@ The draft it started from is marked `sent`; the message keeps the text actually 
 nothing on the request. A reply to an unknown sender (US-02) is allowed: staff decide.
 
 `handle_manually` closes a request dealt with outside the app; the note is required.
+`close_approved` (DC-41, one reply) closes a request staff approved without any email: the
+customer was told by the first reply.
 Staff actions call these; an automatic AI draft is sent through `send_staff_reply` too
 (`auto_reply.py`, DC-41, actor `system`).
 """
@@ -167,6 +169,44 @@ def close_manually(
         entity_id=request_id,
         changes={"note_length": len(note), "released_spaces": released},
     )
+
+
+def close_approved(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    *,
+    done: bool,
+    actor: str,
+) -> RequestRead:
+    """DC-41 (one reply): staff approved the change, and nothing is sent to the customer.
+    `done`: every vehicle is approved, so the request closes (`closed`, reason `approved`);
+    otherwise it stays with staff (`needs_review`) for the rest. A request closed already
+    is left as it is. Commits."""
+    request = _request(session, tenant_id, request_id, lock=True)
+    to_status = statuses.CLOSED if done else statuses.NEEDS_REVIEW
+    if request.status != to_status and statuses.STATUS_GROUP.get(request.status) != (
+        statuses.GROUP_CLOSED
+    ):
+        service.set_request_status(
+            session,
+            tenant_id,
+            request.id,
+            to_status,
+            actor,
+            reason=statuses.REASON_APPROVED,
+            status_reason=statuses.REASON_APPROVED if done else None,
+        )
+        audit.record(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="close_approved" if done else "approve_part",
+            entity="request",
+            entity_id=request.id,
+            changes={"status": to_status},
+        )
+    session.commit()
+    return service.get_request(session, tenant_id, request_id)
 
 
 def _after_send(

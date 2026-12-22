@@ -214,7 +214,8 @@ export function monthsBetween(from: string, to: string) {
 export type WaitlistStatus = "waiting" | "offered" | "allocated" | "declined" | "expired" | "withdrawn" | "removed";
 
 /** US-09: a freed space held for the first customer in the queue; US-24: a space held for
- * a service request until the customer confirms (`request_id`). */
+ * a service request (`request_id`), while staff review it (DC-41: confirmed by code at once;
+ * holds from before waited for the customer to confirm). */
 export type SpaceHold = {
   id: string;
   space_id: string;

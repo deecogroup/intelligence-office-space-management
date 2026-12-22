@@ -5,7 +5,6 @@ import { Alert, App, Button, Input, Radio, Select, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import { CancelSpacePanel } from "@/features/parking/space-cancel";
-import { DraftTabs } from "@/features/parking/card-replacement";
 import {
   type ApprovalPlan,
   type ApprovalResult,
@@ -17,7 +16,6 @@ import { SpaceSwapPanel } from "@/features/parking/space-swap";
 import { type ConfirmationDraft, type ParkedVehicle, localToday } from "@/features/parking/types";
 import { type CardAction, type DoneChange, doneText } from "@/features/parking/vehicle-change";
 import { ApiError, errorMessage } from "@/lib/api";
-import { personalGreeting } from "@/lib/greeting";
 import type { VehicleListItem } from "@/features/directory/types";
 import { HowToFix } from "@/features/help/help-panel";
 import { StatusChip } from "./chips";
@@ -37,9 +35,9 @@ import { matchVehicles, namedWithoutSpace, plainName } from "./vehicle-match";
  * The review screen for a change, adjustment or cancellation (ui-ux-design: "Change, adjust,
  * cancel review (US-10 to US-12)"): what the AI read (checked by code), the vehicle the
  * change is about (found by code from the plate or the owner's name in the emails, else
- * asked of the customer), what the change would be, and the reply, which is sent for real (US-17). Making the change from
- * here is not wired yet: that button says why (ui-guide.md, principle 6). New space requests
- * are approved on their own page (US-07, `/requests/approve`).
+ * asked of the customer), what the change would be, and the reply, which is sent for real (US-17). Approving saves the
+ * change through Parking and closes the request; DC-41 (one reply): no confirmation email follows, the first reply already
+ * told the customer. New space requests are approved on their own page (US-07, `/requests/approve`).
  */
 
 type Props = {
@@ -200,30 +198,7 @@ function ReplyAndDecision({
 }
 
 type Tab = "vehicle" | "adjust" | "cancel";
-type ReplyLanguage = "vi" | "en";
 
-/**
- * One email from each vehicle's confirmation, in the chosen language. Each confirmation is
- * "greeting, text, sign-off"; with several that share them, the email has the greeting once
- * (with the sender's name, `who`, as the send writes it) and the sign-off once, each
- * vehicle's text between.
- */
-function confirmationBody(drafts: ConfirmationDraft[][], language: ReplyLanguage, who: string | null | undefined) {
-  return personalGreeting(joinConfirmations(drafts, language), who);
-}
-
-function joinConfirmations(drafts: ConfirmationDraft[][], language: ReplyLanguage) {
-  const bodies = drafts
-    .map((list) => (list.find((d) => d.language === language) ?? list[0])?.body.trim())
-    .filter((b): b is string => !!b);
-  const parts = bodies.map((b) => b.split(/\n\s*\n/));
-  const [first] = parts;
-  const shared =
-    parts.length > 1 &&
-    parts.every((p) => p.length > 2 && p[0] === first[0] && p[p.length - 1] === first[first.length - 1]);
-  if (!shared) return bodies.join("\n\n");
-  return [first[0], ...parts.flatMap((p) => p.slice(1, -1)), first[first.length - 1]].join("\n\n");
-}
 const TABS: { key: Tab; label: string; type: string }[] = [
   { key: "vehicle", label: "Change vehicle", type: "change_vehicle" },
   { key: "adjust", label: "Adjust space", type: "adjust_space" },
@@ -260,26 +235,16 @@ function ReviewChange(props: ScreenProps) {
   }, []);
   // Change vehicle: the parking card per vehicle (kept unless staff choose a new one).
   const [cards, setCards] = useState<Record<string, CardAction>>({});
-  // What the page's Approve saved, per tab and vehicle; saved ones are not sent again.
+  // What the page's Approve saved, per tab and vehicle; saved ones are not saved again.
   const [approvedBy, setApprovedBy] = useState<Record<Tab, Approved>>({ vehicle: {}, adjust: {}, cancel: {} });
   const [busy, setBusy] = useState(false);
   // Change vehicle: the Directory vehicle added for a new plate, so a retry adds it once.
   const addedVehicles = useRef(new Map<string, string>());
-  // #94, #96: once every vehicle is approved, their confirmation goes to the customer (one
-  // email per key, so a retry after a failed send sends once). Text from code, not the AI.
-  const [confirmKey, setConfirmKey] = useState(() => `change-confirm-${crypto.randomUUID()}`);
-  const [confirmation, setConfirmation] = useState<{
-    tab: Tab;
-    drafts: ConfirmationDraft[][];
-    language: ReplyLanguage;
-    body: string;
-    sent: boolean;
-    error: string | null;
-  } | null>(null);
-  // The confirmation's language, chosen before approving: the customer's (Vietnamese stays
-  // Vietnamese, anything else English, as the AI replies), or the other one.
-  const [replyLanguage, setReplyLanguage] = useState<ReplyLanguage>(detail.language === "vi" ? "vi" : "en");
-  const [resending, setResending] = useState(false);
+  // #94, #96: once every vehicle is approved, the request closes. DC-41 (one reply): no
+  // confirmation email, the first reply already told the customer. `error`: the changes are
+  // saved but closing failed, so staff can close it again.
+  const [closing, setClosing] = useState<{ tab: Tab; error: string | null } | null>(null);
+  const [reclosing, setReclosing] = useState(false);
   const e = detail.extracted;
 
   useEffect(() => {
@@ -326,7 +291,7 @@ function ReviewChange(props: ScreenProps) {
     doneFound && doneFound.for === allocations
       ? Object.fromEntries(doneFound.done.map((d) => [normalizePlate(d.new_vehicle.plate), d]))
       : {};
-  // Approved on this page just now: keep its summary and confirmation drafts on screen.
+  // Approved on this page just now: keep its summary on screen.
   const doneEarlier = Object.fromEntries(
     Object.entries(doneChanges).filter(([, d]) => !approvedBy.vehicle[d.allocation_id]),
   );
@@ -531,28 +496,16 @@ function ReviewChange(props: ScreenProps) {
     },
   });
 
-  /** #94, #96: send the change's confirmation in the request's thread; closes the request. */
-  const sendConfirmation = async (drafts: ConfirmationDraft[][], language: ReplyLanguage, body: string) => {
+  /** #94, #96, DC-41: close the request once its changes are saved; nothing is sent. A
+   * request closed already is left as it is, so calling it again is safe. */
+  const closeApproved = async () => {
     try {
-      const next = await tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/reply`, "POST", {
-        body,
-        outcome: "sent",
-        idempotency_key: confirmKey,
-        draft_id: null,
-      });
-      setConfirmKey(`change-confirm-${crypto.randomUUID()}`);
-      setConfirmation({ tab, drafts, language, body, sent: true, error: null });
-      message.success("The confirmation was sent to the customer.");
+      const next = await tenantRequest<RequestDetail>(tenantId, `/v1/requests/${detail.id}/close-approved`, "POST");
+      setClosing({ tab, error: null });
+      message.success("Approved. The request is closed. No email was sent.");
       props.onChanged(next);
     } catch (error) {
-      setConfirmation({
-        tab,
-        drafts,
-        language,
-        body,
-        sent: false,
-        error: errorMessage(error, "The reply was not sent."),
-      });
+      setClosing({ tab, error: errorMessage(error, "The request could not be closed.") });
     }
   };
 
@@ -569,12 +522,12 @@ function ReviewChange(props: ScreenProps) {
             ))}
           </ul>
           <p style={{ margin: "8px 0 0" }}>
-            Then the confirmation, written by code in the customer&apos;s language, goes to the customer in this
-            request&apos;s email thread. A sent email cannot be taken back.
+            Once every vehicle is saved, the request closes. No email is sent to the customer: the first reply
+            already told them.
           </p>
         </>
       ),
-      okText: "Approve and send reply",
+      okText: "Approve",
       cancelText: "Go back",
     });
     if (!ok) return;
@@ -608,32 +561,13 @@ function ReviewChange(props: ScreenProps) {
         message.success(Object.keys(saved).length === 1 ? "Approved." : `${Object.keys(saved).length} changes approved.`);
       }
     }
-    // Every vehicle approved: one email with each one's confirmation, in the chosen language.
+    // Every vehicle approved: the request closes (one call, nothing sent).
     if (todo.length > 0 && todo.every((item) => saved[item.key])) {
-      const all = { ...approvedBy[tab], ...saved };
-      const drafts = items.map((item) => all[item.key]?.drafts ?? []);
-      const body = confirmationBody(drafts, replyLanguage, detail.greeting_name);
-      if (body) {
-        setBusy(true);
-        await sendConfirmation(drafts, replyLanguage, body);
-        setBusy(false);
-      }
+      setBusy(true);
+      await closeApproved();
+      setBusy(false);
     }
   };
-
-  const languagePicker = (value: ReplyLanguage, onChange: (language: ReplyLanguage) => void) => (
-    <Radio.Group
-      aria-label="Reply language"
-      optionType="button"
-      size="small"
-      value={value}
-      onChange={(ev) => onChange(ev.target.value as ReplyLanguage)}
-      options={[
-        { value: "vi", label: "Vietnamese" },
-        { value: "en", label: "English" },
-      ]}
-    />
-  );
 
   /** At the end of the page: each vehicle ready or what it lacks, then the one Approve. */
   const summary = (items: SummaryItem[], button: string) => {
@@ -641,11 +575,6 @@ function ReviewChange(props: ScreenProps) {
     const done = approvedBy[tab];
     const todo = items.filter((item) => !done[item.key]);
     const ready = todo.length > 0 && todo.every((item) => item.plan.missing.length === 0 && !item.plan.blocked);
-    // Cancel and Adjust space: the confirmation is shown before approving, as it will be
-    // sent, with its language chosen in the box. Vehicles approved already give their saved
-    // confirmation.
-    const previewDrafts = tab !== "vehicle" ? items.map((item) => done[item.key]?.drafts ?? item.plan.drafts) : null;
-    const showPreview = !!previewDrafts && todo.length > 0 && confirmation?.tab !== tab;
     return (
       <section className="sr-summary" aria-label="Summary">
         <h3 className="sr-vehicle-h">Summary</h3>
@@ -674,93 +603,45 @@ function ReviewChange(props: ScreenProps) {
             );
           })}
         </ul>
-        {showPreview && (
-          <section className="sr-reply-preview sr-mt" aria-label="Confirmation preview">
-            <div className="sr-reply-preview-head">
-              <h3 className="sr-vehicle-h">Confirmation to the customer</h3>
-              {languagePicker(replyLanguage, setReplyLanguage)}
-            </div>
-            {previewDrafts.every((d) => d?.length) ? (
-              <div className="sr-reply-preview-body">
-                {confirmationBody(previewDrafts as ConfirmationDraft[][], replyLanguage, detail.greeting_name)}
-              </div>
-            ) : (
-              <p className="sr-note">
-                {tab === "cancel"
-                  ? "The confirmation shows here once every vehicle has its last day of use."
-                  : "The confirmation shows here once every vehicle has its new space."}
-              </p>
-            )}
-            <p className="sr-note">Written by code. Approving sends it in this language, as shown.</p>
-          </section>
-        )}
         {todo.length > 0 && (
           <div className="card-actions sr-mt">
-            {!showPreview && (
-              <>
-                <span className="sr-note">Reply in</span>
-                {languagePicker(replyLanguage, setReplyLanguage)}
-              </>
-            )}
+            <span className="sr-note">No email is sent to the customer.</span>
             <Button type="primary" loading={busy} disabled={!ready} onClick={() => void approveAll(items)}>
               {button}
               {todo.length > 1 ? ` (${todo.length} vehicles)` : ""}
             </Button>
           </div>
         )}
-        {confirmation?.tab === tab ? (
-          confirmation.sent ? (
-            <Alert
-              className="sr-mt"
-              type="success"
-              showIcon
-              title="The confirmation was sent to the customer. It is in the conversation."
-            />
-          ) : (
+        {closing?.tab === tab &&
+          (closing.error ? (
             <div className="sr-mt">
-              <Alert type="error" showIcon title="The changes are saved, but the reply was not sent." description={confirmation.error} />
-              <div className="sr-mt">
-                {languagePicker(confirmation.language, (language) =>
-                  // Switching the language writes the confirmation again in it.
-                  setConfirmation({ ...confirmation, language, body: confirmationBody(confirmation.drafts, language, detail.greeting_name) }),
-                )}
-              </div>
-              <Input.TextArea
-                className="sr-mt"
-                aria-label="Confirmation"
-                autoSize={{ minRows: 6 }}
-                value={confirmation.body}
-                onChange={(ev) => setConfirmation({ ...confirmation, body: ev.target.value })}
+              <Alert
+                type="error"
+                showIcon
+                title="The changes are saved, but the request could not be closed."
+                description={closing.error}
               />
               <div className="card-actions sr-mt">
                 <Button
                   type="primary"
-                  loading={resending}
-                  disabled={!confirmation.body.trim()}
+                  loading={reclosing}
                   onClick={() => {
-                    setResending(true);
-                    void sendConfirmation(confirmation.drafts, confirmation.language, confirmation.body).finally(() =>
-                      setResending(false),
-                    );
+                    setReclosing(true);
+                    void closeApproved().finally(() => setReclosing(false));
                   }}
                 >
-                  Send reply
+                  Close request
                 </Button>
               </div>
             </div>
-          )
-        ) : showPreview ? null : (
-          items
-            .filter((item) => done[item.key]?.drafts.length)
-            .map((item) => (
-              <div key={item.key} className="sr-mt">
-                <p className="sr-note">
-                  Confirmation for {item.label}: it is sent once every vehicle is approved.
-                </p>
-                <DraftTabs drafts={done[item.key].drafts} language={detail.language} greeting={detail.greeting_name} />
-              </div>
-            ))
-        )}
+          ) : (
+            <Alert
+              className="sr-mt"
+              type="success"
+              showIcon
+              title="Approved. The request is closed. No email was sent to the customer."
+            />
+          ))}
       </section>
     );
   };
@@ -885,7 +766,7 @@ function ReviewChange(props: ScreenProps) {
           {...props}
           decisions={
             // Change vehicle (US-10), Adjust space (US-11) and Cancel space (US-12) are
-            // approved in their own panels; the reply is sent here.
+            // approved at the end of the page; approving sends no email (DC-41).
             null
           }
           blockedNote={<>Approve at the end of the page on the left.</>}
@@ -991,7 +872,7 @@ function ReviewChange(props: ScreenProps) {
                 if (plate && doneEarlier[plate.normalized]) return [];
                 return [{ key: row?.allocation_id ?? `none-${i}`, label: itemLabel(row, i), plan: changePlan(row, plate, model) }];
               }),
-              "Approve and send reply",
+              "Approve",
             )}
           {/* Once the request is closed (the refusal went out, or staff closed it another way),
               there is nothing left to refuse: hide the panel so the reply cannot go twice. */}
@@ -1088,7 +969,7 @@ function ReviewChange(props: ScreenProps) {
             allocations.length > 0 &&
             summary(
               pickedRows.map((row, i) => panelItem(row, i, "the vehicle to adjust")),
-              "Approve and send reply",
+              "Approve",
             )}
         </Section>
       )}
@@ -1123,7 +1004,7 @@ function ReviewChange(props: ScreenProps) {
             allocations.length > 0 &&
             summary(
               pickedRows.map((row, i) => panelItem(row, i, "the vehicle whose space ends")),
-              "Approve and send reply",
+              "Approve",
             )}
         </Section>
       )}

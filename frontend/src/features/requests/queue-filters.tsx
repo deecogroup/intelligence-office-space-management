@@ -59,7 +59,8 @@ const STATUS_VIEWS: View[] = [
   { name: "Waiting on customer", values: GROUP_STATUSES.waiting_on_customer },
   { name: "Closed", values: GROUP_STATUSES.closed },
   { name: "Stalled", values: STALLED },
-  // US-24: spaces held until the customer confirms.
+  // US-24: spaces held until the customer confirms. Only holds from before DC-41 (one
+  // reply): new holds are confirmed by code and the request goes to Needs review.
   { name: "Space held", values: ["space_held"] },
 ];
 
