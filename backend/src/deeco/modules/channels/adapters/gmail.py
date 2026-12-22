@@ -19,6 +19,7 @@ from html.parser import HTMLParser
 from typing import Protocol
 
 from deeco.modules.channels import rich_text
+from deeco.modules.channels.adapters import AttachmentUnavailable
 from deeco.modules.channels.adapters.email_filter import ignored_reason
 from deeco.modules.channels.schemas import (
     Attachment,
@@ -67,6 +68,11 @@ class GmailApi(Protocol):
     def send_message(self, mailbox: str, raw: str, thread_id: str | None) -> dict:
         """`messages.send`; returns Gmail's `{id, threadId, ...}`. Raises `SendError` when
         Gmail refused it and `SendOutcomeUnknown` when the answer was lost."""
+        ...
+
+    def get_attachment(self, mailbox: str, message_id: str, attachment_id: str) -> dict:
+        """`messages.attachments.get`: Gmail's `{size, data}`, `data` base64url. Raises
+        `AttachmentUnavailable` when Gmail cannot give it."""
         ...
 
 
@@ -134,6 +140,15 @@ class GmailAdapter:
                     external_ref=message.external_ref,
                 )
         return None
+
+    def fetch_attachment(
+        self, account: ChannelAccountRead, external_message_id: str, attachment_id: str
+    ) -> bytes:
+        answer = self._api.get_attachment(account.external_id, external_message_id, attachment_id)
+        data = answer.get("data")
+        if not isinstance(data, str):
+            raise AttachmentUnavailable("no_data")
+        return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
 
     @staticmethod
     def _sent(answer: dict) -> SentMessage:

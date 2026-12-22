@@ -35,6 +35,7 @@ from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.core.tenancy import set_tenant
 from deeco.modules.channels import (
     analysis,
+    attachment_files,
     availability,
     events,
     greeting,
@@ -122,6 +123,11 @@ def draft_request(
         if automatic:
             return None
         raise BusinessRuleError("The request has no customer message with text.")
+    if automatic and attachment_files.holds_reply(session, tenant_id, request_id):
+        # US-32: a file is being read, or its rows wait for staff. The reply follows once
+        # they settle (`draft_after_files`), so it does not ask for what the file gave.
+        session.rollback()
+        return None
 
     detected = request.language
     auto_language, note = replies.reply_language(detected)
@@ -134,6 +140,12 @@ def draft_request(
     # DC-51: a change that names no vehicle, or a move to a type the holder has no vehicle
     # of, is asked about like a missing detail (code decides, from Parking and Directory).
     vehicle_lines = vehicle_questions.questions(session, request, extracted, target)
+    # US-32: a row of the email's files with a plate or date code could not accept is still
+    # in the details; the customer is asked to check it.
+    vehicle_lines += [
+        replies.file_row_line(name, number, row, target)
+        for name, number, row in attachment_files.flagged_rows(session, tenant_id, message.id)
+    ]
     to_ask = analysis.needs_asking(extracted, request.type) or bool(vehicle_lines)
     if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not to_ask):
         # Nothing left to ask (for example a language switch after the reply came): the
@@ -303,6 +315,53 @@ def draft_request(
     return row
 
 
+def draft_after_files(
+    session: Session,
+    tenant_id: uuid.UUID,
+    request_id: uuid.UUID,
+    *,
+    settings: Settings,
+    transport: llm.Transport | None = None,
+) -> ReplyDraft | None:
+    """The automatic draft a request's attached files held back (US-32 #99), once they
+    were read (and their rows used). Only while the latest customer email has no
+    draft yet: a reply that already went out (the scan took too long) is not written
+    twice. `reply` replaces the draft of an earlier email; `auto` is the first one."""
+    if not awaits_draft_after_files(session, tenant_id, request_id):
+        session.rollback()
+        return None
+    request = _request(session, tenant_id, request_id)
+    trigger = "reply" if _current(session, request) is not None else "auto"
+    session.rollback()
+    return draft_request(
+        session, tenant_id, request_id, settings=settings, trigger=trigger, transport=transport
+    )
+
+
+def awaits_draft_after_files(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> bool:
+    """The request can be drafted, its files no longer hold the reply, and its latest
+    customer email has no draft yet, not even a failed one (catch-up never repeats a failed
+    call). Reads only."""
+    request = _request(session, tenant_id, request_id)
+    if _cannot_draft(session, request) is not None:
+        return False
+    if attachment_files.holds_reply(session, tenant_id, request_id):
+        return False
+    message = _latest_customer_message(session, tenant_id, request_id)
+    if message is None:
+        return False
+    drafted = session.scalar(
+        select(ReplyDraft.id)
+        .where(
+            ReplyDraft.tenant_id == tenant_id,
+            ReplyDraft.request_id == request_id,
+            ReplyDraft.message_id == message.id,
+        )
+        .limit(1)
+    )
+    return drafted is None
+
+
 def switch_language(
     session: Session,
     tenant_id: uuid.UUID,
@@ -417,6 +476,9 @@ def register(
 
     def on_details_updated(event: events.Event) -> None:
         assert isinstance(event, events.RequestDetailsUpdated)
+        if event.source == "attachment":
+            on_files_settled(event)
+            return
         if event.source != "reply":
             return
         with Session(engine) as session:
@@ -430,12 +492,23 @@ def register(
                 transport=transport,
             )
 
+    def on_files_settled(event: events.Event) -> None:
+        # US-32: the files no longer hold the reply (read, and their rows used if any).
+        assert isinstance(event, events.AttachmentsSettled | events.RequestDetailsUpdated)
+        with Session(engine) as session:
+            set_tenant(session, event.tenant_id)
+            draft_after_files(
+                session, event.tenant_id, event.request_id, settings=settings, transport=transport
+            )
+
     events.subscribe(events.RequestLabelled, on_labelled)
     events.subscribe(events.RequestDetailsUpdated, on_details_updated)
+    events.subscribe(events.AttachmentsSettled, on_files_settled)
 
     def unsubscribe() -> None:
         events.unsubscribe(events.RequestLabelled, on_labelled)
         events.unsubscribe(events.RequestDetailsUpdated, on_details_updated)
+        events.unsubscribe(events.AttachmentsSettled, on_files_settled)
 
     return unsubscribe
 

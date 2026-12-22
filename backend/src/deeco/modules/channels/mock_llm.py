@@ -154,6 +154,9 @@ class MockTransport:
             return _mock_help(params["messages"][-1]["content"])
         if tool == "record_hold_answer":
             return _mock_hold_answer(params["messages"][-1]["content"])
+        if tool == "record_attachment":
+            # US-32: the mock cannot see an image or a PDF; it finds no vehicle.
+            return tool_response(tool, {"rows": []})
         text = params["messages"][-1]["content"]
         email = text.split("<email>", 1)[-1]
         plain = _ascii(email)

@@ -446,6 +446,35 @@ def questions(
     return DETAIL_SEPARATOR.join(lines)
 
 
+def file_row_line(name: str, number: int, row: dict, language: ReplyLanguage) -> str:
+    """A row of the customer's file (US-32) whose plate or start date code could not accept:
+    `File "Danh sach.xlsx", row 3: the plate "ABC-123" is not a valid Vietnamese plate.`
+    Written by code from the file's own text; never in a prompt."""
+    problems = row.get("problems", ())
+    parts = []
+    if "plate_format" in problems and row.get("plate"):
+        parts.append(
+            f'biển số "{row["plate"]}" không phải là biển số Việt Nam hợp lệ'
+            if language == "vi"
+            else f'the plate "{row["plate"]}" is not a valid Vietnamese plate'
+        )
+    if "date_invalid" in problems and row.get("start_date_text"):
+        parts.append(
+            f'ngày bắt đầu "{row["start_date_text"]}" không phải là ngày hợp lệ'
+            if language == "vi"
+            else f'the start date "{row["start_date_text"]}" is not a valid date'
+        )
+    if language == "vi":
+        return (
+            f'Tệp "{name}", dòng {number}: {"; ".join(parts)}. Quý khách vui lòng kiểm tra '
+            "và gửi lại thông tin đúng (ngày theo định dạng ngày/tháng/năm)."
+        )
+    return (
+        f'File "{name}", row {number}: {"; ".join(parts)}. Please check and send the correct '
+        "details (dates as day/month/year, dd/mm/yyyy)."
+    )
+
+
 def _owner_email_line(owner: str, language: ReplyLanguage) -> str:
     """The owner's email, when the customer named the owner: "the email address of Minh
     Tran". The name is the customer's own words, written by code (never in a prompt)."""

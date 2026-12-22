@@ -5,7 +5,11 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
 
-from deeco.modules.channels.adapters import SendError, SendOutcomeUnknown
+from deeco.modules.channels.adapters import (
+    AttachmentUnavailable,
+    SendError,
+    SendOutcomeUnknown,
+)
 from deeco.modules.channels.schemas import (
     ChannelAccountRead,
     ChannelMessage,
@@ -31,6 +35,9 @@ class FakeMailbox:
         # same database) must not reuse the first one's, or a reply looks already stored.
         self._prefix = uuid.uuid4().hex[:8]
         self._ids = itertools.count(1)
+        # Attachment bytes by (message id, attachment id), for the attachment scan (US-32).
+        self.files: dict[tuple[str, str], bytes] = {}
+        self.fetch_calls = 0
 
     def deliver(self, account_external_id: str, message: ChannelMessage) -> None:
         """Put a message in the mailbox, as if the provider had received it."""
@@ -62,6 +69,15 @@ class FakeMailbox:
             if key == idempotency_key and sent.sent_at >= since:
                 return sent
         return None
+
+    def fetch_attachment(
+        self, account: ChannelAccountRead, external_message_id: str, attachment_id: str
+    ) -> bytes:
+        self.fetch_calls += 1
+        data = self.files.get((external_message_id, attachment_id))
+        if data is None:
+            raise AttachmentUnavailable("not_found")
+        return data
 
     def _send(
         self,

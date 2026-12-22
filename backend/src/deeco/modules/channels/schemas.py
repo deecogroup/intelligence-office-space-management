@@ -139,8 +139,9 @@ class IngestResult(BaseModel):
     reopened: bool = False
 
 
-# What the AI is still doing on a request: reading it (labelling) or writing the draft.
-AiPending = Literal["reading", "drafting"]
+# What the AI is still doing on a request: reading it (labelling), writing the draft, or
+# reading an attached file before the draft (US-32).
+AiPending = Literal["reading", "drafting", "scanning"]
 
 
 class RequestListItem(BaseModel):
@@ -339,6 +340,45 @@ class StatusChange(BaseModel):
     created_at: datetime
 
 
+class AttachmentRowRead(BaseModel):
+    """One vehicle read from an attached file (US-32 #99), checked by code. `problems`:
+    `plate_format` (not a Vietnamese plate), `date_invalid` (no such date), `date_past`."""
+
+    owner_name: str | None = None
+    plate: str | None = None
+    plate_normalized: str | None = None
+    start_date: date | None = None
+    start_date_text: str | None = None
+    brand: str | None = None
+    vehicle_type: str | None = None
+    problems: list[str] = Field(default_factory=list)
+
+
+class AttachmentScanRead(BaseModel):
+    """What was read from one attached file (US-32 #99). `status`: `pending` (being read),
+    `found` (rows; `decision` `continue` once code put them in the request's details),
+    `nothing_found`, `unreadable` (`reason`: `too_large`,
+    `password`, `damaged`, `xls`, `too_many_files`, `ai_invalid`, `ai_refused`, `no_file`)
+    or `failed` (the mailbox or the AI could not be reached, `reason`)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    message_id: uuid.UUID
+    attachment_index: int
+    name: str
+    kind: str
+    status: str
+    reason: str | None
+    rows: list[AttachmentRowRead]
+    fields_found: list[str]
+    rows_cut: int
+    scanned_at: datetime | None
+    decision: str | None
+    decided_by: str | None
+    decided_at: datetime | None
+
+
 class RequestRead(BaseModel):
     id: uuid.UUID
     request_number: int
@@ -408,6 +448,8 @@ class RequestRead(BaseModel):
     waiting_on_staff_since: datetime | None = None
     # The AI is still working on it (`service.ai_pending`); the page checks back meanwhile.
     ai_pending: AiPending | None = None
+    # US-32: what was read from the customers' attached files, oldest email first.
+    attachment_scans: list[AttachmentScanRead] = Field(default_factory=list)
     # US-15: the group it is assigned to besides staff (`accounting`), since when, and the
     # note the group wrote when it handed the request back.
     assigned_group: str | None = None

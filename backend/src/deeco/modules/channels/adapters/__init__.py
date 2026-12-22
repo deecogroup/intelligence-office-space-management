@@ -41,6 +41,15 @@ class SendOutcomeUnknown(Exception):
         self.code = code
 
 
+class AttachmentUnavailable(Exception):
+    """The provider could not give an attachment (gone, refused, not connected). `code` is
+    short, never text."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 class ChannelAdapter(Protocol):
     channel: str
 
@@ -61,4 +70,11 @@ class ChannelAdapter(Protocol):
         self, account: ChannelAccountRead, idempotency_key: str, since: datetime
     ) -> SentMessage | None:
         """A message sent at or after `since` that carries this key, if any."""
+        ...
+
+    def fetch_attachment(
+        self, account: ChannelAccountRead, external_message_id: str, attachment_id: str
+    ) -> bytes:
+        """The bytes of one attachment of a received message (US-32: the attachment scan).
+        Raises `AttachmentUnavailable` when the provider cannot give it."""
         ...

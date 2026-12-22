@@ -698,3 +698,61 @@ class HelpQuestion(TenantRow, Base):
 
     question_key: Mapped[str] = mapped_column(Text)
     guide_id: Mapped[str | None] = mapped_column(Text)
+
+
+# US-32 (#99): what code and the AI read from a customer's attached file.
+SCAN_KINDS = ("spreadsheet", "csv", "image", "pdf")
+SCAN_STATUSES = ("pending", "found", "nothing_found", "unreadable", "failed")
+SCAN_DECISIONS = ("continue", "ignore")
+
+
+class AttachmentScan(TenantRow, Base):
+    """One attached file of a customer email, scanned for the vehicle details (US-32 #99):
+    owner name, plate, start date and brand, one row per vehicle. The file itself is never
+    kept; it is read from the mailbox when scanned. Code puts a `found` file's rows in the
+    request's details once it has a type (`decision` `continue`, by `system`); until then
+    no automatic reply goes out, so it does not ask for details the file gave."""
+
+    __tablename__ = "attachment_scans"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_attachment_scans_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id", "message_id", "attachment_index", name="uq_attachment_scans_file"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "request_id"],
+            ["requests.tenant_id", "requests.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "message_id"],
+            ["request_messages.tenant_id", "request_messages.id"],
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(_in("kind", SCAN_KINDS), name="kind"),
+        CheckConstraint(_in("status", SCAN_STATUSES), name="status"),
+        CheckConstraint(f"decision IS NULL OR {_in('decision', SCAN_DECISIONS)}", name="decision"),
+        Index("ix_attachment_scans_request_id", "request_id"),
+    )
+
+    request_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    # The file's place in `request_messages.attachments`.
+    attachment_index: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="pending")
+    # A short code when nothing could be read (`too_large`, `password`, `damaged`, `xls`,
+    # `fetch_failed`, `ai_timeout`, ...); never file text.
+    reason: Mapped[str | None] = mapped_column(Text)
+    # One per vehicle: owner_name, plate, start_date, brand, vehicle_type and problems.
+    rows: Mapped[list] = mapped_column(Json, default=list)
+    # Which of the four fields any row has.
+    fields_found: Mapped[list] = mapped_column(Json, default=list)
+    # Rows past the limit, not read.
+    rows_cut: Mapped[int] = mapped_column(Integer, server_default="0")
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    scanned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision: Mapped[str | None] = mapped_column(Text)
+    decided_by: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

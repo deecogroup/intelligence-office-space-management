@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from deeco.core.config import Settings
 from deeco.core.database import build_engine
 from deeco.modules.channels import (
+    attachments,
     auto_reply,
     availability,
     catch_up,
@@ -38,7 +39,14 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     # Labelled requests get a reply draft in the customer's language (US-04), and New space
     # requests a free-space check (US-05). A `no_text` request continues when the customer
     # replies with text (#38).
-    unsubscribers = [
+    # US-32: attached files are read first (handlers run in turn), so the draft knows
+    # whether a file holds the reply. Reading needs the mailbox.
+    unsubscribers = []
+    if gmail_http.gmail_configured(settings):
+        unsubscribers.append(
+            attachments.register(engine, gmail_http.adapter_for(settings), settings)
+        )
+    unsubscribers += [
         labelling.register(engine, settings),
         drafting.register(engine, settings),
         availability.register(engine),
@@ -62,6 +70,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
     reminding = _start_reminders(engine, settings, stop)
     waitlist_retry = _start_waitlist_retry(engine, settings, stop)
     auto_reply_retry = _start_auto_reply_retry(engine, settings, stop)
+    attachment_retry = _start_attachment_retry(engine, settings, stop)
     staff_retry = _start_staff_notification_retry(engine, settings, stop)
     offer_retry = _start_offer_retry(engine, settings, stop)
     # US-24: reminders before a request's hold ends, and its release at the end.
@@ -92,6 +101,7 @@ def run(stop: threading.Event, settings: Settings | None = None) -> int:
             reminding,
             waitlist_retry,
             auto_reply_retry,
+            attachment_retry,
             staff_retry,
             offer_retry,
             hold_pass,
@@ -173,6 +183,24 @@ def _start_auto_reply_retry(
         args=(engine, gmail_http.adapter_for(settings), settings),
         kwargs={"stop": stop},
         name="ai-reply-retry",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _start_attachment_retry(
+    engine, settings: Settings, stop: threading.Event
+) -> threading.Thread | None:
+    """Read again the attached files whose download or AI call failed (US-32); the job
+    queue (#21) replaces it."""
+    if not gmail_http.gmail_configured(settings):
+        return None
+    thread = threading.Thread(
+        target=attachments.run_worker,
+        args=(engine, gmail_http.adapter_for(settings), settings),
+        kwargs={"stop": stop},
+        name="attachment-scan-retry",
         daemon=True,
     )
     thread.start()

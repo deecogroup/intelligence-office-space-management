@@ -31,7 +31,7 @@ from deeco.core import audit
 from deeco.core.config import Settings
 from deeco.core.exceptions import BusinessRuleError, NotFoundError
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import analysis, events, llm, owners, service, statuses
+from deeco.modules.channels import analysis, attachments, events, llm, owners, service, statuses
 from deeco.modules.channels.analysis import Extracted, RequestAnalysis
 from deeco.modules.channels.models import (
     LabelCorrection,
@@ -117,6 +117,8 @@ def label_request(
 
     assert result is not None
     _apply(session, request, result, type_source="ai")
+    # US-32: rows read from the email's attached files go in now that the type is known.
+    attachments.apply_scans(session, request)
     if request.status == statuses.NOT_LABELLED:
         service.set_request_status(
             session,

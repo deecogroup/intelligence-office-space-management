@@ -104,8 +104,10 @@ class RequestDetailsUpdated:
 
     tenant_id: uuid.UUID
     request_id: uuid.UUID
-    ai_result_id: uuid.UUID
-    source: Literal["reply", "relabel"] = "reply"
+    # None after an attached file's rows were used (no AI result is stored for it).
+    ai_result_id: uuid.UUID | None
+    # `attachment`: the rows read from an attached file went in the details (US-32 #99).
+    source: Literal["reply", "relabel", "attachment"] = "reply"
     # After a reply: the customer message read, and the detail fields (`analysis.FIELDS`)
     # whose value changed, for the staff "what changed" line (US-16 #57).
     message_id: uuid.UUID | None = None
@@ -147,6 +149,16 @@ class DraftWritten:
     draft_id: uuid.UUID
 
 
+@dataclass(frozen=True)
+class AttachmentsSettled:
+    """The request's attached files no longer hold its automatic reply (US-32 #99): every
+    scan finished and none found rows to use. The reply the request waited for can be
+    drafted and sent. (Rows used raise `RequestDetailsUpdated` with source `attachment`.)"""
+
+    tenant_id: uuid.UUID
+    request_id: uuid.UUID
+
+
 Event = (
     RequestCreated
     | RequestMessageAdded
@@ -159,6 +171,7 @@ Event = (
     | AvailabilityChecked
     | WaitlistJoined
     | DraftWritten
+    | AttachmentsSettled
 )
 Handler = Callable[[Event], None]
 
