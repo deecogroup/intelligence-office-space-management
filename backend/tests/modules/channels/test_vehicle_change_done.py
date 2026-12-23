@@ -5,6 +5,8 @@ proposal lists those changes (`done_changes`) in place of the staff app's guess 
 vehicle history. A change made in the admin portal, or from another request, is not shown.
 """
 
+import uuid
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -62,7 +64,7 @@ def test_an_approved_change_shows_on_its_request(seeded: TestClient) -> None:  #
     with Session(seeded.app.state.engine) as session:
         set_tenant(session, BEBEE)
         saved = session.scalars(
-            select(AllocationVehicle).where(AllocationVehicle.vehicle_id == new)
+            select(AllocationVehicle).where(AllocationVehicle.vehicle_id == uuid.UUID(new))
         ).one()
         assert (str(saved.source_request_id), saved.card_action) == (request_id, "replace")
 
