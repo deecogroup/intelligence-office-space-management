@@ -230,9 +230,7 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
                 )
             paragraphs.append("\n".join(firsts))
         paragraphs.append(
-            "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau **"
-            + ready
-            + "** (3 giờ làm việc kể từ thời điểm này)."
+            "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau **" + ready + "**."
         )
     else:
         paragraphs.append(
@@ -260,8 +258,7 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
             paragraphs.append("\n".join(firsts))
         cards = "parking cards" if several else "parking card"
         paragraphs.append(
-            f"Please come to the BeBee staff room to collect your {cards} after **{ready}** "
-            "(3 working hours from now)."
+            f"Please come to the BeBee staff room to collect your {cards} after **{ready}**."
         )
     return "\n\n".join(paragraphs)
 

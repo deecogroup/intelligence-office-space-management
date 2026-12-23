@@ -290,7 +290,11 @@ otherwise, this section wins.
   earliest start date, owners from Directory). A row whose plate is not Vietnamese format
   or whose start date is not a real day is still added; the reply asks the customer to check
   it (`attachment_files.flagged_rows`, `replies.file_row_line`: file name, row number, the
-  values as written), only for the files of the email it answers. Approving stays with staff. A scan with
+  values as written), only for the files of the email it answers. Once a file's rows are in
+  the details, the draft is written from a summary code makes from them
+  (`attachment_files.used_files`, `replies.details_summary`), not the email's ("see the
+  attached list"), so the reply reads as it does for an email giving the vehicles in its
+  text; the staff app still shows the email's summary. Approving stays with staff. A scan with
   nothing to use raises `AttachmentsSettled`. While a scan is pending (up to `SCAN_WAIT`
   30 min), or found rows wait for a type, no automatic draft is written
   (`attachment_files.holds_reply`, checked in `drafting.draft_request`), so the reply does

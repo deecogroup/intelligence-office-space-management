@@ -126,7 +126,7 @@ def test_hold_details_say_in_review_the_price_and_the_card_for_one_space() -> No
     )
     assert paragraphs[3] == (
         "Please come to the BeBee staff room to collect your parking card after "
-        "**15:00, Monday 07/12/2026** (3 working hours from now)."
+        "**15:00, Monday 07/12/2026**."
     )
     assert len(paragraphs) == 4
     # Nothing asks the customer to confirm, and nothing is released.
@@ -152,7 +152,7 @@ def test_hold_details_in_vietnamese_have_the_same_paragraphs() -> None:
     assert "- Ô tô: 1.200.000 đ + VAT 120.000 đ = **1.320.000 đ/tháng**" in paragraphs[1]
     assert paragraphs[-1] == (
         "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau "
-        "**15:00, Thứ Hai 07/12/2026** (3 giờ làm việc kể từ thời điểm này)."
+        "**15:00, Thứ Hai 07/12/2026**."
     )
     assert "xác nhận" not in text
 
@@ -308,7 +308,7 @@ def test_complete_request_holds_a_space_and_tells_the_price_and_the_card(
     assert "is now being reviewed by BeBee staff." in sent
     assert "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**" in sent
     card_time = working_hours.format_local(read.hold.expires_at, "en")
-    assert f"collect your parking card after **{card_time}** (3 working hours from now)." in sent
+    assert f"collect your parking card after **{card_time}**." in sent
     draft = next(d for d in read.drafts if d.status == "sent")
     assert draft.instruction == replies.CONFIRM_HOLD
     assert len(mailbox.sent) == 1

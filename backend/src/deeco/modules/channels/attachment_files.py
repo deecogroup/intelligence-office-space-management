@@ -133,6 +133,23 @@ def holds_reply(
     return request_id in holding(session, tenant_id, [request_id], now=now)
 
 
+def used_files(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> bool:
+    """Rows of the request's files are in its details (`attachments.apply_scans`)."""
+    return (
+        session.scalar(
+            select(AttachmentScan.id)
+            .where(
+                AttachmentScan.tenant_id == tenant_id,
+                AttachmentScan.request_id == request_id,
+                AttachmentScan.status == "found",
+                AttachmentScan.decision == "continue",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 # Row problems the reply asks the customer to check. A past start date is not here: the
 # earliest date is the request's, and the reply already asks again for a past one.
 ASKED_PROBLEMS = ("plate_format", "date_invalid")

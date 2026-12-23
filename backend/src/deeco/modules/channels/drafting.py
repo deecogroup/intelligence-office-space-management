@@ -218,7 +218,12 @@ def draft_request(
             waitlist_position = waitlist[0][2]
     free_spaces = "free_spaces" in extra
     facts = replies.facts_for(extracted, target, extra)
-    view = replies.view_for(request.type, request.summary_en, extracted, facts)  # type: ignore[arg-type]
+    summary_en = request.summary_en
+    if attachment_files.used_files(session, tenant_id, request_id):
+        # US-32: the details came from a file, so the reply is written from them, as for an
+        # email that gives them in its text, not from the email's "see the attached list".
+        summary_en = replies.details_summary(request.type, extracted)  # type: ignore[arg-type]
+    view = replies.view_for(request.type, summary_en, extracted, facts)  # type: ignore[arg-type]
     request_type = request.type
     # No lock is held during the call.
     try:
