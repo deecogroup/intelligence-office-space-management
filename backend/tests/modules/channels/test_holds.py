@@ -357,7 +357,7 @@ def test_not_enough_free_spaces_gives_the_price_without_the_card(
     assert draft.instruction == replies.CONFIRM_PRICE
     assert "Your request for **2 car spaces** from" in draft.body
     assert "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**" in draft.body
-    assert "collect" not in draft.body
+    assert "collect" not in draft.body and "lease" not in draft.body
     assert parking.get_request_holds(session, account.tenant_id, request_id) == []
     # The request does not join the waiting list by itself, nor after the free-space check.
     assert draft.waitlist_position is None
@@ -403,6 +403,9 @@ def test_the_lease_limit_decides_the_hold_with_spaces_free(
     assert draft.instruction == (replies.CONFIRM_HOLD if held else replies.CONFIRM_PRICE)
     assert "**VND 1,320,000 per month**" in draft.body
     assert ("collect" in draft.body) == bool(held)
+    # The customer reads how many spaces the company has left only when it is not enough.
+    left = "your company currently has only **1 car space left**, and this request is for 2."
+    assert (left in draft.body) == (not held)
     assert len(parking.get_request_holds(session, account.tenant_id, request_id)) == held
 
 
@@ -420,7 +423,24 @@ def test_slots_held_for_another_request_of_the_company_count(
     draft = _draft(session, account, second, {"body": HOLD_DRAFT})
     assert draft.instruction == replies.CONFIRM_PRICE
     assert "collect" not in draft.body
+    assert "currently has only **1 car space left**" in draft.body
     assert parking.get_request_holds(session, account.tenant_id, second) == []
+
+
+def test_the_spaces_left_are_told_per_vehicle_type() -> None:
+    plan = _plan([("car", 2), ("scooter", 3)])
+    over = (("car", 2, 0), ("scooter", 3, 1))
+    quoted = holds.HoldPlan(plan.wanted, plan.start, plan.prices, over_limit=over)
+    assert holds.details(quoted, "vi").split("\n\n")[1:3] == [
+        "Theo hợp đồng, công ty của Quý khách hiện **không còn chỗ ô tô** nào.",
+        "Theo hợp đồng, công ty của Quý khách hiện chỉ còn **1 chỗ xe máy**, trong khi yêu cầu "
+        "là 3 chỗ.",
+    ]
+    assert holds.details(quoted, "en").split("\n\n")[1:3] == [
+        "Under its lease, your company currently has **no car spaces left**.",
+        "Under its lease, your company currently has only **1 scooter space left**, and this "
+        "request is for 3.",
+    ]
 
 
 def test_the_price_without_a_hold_in_vietnamese_has_no_card_time() -> None:

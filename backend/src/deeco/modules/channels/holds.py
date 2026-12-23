@@ -119,6 +119,9 @@ class HoldPlan:
     # When the hold ends and when the card is ready; both None when nothing is held (`quote`).
     expires_at: datetime | None = None
     card_ready_at: datetime | None = None
+    # (vehicle type, spaces asked for, spaces left) for each type the request takes past the
+    # company's lease limit: the reply tells the customer (DC-100).
+    over_limit: tuple[tuple[str, int, int], ...] = ()
 
 
 def plan(
@@ -162,10 +165,16 @@ def plan(
 
 
 def quote(
-    session: Session, tenant_id: uuid.UUID, request: Request, extracted: Extracted | None
+    session: Session,
+    tenant_id: uuid.UUID,
+    request: Request,
+    extracted: Extracted | None,
+    *,
+    found: list | None = None,
 ) -> HoldPlan | None:
     """DC-100: the price of what a New space request asks for, whether or not spaces can be
-    held; None when details are missing or unsure, or there is no rate card. Reads only."""
+    held; None when details are missing or unsure, or there is no rate card. `found`
+    (`availability.free_spaces`) gives the types past the company's lease limit. Reads only."""
     if request.type != HELD_TYPE:
         return None
     if extracted is None or analysis.needs_asking(extracted, request.type):
@@ -180,7 +189,14 @@ def quote(
         return None
     start = max(start_value.value, parking.tenant_today())
     prices = _prices(session, tenant_id, wanted, start)
-    return HoldPlan(wanted=wanted, start=start, prices=prices) if prices is not None else None
+    if prices is None:
+        return None
+    over_limit = tuple(
+        (vehicle_type, count, use.room)
+        for vehicle_type, count, _free, use in found or []
+        if use is not None and use.room < count
+    )
+    return HoldPlan(wanted=wanted, start=start, prices=prices, over_limit=over_limit)
 
 
 def plan_from_held(
@@ -241,9 +257,10 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
 
     DC-41 (one reply): the request is with BeBee staff, the price, and when to collect the
     card at the staff room (`hold.card_ready_at`, 3 working hours after the reply; the text
-    gives the time only; left out when no space is held, DC-100). No confirmation is
-    asked for. DC-71: one point per paragraph, the
-    totals, the first month and the card time in bold (`rich_text`), "space" or "spaces"
+    gives the time only; left out when no space is held, DC-100). Past the company's lease
+    limit, how many spaces it has left (`hold.over_limit`, DC-100). No confirmation is
+    asked for. DC-71: one point per paragraph, the totals, the first month
+    and the card time in bold (`rich_text`), "space" or "spaces"
     by how many."""
     vnd = replies.format_vnd
     spaces = replies.spaces_text(hold.wanted, language)
@@ -256,6 +273,7 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
             f"Yêu cầu đăng ký **{spaces}** từ ngày {start} của Quý khách đang được nhân viên "
             "BeBee xem xét."
         )
+        paragraphs += [_over_limit_line(*item, language) for item in hold.over_limit]
         fees = ["Phí gửi xe hằng tháng cho mỗi chỗ (đã cộng VAT 10%):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["vi"].capitalize()
@@ -281,6 +299,7 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
         paragraphs.append(
             f"Your request for **{spaces}** from {start} is now being reviewed by BeBee staff."
         )
+        paragraphs += [_over_limit_line(*item, language) for item in hold.over_limit]
         fees = ["Monthly fee per space (10% VAT added):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["en"].capitalize()
@@ -307,6 +326,25 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
                 f"Please come to the BeBee staff room to collect your {cards} after **{ready}**."
             )
     return "\n\n".join(paragraphs)
+
+
+def _over_limit_line(vehicle_type: str, asked: int, left: int, language: ReplyLanguage) -> str:
+    """How many spaces of the type the company can still register, held ones counted as used."""
+    name = replies.VEHICLE_NAMES[vehicle_type][language]
+    spaces = replies.spaces_text([(vehicle_type, left)], language)
+    if language == "vi":
+        if left == 0:
+            return f"Theo hợp đồng, công ty của Quý khách hiện **không còn chỗ {name}** nào."
+        return (
+            f"Theo hợp đồng, công ty của Quý khách hiện chỉ còn **{spaces}**, trong khi yêu cầu "
+            f"là {asked} chỗ."
+        )
+    if left == 0:
+        return f"Under its lease, your company currently has **no {name} spaces left**."
+    return (
+        f"Under its lease, your company currently has only **{spaces} left**, and this request "
+        f"is for {asked}."
+    )
 
 
 def place(

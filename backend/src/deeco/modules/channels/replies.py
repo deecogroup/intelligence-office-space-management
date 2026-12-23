@@ -248,7 +248,7 @@ PLACEHOLDERS: dict[str, str] = {
     # US-05: made by code (`availability_sentence`), whether BeBee has free spaces.
     "free_spaces": "whether BeBee has free spaces for the vehicles asked for, a paragraph",
     # US-24, DC-100: made by code (`holds.details`): staff are reviewing the request, the
-    # price and, when spaces are held, when to collect the card.
+    # price and, when spaces are held, when to collect the card; else the lease spaces left.
     "hold_details": (
         "that BeBee staff are reviewing the request, the monthly price and, only when the "
         "task says so, when to collect the parking card, a few paragraphs"
@@ -551,10 +551,11 @@ INSTRUCTIONS["confirm_hold"] = (
 INSTRUCTIONS["confirm_price"] = (
     "Thank the customer and confirm in one sentence what they asked for. Put "
     "{{hold_details}} on its own lines, exactly once, right after that sentence; it already "
-    "says that BeBee staff are reviewing the request and the price, so do not repeat any of "
-    "it yourself. Do not say whether a space is free or held, and do not mention a parking "
-    "card. Ask for nothing, do not ask the customer to reply or confirm, do not say that "
-    "BeBee will write again, and do not promise, approve or refuse anything."
+    "says that BeBee staff are reviewing the request, the price and any limit on the company's "
+    "spaces, so do not repeat any of it yourself. Do not say whether a space is free or "
+    "held, and do not mention a parking card. Ask for nothing, do not ask the customer to "
+    "reply or confirm, do not say that BeBee will write again, and do not promise, approve or "
+    "refuse anything."
 )
 # US-24: the customer confirmed the spaces held for them. Not chosen since DC-41 (no
 # confirmation is asked for); kept so drafts written with it can be written again.

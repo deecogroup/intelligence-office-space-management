@@ -28,6 +28,8 @@ otherwise, this section wins.
 DC-100 (23 Dec 2026):
 - The price never depends on the hold. When no space can be held, the draft is `confirm_price`
   (`holds.quote`): the same paragraph without the card time. No price without a rate card.
+  Past the company's lease limit it also says how many spaces the company has left
+  (`HoldPlan.over_limit`); too few free spaces at BeBee is not mentioned.
 - A hold code confirmed (`service.held_by_system`) lasts 2 working days from when it was placed
   (`service.hold_times`). The worker pass (`holds.end_unapproved`) reminds staff once after 1
   working day, then releases the spaces (status `released`) and tells staff once. The request

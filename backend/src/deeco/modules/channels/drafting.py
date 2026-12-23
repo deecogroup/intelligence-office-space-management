@@ -186,8 +186,11 @@ def draft_request(
         # Staff redraft a hold email after the hold ended: the price without the card time.
         instruction = replies.DEFAULT_INSTRUCTION
     if instruction in (replies.DEFAULT_INSTRUCTION, replies.CONFIRM_PRICE):
-        # DC-100: nothing is held, but the customer always reads the price.
-        hold_plan = holds.quote(session, tenant_id, request, extracted)
+        # DC-100: nothing is held, but the customer always reads the price, and how many
+        # spaces the company has left when the request is past its lease limit.
+        hold_plan = holds.quote(
+            session, tenant_id, request, extracted, found=checked[0] if checked else None
+        )
         instruction = replies.CONFIRM_PRICE if hold_plan else replies.DEFAULT_INSTRUCTION
     if (
         automatic
