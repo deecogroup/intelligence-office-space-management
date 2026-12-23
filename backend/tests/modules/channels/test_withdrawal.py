@@ -266,6 +266,7 @@ def test_a_failed_send_changes_nothing(account, session, make_message, mailbox) 
     assert read.status == statuses.CLOSED and len(_closing_emails(mailbox)) == 1
 
 
+@pytest.mark.usefixtures("auto_join_waitlist")
 def test_close_takes_the_request_off_the_waitlist(
     session: Session,
     account,

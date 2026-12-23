@@ -14,7 +14,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
 
 from deeco.core.tenancy import set_tenant
-from deeco.modules.channels import events, service
+from deeco.modules.channels import availability, events, service
 from deeco.modules.channels.schemas import ChannelAccountRead, ChannelMessage
 from deeco.modules.directory import service as directory
 from deeco.modules.directory.schemas import CompanyCreate, MemberCreate, MemberRead
@@ -132,3 +132,10 @@ def make_message() -> Callable[..., ChannelMessage]:
         return ChannelMessage(**{**defaults, **fields})
 
     return make
+
+
+@pytest.fixture
+def auto_join_waitlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requests with no space join the waiting list by themselves, as before DC-100. For the
+    tests of the waiting-list code that stays until the feature is removed."""
+    monkeypatch.setattr(availability, "AUTO_JOIN_WAITLIST", True)

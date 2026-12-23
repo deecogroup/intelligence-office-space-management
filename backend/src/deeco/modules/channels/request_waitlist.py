@@ -225,11 +225,13 @@ def sync(
     actor: str,
     reason: str,
     leave_out: frozenset[int] = frozenset(),
+    join: bool = True,
 ) -> Synced:
     """Queue the request's vehicles beyond the free spaces of their type (`free`: the free
     count per type from `start`), and withdraw entries with no vehicle left. `leave_out`:
-    vehicles staff took off the approval (the email names them but gives no plate). Flushes;
-    the caller commits. `reason` goes into the audit (`check`, `left_for_later`)."""
+    vehicles staff took off the approval (the email names them but gives no plate). Without
+    `join` no vehicle is queued, only existing entries kept in step (DC-100). Flushes; the
+    caller commits. `reason` goes into the audit (`check`, `left_for_later`)."""
     allocations = parking.list_request_allocations(session, tenant_id, request_id)
     waiting = {
         t: kept
@@ -264,7 +266,7 @@ def sync(
                 _join(
                     session, tenant_id, request_id, member_id, vehicle, entry.request_vehicle, actor
                 )
-        if member_id is None:
+        if member_id is None or not join:
             continue
         target = _target(
             session, tenant_id, company_id, vehicle_type, len(of_type), free, start, request_id

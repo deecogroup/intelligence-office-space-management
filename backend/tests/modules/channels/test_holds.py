@@ -4,7 +4,9 @@ Every detail in, a free space and a rate card: code holds the space while the AI
 drafted and confirms the hold at once (the customer is not asked). The reply says staff are
 reviewing the request, the price, and when to collect the card (3 working hours later);
 once sent the request is `needs_review`. Approval is not blocked, no reminder or release
-email goes out, and a later customer email gets no second automatic reply.
+email goes to the customer, and a later customer email gets no second automatic reply.
+DC-100: without enough spaces the reply still gives the price, and a hold staff do not approve
+is released after 2 working days.
 """
 
 import uuid
@@ -21,11 +23,13 @@ from deeco.modules.billing.schemas import RateCardUpsert
 from deeco.modules.channels import (
     approval,
     auto_reply,
+    availability,
     drafting,
     holds,
     mock_llm,
     replies,
     replying,
+    request_waitlist,
     service,
     statuses,
     working_hours,
@@ -33,6 +37,7 @@ from deeco.modules.channels import (
 from deeco.modules.channels.adapters.fake import FakeMailbox
 from deeco.modules.channels.mock_llm import FixedTransport
 from deeco.modules.channels.models import Request
+from deeco.modules.directory.models import Company
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.models import Space, Zone
 
@@ -100,7 +105,7 @@ def _plan(wanted: list[tuple[str, int]], start: date = date(2026, 12, 20)) -> ho
     prices = [
         holds.Price(t, n, 1_200_000, 120_000, first_basis, 600_000, 60_000) for t, n in wanted
     ]
-    return holds.HoldPlan(wanted, start, _vn(2026, 12, 7, 15, 0), prices)
+    return holds.HoldPlan(wanted, start, prices, _vn(2026, 12, 9, 12, 0), _vn(2026, 12, 7, 15, 0))
 
 
 def test_three_working_hours_to_the_card() -> None:
@@ -297,9 +302,10 @@ def test_complete_request_holds_a_space_and_tells_the_price_and_the_card(
     assert read.hold is not None and read.hold.confirmed
     assert read.hold.answer == "confirm" and read.hold.answered_by == holds.SYSTEM_ACTOR
     assert [h.space_number for h in read.hold.spaces] == ["01"]
-    # The card time is 3 working hours after the reply.
-    assert read.hold.expires_at >= working_hours.add(before, 3) - timedelta(seconds=5)
-    assert read.hold.expires_at <= working_hours.add(datetime.now(UTC), 3)
+    # The card time is 3 working hours after the reply, the end 2 working days (DC-100).
+    for moment, hours in ((read.hold.card_ready_at, 3), (read.hold.expires_at, 16)):
+        assert moment >= working_hours.add(before, hours) - timedelta(seconds=5)
+        assert moment <= working_hours.add(datetime.now(UTC), hours)
     # The held space is no longer free for anyone else.
     free = parking.check_availability(session, account.tenant_id, "car", START)
     assert free.free_count == 1
@@ -307,7 +313,7 @@ def test_complete_request_holds_a_space_and_tells_the_price_and_the_card(
     assert "Your request for **1 car space** from" in sent
     assert "is now being reviewed by BeBee staff." in sent
     assert "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**" in sent
-    card_time = working_hours.format_local(read.hold.expires_at, "en")
+    card_time = working_hours.format_local(read.hold.card_ready_at, "en")
     assert f"collect your parking card after **{card_time}**." in sent
     draft = next(d for d in read.drafts if d.status == "sent")
     assert draft.instruction == replies.CONFIRM_HOLD
@@ -322,12 +328,106 @@ def test_no_rate_card_means_no_hold(account, session, make_message) -> None:
     assert parking.get_request_holds(session, account.tenant_id, request_id) == []
 
 
-def test_not_enough_free_spaces_means_no_hold(account, session, make_message) -> None:
+def _two_cars() -> dict:
+    one = {"vehicle_type": "car", "vehicle_owner": "Jane Doe", "vehicle_model": "Toyota Vios"}
+    plates = (("51A-123.45", "51A12345"), ("51A-678.90", "51A67890"))
+    return {
+        **_extracted(),
+        "vehicle_owner": None,
+        "vehicle_model": None,
+        "plate": None,
+        "vehicle_counts": [{"vehicle_type": "car", "count": 2, "text": "2 cars"}],
+        "vehicles": [
+            {**one, "plate": {"text": text, "normalized": norm, "verified": True}}
+            for text, norm in plates
+        ],
+    }
+
+
+@pytest.mark.parametrize("free", [0, 1])
+def test_not_enough_free_spaces_gives_the_price_without_the_card(
+    account, session, make_message, mailbox, free
+) -> None:
+    # DC-100: two vehicles and at most one space: nothing is held, the price is still told.
+    if free:
+        _spaces(session, account.tenant_id, free)
     _rates(session, account.tenant_id)
-    request_id = _request(session, account, make_message)
-    draft = _draft(session, account, request_id, {"body": ACK})
-    assert draft.instruction == replies.DEFAULT_INSTRUCTION
+    request_id = _request(session, account, make_message, extracted=_two_cars())
+    draft = _draft(session, account, request_id, {"body": HOLD_DRAFT})
+    assert draft.instruction == replies.CONFIRM_PRICE
+    assert "Your request for **2 car spaces** from" in draft.body
+    assert "- Car: VND 1,200,000 + VAT VND 120,000 = **VND 1,320,000 per month**" in draft.body
+    assert "collect" not in draft.body
     assert parking.get_request_holds(session, account.tenant_id, request_id) == []
+    # The request does not join the waiting list by itself, nor after the free-space check.
+    assert draft.waitlist_position is None
+    assert availability.check_request(session, account.tenant_id, request_id) is not None
+    assert request_waitlist.entries(session, account.tenant_id, request_id) == []
+    read = service.get_request(session, account.tenant_id, request_id)
+    assert read.hold is None
+    sent = auto_reply.send_draft(
+        session, account.tenant_id, request_id, draft.id, lambda acct: mailbox
+    )
+    assert sent == "sent"
+    read = service.get_request(session, account.tenant_id, request_id)
+    assert read.status == statuses.NEEDS_REVIEW
+
+
+def test_two_vehicles_with_two_free_spaces_are_both_held(account, session, make_message) -> None:
+    _spaces(session, account.tenant_id)
+    _rates(session, account.tenant_id)
+    request_id = _request(session, account, make_message, extracted=_two_cars())
+    draft = _draft(session, account, request_id, {"body": HOLD_DRAFT})
+    assert draft.instruction == replies.CONFIRM_HOLD
+    assert "**VND 1,320,000 per month**" in draft.body
+    assert "collect your parking cards after" in draft.body
+    assert len(parking.get_request_holds(session, account.tenant_id, request_id)) == 2
+
+
+def _car_limit(session: Session, request_id: uuid.UUID, limit: int) -> None:
+    request = session.get(Request, request_id)
+    session.get(Company, request.company_id).car_space_limit = limit
+    session.commit()
+
+
+@pytest.mark.parametrize(("limit", "held"), [(1, 0), (2, 2)])
+def test_the_lease_limit_decides_the_hold_with_spaces_free(
+    account, session, make_message, limit, held
+) -> None:
+    # Two cars and four free spaces: only the company's remaining slots differ.
+    _spaces(session, account.tenant_id, 4)
+    _rates(session, account.tenant_id)
+    request_id = _request(session, account, make_message, extracted=_two_cars())
+    _car_limit(session, request_id, limit)
+    draft = _draft(session, account, request_id, {"body": HOLD_DRAFT})
+    assert draft.instruction == (replies.CONFIRM_HOLD if held else replies.CONFIRM_PRICE)
+    assert "**VND 1,320,000 per month**" in draft.body
+    assert ("collect" in draft.body) == bool(held)
+    assert len(parking.get_request_holds(session, account.tenant_id, request_id)) == held
+
+
+def test_slots_held_for_another_request_of_the_company_count(
+    account, session, make_message
+) -> None:
+    _spaces(session, account.tenant_id, 4)
+    _rates(session, account.tenant_id)
+    first = _request(session, account, make_message)
+    _car_limit(session, first, 2)
+    assert _draft(session, account, first, {"body": HOLD_DRAFT}).instruction == replies.CONFIRM_HOLD
+    # One of the two slots is held for the first request, so two more cars do not fit.
+    second = _request(session, account, make_message, extracted=_two_cars())
+    assert second != first
+    draft = _draft(session, account, second, {"body": HOLD_DRAFT})
+    assert draft.instruction == replies.CONFIRM_PRICE
+    assert "collect" not in draft.body
+    assert parking.get_request_holds(session, account.tenant_id, second) == []
+
+
+def test_the_price_without_a_hold_in_vietnamese_has_no_card_time() -> None:
+    plan = _plan([("scooter", 2)])
+    text = holds.details(holds.HoldPlan(plan.wanted, plan.start, plan.prices), "vi")
+    assert "đang được nhân viên BeBee xem xét." in text and "/tháng**" in text
+    assert "thẻ" not in text
 
 
 def test_missing_details_are_asked_and_nothing_is_held(account, session, make_message) -> None:
@@ -417,17 +517,53 @@ def test_mock_reads_confirm_and_decline() -> None:
     assert answer("How much is a scooter?") == "unclear"
 
 
-# No reminder and no release
+# The end of a hold staff did not approve (DC-100)
 
 
-def test_no_reminder_and_the_hold_never_ends(account, session, make_message, mailbox) -> None:
+def test_a_hold_lasts_two_working_days() -> None:
+    # Friday 15:00: the end is Tuesday 15:00, the staff reminder Monday 15:00.
+    times = service.hold_times(_vn(2026, 12, 4, 15, 0))
+    assert times.reminder_at == _vn(2026, 12, 7, 15, 0)
+    assert times.ends_at == _vn(2026, 12, 8, 15, 0)
+
+
+def _pass(engine, mailbox, now) -> tuple[int, int]:
+    return holds.run_once(engine, lambda a: mailbox, app_base_url="https://app", now=now)
+
+
+def test_staff_are_reminded_once_then_the_spaces_are_released(
+    account, session, engine, make_message, mailbox
+) -> None:
     request_id = _held_request(session, account, make_message, mailbox)
     hold = service.get_request(session, account.tenant_id, request_id).hold
-    later = hold.expires_at + timedelta(days=30)
-    assert holds.remind_tenant(session, account.tenant_id, lambda a: mailbox, now=later) == 0
-    assert parking.expire_holds(session, account.tenant_id, later) == 0
+    session.rollback()
+    minute = timedelta(minutes=1)
+    assert _pass(engine, mailbox, hold.reminder_at - minute) == (0, 0)
+    assert len(mailbox.sent) == 1
+    for _ in range(2):
+        assert _pass(engine, mailbox, hold.reminder_at + minute)[0] == 0
+    assert len(mailbox.sent) == 2
+    assert "is not approved yet" in _body(mailbox.sent[1])
+    for _ in range(2):
+        _pass(engine, mailbox, hold.expires_at + minute)
+    # One notice to staff; nothing more to the customer.
+    assert len(mailbox.sent) == 3
+    assert "within 2 working days" in _body(mailbox.sent[2])
+    assert all(s[2].to == [account.external_id] for s in mailbox.sent[1:])
+    session.expire_all()
     read = service.get_request(session, account.tenant_id, request_id)
-    assert read.hold is not None and read.status == statuses.NEEDS_REVIEW
+    assert read.hold is None and read.status == statuses.NEEDS_REVIEW
+    assert parking.check_availability(session, account.tenant_id, "car", START).free_count == 2
+
+
+def test_a_hold_staff_confirmed_does_not_end(
+    account, session, engine, make_message, mailbox
+) -> None:
+    request_id = _held_request(session, account, make_message, mailbox)
+    holds.confirm(session, account.tenant_id, request_id, actor="staff")
+    assert _pass(engine, mailbox, datetime.now(UTC) + timedelta(days=30)) == (0, 0)
+    session.expire_all()
+    assert service.get_request(session, account.tenant_id, request_id).hold is not None
     assert len(mailbox.sent) == 1
 
 

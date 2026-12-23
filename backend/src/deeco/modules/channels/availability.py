@@ -12,9 +12,10 @@ ready (`parking.service.earliest_start_date`), and says so.
 
 The result is a snapshot: approval (US-07) checks again. Availability is decided in
 Parking's code only; the AI never states it. `AvailabilityChecked` is raised after commit.
-Vehicles beyond the free spaces of their type join its waitlist (US-08) in the same
-transaction, one entry per vehicle (`request_waitlist.sync`, DC-81), and `WaitlistJoined`
-follows; an entry whose vehicle the request no longer asks for leaves the queue.
+Vehicles beyond the free spaces of their type no longer join its waitlist (US-08) by
+themselves (`AUTO_JOIN_WAITLIST`, DC-100). A request's existing entries are kept in step in the
+same transaction (`request_waitlist.sync`, DC-81): an entry whose vehicle the request no longer
+asks for leaves the queue.
 """
 
 import logging
@@ -40,6 +41,9 @@ logger = logging.getLogger("deeco.channels.availability")
 
 SYSTEM_ACTOR = service.SYSTEM_ACTOR
 CHECKED_TYPE = "new_space"
+# DC-100: BeBee is removing the waiting list, so a request with no space no longer joins it by
+# itself. Entries already in the queue stay in step with their request until it is removed.
+AUTO_JOIN_WAITLIST = False
 
 
 def check_request(
@@ -214,7 +218,7 @@ def waitlist_for_draft(
         return None
     tenant_id = request.tenant_id
     queued = request_waitlist.active(request_waitlist.entries(session, tenant_id, request.id))
-    if not queued and join:
+    if not queued and join and AUTO_JOIN_WAITLIST:
         start, _ = _start_date(extracted, parking.tenant_today())
         free = {vehicle_type: free for vehicle_type, _, free, _ in found}
         if _sync_waitlist(session, request, extracted, free, start, SYSTEM_ACTOR) is None:
@@ -261,6 +265,7 @@ def _sync_waitlist(
         start=start,
         actor=actor,
         reason="check",
+        join=AUTO_JOIN_WAITLIST,
     )
 
 

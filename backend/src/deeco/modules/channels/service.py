@@ -6,6 +6,7 @@ The poller and other modules call these; they never query Channels tables.
 
 import uuid
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
 from sqlalchemy import and_, exists, func, or_, select
@@ -1323,12 +1324,40 @@ def customer_withdrew(request: Request, extracted: Extracted | None, *, held: bo
     return held and request.hold_answer == "decline"
 
 
-# US-24: spaces held until the customer confirms. Working hours, Vietnam time.
-HOLD_WORKING_HOURS = 8
+# DC-100: spaces are held for staff to approve for 2 working days (8 working hours each,
+# Vietnam time) from the reply; staff get one reminder after the first.
+HOLD_WORKING_HOURS = 16
+HOLD_STAFF_REMINDER_WORKING_HOURS = 8
 # DC-41 (one reply): the card is ready at the staff room this many working hours after the
 # reply that tells the customer.
 CARD_READY_WORKING_HOURS = 3
+# Holds placed before DC-41, still waiting for the customer: their reminder before the end.
 HOLD_REMINDER_WORKING_HOURS = 4
+
+
+@dataclass(frozen=True)
+class HoldTimes:
+    """When a hold code confirmed itself (DC-41, DC-100) is ready, reminded and released."""
+
+    card_ready_at: datetime
+    reminder_at: datetime
+    ends_at: datetime
+
+
+def hold_times(held_since: datetime) -> HoldTimes:
+    """Counted from when the spaces were held, so holds from before DC-100 (whose stored end
+    was the card time) end by the same rule."""
+    return HoldTimes(
+        card_ready_at=working_hours.add(held_since, CARD_READY_WORKING_HOURS),
+        reminder_at=working_hours.add(held_since, HOLD_STAFF_REMINDER_WORKING_HOURS),
+        ends_at=working_hours.add(held_since, HOLD_WORKING_HOURS),
+    )
+
+
+def held_by_system(request: Request) -> bool:
+    """Code confirmed the hold when it placed it, not the customer or staff: it ends by
+    itself (DC-100). A hold the customer or staff confirmed waits for staff."""
+    return request.hold_answer == "confirm" and request.hold_answered_by == SYSTEM_ACTOR
 
 
 def request_hold(session: Session, request: Request) -> RequestHoldRead | None:
@@ -1338,10 +1367,18 @@ def request_hold(session: Session, request: Request) -> RequestHoldRead | None:
     if not spaces:
         return None
     expires_at = min(h.expires_at for h in spaces)
+    reminder_at = working_hours.subtract(expires_at, HOLD_REMINDER_WORKING_HOURS)
+    card_ready_at = None
+    since = [h.created_at for h in spaces if h.created_at]
+    if held_by_system(request) and since:
+        times = hold_times(min(since))
+        expires_at, reminder_at = times.ends_at, times.reminder_at
+        card_ready_at = times.card_ready_at
     return RequestHoldRead(
         spaces=spaces,
         expires_at=expires_at,
-        reminder_at=working_hours.subtract(expires_at, HOLD_REMINDER_WORKING_HOURS),
+        reminder_at=reminder_at,
+        card_ready_at=card_ready_at,
         confirmed=all(h.status == "confirmed" for h in spaces),
         answer=request.hold_answer,  # type: ignore[arg-type]
         answered_by=request.hold_answered_by,

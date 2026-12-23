@@ -449,16 +449,19 @@ export type RequestWaitlistEntry = {
 /**
  * US-24 (#70): the spaces held for a request. Approval is blocked until `confirmed`. Times
  * are UTC. DC-41 (one reply): code confirms a new hold itself when it is placed
- * (`answered_by` "system"), so it never ends; `expires_at` is then the time the parking
- * card is ready at the staff room (3 working hours after the reply), not a deadline. Holds
- * from before DC-41 can still wait unconfirmed for the customer's answer.
+ * (`answered_by` "system"). DC-100: that hold is released at `expires_at`, 2 working days
+ * after the reply, when staff have not approved; `card_ready_at` is the card time the
+ * customer was told. Holds from before DC-41 can still wait unconfirmed for the customer's
+ * answer.
  */
 export type RequestHold = {
   spaces: SpaceHold[];
   expires_at: string;
-  /** The friendly reminder to the customer, 4 working hours before the end (unconfirmed
-   * holds from before DC-41 only). */
+  /** The reminder: to staff after 1 working day for a hold confirmed by code (DC-100), to
+   * the customer 4 working hours before the end for an unconfirmed one. */
   reminder_at: string;
+  /** Only for a hold confirmed by code. */
+  card_ready_at: string | null;
   confirmed: boolean;
   answer: "confirm" | "decline" | "unclear" | null;
   /** "system" (confirmed by code when placed, DC-41), "ai", or the staff member who

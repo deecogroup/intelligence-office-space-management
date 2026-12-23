@@ -20,7 +20,7 @@ removed when the first real module replaces them.
   `AUTO_SEND_AI_REPLIES`); approving an allocation or any other change stays with staff.
   Holding spaces (US-24 #70) is also decided by code, not the AI. Since BeBee asked for one
   reply (DC-41), code confirms the hold itself and it waits for staff (no customer
-  confirmation); the allocation is still staff's to approve, and approving sends no email.
+  confirmation) for 2 working days, then code releases the spaces (DC-100); the allocation is still staff's to approve, and approving sends no email.
 - Money and dates are calculated in code, never by the AI. VND amounts are integers.
 - All customer-facing text exists in English and Vietnamese.
 - No secrets in code, logs or prompts. No customer personal data in logs or prompts beyond what

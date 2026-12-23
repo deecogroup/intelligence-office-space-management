@@ -183,8 +183,12 @@ def draft_request(
         if hold_plan is not None:
             instruction = replies.CONFIRM_HOLD
     elif instruction == replies.CONFIRM_HOLD:
-        # Staff redraft a hold email after the hold ended: the plain acknowledgement.
+        # Staff redraft a hold email after the hold ended: the price without the card time.
         instruction = replies.DEFAULT_INSTRUCTION
+    if instruction in (replies.DEFAULT_INSTRUCTION, replies.CONFIRM_PRICE):
+        # DC-100: nothing is held, but the customer always reads the price.
+        hold_plan = holds.quote(session, tenant_id, request, extracted)
+        instruction = replies.CONFIRM_PRICE if hold_plan else replies.DEFAULT_INSTRUCTION
     if (
         automatic
         and instruction not in (*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE)
@@ -194,10 +198,10 @@ def draft_request(
         # nothing is asked, so no second one. Staff read the new email.
         _hand_to_staff(session, request, statuses.REASON_TOLD_BEFORE, keep=True)
         return None
-    if instruction == replies.CONFIRM_HOLD and hold_plan is not None:
+    if hold_plan is not None:
         extra["hold_details"] = holds.details(hold_plan, target)
     # Spaces held for the customer are not checked again.
-    hold_paragraph = "hold_details" in extra or bool(held)
+    hold_paragraph = instruction == replies.CONFIRM_HOLD or bool(held)
     waitlist_position: int | None = None
     if (
         not hold_paragraph
@@ -276,7 +280,7 @@ def draft_request(
         return row
 
     assert result is not None
-    if hold_plan is not None and not held:
+    if instruction == replies.CONFIRM_HOLD and hold_plan is not None and not held:
         try:
             with session.begin_nested():
                 holds.place(session, request, hold_plan, actor=actor)

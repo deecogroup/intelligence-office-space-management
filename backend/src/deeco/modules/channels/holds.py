@@ -4,20 +4,24 @@ When a New space request has every detail it needs, there are free spaces for ev
 and the company's lease has room, code holds one free space per vehicle in Parking
 (`parking.hold_spaces_for_request`) while the automatic reply is drafted (`drafting.py`).
 BeBee asked for as few replies as possible and no confirmation from the customer: the hold
-is confirmed by code at once (`place`), so it never ends by itself and waits for staff to
-approve or close the request. That reply (instruction `confirm_hold`) carries
+is confirmed by code at once (`place`) and waits for staff to approve or close the request,
+for 2 working days (DC-100, `service.hold_times`). After 1 working day staff get a reminder;
+at the end the worker pass releases the spaces and tells staff, the request stays open and
+the customer gets no email (`end_unapproved`). That reply (instruction `confirm_hold`) carries
 `{{hold_details}}`, written here by code: the request is being reviewed by BeBee staff, the
 monthly fee from the billing rate cards (and the first month when it is half), and that the
 customer collects the parking card at the staff room after a time 3 working hours from now
 (`working_hours.py`; the email gives the time only, not the "3 working hours"). Once it is
 sent the request is `needs_review`, with staff. No reminder, release or approval email
-follows.
+goes to the customer.
 
 Holds placed before that change wait for the customer's answer (`read_answer`, `confirm`,
 `release`) and, unconfirmed, still get the reminder and the release email from the worker
 pass (`run_once`) until they end.
 
 No hold when anything is missing or unsure: the request follows the earlier flow (US-05).
+When only the free spaces or the lease room are missing, the reply still gives the price
+(`quote`, instruction `confirm_price`), without the card time (DC-100).
 """
 
 import logging
@@ -25,7 +29,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -42,6 +46,7 @@ from deeco.modules.channels import (
     analysis,
     availability,
     llm,
+    notifications,
     outbound,
     replies,
     service,
@@ -54,6 +59,7 @@ from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import ChannelAccount, OutboundMessage, Request, RequestMessage
 from deeco.modules.channels.replies import ReplyLanguage
 from deeco.modules.channels.schemas import ChannelAccountRead, RequestRead
+from deeco.modules.directory import service as directory
 from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import SpaceHoldRead
 
@@ -66,6 +72,8 @@ HOLD_WORKING_HOURS = service.HOLD_WORKING_HOURS
 # the reply.
 CARD_READY_WORKING_HOURS = service.CARD_READY_WORKING_HOURS
 AI_ANSWERER = "ai"
+# Why a hold ended by itself (DC-100), in the audit and on the hold.
+NOT_APPROVED_REASON = "Not approved within 2 working days."
 
 AdapterFor = Callable[[ChannelAccountRead], ChannelAdapter | None]
 
@@ -76,6 +84,14 @@ def reminder_key(request_id: uuid.UUID, expires_at: datetime) -> str:
 
 def released_key(request_id: uuid.UUID, expires_at: datetime) -> str:
     return f"hold-released:{request_id}:{expires_at.astimezone(UTC):%Y%m%dT%H%M}"
+
+
+def staff_reminder_key(request_id: uuid.UUID, ends_at: datetime) -> str:
+    return f"hold-staff-reminder:{request_id}:{ends_at.astimezone(UTC):%Y%m%dT%H%M%S}"
+
+
+def staff_released_key(request_id: uuid.UUID, ends_at: datetime) -> str:
+    return f"hold-staff-released:{request_id}:{ends_at.astimezone(UTC):%Y%m%dT%H%M%S}"
 
 
 # The plan and the paragraph
@@ -99,8 +115,10 @@ class Price:
 class HoldPlan:
     wanted: list[tuple[str, int]]
     start: date
-    expires_at: datetime
     prices: list[Price]
+    # When the hold ends and when the card is ready; both None when nothing is held (`quote`).
+    expires_at: datetime | None = None
+    card_ready_at: datetime | None = None
 
 
 def plan(
@@ -116,7 +134,39 @@ def plan(
     space request, sender not matched, details missing or unsure, already held or approved,
     not enough free spaces or lease room for every vehicle, or no rate card for the fee.
     `found` is `availability.free_spaces` when the caller has it already. Reads only."""
-    if request.type != HELD_TYPE or request.member_id is None or request.company_id is None:
+    if request.member_id is None or request.company_id is None:
+        return None
+    priced = quote(session, tenant_id, request, extracted)
+    if priced is None:
+        return None
+    assert extracted is not None
+    if parking.get_request_holds(session, tenant_id, request.id):
+        return None
+    if parking.list_request_allocations(session, tenant_id, request.id):
+        return None
+    if found is None:
+        found, _ = availability.free_spaces(session, tenant_id, extracted, request.company_id)
+    for vehicle_type, count, free, use in found:
+        if free < count or (use is not None and use.room < count):
+            logger.info(
+                "no hold: request=%s vehicle_type=%s wanted=%s free=%s lease_room=%s",
+                request.id,
+                vehicle_type,
+                count,
+                free,
+                use.room if use is not None else None,
+            )
+            return None
+    times = service.hold_times(now or datetime.now(UTC))
+    return replace(priced, expires_at=times.ends_at, card_ready_at=times.card_ready_at)
+
+
+def quote(
+    session: Session, tenant_id: uuid.UUID, request: Request, extracted: Extracted | None
+) -> HoldPlan | None:
+    """DC-100: the price of what a New space request asks for, whether or not spaces can be
+    held; None when details are missing or unsure, or there is no rate card. Reads only."""
+    if request.type != HELD_TYPE:
         return None
     if extracted is None or analysis.needs_asking(extracted, request.type):
         return None
@@ -128,23 +178,9 @@ def plan(
     wanted = analysis.requested_vehicles(extracted)
     if not wanted:
         return None
-    if parking.get_request_holds(session, tenant_id, request.id):
-        return None
-    if parking.list_request_allocations(session, tenant_id, request.id):
-        return None
     start = max(start_value.value, parking.tenant_today())
-    if found is None:
-        found, _ = availability.free_spaces(session, tenant_id, extracted, request.company_id)
-    for _type, count, free, use in found:
-        if free < count or (use is not None and use.room < count):
-            return None
     prices = _prices(session, tenant_id, wanted, start)
-    if prices is None:
-        return None
-    # The hold is confirmed when placed, so this end never comes; it is the time the card is
-    # ready, shown on the request.
-    expires_at = working_hours.add(now or datetime.now(UTC), CARD_READY_WORKING_HOURS)
-    return HoldPlan(wanted=wanted, start=start, expires_at=expires_at, prices=prices)
+    return HoldPlan(wanted=wanted, start=start, prices=prices) if prices is not None else None
 
 
 def plan_from_held(
@@ -159,8 +195,13 @@ def plan_from_held(
     prices = _prices(session, tenant_id, wanted, start)
     if prices is None:
         return None
+    times = service.hold_times(_held_since(held))
     return HoldPlan(
-        wanted=wanted, start=start, expires_at=min(h.expires_at for h in held), prices=prices
+        wanted=wanted,
+        start=start,
+        prices=prices,
+        expires_at=times.ends_at,
+        card_ready_at=times.card_ready_at,
     )
 
 
@@ -177,7 +218,7 @@ def _prices(
         monthly = rates.get((vehicle_type, "full_month"))
         first = monthly if basis == "full" else rates.get((vehicle_type, "half_month"))
         if monthly is None or first is None:
-            logger.info("no hold: rate card missing vehicle_type=%s basis=%s", vehicle_type, basis)
+            logger.info("no price: rate card missing vehicle_type=%s basis=%s", vehicle_type, basis)
             return None
         _, monthly_vat, _ = billing.calculate_line(Decimal(monthly))
         _, first_vat, _ = billing.calculate_line(Decimal(first))
@@ -199,14 +240,15 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
     """`{{hold_details}}`: every word and value written by code, in the reply language.
 
     DC-41 (one reply): the request is with BeBee staff, the price, and when to collect the
-    card at the staff room (`hold.expires_at`, 3 working hours after the reply; the text
-    gives the time only). No confirmation is asked for. DC-71: one point per paragraph, the
+    card at the staff room (`hold.card_ready_at`, 3 working hours after the reply; the text
+    gives the time only; left out when no space is held, DC-100). No confirmation is
+    asked for. DC-71: one point per paragraph, the
     totals, the first month and the card time in bold (`rich_text`), "space" or "spaces"
     by how many."""
     vnd = replies.format_vnd
     spaces = replies.spaces_text(hold.wanted, language)
     start = replies.format_date(hold.start)
-    ready = working_hours.format_local(hold.expires_at, language)
+    ready = working_hours.format_local(hold.card_ready_at, language) if hold.card_ready_at else None
     several = sum(count for _, count in hold.wanted) > 1
     paragraphs: list[str] = []
     if language == "vi":
@@ -231,9 +273,10 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
                     f"**{vnd(p.first + p.first_vat, 'vi')}**"
                 )
             paragraphs.append("\n".join(firsts))
-        paragraphs.append(
-            "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau **" + ready + "**."
-        )
+        if ready:
+            paragraphs.append(
+                f"Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau **{ready}**."
+            )
     else:
         paragraphs.append(
             f"Your request for **{spaces}** from {start} is now being reviewed by BeBee staff."
@@ -258,10 +301,11 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
                     f"**{vnd(p.first + p.first_vat, 'en')}**"
                 )
             paragraphs.append("\n".join(firsts))
-        cards = "parking cards" if several else "parking card"
-        paragraphs.append(
-            f"Please come to the BeBee staff room to collect your {cards} after **{ready}**."
-        )
+        if ready:
+            cards = "parking cards" if several else "parking card"
+            paragraphs.append(
+                f"Please come to the BeBee staff room to collect your {cards} after **{ready}**."
+            )
     return "\n\n".join(paragraphs)
 
 
@@ -269,10 +313,10 @@ def place(
     session: Session, request: Request, hold: HoldPlan, *, actor: str = SYSTEM_ACTOR
 ) -> list[SpaceHoldRead]:
     """Hold the spaces in Parking, confirmed at once (DC-41: the customer is not asked to
-    confirm, so the hold waits for staff and never ends by itself). Flushes; the caller
+    confirm); it waits for staff until `hold.expires_at` (`end_unapproved`). Flushes; the caller
     commits with the draft. Raises `BusinessRuleError` when Parking can no longer hold
     them."""
-    assert request.company_id is not None
+    assert request.company_id is not None and hold.expires_at is not None
     held = parking.hold_spaces_for_request(
         session,
         request.tenant_id,
@@ -426,7 +470,111 @@ def _store_answer(
     )
 
 
-# Reminder and release
+# The end of a hold staff did not approve (DC-100)
+
+
+def end_unapproved(
+    session: Session,
+    tenant_id: uuid.UUID,
+    adapter_for: AdapterFor,
+    *,
+    app_base_url: str | None = None,
+    now: datetime | None = None,
+) -> tuple[int, int]:
+    """For each hold code confirmed itself and staff have not approved: one reminder to staff
+    after 1 working day, and after 2 the spaces are released and staff are told once. The
+    request stays open and the customer gets no email. A hold the customer or staff
+    confirmed is left alone. Returns (released, reminders due). Commits."""
+    now = now or datetime.now(UTC)
+    released = reminded = 0
+    for request_id in _active_by_request(session, tenant_id):
+        request = _request(session, tenant_id, request_id, lock=True)
+        # Read again under the lock: staff may have approved or released meanwhile.
+        held = parking.get_request_holds(session, tenant_id, request_id)
+        if not held or not service.held_by_system(request):
+            session.rollback()
+            continue
+        times = service.hold_times(_held_since(held))
+        if now < times.reminder_at:
+            session.rollback()
+            continue
+        over = now >= times.ends_at
+        subject, body = _staff_email(session, request, held, times.ends_at, over, app_base_url)
+        if over:
+            parking.release_request_holds(
+                session, tenant_id, request_id, NOT_APPROVED_REASON, SYSTEM_ACTOR
+            )
+            audit.record(
+                tenant_id=tenant_id,
+                actor=SYSTEM_ACTOR,
+                action="release_held_spaces",
+                entity="request",
+                entity_id=request_id,
+                changes={"reason": NOT_APPROVED_REASON},
+            )
+            released += 1
+        else:
+            reminded += 1
+        # `notify` commits its new row together with the release above, so the notice is never
+        # lost: a send that fails is tried again by the staff notification pass.
+        key = staff_released_key if over else staff_reminder_key
+        notifications.notify(
+            session,
+            tenant_id,
+            adapter_for,
+            event_type=notifications.HOLD_RELEASED if over else notifications.HOLD_WAITING,
+            request_id=request_id,
+            key=key(request_id, times.ends_at),
+            subject=subject,
+            body=body,
+        )
+        if over:
+            logger.info("hold released request=%s reason=not_approved", request_id)
+    session.rollback()
+    return released, reminded
+
+
+def _staff_email(
+    session: Session,
+    request: Request,
+    held: list[SpaceHoldRead],
+    ends_at: datetime,
+    over: bool,
+    app_base_url: str | None,
+) -> tuple[str, str]:
+    """English (internal): request number, company, what is held, the end, a link."""
+    number = request.request_number
+    company = (
+        directory.get_company(session, request.tenant_id, request.company_id)
+        if request.company_id
+        else None
+    )
+    who = f"request #{number} ({company.name if company else 'Unknown company'})"
+    spaces = replies.spaces_text(_counts(held), "en")
+    if over:
+        subject = f"Request #{number}: the held parking spaces were released"
+        lines = [
+            f"Nobody approved {who} within 2 working days, so {spaces} held for it can be "
+            "given to others again.",
+            "",
+            "The request is still open and the customer was not told. They were invited to "
+            "collect a parking card, so please approve the request if a space is still free, "
+            "or write to them.",
+        ]
+    else:
+        until = working_hours.format_local(ends_at, "en")
+        subject = f"Request #{number}: held parking spaces are waiting for approval"
+        lines = [
+            f"BeBee is holding {spaces} for {who}, and it is not approved yet.",
+            "",
+            f"Please approve or close it before {until}. After that the hold is released.",
+        ]
+    if app_base_url:
+        lines += ["", f"Open the request: {app_base_url.rstrip('/')}/requests?request={request.id}"]
+    return subject, "\n".join(lines)
+
+
+# Reminder and release of holds from before DC-41
 
 
 def remind_tenant(
@@ -507,11 +655,15 @@ def notify_released(
 
 
 def run_once(
-    engine: Engine, adapter_for: AdapterFor, *, now: datetime | None = None
+    engine: Engine,
+    adapter_for: AdapterFor,
+    *,
+    app_base_url: str | None = None,
+    now: datetime | None = None,
 ) -> tuple[int, int]:
-    """One pass for every tenant with a mailbox client: expire the holds past their end
-    (Parking; the release email follows through `register`), then send due reminders.
-    Returns (expired, reminded)."""
+    """One pass for every tenant with a mailbox client: end the holds staff did not approve
+    in time (DC-100), expire the unconfirmed holds past their end (Parking; the release
+    email follows through `register`), then send due reminders. Returns (ended, reminded)."""
     now = now or datetime.now(UTC)
     with Session(engine) as session:
         accounts = service.list_active_channel_accounts(session)
@@ -521,6 +673,13 @@ def run_once(
         if account.tenant_id in seen or adapter_for(account) is None:
             continue
         seen.add(account.tenant_id)
+        with Session(engine) as session:
+            set_tenant(session, account.tenant_id)
+            ended, due = end_unapproved(
+                session, account.tenant_id, adapter_for, app_base_url=app_base_url, now=now
+            )
+            expired += ended
+            reminded += due
         with Session(engine) as session:
             set_tenant(session, account.tenant_id)
             expired += parking.expire_holds(session, account.tenant_id, now)
@@ -539,7 +698,7 @@ def run_worker(
     """A pass every `reminder_check_interval_seconds` until `stop` is set (until #21)."""
     while not stop.is_set():
         try:
-            run_once(engine, adapter_for)
+            run_once(engine, adapter_for, app_base_url=settings.app_base_url)
         except Exception as exc:
             logger.warning("hold pass failed error=%s", type(exc).__name__)
         stop.wait(settings.reminder_check_interval_seconds)
@@ -622,6 +781,11 @@ def _recently_expired(session: Session, tenant_id: uuid.UUID, now: datetime) -> 
             picked.setdefault((hold.request_id, hold.expires_at), hold.id)
     session.rollback()
     return list(picked.values())
+
+
+def _held_since(held: list[SpaceHoldRead]) -> datetime:
+    since = [h.created_at for h in held if h.created_at]
+    return min(since) if since else datetime.now(UTC)
 
 
 def _counts(holds: list[SpaceHoldRead]) -> list[tuple[str, int]]:

@@ -9,10 +9,10 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 
 BeBee asked for as few emails to the customer as possible, ideally one, and no confirmation
 from the customer. The customer gets one automatic reply that either asks for missing
-details or confirms the request: staff are reviewing it; for New space with free spaces
-(`holds.py`) also the price and when to collect the card at the staff room (3 working hours
+details or confirms the request: staff are reviewing it; for New space also the price, and
+with free spaces and lease room for every vehicle (`holds.py`) when to collect the card at the staff room (3 working hours
 after the reply, `service.CARD_READY_WORKING_HOURS`; the email gives the time only). Code holds the spaces and confirms the
-hold itself, so it never ends and approval is never blocked. After that confirmation a new
+hold itself, so approval is never blocked. After that confirmation a new
 customer email gets no automatic reply (`drafting._told_before`, reason
 `customer_told_before`; an ask still goes out). The reply has no free-space paragraph and no
 waitlist place; the fixed waitlist email is not sent (staff still get their notice).
@@ -24,6 +24,17 @@ Still sent: staff's own replies (`POST /requests/{id}/reply`), refusals and ques
 review page, the waitlist offer (`offers.py`), "Close as withdrawn" (`withdrawal.py`) and
 Billing's fee-dispute holding reply (`assignment.py`, US-15). Where a paragraph below says
 otherwise, this section wins.
+
+DC-100 (23 Dec 2026):
+- The price never depends on the hold. When no space can be held, the draft is `confirm_price`
+  (`holds.quote`): the same paragraph without the card time. No price without a rate card.
+- A hold code confirmed (`service.held_by_system`) lasts 2 working days from when it was placed
+  (`service.hold_times`). The worker pass (`holds.end_unapproved`) reminds staff once after 1
+  working day, then releases the spaces (status `released`) and tells staff once. The request
+  stays open and the customer gets no email. A hold the customer or staff confirmed does not end.
+- The waiting list is being removed: requests no longer join it by themselves
+  (`availability.AUTO_JOIN_WAITLIST`, off). Existing entries, staff's own joins and vehicles left
+  for later at approval still work until then.
 
 ## Owns
 

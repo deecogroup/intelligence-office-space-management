@@ -33,6 +33,9 @@ from deeco.modules.parking.schemas import VehicleType
 from .test_offers import free_a_space, waiting_customer
 from .test_waitlist import SETTINGS, sent
 
+# The queue as it works until the waiting list is removed (DC-100: off by default).
+pytestmark = pytest.mark.usefixtures("auto_join_waitlist")
+
 
 @pytest.fixture
 def mailbox() -> FakeMailbox:
