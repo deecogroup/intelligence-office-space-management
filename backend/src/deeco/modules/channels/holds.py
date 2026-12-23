@@ -9,8 +9,9 @@ approve or close the request. That reply (instruction `confirm_hold`) carries
 `{{hold_details}}`, written here by code: the request is being reviewed by BeBee staff, the
 monthly fee from the billing rate cards (and the first month when it is half), and that the
 customer collects the parking card at the staff room after a time 3 working hours from now
-(`working_hours.py`). Once it is sent the request is `needs_review`, with staff. No
-reminder, release or approval email follows.
+(`working_hours.py`; the email gives the time only, not the "3 working hours"). Once it is
+sent the request is `needs_review`, with staff. No reminder, release or approval email
+follows.
 
 Holds placed before that change wait for the customer's answer (`read_answer`, `confirm`,
 `release`) and, unconfirmed, still get the reminder and the release email from the worker
@@ -198,9 +199,10 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
     """`{{hold_details}}`: every word and value written by code, in the reply language.
 
     DC-41 (one reply): the request is with BeBee staff, the price, and when to collect the
-    card at the staff room (`hold.expires_at`, 3 working hours after the reply). No
-    confirmation is asked for. DC-71: one point per paragraph, the totals, the first month
-    and the card time in bold (`rich_text`), "space" or "spaces" by how many."""
+    card at the staff room (`hold.expires_at`, 3 working hours after the reply; the text
+    gives the time only). No confirmation is asked for. DC-71: one point per paragraph, the
+    totals, the first month and the card time in bold (`rich_text`), "space" or "spaces"
+    by how many."""
     vnd = replies.format_vnd
     spaces = replies.spaces_text(hold.wanted, language)
     start = replies.format_date(hold.start)
@@ -230,9 +232,7 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
                 )
             paragraphs.append("\n".join(firsts))
         paragraphs.append(
-            "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau **"
-            + ready
-            + "** (3 giờ làm việc kể từ thời điểm này)."
+            "Kính mời Quý khách đến phòng nhân viên BeBee để nhận thẻ gửi xe sau **" + ready + "**."
         )
     else:
         paragraphs.append(
@@ -260,8 +260,7 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
             paragraphs.append("\n".join(firsts))
         cards = "parking cards" if several else "parking card"
         paragraphs.append(
-            f"Please come to the BeBee staff room to collect your {cards} after **{ready}** "
-            "(3 working hours from now)."
+            f"Please come to the BeBee staff room to collect your {cards} after **{ready}**."
         )
     return "\n\n".join(paragraphs)
 
