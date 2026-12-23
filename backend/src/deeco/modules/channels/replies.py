@@ -634,6 +634,23 @@ def spaces_asked(extracted: Extracted | None) -> str:
     return "one" if total == 1 else "several"
 
 
+def details_summary(request_type: str, extracted: Extracted | None) -> str:
+    """The summary the reply is written from when the details came from attached files
+    (US-32): what the request asks for, as an email giving them in its text is summed up.
+    The email itself only points at the file ("see the attached list"), and a summary of
+    that made the reply talk about the file instead of the request."""
+    counts = analysis.requested_vehicles(extracted)
+    text = f"{type_label(request_type)} request"
+    if request_type == "new_space":
+        # BeBee's spaces are rented by the month ("hàng tháng"), as text emails ask.
+        text += " for monthly parking"
+    if counts:
+        text += f" for {vehicles_text(counts, 'en')}"
+    if extracted is not None and extracted.start_date is not None:
+        text += ", with the start date"
+    return f"{text}."
+
+
 def view_for(
     request_type: str, summary_en: str | None, extracted: Extracted | None, facts: dict[str, str]
 ) -> ReplyView:

@@ -422,6 +422,27 @@ def test_rows_go_in_the_details_when_labelled_and_the_draft_follows(
     assert read.ai_pending is None
 
 
+def test_the_reply_is_written_from_the_files_details_not_the_emails_summary(
+    account, session, make_message, engine, mailbox, wired
+) -> None:
+    # The email only points at the list; its summary says so. The reply must read as it
+    # does for an email giving the vehicles in its text.
+    wired.items += [analysed()]
+    _email_with_list(session, account, make_message, engine, mailbox)
+    [call] = [c for c in wired.calls if called_tool(c) == "write_reply"]
+    sent = call["messages"][0]["content"]
+    assert "attached" not in sent
+    assert (
+        "summary: New space request for monthly parking for [number] car and [number] scooter"
+        in sent
+    )
+    assert "with the start date" in sent
+
+
+def test_details_summary_names_the_vehicles() -> None:
+    assert replies.details_summary("new_space", None) == "New space request for monthly parking."
+
+
 def test_rows_read_after_labelling_go_in_and_the_draft_follows(
     account, session, make_message, engine, mailbox
 ) -> None:
@@ -589,3 +610,47 @@ def test_only_rows_in_the_details_from_the_answered_email_are_asked_about(
     # The rows are flagged on the file's email only.
     other = uuid.uuid4()
     assert attachment_files.flagged_rows(session, account.tenant_id, other) == []
+
+
+def _car_list() -> bytes:
+    """The monthly list with one car, starting after the hold tests' start date."""
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["STT", "Chủ xe", "Số xe", "Loại nhãn hiệu xe", "Xe 04 bánh", "Ngày bắt đầu"])
+    sheet.append([1, "Nguyễn Văn An", "51K-123.45", "Toyota Vios", "x", datetime(2027, 1, 4)])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
+def test_a_file_request_gets_the_price_and_the_card_like_a_text_request(
+    account, session, make_message, engine, mailbox
+) -> None:
+    # DC-41's one reply: with free spaces and a rate card, code holds the space and the
+    # reply tells the price and when to collect the card, whether the details came in the
+    # email's text or in a file.
+    from tests.modules.channels.test_holds import _rates, _spaces
+
+    _spaces(session, account.tenant_id)
+    _rates(session, account.tenant_id)
+    settings = SETTINGS.model_copy(update={"auto_send_ai_replies": True})
+    transport = Answers(analysed())
+    stops = [
+        attachments.register(engine, lambda acct: mailbox, settings, transport=transport),
+        labelling.register(engine, settings, transport=transport),
+        drafting.register(engine, settings, transport=transport),
+    ]
+    try:
+        message = make_message(body_text=EMAIL, attachments=files(("list.xlsx", XLSX)))
+        mailbox.files[(message.external_message_id, "att-0")] = _car_list()
+        result = service.ingest(session, account, message)
+    finally:
+        for stop in stops:
+            stop()
+    session.rollback()
+    [draft] = drafts(session, result.request_id)
+    assert draft.instruction == replies.CONFIRM_HOLD
+    read = service.get_request(session, account.tenant_id, result.request_id)
+    assert read.hold is not None and [h.space_number for h in read.hold.spaces] == ["01"]
+    assert "1.320.000" in draft.body
+    assert "để nhận thẻ gửi xe sau **" in draft.body
