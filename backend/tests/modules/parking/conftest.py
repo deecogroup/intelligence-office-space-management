@@ -1,13 +1,36 @@
 import os
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
+import time_machine
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
+
+from deeco.modules.parking.service import TENANT_TIME_ZONE
+
+LOADED_ON = datetime.now(TENANT_TIME_ZONE).date()
+
+
+@pytest.fixture(autouse=True)
+def same_date_as_loaded() -> Iterator[None]:
+    """Keep the date the test files were loaded on when the run passes midnight in Vietnam.
+
+    These files read today's date once, when they are loaded; the app reads it on every call.
+    A test that starts after midnight gets a ticking clock set back to the evening before.
+    Only the app clock moves, the database keeps the real time, so this stays out of the
+    modules that compare the two (channels).
+    """
+    now = datetime.now(TENANT_TIME_ZONE)
+    if now.date() == LOADED_ON:
+        yield
+        return
+    with time_machine.travel(now - timedelta(hours=now.hour + 2), tick=True):
+        yield
 
 
 @pytest.fixture
