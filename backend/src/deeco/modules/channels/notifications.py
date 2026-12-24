@@ -8,6 +8,8 @@ app for it. One email per event:
   the stall and its reason, the AI summary (customer's language, with the English line) and
   a link. The key is per request, so once the stall is fixed nothing more is sent.
 - **waitlist joined**: written by `waitlist.py` (US-08), sent through `notify`.
+- **hold waiting / hold released**: spaces held for a request nobody approved (`holds.py`,
+  DC-100), sent through `notify`.
 
 An ordinary new request and a customer's follow-up send no email (DC-57): they crowded the
 mailbox, and the Service requests page shows them as they arrive. Rows of the old kinds
@@ -73,6 +75,9 @@ OFFER_READY = "offer_ready"
 OFFER_ENDED = "offer_ended"
 # US-15: a request assigned to a group (accounting) emails that group, not the staff list.
 ASSIGNED = "assigned"
+# DC-100: spaces held for a request nobody approved: after 1 working day, and once released.
+HOLD_WAITING = "hold_waiting"
+HOLD_RELEASED = "hold_released"
 EVENT_TYPES = (
     NEW_REQUEST,
     FOLLOW_UP,
@@ -81,6 +86,8 @@ EVENT_TYPES = (
     OFFER_READY,
     OFFER_ENDED,
     ASSIGNED,
+    HOLD_WAITING,
+    HOLD_RELEASED,
 )
 # Events whose recipients are fixed when the email is written (`notify(to=...)`).
 FIXED_RECIPIENTS = (ASSIGNED,)

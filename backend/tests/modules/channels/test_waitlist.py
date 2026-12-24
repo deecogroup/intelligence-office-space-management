@@ -66,6 +66,10 @@ def scooter(**fields) -> dict:
     return analysed(**{**base, **fields})
 
 
+# The queue as it works until the waiting list is removed (DC-100: off by default).
+pytestmark = pytest.mark.usefixtures("auto_join_waitlist")
+
+
 @pytest.fixture
 def mailbox() -> FakeMailbox:
     return FakeMailbox()

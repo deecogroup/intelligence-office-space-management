@@ -247,11 +247,11 @@ PLACEHOLDERS: dict[str, str] = {
     ),
     # US-05: made by code (`availability_sentence`), whether BeBee has free spaces.
     "free_spaces": "whether BeBee has free spaces for the vehicles asked for, a paragraph",
-    # US-24: made by code (`holds.details`): the spaces BeBee holds, the price, until when,
-    # and that the customer must reply to confirm or the spaces are released.
+    # US-24, DC-100: made by code (`holds.details`): staff are reviewing the request, the
+    # price and, when spaces are held, when to collect the card; else the lease spaces left.
     "hold_details": (
-        "the spaces BeBee holds for the customer, the monthly price, until when, and that "
-        "they must reply to confirm or the spaces are released, a paragraph"
+        "that BeBee staff are reviewing the request, the monthly price and, only when the "
+        "task says so, when to collect the parking card, a few paragraphs"
     ),
     # Filled by the stories that decide them (US-07, US-13); listed here so the format is
     # fixed in one place.
@@ -546,6 +546,17 @@ INSTRUCTIONS["confirm_hold"] = (
     "parking card, so do not repeat any of it yourself. Ask for nothing, do not ask the "
     "customer to reply or confirm, and do not promise, approve or refuse anything beyond it."
 )
+# DC-100: every detail is in but no spaces could be held (not enough free, or no lease room):
+# the same price, with no invitation to collect a card.
+INSTRUCTIONS["confirm_price"] = (
+    "Thank the customer and confirm in one sentence what they asked for. Put "
+    "{{hold_details}} on its own lines, exactly once, right after that sentence; it already "
+    "says that BeBee staff are reviewing the request, the price and any limit on the company's "
+    "spaces, so do not repeat any of it yourself. Do not say whether a space is free or "
+    "held, and do not mention a parking card. Ask for nothing, do not ask the customer to "
+    "reply or confirm, do not say that BeBee will write again, and do not promise, approve or "
+    "refuse anything."
+)
 # US-24: the customer confirmed the spaces held for them. Not chosen since DC-41 (no
 # confirmation is asked for); kept so drafts written with it can be written again.
 INSTRUCTIONS["hold_confirmed"] = (
@@ -555,6 +566,7 @@ INSTRUCTIONS["hold_confirmed"] = (
 )
 DEFAULT_INSTRUCTION = "acknowledge"
 CONFIRM_HOLD = "confirm_hold"
+CONFIRM_PRICE = "confirm_price"
 HOLD_CONFIRMED = "hold_confirmed"
 ASK_MISSING_DETAILS = "ask_missing_details"
 ASK_REMAINING_DETAILS = "ask_remaining_details"
@@ -603,7 +615,7 @@ def task_for(instruction: str, *, free_spaces: bool) -> str:
 def required_placeholders(instruction: str, *, free_spaces: bool = False) -> list[str]:
     """Placeholders the reply must contain for the instruction to be met."""
     required = ["free_spaces"] if free_spaces else []
-    if instruction == CONFIRM_HOLD:
+    if instruction in (CONFIRM_HOLD, CONFIRM_PRICE):
         required.append("hold_details")
     if instruction in ASK_INSTRUCTIONS:
         required.append("missing_details")

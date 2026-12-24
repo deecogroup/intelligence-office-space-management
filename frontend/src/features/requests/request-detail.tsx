@@ -1774,8 +1774,8 @@ function WithdrawnPanel({
 
 /**
  * US-24 (#70): the spaces held for the request. DC-41 (one reply): code confirms a new hold
- * at once, so it waits for staff and never ends by itself; `expires_at` is when the parking
- * card is ready at the staff room. A hold from before DC-41 may still wait for the customer
+ * at once and it waits for staff, for 2 working days (DC-100): then the spaces are released
+ * and staff are told. A hold from before DC-41 may still wait for the customer
  * to confirm: staff can mark a confirmation given another way. Staff can release the spaces
  * either way.
  */
@@ -1864,14 +1864,21 @@ function HoldPanel({
         <li>{spaces}</li>
         {hold.confirmed && bySystem ? (
           <>
+            {hold.card_ready_at && (
+              <li>
+                Card ready at the staff room after{" "}
+                {formatDateTime(hold.card_ready_at)}, as the reply told the
+                customer.
+              </li>
+            )}
             <li>
-              Card ready at the staff room after{" "}
-              {formatDateTime(hold.expires_at)}, as the reply told the
-              customer.
+              Held until {formatDateTime(hold.expires_at)} (2 working days).
+              Approve the allocation before then; approving sends no email.
             </li>
             <li>
-              The hold does not end by itself. Approve the allocation when
-              ready; approving sends no email.
+              Not approved by then: the spaces are released and staff get an
+              email. The customer is not told. Staff are reminded at{" "}
+              {formatDateTime(hold.reminder_at)}.
             </li>
           </>
         ) : hold.confirmed ? (

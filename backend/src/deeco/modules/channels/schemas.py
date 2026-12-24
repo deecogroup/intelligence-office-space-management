@@ -460,12 +460,17 @@ class RequestRead(BaseModel):
 class RequestHoldRead(BaseModel):
     """US-24 (#70): the spaces held for a request. `confirmed`: the customer said yes (read
     by the AI from their reply, or marked by staff), so the hold no longer ends and staff
-    may approve. Times are UTC; the staff app shows them in Vietnam time."""
+    may approve. DC-100: a hold code confirmed itself (`answered_by` `system`) ends at
+    `expires_at`, 2 working days after the reply. Times are UTC; the staff app shows them in
+    Vietnam time."""
 
     spaces: list[SpaceHoldRead]
     expires_at: datetime
-    # When the friendly reminder goes out (4 working hours before the end), if unconfirmed.
+    # When the reminder goes out: to staff for a hold code confirmed (DC-100, after 1 working
+    # day), to the customer for an unconfirmed one (4 working hours before the end).
     reminder_at: datetime
+    # When the customer was told the card is ready; only for a hold code confirmed itself.
+    card_ready_at: datetime | None = None
     confirmed: bool
     answer: Literal["confirm", "decline", "unclear"] | None = None
     # `ai`, or the staff member who marked the answer.

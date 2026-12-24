@@ -22,6 +22,9 @@ from .conftest import CUSTOMER, MAILBOX
 from .test_availability import ACK
 from .test_waitlist import SETTINGS, email, ingest, scooter, sent
 
+# The queue as it works until the waiting list is removed (DC-100: off by default).
+pytestmark = pytest.mark.usefixtures("auto_join_waitlist")
+
 
 @pytest.fixture
 def mailbox() -> FakeMailbox:
