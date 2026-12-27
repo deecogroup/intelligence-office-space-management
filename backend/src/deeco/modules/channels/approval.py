@@ -1047,7 +1047,8 @@ def _checks(
         add(
             "vehicle",
             "note",
-            f"Plate {to_create.plate} is new: approving adds it to {company} in Ops Hub, for "
+            f"{'Bicycle' if directory.is_bicycle_reference(to_create.plate) else 'Plate'} "
+            f"{to_create.plate} is new: approving adds it to {company} in Ops Hub, for "
             f"{to_create.owner_name or 'its owner'}. Check the vehicle below, or pick another "
             "one.",
         )

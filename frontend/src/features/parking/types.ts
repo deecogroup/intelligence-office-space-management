@@ -1,3 +1,5 @@
+import { isBicycle } from "@/lib/plate";
+
 export type VehicleType = "car" | "scooter";
 
 export type ParkedVehicle = {
@@ -37,6 +39,11 @@ export const VEHICLE_TYPE_NAMES: Record<VehicleType, string> = {
   car: "Car",
   scooter: "Scooter",
 };
+
+/** What the vehicle is: a bicycle takes a scooter space, so its type alone says "Scooter". */
+export function vehicleTypeName(type: VehicleType, plate: string | null | undefined): string {
+  return isBicycle(plate) ? "Bicycle" : VEHICLE_TYPE_NAMES[type];
+}
 
 export const END_REASONS = {
   ended_by_staff: "Ended by staff",

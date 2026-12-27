@@ -235,7 +235,9 @@ def draft_request(
         _hand_to_staff(session, request, statuses.REASON_TOLD_BEFORE, keep=True)
         return None
     if hold_plan is not None:
-        extra["hold_details"] = holds.details(hold_plan, target)
+        extra["hold_details"] = holds.details(
+            hold_plan, target, bicycles=analysis.has_bicycles(extracted)
+        )
     # Spaces held for the customer are not checked again.
     hold_paragraph = instruction == replies.CONFIRM_HOLD or bool(held)
     waitlist_position: int | None = None
@@ -258,6 +260,8 @@ def draft_request(
         if waitlist:
             waitlist_position = waitlist[0][2]
     free_spaces = "free_spaces" in extra
+    if free_spaces and analysis.has_bicycles(extracted):
+        extra["free_spaces"] = f"{replies.BICYCLE_NOTE[target]}\n\n{extra['free_spaces']}"
     facts = replies.facts_for(extracted, target, extra)
     summary_en = request.summary_en
     if attachment_files.used_files(session, tenant_id, request_id):

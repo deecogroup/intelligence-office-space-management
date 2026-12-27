@@ -60,6 +60,7 @@ from deeco.modules.directory.schemas import (
 _PLATE_FORMAT = re.compile(r"^\d{2}[A-Z][A-Z0-9]?\d{4,5}$", re.ASCII)
 # Only separators are removed. Dropping every other character would merge different plates:
 # 29-MĐ1 123.45 and 29-M1 123.45 are two vehicles.
+_BICYCLE_REFERENCE = re.compile(r"^BIKE[0-9A-F]{6}$", re.ASCII)
 _PLATE_SEPARATORS = re.compile(r"[\s._\-\N{HYPHEN}-\N{HORIZONTAL BAR}\N{MINUS SIGN}]")
 
 
@@ -69,8 +70,22 @@ def normalize_plate(plate: str) -> str:
 
 
 def check_plate_format(plate: str) -> bool:
-    """Whether a normalised plate matches the Vietnamese format."""
-    return _PLATE_FORMAT.fullmatch(plate) is not None
+    """Whether a normalised plate matches the Vietnamese format, or is a bicycle's reference
+    (made by code, so there is nothing for staff to confirm)."""
+    return _PLATE_FORMAT.fullmatch(plate) is not None or is_bicycle_reference(plate)
+
+
+def bicycle_reference(seed: str | None = None) -> str:
+    """`BIKE-3F9A2C`: stands in for the plate a bicycle does not have, so cards, waitlist and
+    notices name it like any vehicle. The same `seed` gives the same reference."""
+    key = uuid.uuid5(uuid.NAMESPACE_OID, seed) if seed else uuid.uuid4()
+    return f"BIKE-{key.hex[:6].upper()}"
+
+
+def is_bicycle_reference(plate: str) -> bool:
+    """Whether a plate, however it is typed, is a bicycle's reference: the vehicle is a
+    bicycle. It is saved as a `scooter`: it takes a scooter space at the scooter price."""
+    return _BICYCLE_REFERENCE.fullmatch(normalize_plate(plate)) is not None
 
 
 # Senders that may now be known (#60)
@@ -940,13 +955,16 @@ def _add_vehicle(
 ) -> Vehicle:
     """Flush only: the caller commits."""
     _active_member(session, tenant_id, data.member_id)
-    plate, verified = _checked_plate(data.plate, data.plate_confirmed)
+    plate_raw = bicycle_reference() if data.bicycle else data.plate
+    assert plate_raw is not None  # checked by VehicleCreate
+    plate, verified = _checked_plate(plate_raw, data.plate_confirmed)
+    _check_bicycle_type(plate, data.vehicle_type)
     vehicle = Vehicle(
         tenant_id=tenant_id,
         created_by=actor,
         member_id=data.member_id,
         plate=plate,
-        plate_raw=data.plate,
+        plate_raw=plate_raw,
         plate_verified=verified,
         vehicle_type=data.vehicle_type,
         brand_model=data.brand_model,
@@ -996,6 +1014,9 @@ def update_vehicle(
             raise BusinessRuleError("Plate is missing.")
         fields["plate"], fields["plate_verified"] = _checked_plate(plate_raw, data.plate_confirmed)
         fields["plate_raw"] = plate_raw
+    _check_bicycle_type(
+        fields.get("plate", vehicle.plate), fields.get("vehicle_type") or vehicle.vehicle_type
+    )
     before, after = _apply(vehicle, fields)
     _save_vehicle(session, tenant_id, vehicle.plate)
     if "member_id" in after:
@@ -1406,6 +1427,11 @@ def _checked_plate(raw: str, confirmed: bool) -> tuple[str, bool]:
         )
     # A confirmed unusual plate is kept but stays unverified (spec #23).
     return plate, valid
+
+
+def _check_bicycle_type(plate: str, vehicle_type: str) -> None:
+    if is_bicycle_reference(plate) and vehicle_type != "scooter":
+        raise BusinessRuleError("A bicycle uses a scooter space. For a car, enter its plate.")
 
 
 def _apply(row, fields: dict[str, object]) -> tuple[dict[str, object], dict[str, object]]:

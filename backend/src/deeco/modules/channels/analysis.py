@@ -8,6 +8,7 @@ never taken from the model as facts: a relative date ("ngày mai") is shown as a
 
 import re
 import unicodedata
+import uuid
 from datetime import date, timedelta
 from typing import Literal
 
@@ -39,7 +40,11 @@ TYPE_LABELS: dict[str, dict[str, str]] = {
 }
 
 Language = Literal["vi", "en", "other"]
+# The type of space a vehicle takes. A bicycle takes a scooter space at the scooter price, so
+# its type is `scooter`, with `bicycle` set beside it; only the model's answer and the
+# customer's text tell the two apart (`VehicleKind`).
 VehicleType = Literal["car", "scooter"]
+VehicleKind = Literal["car", "scooter", "bicycle"]
 # In the order of BeBee's monthly parking list template (Danh sách đăng ký đậu xe tháng):
 # vehicle owner (Chủ xe) and their email, plate (Số xe), brand and model (Loại nhãn hiệu xe),
 # car or scooter, start date; then the fields other types need. A question asks in this order.
@@ -106,7 +111,7 @@ class VehicleOutput(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    vehicle_type: VehicleType | None = None
+    vehicle_type: VehicleKind | None = None
     vehicle_owner_text: str | None = None
     # analyze_request.v5: the owner's email, and whether the sender says it is their own.
     owner_email_text: str | None = None
@@ -121,7 +126,7 @@ class VehicleCountOutput(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    vehicle_type: VehicleType
+    vehicle_type: VehicleKind
     count: int
     count_text: str
 
@@ -136,7 +141,7 @@ class AnalyzeOutput(BaseModel):
     summary: str
     summary_en: str
     language: Language
-    vehicle_type: VehicleType | None
+    vehicle_type: VehicleKind | None
     # Defaults keep answers to analyze_request.v1 valid; v2 always sends both.
     vehicle_owner_text: str | None = None
     vehicle_model_text: str | None = None
@@ -167,6 +172,8 @@ class VehicleCount(BaseModel):
     vehicle_type: VehicleType
     count: int
     text: str
+    # How many of `count` are bicycles (only for `scooter`).
+    bicycles: int = 0
 
 
 class PlateValue(BaseModel):
@@ -197,6 +204,7 @@ class Extracted(BaseModel):
     """What the request detail shows, after the checks. Goes into `requests.extracted`."""
 
     vehicle_type: VehicleType | None
+    # A bicycle's `plate` is the reference code gave it (`with_bicycle_references`).
     plate: PlateValue | None
     start_date: DateValue | None
     end_date: DateValue | None
@@ -239,19 +247,22 @@ class Extracted(BaseModel):
     # DC-100: the customer's answer when asked to register only the spaces the company has
     # left under its lease (`remaining.py`). None: not asked, or no clear answer.
     remaining_answer: Literal["accept", "decline"] | None = None
+    # The vehicle (or every one of `vehicles`) is a bicycle: no plate is asked for.
+    bicycle: bool = False
 
 
 class CountCheck(BaseModel):
     """(vehicle type, how many) the request asked for, and what a reply then gave."""
 
-    asked: list[tuple[VehicleType, int]]
-    given: list[tuple[VehicleType, int]]
+    asked: list[tuple[VehicleKind, int]]
+    given: list[tuple[VehicleKind, int]]
 
 
 class VehicleDetails(BaseModel):
     """One vehicle of a request for several, after the checks."""
 
     vehicle_type: VehicleType | None = None
+    bicycle: bool = False
     vehicle_owner: str | None = None
     owner_email: str | None = None
     owner_is_sender: bool = False
@@ -277,6 +288,101 @@ def requested_vehicles(extracted: Extracted | None) -> list[tuple[str, int]]:
     if extracted.vehicle_type:
         return [(extracted.vehicle_type, 1)]
     return []
+
+
+def kind_of(vehicle: "VehicleDetails | Extracted") -> VehicleKind | None:
+    """What the customer calls it: `bicycle`, or else the type of its space."""
+    return "bicycle" if vehicle.bicycle else vehicle.vehicle_type
+
+
+def requested_kinds(extracted: Extracted | None) -> list[tuple[VehicleKind, int]]:
+    """`requested_vehicles` with bicycles apart from scooters, to tell the customer."""
+    if extracted is None:
+        return []
+    if extracted.vehicle_counts:
+        kinds: list[tuple[VehicleKind, int]] = []
+        for c in extracted.vehicle_counts:
+            kinds += [(c.vehicle_type, c.count - c.bicycles), ("bicycle", c.bicycles)]
+        return [(kind, count) for kind, count in kinds if count]
+    if extracted.vehicles:
+        listed = [kind for v in extracted.vehicles if (kind := kind_of(v))]
+        return [(kind, listed.count(kind)) for kind in dict.fromkeys(listed)]
+    single = kind_of(extracted)
+    return [(single, 1)] if single else []
+
+
+def has_bicycles(extracted: Extracted | None) -> bool:
+    return any(kind == "bicycle" for kind, _ in requested_kinds(extracted))
+
+
+# The types whose bicycle is one to register or to move onto a space. For the others (a
+# cancellation, a lost card) it is a vehicle BeBee has already, under its own reference.
+_BICYCLE_REFERENCE_TYPES = ("new_space", "change_vehicle", "adjust_space")
+
+
+def with_bicycle_references(
+    extracted: Extracted, request_id: uuid.UUID, request_type: str | None
+) -> Extracted:
+    """Each bicycle without a reference gets one in place of its plate, so approval, the
+    waitlist and the cards tell the request's bicycles apart as they do plates. Worked out
+    from the request, so reading the email again gives the same ones."""
+    if request_type not in _BICYCLE_REFERENCE_TYPES:
+        return extracted
+    used = {v.plate.normalized for v in vehicle_list(extracted) if v.plate}
+
+    def reference(start: int) -> PlateValue:
+        number = start
+        while True:
+            text = directory_service.bicycle_reference(f"{request_id}:{number}")
+            normalized = directory_service.normalize_plate(text)
+            if normalized not in used:
+                used.add(normalized)
+                return PlateValue(text=text, normalized=normalized, verified=True)
+            number += 1
+
+    if extracted.vehicles:
+        vehicles = [
+            v.model_copy(update={"plate": reference(i)}) if v.bicycle and v.plate is None else v
+            for i, v in enumerate(extracted.vehicles)
+        ]
+        return extracted.model_copy(update={"vehicles": vehicles})
+    if extracted.bicycle and extracted.plate is None:
+        return extracted.model_copy(update={"plate": reference(0)})
+    return extracted
+
+
+def _space_type(kind: VehicleKind | None) -> VehicleType | None:
+    return "scooter" if kind == "bicycle" else kind
+
+
+def _is_reference(plate: PlateValue | None) -> bool:
+    return plate is not None and directory_service.is_bicycle_reference(plate.normalized)
+
+
+def _bicycle_and_plate(
+    kind: VehicleKind | None, plate: PlateValue | None
+) -> tuple[bool, PlateValue | None]:
+    """Whether the email's vehicle is a bicycle, and its plate. A real plate makes it a
+    scooter ("bike" often means a motorbike); anything else given as a bicycle's plate, such
+    as a frame number, is dropped. A bicycle's reference quoted back is a bicycle."""
+    if _is_reference(plate):
+        return (False, None) if kind == "car" else (True, plate)
+    if kind != "bicycle":
+        return False, plate
+    return (False, plate) if plate is not None and plate.verified else (True, None)
+
+
+def _merged_bicycle(
+    earlier: "VehicleDetails | Extracted", latest: "VehicleDetails | Extracted"
+) -> tuple[bool, PlateValue | None]:
+    """Bicycle or not after a reply, and the plate that goes with it: a reply that names the
+    type or gives a real plate decides, and what belonged to the other kind is dropped."""
+    plate = latest.plate or earlier.plate
+    if latest.plate is not None:
+        bicycle = _is_reference(latest.plate)
+    else:
+        bicycle = latest.bicycle if latest.vehicle_type else earlier.bicycle
+    return bicycle, plate if bicycle == _is_reference(plate) else None
 
 
 def untyped_vehicles(extracted: Extracted | None) -> int:
@@ -309,6 +415,7 @@ def for_vehicle(extracted: Extracted | None, index: int) -> Extracted | None:
     return extracted.model_copy(
         update={
             "vehicle_type": vehicle.vehicle_type,
+            "bicycle": vehicle.bicycle,
             "vehicle_owner": vehicle.vehicle_owner,
             "owner_email": vehicle.owner_email,
             "owner_is_sender": vehicle.owner_is_sender,
@@ -408,14 +515,17 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
     )
 
     vehicle_counts = _vehicle_counts(output.vehicle_counts, source_text, not_found)
-    vehicle_type = output.vehicle_type
+    vehicle_type, kind = _space_type(output.vehicle_type), output.vehicle_type
     if vehicle_type is None and len({c.vehicle_type for c in vehicle_counts}) == 1:
         # "2 cars" names the type even if the model left `vehicle_type` empty.
-        vehicle_type = vehicle_counts[0].vehicle_type
+        only = vehicle_counts[0]
+        vehicle_type = only.vehicle_type
+        kind = "bicycle" if only.bicycles == only.count else vehicle_type
+    bicycle, plate = _bicycle_and_plate(kind, plate)
 
     vehicles = [
-        VehicleDetails(
-            vehicle_type=v.vehicle_type,
+        _read_vehicle(
+            v.vehicle_type,
             vehicle_owner=_grounded_text(
                 "vehicle_owner", v.vehicle_owner_text, source_text, not_found
             ),
@@ -434,6 +544,7 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
 
     extracted = Extracted(
         vehicle_type=vehicle_type,
+        bicycle=bicycle,
         vehicle_counts=vehicle_counts,
         vehicle_owner=vehicle_owner,
         vehicle_model=vehicle_model,
@@ -455,6 +566,11 @@ def check(output: AnalyzeOutput, source_text: str, today: date) -> Extracted:
     return _finish(extracted, output.type, today, listed)
 
 
+def _read_vehicle(kind: VehicleKind | None, *, plate: PlateValue | None, **details):
+    bicycle, plate = _bicycle_and_plate(kind, plate)
+    return VehicleDetails(vehicle_type=_space_type(kind), bicycle=bicycle, plate=plate, **details)
+
+
 def for_type(extracted: Extracted, request_type: str) -> Extracted:
     """The same details, with missing fields from the code's table for another type: what
     staff see straight after a relabel, before extraction for the new type has run."""
@@ -472,6 +588,7 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
         # A brand and model belong to their plate: a corrected plate does not keep the
         # earlier one, which may have come from Directory for the old plate (DC-84).
         kept["vehicle_model"] = None
+    kept["bicycle"], kept["plate"] = _merged_bicycle(previous, latest)
     reply_start = latest.start_date
     if reply_start is not None and reply_start.ambiguous and _date_was_asked(previous):
         # Every question about the start date asks for day/month/year (dd/mm/yyyy), so the
@@ -481,6 +598,7 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
     if latest.vehicle_counts and not _has_value(now["vehicle_type"]):
         # New counts replace the earlier type: "2 cars and 1 scooter" after "a car".
         kept["vehicle_type"] = latest.vehicle_type
+        kept["bicycle"] = latest.bicycle
     if latest.vehicles:
         kept["vehicles"] = _merge_vehicles(vehicle_list(previous), latest.vehicles)
     elif previous.vehicles and _any_vehicle_value(_single_vehicle(latest)):
@@ -559,6 +677,8 @@ def _present(extracted: Extracted) -> set[str]:
     present = {f for f in FIELDS if _has_value(found[f])}
     if extracted.owner_is_sender:
         present.update(OWNER_FIELDS)
+    if extracted.bicycle:
+        present.add("plate")
     if extracted.vehicles:
         for f in VEHICLE_FIELDS:
             if all(_vehicle_has(v, f) for v in extracted.vehicles):
@@ -569,7 +689,10 @@ def _present(extracted: Extracted) -> set[str]:
 
 
 def _vehicle_has(vehicle: VehicleDetails, field: str) -> bool:
-    """The vehicle gives the detail; the owner's name and email are given by "for me"."""
+    """The vehicle gives the detail; the owner's name and email are given by "for me", and a
+    bicycle has no plate to give."""
+    if field == "plate" and vehicle.bicycle:
+        return True
     if field in OWNER_FIELDS and vehicle.owner_is_sender:
         return True
     return _has_value(getattr(vehicle, field))
@@ -600,18 +723,29 @@ def _arrange(extracted: Extracted) -> Extracted:
         ]
     if len(types) == 1:
         only = next(iter(types))
+        bicycles = all(c.bicycles == c.count for c in counts) if counts else extracted.bicycle
         listed = [
-            v if v.vehicle_type else v.model_copy(update={"vehicle_type": only}) for v in listed
+            v
+            if v.vehicle_type
+            else v.model_copy(
+                update={"vehicle_type": only, "bicycle": bicycles and v.plate is None}
+            )
+            for v in listed
         ]
     if 2 <= total <= MAX_LISTED_VEHICLES and len(listed) < total:
         for c in counts:
-            have = sum(1 for v in listed if v.vehicle_type == c.vehicle_type)
-            listed += [
-                VehicleDetails(
-                    vehicle_type=c.vehicle_type, owner_is_sender=extracted.owner_is_sender
+            for bicycle, count in ((False, c.count - c.bicycles), (True, c.bicycles)):
+                have = sum(
+                    1 for v in listed if v.vehicle_type == c.vehicle_type and v.bicycle == bicycle
                 )
-                for _ in range(c.count - have)
-            ]
+                listed += [
+                    VehicleDetails(
+                        vehicle_type=c.vehicle_type,
+                        bicycle=bicycle,
+                        owner_is_sender=extracted.owner_is_sender,
+                    )
+                    for _ in range(count - have)
+                ]
         listed = listed[: max(total, len(extracted.vehicles))]
     listed = listed[:MAX_LISTED_VEHICLES]
     if len(listed) < 2:
@@ -622,6 +756,7 @@ def _arrange(extracted: Extracted) -> Extracted:
                 if getattr(extracted, f) is None:
                     update[f] = getattr(listed[0], f)
             update["owner_is_sender"] = extracted.owner_is_sender or listed[0].owner_is_sender
+            update["bicycle"] = extracted.bicycle or listed[0].bicycle
         return extracted.model_copy(update=update)
     kinds = {v.vehicle_type for v in listed}
     return extracted.model_copy(
@@ -633,6 +768,7 @@ def _arrange(extracted: Extracted) -> Extracted:
             "plate": None,
             "vehicle_model": None,
             "vehicle_type": next(iter(kinds)) if len(kinds) == 1 else None,
+            "bicycle": all(v.bicycle for v in listed),
         }
     )
 
@@ -640,6 +776,7 @@ def _arrange(extracted: Extracted) -> Extracted:
 def _single_vehicle(extracted: Extracted) -> VehicleDetails:
     return VehicleDetails(
         vehicle_type=extracted.vehicle_type,
+        bicycle=extracted.bicycle,
         vehicle_owner=extracted.vehicle_owner,
         owner_email=extracted.owner_email,
         owner_is_sender=extracted.owner_is_sender,
@@ -681,11 +818,11 @@ def _count_check(previous: Extracted, latest: Extracted) -> CountCheck | None:
         return previous.count_check
     if previous.count_check is not None:
         return None
-    given = requested_vehicles(latest) if latest.vehicle_counts or latest.vehicles else []
+    given = requested_kinds(latest) if latest.vehicle_counts or latest.vehicles else []
     if not given:
         # One vehicle's details, or vehicles with no type: nothing to compare.
         return None
-    asked = requested_vehicles(previous)
+    asked = requested_kinds(previous)
     if not asked or dict(given) == dict(asked):
         return None
     return CountCheck(asked=asked, given=given)
@@ -694,10 +831,22 @@ def _count_check(previous: Extracted, latest: Extracted) -> CountCheck | None:
 def _merge_counts(earlier: list[VehicleCount], latest: list[VehicleCount]) -> list[VehicleCount]:
     """Per type: the reply's count wins for the types it names, and a type it does not name
     keeps the earlier count. "1 car and 5 motorbikes", then a reply listing the 5 motorbikes
-    only, is still 1 car and 5 motorbikes: the car is asked about, never dropped."""
+    only, is still 1 car and 5 motorbikes: the car is asked about, never dropped. Bicycles
+    and scooters are counted together, but named apart in the same way."""
     named = {c.vehicle_type: c for c in latest}
-    merged = [named.pop(c.vehicle_type, c) for c in earlier]
+    merged = [
+        _merge_count(c, named.pop(c.vehicle_type)) if c.vehicle_type in named else c
+        for c in earlier
+    ]
     return merged + list(named.values())
+
+
+def _merge_count(earlier: VehicleCount, latest: VehicleCount) -> VehicleCount:
+    bicycles = latest.bicycles or earlier.bicycles
+    others = (latest.count - latest.bicycles) or (earlier.count - earlier.bicycles)
+    if bicycles + others == latest.count:
+        return latest
+    return latest.model_copy(update={"count": bicycles + others, "bicycles": bicycles})
 
 
 def _merge_vehicles(
@@ -715,10 +864,8 @@ def _merge_vehicles(
     extra: list[VehicleDetails] = []
 
     def fits(i: int, vehicle: VehicleDetails) -> bool:
-        kind = earlier[i].vehicle_type
-        return i not in used and (
-            kind is None or vehicle.vehicle_type is None or kind == vehicle.vehicle_type
-        )
+        kind, wanted = kind_of(earlier[i]), kind_of(vehicle)
+        return i not in used and (kind is None or wanted is None or kind == wanted)
 
     by_plate = {
         position: i
@@ -754,6 +901,7 @@ def _merge_vehicle(earlier: VehicleDetails | None, latest: VehicleDetails) -> Ve
     }
     if _other_plate(earlier.plate, latest.plate) and latest.vehicle_model is None:
         merged["vehicle_model"] = None
+    merged["bicycle"], merged["plate"] = _merged_bicycle(earlier, latest)
     return VehicleDetails(
         **merged, owner_is_sender=earlier.owner_is_sender or latest.owner_is_sender
     )
@@ -805,9 +953,10 @@ def _vehicle_counts(
     outputs: list[VehicleCountOutput], source_text: str, not_found: list[str]
 ) -> list[VehicleCount]:
     """The counts the email really gives: the words must be in it, a number written in
-    digits must be the count, and one entry per type (the first). Anything else is dropped
-    and `vehicle_counts` noted as not found."""
+    digits must be the count, and one entry per kind (the first). Anything else is dropped
+    and `vehicle_counts` noted as not found. Bicycles are counted with the scooters."""
     counts: list[VehicleCount] = []
+    kinds: set[VehicleKind] = set()
     dropped = False
     for output in outputs:
         text = " ".join(output.count_text.split())
@@ -817,11 +966,29 @@ def _vehicle_counts(
             or not _text_in(text, source_text)
             or not 1 <= output.count <= MAX_VEHICLE_COUNT
             or (digits and [int(d) for d in digits] != [output.count])
-            or any(c.vehicle_type == output.vehicle_type for c in counts)
+            or output.vehicle_type in kinds
         ):
             dropped = True
             continue
-        counts.append(VehicleCount(vehicle_type=output.vehicle_type, count=output.count, text=text))
+        kinds.add(output.vehicle_type)
+        vehicle_type = _space_type(output.vehicle_type)
+        assert vehicle_type is not None
+        bicycles = output.count if output.vehicle_type == "bicycle" else 0
+        at = next((i for i, c in enumerate(counts) if c.vehicle_type == vehicle_type), None)
+        if at is None:
+            counts.append(
+                VehicleCount(
+                    vehicle_type=vehicle_type, count=output.count, text=text, bicycles=bicycles
+                )
+            )
+            continue
+        first = counts[at]
+        counts[at] = VehicleCount(
+            vehicle_type=vehicle_type,
+            count=first.count + output.count,
+            text=f"{first.text}, {text}",
+            bicycles=first.bicycles + bicycles,
+        )
     if dropped:
         not_found.append("vehicle_counts")
     return counts

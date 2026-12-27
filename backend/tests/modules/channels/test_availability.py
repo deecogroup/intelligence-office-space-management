@@ -219,7 +219,7 @@ def test_missing_vehicle_type_asks_for_it_and_runs_no_check(
     assert draft.instruction == "ask_missing_details"
     assert "missing details: vehicle_type" in draft_call(wired)
     # Code writes the list: only the vehicle type is asked for.
-    assert "details:\nVehicle type: Car or scooter\n\nKind regards" in (draft.body or "")
+    assert "details:\nVehicle type: Car, scooter or bicycle\n\nKind regards" in (draft.body or "")
     assert "Licence plate" not in (draft.body or "")
 
 

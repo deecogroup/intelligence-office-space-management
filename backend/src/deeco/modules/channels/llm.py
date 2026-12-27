@@ -352,8 +352,10 @@ def _tool_input(response: Any, tool_name: str) -> tuple[dict, str | None]:
 
 # analyze_request (US-03, US-04, US-06)
 
+_VEHICLE_KINDS = list(analysis.VehicleKind.__args__)  # type: ignore[attr-defined]
+
 ANALYZE_TASK = "analyze_request"
-ANALYZE_PROMPT_VERSION = "analyze_request.v7"
+ANALYZE_PROMPT_VERSION = "analyze_request.v8"
 
 
 @cache
@@ -409,7 +411,7 @@ ANALYZE_TOOL = Tool(
             },
             "summary_en": {"type": "string", "description": "English, at most 200 characters."},
             "language": {"type": "string", "enum": ["vi", "en", "other"]},
-            "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
+            "vehicle_type": _nullable({"type": "string", "enum": _VEHICLE_KINDS}),
             "vehicle_owner_text": _nullable(_TEXT),
             "owner_email_text": _nullable(_TEXT),
             "owner_is_sender": {"type": "boolean"},
@@ -441,7 +443,7 @@ ANALYZE_TOOL = Tool(
                     "additionalProperties": False,
                     "required": ["vehicle_type", "count", "count_text"],
                     "properties": {
-                        "vehicle_type": {"type": "string", "enum": ["car", "scooter"]},
+                        "vehicle_type": {"type": "string", "enum": _VEHICLE_KINDS},
                         "count": {"type": "integer"},
                         "count_text": _TEXT,
                     },
@@ -462,7 +464,7 @@ ANALYZE_TOOL = Tool(
                         "plate_text",
                     ],
                     "properties": {
-                        "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
+                        "vehicle_type": _nullable({"type": "string", "enum": _VEHICLE_KINDS}),
                         "vehicle_owner_text": _nullable(_TEXT),
                         "owner_email_text": _nullable(_TEXT),
                         "owner_is_sender": {"type": "boolean"},
@@ -772,7 +774,7 @@ def read_remaining_answer(
 # read_attachment (US-32 #99)
 
 ATTACHMENT_TASK = "read_attachment"
-ATTACHMENT_PROMPT_VERSION = "read_attachment.v1"
+ATTACHMENT_PROMPT_VERSION = "read_attachment.v2"
 
 ATTACHMENT_TOOL = Tool(
     name="record_attachment",
@@ -802,7 +804,7 @@ ATTACHMENT_TOOL = Tool(
                         "plate_text": _nullable(_TEXT),
                         "start_date_text": _nullable(_TEXT),
                         "brand_text": _nullable(_TEXT),
-                        "vehicle_type": _nullable({"type": "string", "enum": ["car", "scooter"]}),
+                        "vehicle_type": _nullable({"type": "string", "enum": _VEHICLE_KINDS}),
                     },
                 },
             }
@@ -816,7 +818,7 @@ class AttachmentRowOutput(BaseModel):
     plate_text: str | None = None
     start_date_text: str | None = None
     brand_text: str | None = None
-    vehicle_type: analysis.VehicleType | None = None
+    vehicle_type: analysis.VehicleKind | None = None
 
 
 class AttachmentOutput(BaseModel):

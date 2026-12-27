@@ -11,7 +11,7 @@ import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { EndAllocationModal, VoidAllocationModal } from "./allocation-modals";
 import { RegistrationModal } from "./registration-form";
-import { type ParkedVehicle, type Zone, VEHICLE_TYPE_NAMES, formatDate, localToday } from "./types";
+import { type ParkedVehicle, type Zone, VEHICLE_TYPE_NAMES, formatDate, localToday, vehicleTypeName } from "./types";
 import { ChangeVehicleModal } from "./vehicle-change";
 
 type Action = "edit" | "change" | "end" | "void";
@@ -80,7 +80,7 @@ function buildColumns(onAction: (action: Action, row: ParkedVehicle) => void) {
       dataIndex: "vehicle_type",
       width: 100,
       align: "center",
-      render: (type: ParkedVehicle["vehicle_type"]) => VEHICLE_TYPE_NAMES[type],
+      render: (type: ParkedVehicle["vehicle_type"], row) => vehicleTypeName(type, row.plate),
     },
     {
       title: "Start date",

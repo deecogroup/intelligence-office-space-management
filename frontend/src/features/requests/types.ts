@@ -49,7 +49,7 @@ export type AttachmentRow = {
   start_date: string | null;
   start_date_text: string | null;
   brand: string | null;
-  vehicle_type: "car" | "scooter" | null;
+  vehicle_type: "car" | "scooter" | "bicycle" | null;
   /** plate_format, date_invalid, date_past */
   problems: string[];
 };
@@ -242,7 +242,7 @@ export const FIELD_NAMES: Record<string, string> = {
   owner_email: "Owner's email",
   plate: "Plate",
   vehicle_model: "Brand and model",
-  vehicle_type: "Car or scooter",
+  vehicle_type: "Vehicle type",
   start_date: "Start date",
   end_date: "End date",
   notice_number: "Notice number",
@@ -277,6 +277,8 @@ export type DateValue = {
 
 export type Extracted = {
   vehicle_type: "car" | "scooter" | null;
+  /** A bicycle: it takes a scooter space, and `plate` is the reference code gave it. */
+  bicycle?: boolean;
   /** US-06: as the customer wrote them. */
   vehicle_owner: string | null;
   vehicle_model: string | null;
@@ -301,6 +303,7 @@ export type Extracted = {
 
 export type VehicleDetails = {
   vehicle_type: "car" | "scooter" | null;
+  bicycle?: boolean;
   vehicle_owner: string | null;
   owner_email?: string | null;
   owner_is_sender?: boolean;

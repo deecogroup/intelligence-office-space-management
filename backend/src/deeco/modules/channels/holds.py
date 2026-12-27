@@ -246,7 +246,7 @@ def _prices(
     return prices
 
 
-def details(hold: HoldPlan, language: ReplyLanguage) -> str:
+def details(hold: HoldPlan, language: ReplyLanguage, *, bicycles: bool = False) -> str:
     """`{{hold_details}}`: every word and value written by code, in the reply language.
 
     DC-41 (one reply): the request is with BeBee staff, the price, and when to collect the
@@ -254,7 +254,7 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
     gives the time only; left out when no space is held, DC-100). No confirmation is
     asked for. DC-71: one point per paragraph, the totals, the first month
     and the card time in bold (`rich_text`), "space" or "spaces"
-    by how many."""
+    by how many. `bicycles`: the request has some, so it says they use scooter spaces."""
     vnd = replies.format_vnd
     spaces = replies.spaces_text(hold.wanted, language)
     start = replies.format_date(hold.start)
@@ -266,6 +266,8 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
             f"Yêu cầu đăng ký **{spaces}** từ ngày {start} của Quý khách đang được nhân viên "
             "BeBee xem xét."
         )
+        if bicycles:
+            paragraphs.append(replies.BICYCLE_NOTE["vi"])
         fees = ["Phí gửi xe hằng tháng cho mỗi chỗ (đã cộng VAT 10%):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["vi"].capitalize()
@@ -291,6 +293,8 @@ def details(hold: HoldPlan, language: ReplyLanguage) -> str:
         paragraphs.append(
             f"Your request for **{spaces}** from {start} is now being reviewed by BeBee staff."
         )
+        if bicycles:
+            paragraphs.append(replies.BICYCLE_NOTE["en"])
         fees = ["Monthly fee per space (10% VAT added):"]
         for p in hold.prices:
             name = replies.VEHICLE_NAMES[p.vehicle_type]["en"].capitalize()

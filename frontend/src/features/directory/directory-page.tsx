@@ -1,6 +1,6 @@
 "use client";
 
-import { formatPlate } from "@/lib/plate";
+import { formatPlate, isBicycle } from "@/lib/plate";
 import {
   App,
   Button,
@@ -21,7 +21,7 @@ import { Fragment, type ReactNode, useCallback, useEffect, useId, useState } fro
 import { Chip, ListCard, SectionHeader } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
-import { VEHICLE_TYPE_NAMES } from "@/features/parking/types";
+import { VEHICLE_TYPE_NAMES, vehicleTypeName } from "@/features/parking/types";
 import { ApiError, errorMessage } from "@/lib/api";
 import { useRouter } from "next/navigation";
 import { CompanyDetail, MemberDetail } from "./detail-panels";
@@ -794,8 +794,8 @@ export function MemberModal({
 
 type VehicleForm = {
   member_id: string;
-  plate: string;
-  vehicle_type: VehicleListItem["vehicle_type"];
+  plate?: string;
+  vehicle_type: VehicleListItem["vehicle_type"] | "bicycle";
   brand_model: string | null;
   plate_confirmed: boolean;
 };
@@ -832,7 +832,7 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
     {
       title: "Type",
       dataIndex: "vehicle_type",
-      render: (type: VehicleListItem["vehicle_type"]) => VEHICLE_TYPE_NAMES[type],
+      render: (type: VehicleListItem["vehicle_type"], row) => vehicleTypeName(type, row.plate),
     },
     { title: "Make and model", dataIndex: "brand_model" },
     { title: "Owner", dataIndex: "member_name" },
@@ -858,7 +858,7 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
     <>
       <SectionHeader
         title="Vehicles"
-        lead="Cars and scooters registered to members. Plates are checked against bookings at the gate."
+        lead="Cars, scooters and bicycles registered to members. A bicycle has no plate and uses a scooter space. Plates are checked against bookings at the gate."
         addLabel="Add vehicle"
         extra={<ImportButton kind="vehicles" />}
         onAdd={() => setEditing("new")}
@@ -900,7 +900,19 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
             );
             await tenantRequest(tenantId, `/v1/directory/vehicles/${current.id}`, "PATCH", changed);
           } else {
-            await tenantRequest(tenantId, "/v1/directory/vehicles", "POST", body);
+            await tenantRequest(
+              tenantId,
+              "/v1/directory/vehicles",
+              "POST",
+              values.vehicle_type === "bicycle"
+                ? {
+                    member_id: values.member_id,
+                    vehicle_type: "scooter",
+                    bicycle: true,
+                    brand_model: body.brand_model,
+                  }
+                : body,
+            );
           }
           reload();
         }}
@@ -912,28 +924,44 @@ function VehiclesTab({ tenantId }: { tenantId: string }) {
         >
           <Select showSearch={{ optionFilterProp: "label" }} options={members} />
         </Form.Item>
-        <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
-          <Form.Item
-            name="plate"
-            label="Plate"
-            rules={[{ required: true, whitespace: true, message: "Enter the plate" }]}
-          >
-            <Input placeholder="51A-123.45" maxLength={20} />
-          </Form.Item>
-          <Form.Item name="vehicle_type" label="Type">
-            <Select
-              options={Object.entries(VEHICLE_TYPE_NAMES).map(([value, label]) => ({
-                value,
-                label,
-              }))}
-            />
-          </Form.Item>
-        </Space>
+        {/* A saved bicycle keeps its reference and type: only its owner and model change. */}
+        {!(current && isBicycle(current.plate)) && (
+          <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
+            <Form.Item name="vehicle_type" label="Type">
+              <Select
+                options={[
+                  ...Object.entries(VEHICLE_TYPE_NAMES).map(([value, label]) => ({ value, label })),
+                  ...(current ? [] : [{ value: "bicycle", label: "Bicycle (no plate)" }]),
+                ]}
+              />
+            </Form.Item>
+            <Form.Item noStyle dependencies={["vehicle_type"]}>
+              {({ getFieldValue }) =>
+                getFieldValue("vehicle_type") !== "bicycle" && (
+                  <Form.Item
+                    name="plate"
+                    label="Plate"
+                    rules={[{ required: true, whitespace: true, message: "Enter the plate" }]}
+                  >
+                    <Input placeholder="51A-123.45" maxLength={20} />
+                  </Form.Item>
+                )
+              }
+            </Form.Item>
+          </Space>
+        )}
         <Form.Item name="brand_model" label="Make and model">
           <Input placeholder="Honda Vision" maxLength={100} />
         </Form.Item>
-        <Form.Item name="plate_confirmed" valuePropName="checked">
-          <Checkbox>The plate is correct but not in the usual format (diplomatic, military…)</Checkbox>
+        <Form.Item noStyle dependencies={["vehicle_type"]}>
+          {({ getFieldValue }) =>
+            getFieldValue("vehicle_type") !== "bicycle" &&
+            !(current && isBicycle(current.plate)) && (
+              <Form.Item name="plate_confirmed" valuePropName="checked">
+                <Checkbox>The plate is correct but not in the usual format (diplomatic, military…)</Checkbox>
+              </Form.Item>
+            )
+          }
         </Form.Item>
       </EditModal>
     </>

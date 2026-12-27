@@ -422,7 +422,8 @@ def _expected(to_type: str, language: str, extracted: Extracted | None) -> dict:
         "vehicle_type": x.vehicle_type if x else None,
         "vehicle_owner": x.vehicle_owner if x else None,
         "vehicle_model": x.vehicle_model if x else None,
-        "plate": x.plate.normalized if x and x.plate else None,
+        # A bicycle's reference is made by code, never read from the email.
+        "plate": x.plate.normalized if x and x.plate and not x.bicycle else None,
         "start_date": start.value.isoformat() if start and start.value else None,
         "end_date": end.value.isoformat() if end and end.value else None,
         "date_ambiguous": bool((start and start.ambiguous) or (end and end.ambiguous)),
@@ -607,13 +608,16 @@ def _apply(
 
 def _fill_owners(session: Session, request: Request) -> None:
     """A named owner who is a member of the company: their email from Directory, so the
-    draft does not ask for it (`owners.fill_from_directory`)."""
+    draft does not ask for it (`owners.fill_from_directory`). Bicycles get their reference."""
     if not request.extracted:
         return
-    request.extracted = owners.fill_from_directory(
+    filled = owners.fill_from_directory(
         session,
         request.tenant_id,
         request.company_id,
         Extracted.model_validate(request.extracted),
         request.type,
+    )
+    request.extracted = analysis.with_bicycle_references(
+        filled, request.id, request.type
     ).model_dump(mode="json")

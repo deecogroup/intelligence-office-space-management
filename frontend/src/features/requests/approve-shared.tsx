@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Input, Segmented } from "antd";
-import { formatPlate } from "@/lib/plate";
+import { formatPlate, isBicycle } from "@/lib/plate";
 import type {
   ApprovalCheck,
   NewVehicleSuggestion,
@@ -11,6 +11,9 @@ import type {
 /** Shared by the one-vehicle and the approve-all screens. */
 
 export const VEHICLE_NAMES = { car: "Car", scooter: "Scooter" } as const;
+/** What the vehicle is: a bicycle takes a scooter space, so its type says "scooter". */
+export const vehicleName = (type: "car" | "scooter", plate: string | null | undefined) =>
+  isBicycle(plate) ? "Bicycle" : VEHICLE_NAMES[type];
 export const FIRST_MONTH = {
   full: "Full month (starts before the 15th)",
   half: "Half month (starts on or after the 15th)",
@@ -86,23 +89,29 @@ export function NewVehicleBox({
   return (
     <div className="ap-newveh" role="group" aria-label="New vehicle">
       <p className="ap-newveh-head">
-        <b>New vehicle: {formatPlate(suggestion.plate)}</b>
+        <b>
+          New {isBicycle(suggestion.plate) ? "bicycle" : "vehicle"}:{" "}
+          {formatPlate(suggestion.plate)}
+        </b>
         {!suggestion.plate_verified && (
           <span className="sr-flag sr-tone-amber">
             Not a Vietnamese plate format: check it
           </span>
         )}
       </p>
-      <Segmented
-        aria-label="Car or scooter"
-        size="small"
-        value={vehicleType ?? undefined}
-        onChange={(v) => onType(v as "car" | "scooter")}
-        options={[
-          { label: VEHICLE_NAMES.car, value: "car" },
-          { label: VEHICLE_NAMES.scooter, value: "scooter" },
-        ]}
-      />
+      {/* A bicycle always takes a scooter space: there is no type to choose. */}
+      {!isBicycle(suggestion.plate) && (
+        <Segmented
+          aria-label="Car or scooter"
+          size="small"
+          value={vehicleType ?? undefined}
+          onChange={(v) => onType(v as "car" | "scooter")}
+          options={[
+            { label: VEHICLE_NAMES.car, value: "car" },
+            { label: VEHICLE_NAMES.scooter, value: "scooter" },
+          ]}
+        />
+      )}
       <Input
         aria-label="Brand and model"
         size="small"
@@ -176,7 +185,7 @@ export function RegisteredBox({ registered }: { registered: RegisteredPlate }) {
           </dd>
           <dt>Vehicle</dt>
           <dd>
-            {VEHICLE_NAMES[registered.vehicle_type]}
+            {vehicleName(registered.vehicle_type, registered.plate)}
             {registered.brand_model ? ` · ${registered.brand_model}` : ""}
           </dd>
         </dl>

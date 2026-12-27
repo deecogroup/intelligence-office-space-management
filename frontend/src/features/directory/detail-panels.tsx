@@ -8,7 +8,7 @@ import { Chip } from "@/components/ops";
 import { tenantRequest } from "@/features/dev-tenant";
 import { formatVnd } from "@/features/billing/types";
 import { floorHref, LEASE_STATUS_NAMES, type Lease } from "@/features/offices/types";
-import { formatDate, VEHICLE_TYPE_NAMES } from "@/features/parking/types";
+import { formatDate, vehicleTypeName } from "@/features/parking/types";
 import { errorMessage } from "@/lib/api";
 import type {
   CompanyEmail,
@@ -428,7 +428,7 @@ export function MemberDetail({
                   <strong>{formatPlate(v.plate_raw)}</strong>
                   <span className="ops-note">
                     {" "}
-                    · {VEHICLE_TYPE_NAMES[v.vehicle_type]}
+                    · {vehicleTypeName(v.vehicle_type, v.plate)}
                     {v.brand_model ? ` · ${v.brand_model}` : ""}
                   </span>
                   {!v.is_active && (

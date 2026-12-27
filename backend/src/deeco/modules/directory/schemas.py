@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     StringConstraints,
     field_validator,
+    model_validator,
 )
 
 
@@ -172,11 +173,25 @@ class MemberUpdate(_Write):
 
 class VehicleCreate(_Write):
     member_id: uuid.UUID
-    plate: Text
+    # Required, except for a bicycle: code gives it a reference (`BIKE-3F9A2C`) instead.
+    plate: Text | None = None
     vehicle_type: VehicleType
     brand_model: Text | None = None
     # Staff confirm a plate that does not match the Vietnamese format.
     plate_confirmed: bool = False
+    # A bicycle has no plate; it takes a scooter space, so its type is `scooter`.
+    bicycle: bool = False
+
+    @model_validator(mode="after")
+    def _plate_or_bicycle(self) -> Self:
+        if self.bicycle:
+            if self.plate is not None:
+                raise ValueError("A bicycle has no plate.")
+            if self.vehicle_type != "scooter":
+                raise ValueError("A bicycle uses a scooter space.")
+        elif self.plate is None:
+            raise ValueError("Plate is missing.")
+        return self
 
 
 class VehicleUpdate(_Write):

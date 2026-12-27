@@ -15,7 +15,7 @@ import {
   OwnerLine,
   ownerWarning,
   RegisteredBox,
-  VEHICLE_NAMES,
+  vehicleName,
 } from "./approve-shared";
 import { guideForCheck } from "@/features/help/guides";
 import { HowToFix } from "@/features/help/help-panel";
@@ -614,7 +614,7 @@ function LineRow({
                   return {
                     value: v.id,
                     disabled: v.has_space || other !== undefined,
-                    label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : other !== undefined ? ` (vehicle ${other})` : ""}`,
+                    label: `${formatPlate(v.plate)} · ${vehicleName(v.vehicle_type, v.plate)}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : other !== undefined ? ` (vehicle ${other})` : ""}`,
                   };
                 })}
                 notFoundContent="No vehicles for this company in Ops Hub."

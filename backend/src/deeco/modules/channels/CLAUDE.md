@@ -212,6 +212,12 @@ DC-100 (23 Dec 2026):
   instead of offering the building's free spaces; a company with no room is not put on the
   waitlist; the approval screen blocks with a `space_limit` check; `AvailabilityCheckRead`
   carries `space_limit` and `space_used`, worked out when the request is read.
+- Bicycles take a scooter space, count toward the scooter limit and queue, and cost the scooter
+  rate. The model answers `bicycle` (`analyze_request.v8`); code stores `vehicle_type: scooter`
+  with `bicycle: true` and never asks for a plate. `with_bicycle_references` puts Directory's
+  reference (`BIKE-3F9A2C`, worked out from the request) in `plate`, so approval, waitlist and
+  cards tell bicycles apart as they do plates; it is not shown to the customer. A "bike" with a
+  real plate is a scooter. The reply adds `replies.BICYCLE_NOTE` beside the price or lease limit.
 - Several vehicles in one email ("3 motorbikes and 2 cars"): `analyze_request.v3` returns
   `vehicle_counts` (type, count, the words), grounded by `analysis._vehicle_counts` (words in
   the email, digits equal to the count, one per type) into `Extracted.vehicle_counts`.

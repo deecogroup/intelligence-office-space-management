@@ -99,6 +99,8 @@ _FOR_SENDER = (
     "my car",
     "my motorbike",
     "my scooter",
+    "my bicycle",
+    "my bike",
     "my own",
     "dang ky cho toi",
     "dang ky cho em",
@@ -175,6 +177,8 @@ class MockTransport:
         vehicle = (
             "scooter"
             if any(w in plain for w in ("xe may", "scooter", "motorbike", "xe tay ga"))
+            else "bicycle"
+            if re.search(r"\b(?:xe dap|bicycles?|bikes?|e-bikes?)\b", plain)
             else "car"
             if any(w in plain for w in ("o to", "xe hoi", " car"))
             else None
@@ -218,7 +222,7 @@ def _mock_draft(text: str) -> MockResponse:
     vietnamese = "<language>vi</language>" in text
     ref = " ({{request_number}})" if "request_number" in names else ""
     plate = "plate" in names
-    ask_vehicle = "car or a scooter" in text
+    ask_vehicle = "a scooter or a bicycle" in text
     ask_details = "missing_details" in names
     follow_up = "still needs" in text
     # US-05: code's free-space paragraph comes first, before anything the reply asks for.
@@ -238,7 +242,7 @@ def _mock_draft(text: str) -> MockResponse:
             if follow_up:
                 about, ref = "", ""
         elif ask_vehicle:
-            then = "Xin Quý khách cho biết chỗ đậu dành cho ô tô hay xe máy."
+            then = "Xin Quý khách cho biết chỗ đậu dành cho ô tô, xe máy hay xe đạp."
         elif held:
             then = ""
         elif confirmed:
@@ -260,7 +264,7 @@ def _mock_draft(text: str) -> MockResponse:
             if follow_up:
                 about, ref = "", ""
         elif ask_vehicle:
-            then = "Could you tell us whether the space is for a car or a scooter?"
+            then = "Could you tell us whether the space is for a car, a scooter or a bicycle?"
         elif held:
             then = ""
         elif confirmed:

@@ -18,6 +18,7 @@ import {
   type VehicleType,
   formatDate,
   localToday,
+  vehicleTypeName,
 } from "./types";
 
 /* Change vehicle (US-10, #51). Staff swap the vehicle on a space from an effective date: the
@@ -170,7 +171,7 @@ const CARD_ACTION_LABELS: Record<CardAction, string> = {
 };
 
 function vehicleLine(v: { plate: string; brand_model: string | null; vehicle_type: VehicleType }) {
-  return [formatPlate(v.plate), v.brand_model, VEHICLE_TYPE_NAMES[v.vehicle_type]].filter(Boolean).join(" · ");
+  return [formatPlate(v.plate), v.brand_model, vehicleTypeName(v.vehicle_type, v.plate)].filter(Boolean).join(" · ");
 }
 
 export function ChangeVehicleModal({

@@ -11,7 +11,13 @@ CONFIRM(BeBee workshops): the wording, the sign-off and whether to add the build
 from dataclasses import dataclass
 from datetime import date
 
-from deeco.modules.channels.replies import VEHICLE_NAMES, ReplyLanguage, format_date, reply_subject
+from deeco.modules.channels.replies import (
+    VEHICLE_NAMES,
+    ReplyLanguage,
+    format_date,
+    reply_subject,
+    vehicle_label,
+)
 
 SIGN_OFF = {
     "en": "Kind regards,\nBeBee Parking",
@@ -107,7 +113,7 @@ def waitlist_positions(language: str, places: list[QueuePlace]) -> RenderedEmail
     lines = []
     for place in places:
         vehicle = _vehicle(place.vehicle_type, lang)
-        named = f"{vehicle} {place.plate}" if place.plate else vehicle
+        named = vehicle_label(place.vehicle_type, place.plate, lang)
         if lang == "vi":
             lines.append(f"- {named}: vị trí số {place.position} trong danh sách chờ chỗ {vehicle}")
         else:
