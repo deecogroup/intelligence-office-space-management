@@ -18,7 +18,7 @@ import {
   type CardDetail,
   type CardStatus,
   type ParkingCard,
-  VEHICLE_TYPE_NAMES,
+  vehicleTypeName,
   formatDate,
   formatDateTime,
 } from "./types";
@@ -67,7 +67,7 @@ const COLUMNS: TableColumnsType<ParkingCard> = [
     title: "Type",
     dataIndex: "vehicle_type",
     width: 100,
-    render: (type: ParkingCard["vehicle_type"]) => (type ? VEHICLE_TYPE_NAMES[type] : "—"),
+    render: (type: ParkingCard["vehicle_type"], card) => (type ? vehicleTypeName(type, card.plate) : "—"),
   },
   {
     title: "Held by",
@@ -295,7 +295,7 @@ function CardPanel({
 }) {
   const replaceable = REPLACEABLE_STATUSES.includes(card.status) && card.allocation_id !== null;
   const summary = [
-    card.vehicle_type ? VEHICLE_TYPE_NAMES[card.vehicle_type] : null,
+    card.vehicle_type ? vehicleTypeName(card.vehicle_type, card.plate) : null,
     CARD_STATUS_STYLES[card.status].label,
     holder(card),
   ].filter(Boolean);

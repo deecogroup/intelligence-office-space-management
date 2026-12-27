@@ -338,5 +338,5 @@ def test_tool_schemas_are_valid_for_strict_tool_use(tool) -> None:
 
 def test_nullable_enum_is_written_as_any_of() -> None:
     assert llm.ANALYZE_TOOL.input_schema["properties"]["vehicle_type"] == {
-        "anyOf": [{"type": "string", "enum": ["car", "scooter"]}, {"type": "null"}]
+        "anyOf": [{"type": "string", "enum": ["car", "scooter", "bicycle"]}, {"type": "null"}]
     }

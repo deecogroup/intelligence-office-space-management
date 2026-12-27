@@ -16,7 +16,7 @@ import {
   REPLACEMENT_REASONS,
   type ReplacementPreview,
   type ReplacementReason,
-  VEHICLE_TYPE_NAMES,
+  vehicleTypeName,
   formatDate,
   formatMonth,
   formatVnd,
@@ -232,7 +232,7 @@ function ReplaceForm({
       <p className="ops-note replace-lead">
         {[
           card.company_name,
-          [card.vehicle_type ? VEHICLE_TYPE_NAMES[card.vehicle_type].toLowerCase() : null, formatPlate(card.plate)]
+          [card.vehicle_type ? vehicleTypeName(card.vehicle_type, card.plate).toLowerCase() : null, formatPlate(card.plate)]
             .filter(Boolean)
             .join(" "),
           card.member_name,

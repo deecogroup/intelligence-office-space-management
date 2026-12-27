@@ -151,6 +151,7 @@ _HEADER_SPLIT = re.compile(r"[/()\n|]+")
 # A "brand" that only names the kind of vehicle ("Loại xe: Ô tô").
 _CAR_WORDS = {"o to", "oto", "car", "xe 04 banh", "xe 4 banh", "xe hoi"}
 _SCOOTER_WORDS = {"xe may", "scooter", "motorbike", "xe 02 banh", "xe 2 banh", "mo to"}
+_BICYCLE_WORDS = {"xe dap", "xe dap dien", "bicycle", "bike", "e-bike"}
 _TOTAL_WORDS = {"tong", "tong cong", "total", "cong"}
 _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _OLE_HEADER = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -546,11 +547,17 @@ def check_row(raw: dict, today: date) -> dict | None:
         vehicle_type, brand = vehicle_type or "car", None
     elif brand and fold(brand) in _SCOOTER_WORDS:
         vehicle_type, brand = vehicle_type or "scooter", None
+    elif brand and fold(brand) in _BICYCLE_WORDS:
+        # BeBee's list ticks a bicycle as "xe 02 bánh"; the text says which it is.
+        vehicle_type, brand = "bicycle", None
 
     plate_text = _clip(cell_text(raw.get("plate")))
     plate = directory_service.normalize_plate(plate_text) if plate_text else None
     if plate is not None and not directory_service.check_plate_format(plate):
-        problems.append("plate_format")
+        if vehicle_type == "bicycle":
+            plate_text = plate = None  # a dash or a frame number: a bicycle has no plate
+        else:
+            problems.append("plate_format")
 
     start_value = raw.get("start_date")
     start_text = _clip(cell_text(start_value))
@@ -569,7 +576,7 @@ def check_row(raw: dict, today: date) -> dict | None:
         "start_date": start.isoformat() if start else None,
         "start_date_text": start_text,
         "brand": brand,
-        "vehicle_type": vehicle_type if vehicle_type in ("car", "scooter") else None,
+        "vehicle_type": vehicle_type if vehicle_type in ("car", "scooter", "bicycle") else None,
         "problems": problems,
     }
 
@@ -704,6 +711,7 @@ def _apply_rows(session: Session, request: Request, rows: list[dict]) -> tuple[s
     merged = owners.fill_from_directory(
         session, request.tenant_id, request.company_id, merged, request.type
     )
+    merged = analysis.with_bicycle_references(merged, request.id, request.type)
     request.extracted = merged.model_dump(mode="json")
     after = request.extracted
     session.flush()

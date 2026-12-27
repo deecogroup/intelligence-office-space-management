@@ -8,7 +8,7 @@ import { SectionHeader } from "@/components/ops";
 import { tenantRequest, useDevTenant } from "@/features/dev-tenant";
 import { formatPlate, normalizePlate } from "@/lib/plate";
 import { CardStatusChip } from "./parking-cards-page";
-import { type CardStatus, type ParkedVehicle, type UsageDay, VEHICLE_TYPE_NAMES, cardHref, localToday } from "./types";
+import { type CardStatus, type ParkedVehicle, type UsageDay, VEHICLE_TYPE_NAMES, cardHref, localToday, vehicleTypeName } from "./types";
 
 /**
  * Parking usage (US-21 #62), Admin > Parking. Layout of the "Parking usage" board of the
@@ -48,7 +48,7 @@ function matches(v: ParkedVehicle, needle: string) {
 
 const COLUMNS: TableColumnsType<ParkedVehicle> = [
   { title: "Plate", dataIndex: "plate", width: 140, render: (plate: string) => formatPlate(plate) },
-  { title: "Type", dataIndex: "vehicle_type", width: 90, render: (t: ParkedVehicle["vehicle_type"]) => VEHICLE_TYPE_NAMES[t] },
+  { title: "Type", dataIndex: "vehicle_type", width: 90, render: (t: ParkedVehicle["vehicle_type"], v) => vehicleTypeName(t, v.plate) },
   { title: "Member", dataIndex: "member_name" },
   { title: "Company", dataIndex: "company_name" },
   { title: "Space", dataIndex: "space_number", width: 90 },

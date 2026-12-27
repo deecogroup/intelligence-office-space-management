@@ -16,6 +16,7 @@ from pydantic import BaseModel, ValidationInfo, field_validator
 
 from deeco.modules.channels import analysis
 from deeco.modules.channels.analysis import Extracted
+from deeco.modules.directory import service as directory
 
 ReplyLanguage = Literal["vi", "en"]
 REPLY_LANGUAGES: tuple[str, ...] = ReplyLanguage.__args__  # type: ignore[attr-defined]
@@ -41,8 +42,24 @@ def reply_language(detected: str | None) -> tuple[ReplyLanguage, str | None]:
 VEHICLE_NAMES: dict[str, dict[str, str]] = {
     "car": {"en": "car", "vi": "ô tô"},
     "scooter": {"en": "scooter", "vi": "xe máy"},
+    # Never a type of space: a bicycle takes a scooter space (`analysis.VehicleKind`).
+    "bicycle": {"en": "bicycle", "vi": "xe đạp"},
 }
-_VEHICLE_PLURAL_EN = {"car": "cars", "scooter": "scooters"}
+_VEHICLE_PLURAL_EN = {"car": "cars", "scooter": "scooters", "bicycle": "bicycles"}
+# Told wherever a customer who asked for a bicycle reads about scooter spaces or their price.
+BICYCLE_NOTE: dict[str, str] = {
+    "vi": "Xe đạp sử dụng chỗ đậu xe máy, với cùng mức phí như xe máy.",
+    "en": "Bicycles use scooter spaces, at the same price as scooters.",
+}
+
+
+def vehicle_label(vehicle_type: str, plate: str | None, language: ReplyLanguage) -> str:
+    """`scooter 59-X1 234.56`, or `bicycle` alone: its reference is BeBee's, not the
+    customer's."""
+    if plate and directory.is_bicycle_reference(plate):
+        return VEHICLE_NAMES["bicycle"][language]
+    name = VEHICLE_NAMES[vehicle_type][language]
+    return f"{name} {plate}" if plate else name
 
 
 def spaces_text(counts: list[tuple[str, int]], language: ReplyLanguage) -> str:
@@ -167,7 +184,7 @@ def _waitlist_list(waitlist: list[tuple[str, str | None, int]], language: ReplyL
     lines = []
     for vehicle_type, plate, position in waitlist:
         name = VEHICLE_NAMES[vehicle_type][language]
-        named = f"{name} {plate}" if plate else name
+        named = vehicle_label(vehicle_type, plate, language)
         if language == "vi":
             lines.append(f"- {named}: **vị trí số {position} trong danh sách chờ chỗ {name}**")
         else:
@@ -272,9 +289,11 @@ def facts_for(
     values are left out, so the model cannot refer to them."""
     facts: dict[str, str] = {}
     if extracted is not None:
-        if extracted.vehicle_type:
-            facts["vehicle_type"] = VEHICLE_NAMES[extracted.vehicle_type][language]
-        if extracted.plate:
+        kinds = {analysis.kind_of(v) for v in extracted.vehicles}
+        # Scooters and bicycles share a type of space, but no name covers both.
+        if extracted.vehicle_type and len(kinds) <= 1:
+            facts["vehicle_type"] = VEHICLE_NAMES[analysis.kind_of(extracted)][language]
+        if extracted.plate and not extracted.bicycle:
             facts["plate"] = extracted.plate.text
         if extracted.vehicle_model:
             facts["vehicle_model"] = extracted.vehicle_model
@@ -330,8 +349,8 @@ MISSING_DETAIL_HINTS: dict[str, dict[str, str]] = {
         "vi": "Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead).",
     },
     "vehicle_type": {
-        "en": "Car or scooter",
-        "vi": "Vui lòng cho biết xe là ô tô (xe 4 bánh) hay xe máy (xe 2 bánh).",
+        "en": "Car, scooter or bicycle",
+        "vi": "Vui lòng cho biết xe là ô tô, xe máy hay xe đạp.",
     },
     "start_date": {
         "en": "Your requested start date (dd/mm/yyyy)",
@@ -385,13 +404,14 @@ def questions(
             f"details for {given}. Please confirm how many vehicles of each type you need."
         )
     if vehicles:
-        mixed = len({v.vehicle_type for v in vehicles}) > 1
+        mixed = len({analysis.kind_of(v) for v in vehicles}) > 1
         for number, vehicle in enumerate(vehicles, start=1):
             if vehicle.missing_fields:
                 names = "; ".join(MISSING_DETAIL_NAMES[f][language] for f in vehicle.missing_fields)
                 label = f"Xe số {number}" if language == "vi" else f"Vehicle {number}"
-                if mixed and vehicle.vehicle_type in VEHICLE_NAMES:
-                    label += f" ({VEHICLE_NAMES[vehicle.vehicle_type][language]})"
+                kind = analysis.kind_of(vehicle)
+                if mixed and kind is not None:
+                    label += f" ({VEHICLE_NAMES[kind][language]})"
                 lines.append(f"{label}: {names}")
         missing = [f for f in missing if f not in analysis.VEHICLE_FIELDS]
         for plate in extracted.duplicate_plates if extracted else []:
@@ -535,7 +555,8 @@ INSTRUCTIONS: dict[str, str] = {
     # US-05 (#46), before US-06: kept so drafts written with it can be written again.
     "ask_vehicle_type": (
         "Thank the customer and confirm in one sentence what they asked for. Ask whether the "
-        "space is for a car or a scooter, since BeBee checks for a free space by vehicle type. "
+        "space is for a car, a scooter or a bicycle, since BeBee checks for a free space by "
+        "vehicle type. "
         "Ask for nothing else. Do not say whether a space is free, and do not promise, approve "
         "or refuse anything."
     ),
@@ -680,7 +701,7 @@ def details_summary(request_type: str, extracted: Extracted | None) -> str:
         # BeBee's spaces are rented by the month ("hàng tháng"), as text emails ask.
         text += " for monthly parking"
     if counts:
-        text += f" for {vehicles_text(counts, 'en')}"
+        text += f" for {vehicles_text(analysis.requested_kinds(extracted), 'en')}"
     if extracted is not None and extracted.start_date is not None:
         text += ", with the start date"
     return f"{text}."

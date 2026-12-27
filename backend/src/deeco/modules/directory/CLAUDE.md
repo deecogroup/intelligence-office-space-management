@@ -23,6 +23,9 @@ Owner: Vy. Companies, members and vehicles (#23, #26, #60).
   tenant has (active or deactivated, 409 naming it). It runs only when a code is entered or
   changed, so companies saved before the check keep their old code until staff change it.
 
+- Bicycles have no plate: `VehicleCreate(bicycle=True)` saves a `scooter` whose `plate` is a
+  reference made by code (`bicycle_reference`, `BIKE-3F9A2C`). The reference is what marks a
+  bicycle (`is_bicycle_reference`); there is no column for it. The imports still need a plate.
 - Space limits from room leases (DC-77, migration 0040): `space_limit_from_leases` on a
   company is set by Office spaces through `set_space_limits_from_leases` (flush only, audited,
   company row locked) while the company leases a room; its car and scooter limits are then the

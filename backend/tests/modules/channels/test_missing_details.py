@@ -350,14 +350,14 @@ def test_missing_details_are_written_by_code_in_both_languages() -> None:
         "Vehicle owner: The name under which the vehicle is registered",
         "Licence plate: The plate number as shown on the vehicle registration",
         "Brand and model: The make and model of the vehicle (for example, Honda Lead)",
-        "Vehicle type: Car or scooter",
+        "Vehicle type: Car, scooter or bicycle",
         "Start date: Your requested start date (dd/mm/yyyy)",
     ]
     assert replies.missing_details(fields, "vi").split("\n\n") == [
         "Chủ xe: Vui lòng cung cấp họ tên người đứng tên đăng ký xe.",
         "Biển số xe: Vui lòng cung cấp biển số theo giấy đăng ký xe.",
         "Hãng và dòng xe: Vui lòng cho biết hãng và dòng xe (ví dụ: Honda Lead).",
-        "Loại phương tiện: Vui lòng cho biết xe là ô tô (xe 4 bánh) hay xe máy (xe 2 bánh).",
+        "Loại phương tiện: Vui lòng cho biết xe là ô tô, xe máy hay xe đạp.",
         "Ngày bắt đầu gửi xe: Vui lòng cung cấp ngày cụ thể theo định dạng ngày/tháng/năm.",
     ]
 

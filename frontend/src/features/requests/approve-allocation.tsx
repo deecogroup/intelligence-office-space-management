@@ -1,6 +1,6 @@
 "use client";
 
-import { formatPlate } from "@/lib/plate";
+import { formatPlate, isBicycle } from "@/lib/plate";
 import { zoneFreeLabel } from "@/features/parking/types";
 import { Alert, App, Button, Checkbox, Input, Select, Spin } from "antd";
 import Link from "next/link";
@@ -16,6 +16,7 @@ import {
   ownerWarning,
   RegisteredBox,
   VEHICLE_NAMES,
+  vehicleName,
 } from "./approve-shared";
 import { ApproveAll } from "./approve-all";
 import { guideForCheck } from "@/features/help/guides";
@@ -297,7 +298,7 @@ function ApproveAllocation({
               <dl className="ap-dl">
                 <dt>Vehicle</dt>
                 <dd>
-                  {VEHICLE_NAMES[approved.vehicle_type]} ·{" "}
+                  {vehicleName(approved.vehicle_type, approved.plate)} ·{" "}
                   {approved.brand_model ?? ""} · {formatPlate(approved.plate)}
                 </dd>
                 <dt>Owner</dt>
@@ -346,11 +347,11 @@ function ApproveAllocation({
                           options={p.vehicles.map((v) => ({
                             value: v.id,
                             disabled: v.has_space,
-                            label: `${formatPlate(v.plate)} · ${VEHICLE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
+                            label: `${formatPlate(v.plate)} · ${vehicleName(v.vehicle_type, v.plate)}${v.brand_model ? ` · ${v.brand_model}` : ""} · ${v.member_name}${v.has_space ? " (has a space)" : ""}`,
                           }))}
                           notFoundContent="No vehicles for this company in Ops Hub."
                         />
-                        {p.plate_text && (
+                        {p.plate_text && !isBicycle(p.plate_text) && (
                           <span className="sr-note ap-under">
                             The email says {p.plate_text}
                           </span>

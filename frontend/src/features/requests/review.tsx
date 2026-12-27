@@ -1,6 +1,6 @@
 "use client";
 
-import { formatPlate, normalizePlate } from "@/lib/plate";
+import { formatPlate, isBicycle, normalizePlate } from "@/lib/plate";
 import { Alert, App, Button, Input, Radio, Select, Spin } from "antd";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
@@ -664,7 +664,7 @@ function ReviewChange(props: ScreenProps) {
   });
 
   const vehicleLabel = (a: Allocation) =>
-    `${VEHICLE[a.vehicle_type]} · ${formatPlate(a.plate)}${a.brand_model ? ` · ${a.brand_model}` : ""}` +
+    `${isBicycle(a.plate) ? "Bicycle" : VEHICLE[a.vehicle_type]} · ${formatPlate(a.plate)}${a.brand_model ? ` · ${a.brand_model}` : ""}` +
     ` · ${a.member_name} · space ${a.space_number} (${a.zone_name})` +
     (a.end_date ? ` · ends ${formatDate(a.end_date)}` : "");
 
@@ -938,7 +938,7 @@ function ReviewChange(props: ScreenProps) {
             </dd>
             <dt>Asked</dt>
             <dd>
-              {e?.vehicle_type ? VEHICLE[e.vehicle_type] : "Vehicle type missing"}
+              {e?.bicycle ? "Bicycle" : e?.vehicle_type ? VEHICLE[e.vehicle_type] : "Vehicle type missing"}
               {e?.start_date?.value ? ` from ${formatDate(e.start_date.value)}` : ""}
             </dd>
           </dl>

@@ -194,18 +194,18 @@ export const GUIDES: Record<string, Guide> = {
   },
   "missing:vehicle_type": {
     id: "missing:vehicle_type",
-    title: t("Car or scooter missing", "Thiếu loại xe (ô tô hay xe máy)"),
+    title: t("Vehicle type missing", "Thiếu loại xe (ô tô, xe máy hay xe đạp)"),
     why: t(
-      "The email does not say whether it is a car or a scooter.",
-      "Email không nói là ô tô hay xe máy.",
+      "The email does not say whether it is a car, a scooter or a bicycle.",
+      "Email không nói là ô tô, xe máy hay xe đạp.",
     ),
     steps: [
       {
         where: "email",
         label: t("Send the reply", "Gửi thư trả lời"),
         text: t(
-          "The draft already asks the customer whether it is a car or a scooter. Send it.",
-          "Bản nháp đã hỏi khách là ô tô hay xe máy. Hãy gửi đi.",
+          "The draft already asks the customer whether it is a car, a scooter or a bicycle. Send it.",
+          "Bản nháp đã hỏi khách là ô tô, xe máy hay xe đạp. Hãy gửi đi.",
         ),
       },
       {

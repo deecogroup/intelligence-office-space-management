@@ -20,11 +20,21 @@ export function normalizePlate(plate: string): string {
   return plate.toUpperCase().replace(SEPARATORS, "");
 }
 
+// The reference code gives a bicycle in place of a plate (backend `bicycle_reference`).
+const BICYCLE = /^BIKE([0-9A-F]{6})$/;
+
+/** Whether a "plate" is a bicycle's reference: the vehicle is a bicycle, saved as a scooter. */
+export function isBicycle(plate: string | null | undefined): boolean {
+  return !!plate && BICYCLE.test(normalizePlate(plate));
+}
+
 /** `54AB16975` or `54ab 169.75` → `54AB-169.75`; anything not in the format comes back as given. */
 export function formatPlate(plate: string): string;
 export function formatPlate(plate: string | null | undefined): string | null | undefined;
 export function formatPlate(plate: string | null | undefined): string | null | undefined {
   if (!plate) return plate;
+  const bicycle = BICYCLE.exec(normalizePlate(plate));
+  if (bicycle) return `BIKE-${bicycle[1]}`;
   const match = FORMAT.exec(normalizePlate(plate));
   if (!match) return plate;
   const [, series, digits] = match;

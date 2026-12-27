@@ -940,13 +940,17 @@ function VehicleTable({
                     <span className="sr-flag sr-tone-amber">Unverified</span>
                   )}
                 </>
+              ) : v.bicycle ? (
+                "None (bicycle)"
               ) : (
                 missing
               )}
             </td>
             <td>{v.vehicle_model ?? missing}</td>
             <td>
-              {v.vehicle_type === "car"
+              {v.bicycle
+                ? "Bicycle"
+                : v.vehicle_type === "car"
                 ? "Car"
                 : v.vehicle_type === "scooter"
                   ? "Scooter"
@@ -1007,15 +1011,19 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
                 {e.plate ? (
                   <>
                     {formatPlate(e.plate.normalized)}{" "}
-                    <span className="sr-note">
-                      &ldquo;{e.plate.text}&rdquo;
-                    </span>
+                    {!e.bicycle && (
+                      <span className="sr-note">
+                        &ldquo;{e.plate.text}&rdquo;
+                      </span>
+                    )}
                     {!e.plate.verified && (
                       <span className="sr-flag sr-tone-amber">
                         Unverified: not a Vietnamese plate format
                       </span>
                     )}
                   </>
+                ) : e.bicycle ? (
+                  "None (bicycle)"
                 ) : (
                   notFound
                 )}
@@ -1024,7 +1032,9 @@ function AiReadDetails({ detail }: { detail: RequestDetail }) {
               <dd>{e.vehicle_model ?? notFound}</dd>
               <dt>{FIELD_NAMES.vehicle_type}</dt>
               <dd>
-                {e.vehicle_type === "car"
+                {e.bicycle
+                  ? "Bicycle"
+                  : e.vehicle_type === "car"
                   ? "Car"
                   : e.vehicle_type === "scooter"
                     ? "Scooter"

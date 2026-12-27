@@ -5,13 +5,14 @@ import { useEffect, useMemo, useState } from "react";
 import { tenantRequest } from "@/features/dev-tenant";
 import type { CompanyListItem, MemberListItem, VehicleListItem } from "@/features/directory/types";
 import { ApiError, errorMessage } from "@/lib/api";
-import { formatPlate } from "@/lib/plate";
+import { formatPlate, isBicycle } from "@/lib/plate";
 import {
   type ParkedVehicle,
   VEHICLE_TYPE_NAMES,
   type VehicleType,
   type ZoneFree,
   localToday,
+  vehicleTypeName,
   zoneFreeLabel,
 } from "./types";
 
@@ -35,7 +36,7 @@ type Values = {
   company_id?: string;
   member_id?: string;
   vehicle_id?: string;
-  new_type?: VehicleType;
+  new_type?: VehicleType | "bicycle";
   plate?: string;
   brand_model?: string;
   zone_id?: string;
@@ -89,11 +90,15 @@ export function RegistrationModal({
 
   const editing = row !== null;
   const vehicle = vehicles.find((v) => v.id === vehicleId) ?? null;
+  // A bicycle has no plate to type: code gives it a reference.
+  const bicycle = vehicleId === NEW_VEHICLE ? newType === "bicycle" : isBicycle(vehicle?.plate ?? row?.plate);
   // Editing keeps the space's vehicle type; adding takes the chosen vehicle's.
   const vehicleType: VehicleType | null = editing
     ? row.vehicle_type
     : vehicleId === NEW_VEHICLE
-      ? (newType ?? null)
+      ? newType === "bicycle"
+        ? "scooter"
+        : (newType ?? null)
       : (vehicle?.vehicle_type ?? null);
 
   useEffect(() => {
@@ -206,8 +211,9 @@ export function RegistrationModal({
       const created = await withPlateCheck((confirmed) =>
         tenantRequest<{ id: string }>(tenantId, "/v1/directory/vehicles", "POST", {
           member_id: values.member_id,
-          plate,
-          vehicle_type: values.new_type,
+          ...(values.new_type === "bicycle"
+            ? { bicycle: true, vehicle_type: "scooter" }
+            : { plate, vehicle_type: values.new_type }),
           brand_model: brand,
           plate_confirmed: confirmed,
         }),
@@ -352,7 +358,7 @@ export function RegistrationModal({
             options={[
               ...memberVehicles.map((v) => ({
                 value: v.id,
-                label: `${formatPlate(v.plate)} · ${VEHICLE_TYPE_NAMES[v.vehicle_type]}${v.brand_model ? ` · ${v.brand_model}` : ""}`,
+                label: `${formatPlate(v.plate)} · ${vehicleTypeName(v.vehicle_type, v.plate)}${v.brand_model ? ` · ${v.brand_model}` : ""}`,
               })),
               { value: NEW_VEHICLE, label: "+ A vehicle not in Directory yet" },
             ]}
@@ -362,24 +368,29 @@ export function RegistrationModal({
           />
         </Form.Item>
         {vehicleId === NEW_VEHICLE && !editing && (
-          <Form.Item name="new_type" label="Vehicle type" rules={[{ required: true, message: "Choose car or scooter" }]}>
+          <Form.Item name="new_type" label="Vehicle type" rules={[{ required: true, message: "Choose the vehicle type" }]}>
             <Select
-              placeholder="Car or scooter"
-              options={(["car", "scooter"] as const).map((t) => ({ value: t, label: VEHICLE_TYPE_NAMES[t] }))}
+              placeholder="Car, scooter or bicycle"
+              options={[
+                ...(["car", "scooter"] as const).map((t) => ({ value: t, label: VEHICLE_TYPE_NAMES[t] })),
+                { value: "bicycle", label: "Bicycle (no plate, scooter space)" },
+              ]}
               onChange={() => form.setFieldsValue({ zone_id: ANY_ZONE })}
             />
           </Form.Item>
         )}
         {vehicleId && (
           <div className="registration-form-row">
-            <Form.Item
-              name="plate"
-              label="Plate"
-              rules={[{ required: true, whitespace: true, message: "Enter the plate" }]}
-              extra={vehicleId === NEW_VEHICLE ? "Added to this owner in Directory." : "Fixes the plate in Directory."}
-            >
-              <Input placeholder="51A-123.45" />
-            </Form.Item>
+            {!bicycle && (
+              <Form.Item
+                name="plate"
+                label="Plate"
+                rules={[{ required: true, whitespace: true, message: "Enter the plate" }]}
+                extra={vehicleId === NEW_VEHICLE ? "Added to this owner in Directory." : "Fixes the plate in Directory."}
+              >
+                <Input placeholder="51A-123.45" />
+              </Form.Item>
+            )}
             <Form.Item name="brand_model" label="Make and model">
               <Input placeholder="Toyota Vios" />
             </Form.Item>
