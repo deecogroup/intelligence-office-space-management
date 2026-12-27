@@ -14,7 +14,7 @@ with free spaces and lease room for every vehicle (`holds.py`) when to collect t
 after the reply, `service.CARD_READY_WORKING_HOURS`; the email gives the time only). Code holds the spaces and confirms the
 hold itself, so approval is never blocked. After that confirmation a new
 customer email gets no automatic reply (`drafting._told_before`, reason
-`customer_told_before`; an ask still goes out). The reply has no free-space paragraph and no
+`customer_told_before`; an ask still goes out). The reply has no paragraph on BeBee's free spaces and no
 waitlist place; the fixed waitlist email is not sent (staff still get their notice).
 Approving sends nothing (one vehicle, approve all, Change vehicle) and closes the request
 (`replying.close_approved`, `closed` with reason `approved`); the review page calls `POST
@@ -26,10 +26,16 @@ Billing's fee-dispute holding reply (`assignment.py`, US-15). Where a paragraph 
 otherwise, this section wins.
 
 DC-100 (23 Dec 2026):
-- The price never depends on the hold. When no space can be held, the draft is `confirm_price`
+- The price does not depend on the hold. When no space can be held, the draft is `confirm_price`
   (`holds.quote`): the same paragraph without the card time. No price without a rate card.
-  Past the company's lease limit it also says how many spaces the company has left
-  (`HoldPlan.over_limit`); too few free spaces at BeBee is not mentioned.
+  Too few free spaces at BeBee is not mentioned.
+- Past the company's lease limit (`remaining.py`, 27 Dec 2026) the first reply says how many
+  spaces the company has left and asks whether to register those first: next to the missing
+  details, or on its own (`offer_remaining`, sent once, waits in `needs_info`). While a
+  vehicle's type is unknown it counts against each type (`availability.lease_shortfall`). The AI
+  reads the answer (`read_remaining_answer.v1`), code stores it (`Extracted.remaining_answer`).
+  Agreed: the price and hold for the spaces that fit. Declined, unclear after the question was
+  asked on its own, or no space left: a reply without a price, and staff take over.
 - A hold code confirmed (`service.held_by_system`) lasts 2 working days from when it was placed
   (`service.hold_times`). The worker pass (`holds.end_unapproved`) reminds staff once after 1
   working day, then releases the spaces (status `released`) and tells staff once. The request

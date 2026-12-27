@@ -310,6 +310,44 @@ def free_spaces(
     return found, start if source == "requested" else None
 
 
+def lease_shortfall(
+    session: Session, tenant_id: uuid.UUID, request: Request, extracted: Extracted
+) -> list[tuple[str, int, int, bool]]:
+    """For a reply that still asks for details (DC-100): (vehicle type, how many asked for,
+    spaces left, type known) for each type the company's lease has too few spaces left for.
+    Vehicles whose type is not known yet could be of any type: a type they may not fit in is
+    listed with the total number of vehicles and `type known` False. Reads only."""
+    if request.type != CHECKED_TYPE or request.company_id is None:
+        return []
+    if parking.list_request_allocations(session, tenant_id, request.id):
+        # Partly approved: the approved vehicles are already in the company's use.
+        return []
+    today = parking.tenant_today()
+    # The date may be one that has passed (the reply asks for it again).
+    start = max(_start_date(extracted, today)[0], today)
+    typed = dict(analysis.requested_vehicles(extracted))
+    untyped = analysis.untyped_vehicles(extracted)
+    total = sum(typed.values()) + untyped
+    short = []
+    for vehicle_type in VehicleType:
+        count = typed.get(vehicle_type.value, 0)
+        if count + untyped == 0:
+            continue
+        use = parking.company_space_use(
+            session,
+            tenant_id,
+            request.company_id,
+            vehicle_type,
+            start,
+            ignore_request_id=request.id,
+        )
+        if use is None or use.room >= count + untyped:
+            continue
+        known = use.room < count
+        short.append((vehicle_type.value, count if known else total, use.room, known))
+    return short
+
+
 def _start_date(extracted: Extracted, today: date) -> tuple[date, str]:
     """The start date the customer asked for, when code could read it; otherwise the
     earliest date a card can be ready."""

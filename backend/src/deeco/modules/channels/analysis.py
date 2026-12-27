@@ -236,6 +236,9 @@ class Extracted(BaseModel):
     # reading, only on a reply in a thread). No ordinary reply is written; staff close it.
     # Follows the latest email: a later email that asks again clears it (`merge`).
     withdrawn: bool = False
+    # DC-100: the customer's answer when asked to register only the spaces the company has
+    # left under its lease (`remaining.py`). None: not asked, or no clear answer.
+    remaining_answer: Literal["accept", "decline"] | None = None
 
 
 class CountCheck(BaseModel):
@@ -274,6 +277,14 @@ def requested_vehicles(extracted: Extracted | None) -> list[tuple[str, int]]:
     if extracted.vehicle_type:
         return [(extracted.vehicle_type, 1)]
     return []
+
+
+def untyped_vehicles(extracted: Extracted | None) -> int:
+    """How many vehicles the request asks for whose type is not known yet; one when the
+    email names no vehicle at all."""
+    typed = sum(count for _, count in requested_vehicles(extracted))
+    listed = len(extracted.vehicles) if extracted is not None else 0
+    return max(listed, 1) - typed if typed < max(listed, 1) else 0
 
 
 def vehicle_list(extracted: Extracted | None) -> list[VehicleDetails]:
@@ -489,6 +500,7 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
         # "For me" is not taken back by a reply that leaves it out.
         kept["owner_is_sender"] = previous.owner_is_sender or latest.owner_is_sender
     kept["count_check"] = _count_check(previous, latest)
+    kept["remaining_answer"] = previous.remaining_answer
     merged = latest.model_copy(update=kept)
     listed = {f for f in latest.missing_fields if f in FIELDS}
     return _finish(merged, request_type, today, listed)
@@ -695,7 +707,9 @@ def _merge_vehicles(
     vehicle of the first email. A reply vehicle of another type than the one in its place
     fills the next earlier vehicle of its own type instead, so a scooter never overwrites
     the car (the customer may number only the vehicles they write about). The earlier
-    order is kept, and reply vehicles with no place are added at the end."""
+    order is kept, and reply vehicles with no place are added at the end. A reply vehicle
+    whose plate an earlier vehicle has is that vehicle, wherever it stands ("register the
+    first and the third")."""
     merged = list(earlier)
     used: set[int] = set()
     extra: list[VehicleDetails] = []
@@ -706,8 +720,20 @@ def _merge_vehicles(
             kind is None or vehicle.vehicle_type is None or kind == vehicle.vehicle_type
         )
 
+    by_plate = {
+        position: i
+        for position, vehicle in enumerate(latest)
+        for i, known in enumerate(earlier)
+        if vehicle.plate and known.plate and vehicle.plate.normalized == known.plate.normalized
+    }
+    if len(set(by_plate.values())) < len(by_plate):
+        # The same plate twice: placed in order, and the customer is asked about it.
+        by_plate = {}
+    used.update(by_plate.values())
     for position, vehicle in enumerate(latest):
-        if position < len(earlier) and fits(position, vehicle):
+        if position in by_plate:
+            place = by_plate[position]
+        elif position < len(earlier) and fits(position, vehicle):
             place = position
         else:
             place = next((i for i in range(len(earlier)) if fits(i, vehicle)), None)

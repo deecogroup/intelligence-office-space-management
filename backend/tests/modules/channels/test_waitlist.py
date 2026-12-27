@@ -305,14 +305,14 @@ def test_a_company_at_its_lease_limit_is_not_queued(
     session: Session, account, wired, mailbox, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No free space would help: the lease is full, so the customer does not join the
-    queue (staff talk to the company). DC-41: the reply does not tell them either."""
+    queue (staff talk to the company). DC-100: the reply says no space is left, no price."""
     from datetime import date
 
     from deeco.modules.parking.schemas import SpaceUse
 
     full = SpaceUse(limit=1, used=1, day=date(2026, 12, 1))
     monkeypatch.setattr(parking, "company_space_use", lambda *a, **k: full)
-    wired.items += [scooter(), {"body": ACK}]
+    wired.items += [scooter(), {"body": f"{ACK}\n\n{{{{free_spaces}}}}"}]
     request_id = ingest(session, account, email())
 
     read = service.get_request(session, account.tenant_id, request_id)
@@ -320,11 +320,12 @@ def test_a_company_at_its_lease_limit_is_not_queued(
     assert read.waitlist == []
     [(_, reply)] = sent(mailbox, "reply")
     assert "waitlist" not in reply.body
+    assert "no scooter spaces left" in reply.body and "VND" not in reply.body
     assert sent(mailbox, "new") == []
     [check] = read.availability_checks
     assert (check.space_limit, check.space_used) == (1, 1)
     [draft] = [d for d in read.drafts if d.status == "current" or d.status == "sent"]
-    assert "Under your company's lease" not in (draft.body or "")
+    assert draft.instruction == replies.DEFAULT_INSTRUCTION
 
 
 def test_the_waitlist_sentence_in_both_languages() -> None:
