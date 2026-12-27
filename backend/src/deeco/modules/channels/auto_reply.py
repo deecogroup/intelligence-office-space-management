@@ -52,7 +52,7 @@ SYSTEM_ACTOR = service.SYSTEM_ACTOR
 AUTOMATIC_TRIGGERS = ("auto", "reply")
 RETRY_WITHIN = timedelta(days=2)
 MAX_ATTEMPTS = 5
-_ASKS = (*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE)
+_ASKS = replies.WAITING_INSTRUCTIONS
 
 AdapterFor = Callable[[ChannelAccountRead], ChannelAdapter | None]
 

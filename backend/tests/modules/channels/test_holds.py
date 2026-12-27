@@ -21,12 +21,14 @@ from deeco.core.exceptions import BusinessRuleError
 from deeco.modules.billing import service as billing
 from deeco.modules.billing.schemas import RateCardUpsert
 from deeco.modules.channels import (
+    analysis,
     approval,
     auto_reply,
     availability,
     drafting,
     holds,
     mock_llm,
+    remaining,
     replies,
     replying,
     request_waitlist,
@@ -390,6 +392,9 @@ def _car_limit(session: Session, request_id: uuid.UUID, limit: int) -> None:
     session.commit()
 
 
+OFFER = "Dear Customer,\n\nThank you.\n\n{{free_spaces}}\n\nPlease reply to this email."
+
+
 @pytest.mark.parametrize(("limit", "held"), [(1, 0), (2, 2)])
 def test_the_lease_limit_decides_the_hold_with_spaces_free(
     account, session, make_message, limit, held
@@ -399,9 +404,9 @@ def test_the_lease_limit_decides_the_hold_with_spaces_free(
     _rates(session, account.tenant_id)
     request_id = _request(session, account, make_message, extracted=_two_cars())
     _car_limit(session, request_id, limit)
-    draft = _draft(session, account, request_id, {"body": HOLD_DRAFT})
-    assert draft.instruction == (replies.CONFIRM_HOLD if held else replies.CONFIRM_PRICE)
-    assert "**VND 1,320,000 per month**" in draft.body
+    draft = _draft(session, account, request_id, {"body": HOLD_DRAFT if held else OFFER})
+    assert draft.instruction == (replies.CONFIRM_HOLD if held else replies.OFFER_REMAINING)
+    assert ("**VND 1,320,000 per month**" in draft.body) == bool(held)
     assert ("collect" in draft.body) == bool(held)
     # The customer reads how many spaces the company has left only when it is not enough.
     left = "your company currently has only **1 car space left**, and this request is for 2."
@@ -420,23 +425,22 @@ def test_slots_held_for_another_request_of_the_company_count(
     # One of the two slots is held for the first request, so two more cars do not fit.
     second = _request(session, account, make_message, extracted=_two_cars())
     assert second != first
-    draft = _draft(session, account, second, {"body": HOLD_DRAFT})
-    assert draft.instruction == replies.CONFIRM_PRICE
+    draft = _draft(session, account, second, {"body": OFFER})
+    assert draft.instruction == replies.OFFER_REMAINING
     assert "collect" not in draft.body
     assert "currently has only **1 car space left**" in draft.body
     assert parking.get_request_holds(session, account.tenant_id, second) == []
 
 
 def test_the_spaces_left_are_told_per_vehicle_type() -> None:
-    plan = _plan([("car", 2), ("scooter", 3)])
-    over = (("car", 2, 0), ("scooter", 3, 1))
-    quoted = holds.HoldPlan(plan.wanted, plan.start, plan.prices, over_limit=over)
-    assert holds.details(quoted, "vi").split("\n\n")[1:3] == [
+    wanted = [("car", 2), ("scooter", 3)]
+    over = [("car", 2, 0, True), ("scooter", 3, 1, True)]
+    assert remaining.note(over, wanted, "vi").split("\n\n")[:2] == [
         "Theo hợp đồng, công ty của Quý khách hiện **không còn chỗ ô tô** nào.",
         "Theo hợp đồng, công ty của Quý khách hiện chỉ còn **1 chỗ xe máy**, trong khi yêu cầu "
         "là 3 chỗ.",
     ]
-    assert holds.details(quoted, "en").split("\n\n")[1:3] == [
+    assert remaining.note(over, wanted, "en").split("\n\n")[:2] == [
         "Under its lease, your company currently has **no car spaces left**.",
         "Under its lease, your company currently has only **1 scooter space left**, and this "
         "request is for 3.",
@@ -459,6 +463,160 @@ def test_missing_details_are_asked_and_nothing_is_held(account, session, make_me
     draft = _draft(session, account, request_id, {"body": ask})
     assert draft.instruction == replies.ASK_MISSING_DETAILS
     assert parking.get_request_holds(session, account.tenant_id, request_id) == []
+
+
+ASK_WITH_LIMIT = (
+    "Dear Customer,\n\nThank you.\n\n{{free_spaces}}\n\nPlease send:\n\n{{missing_details}}"
+    "\n\nThanks"
+)
+
+
+def _past_start(typed: bool, count: int = 3) -> dict:
+    """Vehicles with a start date that has passed, their type given or not."""
+    kind = "car" if typed else None
+    vehicle = {"vehicle_type": kind, "vehicle_owner": "Jane Doe", "vehicle_model": "Vios"}
+    details = _extracted(parking.tenant_today() - timedelta(days=2))
+    details["start_date"]["problem"] = "past"
+    return {
+        **details,
+        "vehicle_type": kind,
+        "vehicle_owner": None,
+        "vehicle_model": None,
+        "plate": None,
+        "vehicles": [
+            {
+                **vehicle,
+                "plate": {"text": f"51A-1234{n}", "normalized": f"51A1234{n}", "verified": True},
+                "missing_fields": [] if typed else ["vehicle_type"],
+            }
+            for n in range(count)
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("typed", "asked"),
+    [(True, "this request is for 3."), (False, "this request is for 3 vehicles.")],
+)
+def test_the_first_reply_that_asks_for_details_tells_the_lease_limit(
+    account, session, make_message, typed, asked
+) -> None:
+    _spaces(session, account.tenant_id, 4)
+    _rates(session, account.tenant_id)
+    request_id = _request(session, account, make_message, extracted=_past_start(typed))
+    _car_limit(session, request_id, 2)
+    draft = _draft(session, account, request_id, {"body": ASK_WITH_LIMIT})
+    assert draft.status == "current"
+    assert draft.instruction == replies.ASK_MISSING_DETAILS
+    line = f"Under its lease, your company currently has only **2 car spaces left**, and {asked}"
+    assert line in draft.body
+    assert draft.body.index(line) < draft.body.index("has already passed")
+    assert "would you like to register" in draft.body.lower()
+    assert "VND" not in draft.body
+    # Scooters have no limit on this lease: nothing is said about them.
+    assert "scooter spaces" not in draft.body
+
+
+def test_a_reply_that_asks_for_details_is_silent_with_lease_room(
+    account, session, make_message
+) -> None:
+    request_id = _request(session, account, make_message, extracted=_past_start(False))
+    _car_limit(session, request_id, 3)
+    ask = "Dear Customer,\n\nPlease send:\n\n{{missing_details}}\n\nThanks"
+    draft = _draft(session, account, request_id, {"body": ask})
+    assert draft.status == "current"
+    assert "its lease" not in draft.body
+
+
+def _answered(session, account, make_message, mailbox, answer, *body, extracted=None, limit=1):
+    """The offer is sent, the customer replies, and the AI reads the reply as `answer`."""
+    request_id = _request(session, account, make_message, extracted=extracted or _two_cars())
+    _car_limit(session, request_id, limit)
+    offer = _draft(session, account, request_id, {"body": OFFER})
+    assert offer.instruction == replies.OFFER_REMAINING
+    sent = auto_reply.send_draft(
+        session, account.tenant_id, request_id, offer.id, lambda acct: mailbox
+    )
+    assert sent == "sent"
+    assert session.get(Request, request_id).status == statuses.NEEDS_INFO
+    _reply(session, account, make_message, request_id, "my answer")
+    draft = drafting.draft_request(
+        session,
+        account.tenant_id,
+        request_id,
+        settings=SETTINGS,
+        trigger="reply",
+        transport=FixedTransport({"answer": answer}, *body),
+        sleep=lambda _: None,
+    )
+    return request_id, draft
+
+
+def test_the_price_comes_after_the_customer_agrees_for_the_spaces_left(
+    account, session, make_message, mailbox
+) -> None:
+    _spaces(session, account.tenant_id, 4)
+    _rates(session, account.tenant_id)
+    request_id, draft = _answered(
+        session, account, make_message, mailbox, "accept", {"body": HOLD_DRAFT}
+    )
+    assert draft.instruction == replies.CONFIRM_HOLD
+    assert "Your request for **1 car space** from" in draft.body
+    assert "**VND 1,320,000 per month**" in draft.body and "its lease" not in draft.body
+    assert len(parking.get_request_holds(session, account.tenant_id, request_id)) == 1
+    assert session.get(Request, request_id).extracted["remaining_answer"] == "accept"
+
+
+@pytest.mark.parametrize("answer", ["decline", "unclear"])
+def test_no_price_when_the_customer_does_not_agree(
+    account, session, make_message, mailbox, answer
+) -> None:
+    _spaces(session, account.tenant_id, 4)
+    _rates(session, account.tenant_id)
+    request_id, draft = _answered(session, account, make_message, mailbox, answer, {"body": ACK})
+    assert draft.status == "current" and draft.instruction == replies.DEFAULT_INSTRUCTION
+    assert "VND" not in draft.body and "Would you like" not in draft.body
+    assert parking.get_request_holds(session, account.tenant_id, request_id) == []
+
+
+def test_no_space_left_is_told_without_an_offer_or_a_price(account, session, make_message) -> None:
+    _spaces(session, account.tenant_id, 4)
+    _rates(session, account.tenant_id)
+    request_id = _request(session, account, make_message, extracted=_two_cars())
+    _car_limit(session, request_id, 0)
+    draft = _draft(session, account, request_id, {"body": OFFER})
+    assert draft.instruction == replies.DEFAULT_INSTRUCTION
+    assert "**no car spaces left**" in draft.body
+    assert "Would you like" not in draft.body and "VND" not in draft.body
+
+
+def test_the_offer_names_only_what_fits() -> None:
+    wanted = [("car", 2), ("scooter", 3)]
+    text = remaining.note([("car", 2, 0, True)], wanted, "en")
+    assert "Would you like to register **3 scooter spaces** first? If you agree" in text
+    text = remaining.note([("scooter", 3, 2, True)], [("scooter", 3)], "vi")
+    assert "Quý khách có muốn đăng ký trước **2 chỗ xe máy** không? Nếu đồng ý" in text
+
+
+def test_a_reply_naming_the_first_and_third_vehicle_keeps_the_second() -> None:
+    def vehicle(plate: str) -> analysis.VehicleDetails:
+        value = analysis.PlateValue(text=plate, normalized=plate, verified=True)
+        return analysis.VehicleDetails(vehicle_type="scooter", plate=value)
+
+    earlier = [vehicle(p) for p in ("A1", "B2", "C3")]
+    merged = analysis._merge_vehicles(earlier, [vehicle("A1"), vehicle("C3")])
+    assert [v.plate.normalized for v in merged] == ["A1", "B2", "C3"]
+
+
+def test_the_lease_note_in_vietnamese_with_the_type_unknown() -> None:
+    short = [("scooter", 3, 2, False), ("car", 3, 0, False)]
+    assert remaining.note(short, [], "vi").split("\n\n") == [
+        "Theo hợp đồng, công ty của Quý khách hiện chỉ còn **2 chỗ xe máy**, trong khi yêu cầu "
+        "có 3 xe.",
+        "Theo hợp đồng, công ty của Quý khách hiện **không còn chỗ ô tô** nào.",
+        "Nếu số xe vượt quá số chỗ còn lại, Quý khách có muốn đăng ký trước số chỗ còn lại "
+        "không? Nếu đồng ý, Quý khách vui lòng cho biết những xe cần đăng ký trước.",
+    ]
 
 
 def test_half_month_start_states_the_first_month(account, session, make_message) -> None:

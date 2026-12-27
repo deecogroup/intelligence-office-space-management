@@ -589,6 +589,7 @@ export const ASK_INSTRUCTIONS = [
   "ask_missing_details",
   "ask_remaining_details",
   "ask_vehicle_type",
+  "offer_remaining",
 ];
 
 /** An ISO date (YYYY-MM-DD) as dd/mm/yyyy, the way BeBee writes dates. */

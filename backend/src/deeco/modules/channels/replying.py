@@ -43,7 +43,7 @@ ReplyOutcome = Literal["waiting_for_reply", "sent", "needs_review", "space_held"
 MAX_NOTE = 1000
 
 # Drafts whose reply asks the customer for details (US-06).
-_ASKS = (*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE)
+_ASKS = replies.WAITING_INSTRUCTIONS
 
 
 class MailboxNotConfigured(BusinessRuleError):

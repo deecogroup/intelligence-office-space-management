@@ -41,6 +41,7 @@ from deeco.modules.channels import (
     greeting,
     holds,
     llm,
+    remaining,
     replies,
     service,
     statuses,
@@ -103,6 +104,10 @@ def draft_request(
         holds.read_answer(
             session, tenant_id, request_id, settings=settings, transport=transport, sleep=sleep
         )
+        # DC-100: likewise the answer to "register the spaces left first?".
+        remaining.read_answer(
+            session, tenant_id, request_id, settings=settings, transport=transport, sleep=sleep
+        )
     request = _request(session, tenant_id, request_id)
     problem = _cannot_draft(session, request)
     if problem is None and trigger == "auto" and _current(session, request) is not None:
@@ -147,7 +152,11 @@ def draft_request(
         for name, number, row in attachment_files.flagged_rows(session, tenant_id, message.id)
     ]
     to_ask = analysis.needs_asking(extracted, request.type) or bool(vehicle_lines)
-    if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not to_ask):
+    if (
+        instruction is None
+        or instruction == replies.OFFER_REMAINING
+        or (instruction in replies.ASK_INSTRUCTIONS and not to_ask)
+    ):
         # Nothing left to ask (for example a language switch after the reply came): the
         # instruction follows the details now.
         instruction = replies.instruction_for(
@@ -168,8 +177,37 @@ def draft_request(
         and analysis.requested_vehicles(extracted)
         else None
     )
+    # DC-100: past the company's lease limit, the first reply says so and asks whether to
+    # register the spaces left first. The price waits for the customer to agree.
+    short = (
+        availability.lease_shortfall(session, tenant_id, request, extracted)
+        if extracted is not None and not held
+        else []
+    )
+    wanted = analysis.requested_vehicles(extracted)
+    answer = extracted.remaining_answer if extracted is not None else None
+    found = checked[0] if checked else None
+    priced = True
+    if short and instruction in replies.ASK_INSTRUCTIONS:
+        if answer is None:
+            extra["free_spaces"] = remaining.note(short, wanted, target)
+    elif short:
+        fits = remaining.fitting(wanted, short)
+        if answer == "accept" and fits:
+            wanted = fits
+            counts = dict(fits)
+            found = [(t, counts[t], free, use) for t, _, free, use in found or [] if t in counts]
+        else:
+            priced = False
+            instruction = replies.DEFAULT_INSTRUCTION
+            if fits and answer is None and not remaining.offered_alone(session, request):
+                instruction = replies.OFFER_REMAINING
+            if instruction == replies.OFFER_REMAINING or not fits:
+                extra["free_spaces"] = remaining.note(short, wanted, target)
     hold_plan = None
-    if held:
+    if not priced:
+        pass
+    elif held:
         if instruction == replies.CONFIRM_HOLD:
             hold_plan = holds.plan_from_held(session, tenant_id, held)
             if hold_plan is None:
@@ -177,24 +215,19 @@ def draft_request(
     elif automatic and settings.auto_send_ai_replies and instruction == replies.DEFAULT_INSTRUCTION:
         # The hold starts with the email that tells the customer, so only when it is sent
         # without staff (DC-41).
-        hold_plan = holds.plan(
-            session, tenant_id, request, extracted, found=checked[0] if checked else None
-        )
+        hold_plan = holds.plan(session, tenant_id, request, extracted, found=found, wanted=wanted)
         if hold_plan is not None:
             instruction = replies.CONFIRM_HOLD
     elif instruction == replies.CONFIRM_HOLD:
         # Staff redraft a hold email after the hold ended: the price without the card time.
         instruction = replies.DEFAULT_INSTRUCTION
-    if instruction in (replies.DEFAULT_INSTRUCTION, replies.CONFIRM_PRICE):
-        # DC-100: nothing is held, but the customer always reads the price, and how many
-        # spaces the company has left when the request is past its lease limit.
-        hold_plan = holds.quote(
-            session, tenant_id, request, extracted, found=checked[0] if checked else None
-        )
+    if priced and instruction in (replies.DEFAULT_INSTRUCTION, replies.CONFIRM_PRICE):
+        # DC-100: nothing is held, but the customer reads the price.
+        hold_plan = holds.quote(session, tenant_id, request, extracted, wanted=wanted)
         instruction = replies.CONFIRM_PRICE if hold_plan else replies.DEFAULT_INSTRUCTION
     if (
         automatic
-        and instruction not in (*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE)
+        and instruction not in replies.WAITING_INSTRUCTIONS
         and _told_before(session, request)
     ):
         # DC-41 (one reply): the customer already has the reply that confirms the request;
@@ -212,7 +245,8 @@ def draft_request(
         and analysis.requested_vehicles(extracted)
     ):
         # US-05: code checks whether there are enough free spaces per type. DC-41 (one
-        # reply): the customer is no longer told; a reply only asks or confirms.
+        # reply): the customer is no longer told about BeBee's free spaces, only about the
+        # company's lease limit (DC-100, above).
         assert extracted is not None
         found, _start = checked or availability.free_spaces(
             session, tenant_id, extracted, request.company_id
@@ -443,7 +477,7 @@ def mark_details_requested(
     if request.status != statuses.AI_DRAFT_READY or current is None:
         session.rollback()
         raise BusinessRuleError("Only a request with a draft ready can wait for details.")
-    if current.instruction not in (*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE):
+    if current.instruction not in replies.WAITING_INSTRUCTIONS:
         session.rollback()
         raise BusinessRuleError("The current draft does not ask the customer for details.")
     extracted = Extracted.model_validate(request.extracted) if request.extracted else None
@@ -560,9 +594,7 @@ def _told_before(session: Session, request: Request) -> bool:
                 ReplyDraft.tenant_id == request.tenant_id,
                 ReplyDraft.request_id == request.id,
                 ReplyDraft.status == "sent",
-                ReplyDraft.instruction.not_in(
-                    [*replies.ASK_INSTRUCTIONS, replies.ASK_VEHICLE_TYPE]
-                ),
+                ReplyDraft.instruction.not_in(replies.WAITING_INSTRUCTIONS),
             )
             .limit(1)
         )

@@ -245,10 +245,14 @@ PLACEHOLDERS: dict[str, str] = {
     "missing_details": (
         "the list of details the customer still needs to send, one per line, each with what to send"
     ),
-    # US-05: made by code (`availability_sentence`), whether BeBee has free spaces.
-    "free_spaces": "whether BeBee has free spaces for the vehicles asked for, a paragraph",
+    # DC-100: made by code (`remaining.note`), only when the request is past the company's
+    # lease limit.
+    "free_spaces": (
+        "how many parking spaces the customer's company has left under its lease and, when some "
+        "are left, whether the customer wants to register those first; a few paragraphs"
+    ),
     # US-24, DC-100: made by code (`holds.details`): staff are reviewing the request, the
-    # price and, when spaces are held, when to collect the card; else the lease spaces left.
+    # price and, when spaces are held, when to collect the card.
     "hold_details": (
         "that BeBee staff are reviewing the request, the monthly price and, only when the "
         "task says so, when to collect the parking card, a few paragraphs"
@@ -551,9 +555,9 @@ INSTRUCTIONS["confirm_hold"] = (
 INSTRUCTIONS["confirm_price"] = (
     "Thank the customer and confirm in one sentence what they asked for. Put "
     "{{hold_details}} on its own lines, exactly once, right after that sentence; it already "
-    "says that BeBee staff are reviewing the request, the price and any limit on the company's "
-    "spaces, so do not repeat any of it yourself. Do not say whether a space is free or "
-    "held, and do not mention a parking card. Ask for nothing, do not ask the customer to "
+    "says that BeBee staff are reviewing the request and the price, so do not repeat any of "
+    "it yourself. Do not say whether a space is free or held, and do not mention a parking card. "
+    "Ask for nothing, do not ask the customer to "
     "reply or confirm, do not say that BeBee will write again, and do not promise, approve or "
     "refuse anything."
 )
@@ -563,6 +567,14 @@ INSTRUCTIONS["hold_confirmed"] = (
     "Thank the customer for confirming, in one sentence. Say that BeBee staff will now "
     "finish the registration and send the confirmation with the space and the parking card. "
     "Ask for nothing, and do not promise anything else."
+)
+# DC-100: every detail is in, but the request is past the company's lease limit: the customer
+# chooses whether to register the spaces left first. No price until they agree.
+INSTRUCTIONS["offer_remaining"] = (
+    "Thank the customer and confirm in one sentence what they asked for. After the "
+    "{{free_spaces}} paragraph, ask the customer to reply directly to this email with their "
+    "answer and thank them for their cooperation. Ask for nothing else. Do not mention a price "
+    "or a parking card, and do not promise, approve or refuse anything."
 )
 DEFAULT_INSTRUCTION = "acknowledge"
 CONFIRM_HOLD = "confirm_hold"
@@ -574,6 +586,9 @@ ASK_VEHICLE_TYPE = "ask_vehicle_type"
 # Instructions that ask the customer for details: the draft carries {{missing_details}},
 # and sending it puts the request in `needs_info` (US-06).
 ASK_INSTRUCTIONS = (ASK_MISSING_DETAILS, ASK_REMAINING_DETAILS)
+OFFER_REMAINING = "offer_remaining"
+# Every reply that waits for the customer's answer; the others confirm the request (DC-41).
+WAITING_INSTRUCTIONS = (*ASK_INSTRUCTIONS, ASK_VEHICLE_TYPE, OFFER_REMAINING)
 
 
 def instruction_for(
@@ -593,8 +608,8 @@ def instruction_for(
     return DEFAULT_INSTRUCTION
 
 
-# Added to the task when code has a free-space paragraph (US-05): the customer reads
-# whether there is space first, then what is still needed. It names the opening sentence,
+# Added to the task when code has a paragraph on the spaces left (US-05, DC-100): the
+# customer reads that first, then what is still needed. It names the opening sentence,
 # not "the sentence that confirms what they asked for": the follow-up ask
 # (`ask_remaining_details`) has no such sentence, and the model then dropped the paragraph
 # or put it after the list, so the draft failed.
@@ -602,14 +617,22 @@ FREE_SPACES_TASK = (
     "Put {{free_spaces}} on its own lines, exactly once, as the paragraph right after your "
     "opening sentence (the thanks, or the sentence that confirms what they asked for) and "
     "before the sentence that asks for anything and before {{missing_details}}; it already "
-    "says whether a space is free, so do not say it again yourself."
+    "says how many spaces are left and asks about them, so do not say or ask it again yourself."
+)
+# The same for a reply that asks for no details: there is no list to put it before.
+SPACES_LEFT_TASK = (
+    "Put {{free_spaces}} on its own lines, exactly once, right after the sentence that "
+    "confirms what they asked for; it already says how many spaces are left and anything to ask "
+    "about them, so do not say or ask it again yourself."
 )
 
 
 def task_for(instruction: str, *, free_spaces: bool) -> str:
     """The task text the model gets for an instruction key."""
     text = INSTRUCTIONS[instruction]
-    return f"{text} {FREE_SPACES_TASK}" if free_spaces else text
+    if not free_spaces:
+        return text
+    return f"{text} {FREE_SPACES_TASK if instruction in ASK_INSTRUCTIONS else SPACES_LEFT_TASK}"
 
 
 def required_placeholders(instruction: str, *, free_spaces: bool = False) -> list[str]:

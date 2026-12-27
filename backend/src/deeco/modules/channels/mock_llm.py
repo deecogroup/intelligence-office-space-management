@@ -154,6 +154,8 @@ class MockTransport:
             return _mock_help(params["messages"][-1]["content"])
         if tool == "record_hold_answer":
             return _mock_hold_answer(params["messages"][-1]["content"])
+        if tool == "record_remaining_answer":
+            return _mock_remaining_answer(params["messages"][-1]["content"])
         if tool == "record_attachment":
             # US-32: the mock cannot see an image or a PDF; it finds no vehicle.
             return tool_response(tool, {"rows": []})
@@ -282,6 +284,16 @@ def _mock_help(text: str) -> MockResponse:
     guide = re.search(r"<guide_open>([^<]*)</guide_open>", text)
     guide_id = guide.group(1) if guide and guide.group(1) != "none" else None
     return tool_response("pick_guide", {"guide_id": guide_id}, usage=MockUsage(len(text) // 4, 10))
+
+
+def _mock_remaining_answer(text: str) -> MockResponse:
+    """DC-100: accept or decline by the same keywords as the hold answer."""
+    answer = _mock_hold_answer(text).content[0].input["answer"]
+    return tool_response(
+        "record_remaining_answer",
+        {"answer": "accept" if answer == "confirm" else answer},
+        usage=MockUsage(len(text) // 4, 10),
+    )
 
 
 def _mock_hold_answer(text: str) -> MockResponse:
