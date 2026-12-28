@@ -138,10 +138,13 @@ def test_vehicle_crud_and_plate_rules(seeded: TestClient) -> None:
     )
     # Same plate written differently is a duplicate.
     assert call(seeded, "POST", "vehicles", {**body, "plate": "51H-678.90"}).status_code == 409
-    # An unusual plate needs confirming, and is then kept unverified.
+    # An unusual plate needs confirming (confirmation_required, not a hard refusal), and is then
+    # kept unverified. The `code` is the contract the add-vehicle UI reads to offer confirming.
     odd = {**body, "plate": "NG-001"}
     refused = call(seeded, "POST", "vehicles", odd)
-    assert refused.status_code == 422 and "Vietnamese format" in refused.json()["detail"]
+    assert refused.status_code == 422
+    assert "Vietnamese format" in refused.json()["detail"]
+    assert refused.json()["code"] == "confirmation_required"
     confirmed = call(seeded, "POST", "vehicles", {**odd, "plate_confirmed": True}).json()
     assert confirmed["plate_verified"] is False
 
@@ -152,6 +155,11 @@ def test_vehicle_crud_and_plate_rules(seeded: TestClient) -> None:
     path = f"vehicles/{vehicle['id']}"
     updated = call(seeded, "PATCH", path, {"plate": "51H-678.91", "brand_model": "Honda SH"})
     assert (updated.json()["plate"], updated.json()["brand_model"]) == ("51H67891", "Honda SH")
+    # Editing a plate to an unusual one follows the same confirm contract as creating one.
+    odd_edit = call(seeded, "PATCH", path, {"plate": "NG-002"})
+    assert odd_edit.status_code == 422 and odd_edit.json()["code"] == "confirmation_required"
+    reedited = call(seeded, "PATCH", path, {"plate": "NG-002", "plate_confirmed": True}).json()
+    assert (reedited["plate_raw"], reedited["plate_verified"]) == ("NG-002", False)
     assert call(seeded, "POST", f"{path}/deactivate", {"reason": "Bán xe"}).status_code == 200
     assert call(seeded, "POST", f"{path}/reactivate").status_code == 200
 
