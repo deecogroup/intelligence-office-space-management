@@ -1,4 +1,4 @@
-"""US-14 correct a wrong notice (#55): propose, approve by accounting, replace, send.
+"""US-14 correct a wrong notice (#55): propose, approve, replace, send.
 
 Each test is one of the issue's test scenarios or one of its rules and decisions
 (docs/decisions/DC-55-us-14-correct-wrong-notice.md). They run on SQLite and, with
@@ -151,17 +151,17 @@ def test_proposing_twice_returns_the_same_correction(billing) -> None:
     assert second.json()["correction"]["id"] == first
 
 
-# Scenario 2: a staff user without the accounting role cannot approve.
+# Any staff user may approve, accounting or not (28 Dec 2026).
 
 
-def test_only_accounting_can_approve(billing) -> None:
+def test_staff_who_are_not_accounting_can_approve(billing) -> None:
     client, lotus = billing
+    client.app.state.settings.billing_accounting_emails = ""
     act_as(client, LAN)
     correction = propose(client, lotus["id"]).json()["correction"]
     response = approve(client, correction["id"])
-    assert response.status_code == 422
-    assert "Only accounting" in response.json()["detail"]
-    assert notice(client, correction["id"])["status"] == "proposed"
+    assert response.status_code == 200, response.text
+    assert notice(client, correction["id"])["status"] == "approved"
 
 
 # Scenario 1 and AC 2: once approved, the new notice is in force, the old one is kept,
@@ -172,7 +172,7 @@ def test_approval_replaces_the_old_notice_and_keeps_it(billing) -> None:
     client, lotus = billing
     act_as(client, LAN)
     correction = propose(client, lotus["id"]).json()["correction"]
-    act_as(client, HOA)  # matched case-insensitively from the settings
+    act_as(client, HOA)
     response = approve(client, correction["id"])
     assert response.status_code == 200, response.text
     assert response.json()["correction"]["status"] == "approved"
@@ -280,7 +280,7 @@ def test_with_self_approval_off_a_second_accountant_approves(billing) -> None:
     assert correction["needs_second_approver"] is True
     refused = approve(client, correction["correction"]["id"])
     assert refused.status_code == 422
-    assert "second accounting user" in refused.json()["detail"]
+    assert "second staff user" in refused.json()["detail"]
     act_as(client, HOA)
     assert approve(client, correction["correction"]["id"]).status_code == 200
 

@@ -164,7 +164,7 @@ export function StaffNotificationsPage() {
           type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message={
+          title={
             saved?.fallback
               ? `No address gets the emails, so they go to the parking mailbox (${saved.fallback}).`
               : "No address gets the emails, and this tenant has no parking mailbox to send them."

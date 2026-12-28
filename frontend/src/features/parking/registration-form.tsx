@@ -317,7 +317,7 @@ export function RegistrationModal({
           ? "Fix anything entered by mistake. Owner and company follow the vehicle. A wrong card code goes back to stock; for a lost or damaged card use Replace card on Parking cards."
           : "Register a vehicle on a space without a service request. The card is registered 1 day before the start date."}
       </Typography.Paragraph>
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }} />}
       <Form form={form} layout="vertical" initialValues={initialValues} onFinish={save} requiredMark={false}>
         <Divider titlePlacement="start" plain>
           Company and vehicle

@@ -573,13 +573,13 @@ def approve_correction(
     session: SessionDep,
     user: StaffUserDep,
 ):
-    """Accounting approves a corrected notice: it replaces the old one, which is kept.
+    """Any staff user approves a corrected notice: it replaces the old one, which is kept.
 
-    Refused for staff who are not accounting, and for the proposer when a second approver
-    is required. The approved correction is then sent with the notice send route.
+    Refused for the proposer when a second approver is required. The approved correction is
+    then sent with the notice send route.
     """
     result = service.approve_correction(
-        session, tenant_id, correction_id, user.id, user.email, _policy(request)
+        session, tenant_id, correction_id, user.id, _policy(request)
     )
     session.commit()
     return result

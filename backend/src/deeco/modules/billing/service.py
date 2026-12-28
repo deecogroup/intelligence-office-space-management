@@ -1183,8 +1183,8 @@ def send_notice(
 
     notice = _get_notice(session, tenant_id, notice_id)
     if notice.status == "proposed":
-        # US-14: a corrected amount reaches the customer only after accounting approves it.
-        raise BusinessRuleError("Accounting has not approved this corrected notice yet.")
+        # US-14: a corrected amount reaches the customer only after staff approve it.
+        raise BusinessRuleError("This corrected notice is not approved yet.")
     if notice.status not in ("approved", "failed"):
         raise BusinessRuleError(f"Cannot send a notice with status {notice.status!r}.")
     _refuse_with_open_correction(session, tenant_id, notice)
@@ -1602,7 +1602,7 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
 #    every line of the old notice, with the recomputed amounts where the recheck differs.
 #    It is `proposed` and points at the old notice (`corrects_notice_id`). Nothing reaches
 #    the customer: a proposed notice cannot be sent.
-# 2. `approve_correction`: an accounting user approves it. In one transaction the old notice
+# 2. `approve_correction`: any staff user approves it. In one transaction the old notice
 #    becomes `superseded` (kept, shown as "Replaced by ...") and the correction `approved`.
 #    A second approver is required when the proposer may not approve their own correction
 #    (setting off) or when the total changes by the limit or more. An audit entry records
@@ -1615,9 +1615,10 @@ def recheck_notice(session: Session, tenant_id: uuid.UUID, notice_id: uuid.UUID)
 
 @dataclass(frozen=True)
 class CorrectionPolicy:
-    """Who may approve a correction, from the settings (US-14)."""
+    """The approval rules of a correction (US-14) and who accounting are, from the settings."""
 
-    # Lower-cased emails of BeBee's accounting staff; only they may approve.
+    # Lower-cased emails of BeBee's accounting staff. They get and settle escalated
+    # disputes (US-15); any staff user may approve a correction.
     accounting_emails: frozenset[str]
     # Whether the person who proposed a correction may approve it below the limit.
     self_approval: bool
@@ -1788,10 +1789,9 @@ def approve_correction(
     tenant_id: uuid.UUID,
     correction_id: uuid.UUID,
     approver_id: str,
-    approver_email: str,
     policy: CorrectionPolicy,
 ) -> CorrectionRead:
-    """Accounting approves a proposed correction (workflow step 2). Flushes; the caller
+    """Staff approve a proposed correction (workflow step 2). Flushes; the caller
     commits, so superseding the old notice and approving the new one is one transaction."""
     correction = session.scalar(
         select(Notice)
@@ -1803,17 +1803,14 @@ def approve_correction(
     # Accept both 'proposed' (recheck-based, US-14) and 'draft' (B1 manual correction).
     if correction.status not in ("proposed", "draft"):
         raise BusinessRuleError(f"This correction is already {correction.status!r}.")
-    # Only BeBee's accounting staff approve (until Platform has roles: the settings list).
-    if approver_email.strip().lower() not in policy.accounting_emails:
-        raise BusinessRuleError("Only accounting can approve a corrected notice.")
 
-    # The latest correction is accounting's to make right: approving it is their decision,
-    # even when it charges what the notice it replaces did (BeBee, 13 Dec 2026).
+    # The latest correction is staff's to make right: approving it is their decision, even
+    # when it charges what the notice it replaces did (BeBee, 13 Dec 2026).
     _refuse_missing_rates(correction)
     current = get_correction(session, tenant_id, correction.corrects_notice_id, policy)
     if current.needs_second_approver and approver_id == correction.proposed_by:
         raise BusinessRuleError(
-            "A second accounting user must approve this correction: you proposed it"
+            "A second staff user must approve this correction: you proposed it"
             + (
                 f" and the total changes by {int(abs(current.difference)):,} VND."
                 if abs(current.difference) >= policy.second_approver_from
@@ -3274,7 +3271,7 @@ def create_manual_correction(
 
     The original notice must have status 'sent'. The correction starts as 'proposed' (so the
     period unique index lets it coexist with the sent original) and can be hand-edited via
-    update_notice_lines (A2) before accounting approves it via approve_correction. If an open
+    update_notice_lines (A2) before staff approve it via approve_correction. If an open
     correction already exists, return its detail instead of creating a second one.
 
     The correction is a full copy of the original's lines. Staff edit it, accounting approves
