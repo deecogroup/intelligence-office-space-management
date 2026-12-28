@@ -13,9 +13,8 @@ What it sets up for the "BeBee (sample data)" tenant (all data fictional):
 4. A fee dispute email from Lotus quoting that notice, through the in-memory mailbox
    (`FakeMailbox`) and the real ingest and labelling path.
 
-Then open the request in the staff app and click "Open fee check". To approve as
-accounting, start the API with BILLING_ACCOUNTING_EMAILS=dev@example.com (the local dev
-user). Never point this at a shared or production database.
+Then open the request in the staff app and click "Open fee check". Any
+staff user can approve the correction. Never point this at a shared or production database.
 """
 
 import sys

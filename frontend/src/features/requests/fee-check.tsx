@@ -25,7 +25,7 @@ import { type RequestDetail, formatDateTime } from "./types";
  * Fee check (US-13 recheck, US-14 correction; ui-guide.md "Fee dispute" and the "Fee
  * dispute recheck and correction" mock). Opened from a Fee dispute request ("Open fee
  * check"). The notice the customer quotes is rechecked by code. On a mismatch staff propose
- * a corrected notice; only accounting approves it, and only then can it be sent. The reply
+ * a corrected notice; staff approve it, and only then can it be sent. The reply
  * to the customer is drafted in code from the same amounts and sent from the request.
  */
 
@@ -149,7 +149,7 @@ function FeeCheck({ tenantId, requestId }: { tenantId: string; requestId: string
   const propose = () =>
     run(
       () => tenantRequest(tenantId, `/v1/billing/notices/${notice!.id}/corrections`, "POST"),
-      "Corrected notice proposed. Accounting approves it before it is sent.",
+      "Corrected notice proposed. Approve it before it is sent.",
     );
 
   const approve = (c: Correction) =>
@@ -362,7 +362,7 @@ function CorrectionCard({
   return (
     <section className="ap-card" aria-label="Correction">
       <h2>Correction</h2>
-      <p className="ap-hint">Staff cannot change a sent notice. Accounting approves the corrected notice.</p>
+      <p className="ap-hint">Staff cannot change a sent notice. A corrected notice needs approval before it is sent.</p>
       {!correction ? (
         <div className="ap-decide">
           <Button
@@ -397,10 +397,10 @@ function CorrectionCard({
             </dd>
             <dt>Difference</dt>
             <dd>{formatVnd(correction.difference, true)}</dd>
-            <dt>Accounting</dt>
+            <dt>Approval</dt>
             <dd>
               {status === "proposed"
-                ? `Waiting for approval${correction.needs_second_approver ? " by a second accounting user" : ""}`
+                ? `Waiting for approval${correction.needs_second_approver ? " by a second staff user" : ""}`
                 : `Approved by ${correction.correction.approved_by}`}
             </dd>
             <dt>Corrected notice</dt>
@@ -410,10 +410,10 @@ function CorrectionCard({
             {status === "proposed" && (
               <>
                 <Button type="primary" loading={busy} onClick={() => onApprove(correction)}>
-                  Approve correction (accounting)
+                  Approve correction
                 </Button>
                 <span className="sr-note">
-                  Sending is off until accounting approves the corrected notice.
+                  Sending is off until the corrected notice is approved.
                 </span>
               </>
             )}

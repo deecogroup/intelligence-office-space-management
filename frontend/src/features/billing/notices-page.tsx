@@ -65,7 +65,7 @@ type Tone = "warn" | "info" | "active" | "danger" | "inactive" | "new";
 // Status chips: words from the mock ("Ready to approve"), never colour alone.
 const STATUS: Record<NoticeStatus, { label: string; tone: Tone }> = {
   draft: { label: "Ready to approve", tone: "warn" },
-  proposed: { label: "Correction waiting for accounting", tone: "new" },
+  proposed: { label: "Correction waiting for approval", tone: "new" },
   approved: { label: "Approved, not sent", tone: "info" },
   sent: { label: "Sent", tone: "active" },
   failed: { label: "Send failed", tone: "danger" },
@@ -104,7 +104,7 @@ const STATUS_FILTERS = [
     test: (n: Notice) => !!n.paid_at && n.status !== "proposed" && n.status !== "superseded",
   },
   { key: "failed", label: "Send failed", test: (n: Notice) => n.status === "failed" },
-  { key: "proposed", label: "Correction waiting for accounting", test: (n: Notice) => n.status === "proposed" },
+  { key: "proposed", label: "Correction waiting for approval", test: (n: Notice) => n.status === "proposed" },
   { key: "superseded", label: "Replaced", test: (n: Notice) => n.status === "superseded" },
 ] as const;
 type StatusFilter = (typeof STATUS_FILTERS)[number]["key"];
@@ -1108,7 +1108,7 @@ function NoticePanel({
   }, [editing, onEditingChange]);
 
   const held = isHeld(row);
-  // A manual correction is a 'proposed' notice (B1), editable before accounting approves it.
+  // A manual correction is a 'proposed' notice (B1), editable before staff approve it.
   const canEdit =
     row.status === "draft" || row.status === "approved" || row.status === "proposed" || row.status === "failed";
   // Saving edits on an approved (or failed) notice sends it back for approval.
@@ -1328,7 +1328,7 @@ function NoticePanel({
       message.success("Correction approved. You can send it now.");
       onReload();
     } catch (e) {
-      message.error(errorMessage(e, "Could not approve the correction (accounting only)."));
+      message.error(errorMessage(e, "Could not approve the correction."));
     } finally {
       setActing(false);
     }

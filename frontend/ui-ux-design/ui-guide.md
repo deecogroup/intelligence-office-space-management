@@ -149,10 +149,10 @@ Claim, **Recheck result** table (notice as sent, snapshot, records now) and an o
 | Outcome | What shows | Primary action |
 | --- | --- | --- |
 | Notice correct | Green; explanation reply | Send reply and close |
-| Mismatch | Red; correction panel (was, should be, credit, accounting status); reply says a corrected notice is coming | Ask accounting to approve and send reply |
+| Mismatch | Red; correction panel (was, should be, credit, approval status); reply says a corrected notice is coming | Approve and send reply |
 | Cannot tell | Amber; snapshot missing or records changed; holding reply with a date | Send holding reply and ask accounting |
 
-Staff never edit a sent notice; accounting approves the corrected one. The customer's next notice stays held until the dispute is closed.
+Staff never edit a sent notice; any staff user approves the corrected one. The customer's next notice stays held until the dispute is closed.
 
 ## Accessibility
 

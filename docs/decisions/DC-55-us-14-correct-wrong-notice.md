@@ -38,6 +38,10 @@ audit log has the approver and the old and new totals.
 
 ### 1. Accounting is a configured list of BeBee staff emails
 
+> **Changed 28 Dec 2026.** Any staff user may approve a corrected notice; the list no longer
+> limits it. The second-approver rules (decisions 2 and 3) stay, with any other staff user as
+> the second approver. `BILLING_ACCOUNTING_EMAILS` is still used for disputes (US-15).
+
 - **Context.** "Only accounting role can approve", but Platform has no roles yet.
 - **Options.** A: a list of accounting staff emails in the settings, checked by Billing,
   replaced by a Platform role later. B: wait for Platform roles.

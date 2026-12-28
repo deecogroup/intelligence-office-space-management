@@ -22,7 +22,7 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   today's parking. Sync and Out of sync compare amounts (`_money_keys`), office lines included,
   and leave staff's own corrections alone (a correction is Sync's only while it carries
   `"source": "sync"`; a staff edit removes it). A notice is not sent or resent while a
-  correction of it waits for approval; accounting check, edit and approve the latest
+  correction of it waits for approval; staff check, edit and approve the latest
   correction, whatever it charges. The page's "All" lists every version of a notice,
   grouped; the export under "all" holds each notice's latest version only (a pending
   correction in place of the notice it corrects); each PDF is its own version's (13 Dec 2026). An approved correction edited again is approved again. Sync makes a hand-edited notice's next version
@@ -52,8 +52,8 @@ escalation to accounting (US-15 #56). Office rent on the notice (DC-78, Di).
   `handed_back` with a note), which hands the request back to staff; the notice is not
   changed. Decisions: `docs/decisions/DC-56-us-15-escalate-dispute.md`.
 - Corrections (US-14): `propose_correction` copies a notice with the recheck's recomputed
-  amounts into a `proposed` notice that `corrects_notice_id` the old one; only accounting
-  (`BILLING_ACCOUNTING_EMAILS`) approves it with `approve_correction`, which marks the old
+  amounts into a `proposed` notice that `corrects_notice_id` the old one; any
+  staff user approves it with `approve_correction`, which marks the old
   notice `superseded` (kept, "Replaced by ...") in the same transaction. A proposed notice
   cannot be sent. Second approver: `BILLING_CORRECTION_SELF_APPROVAL` and
   `BILLING_CORRECTION_SECOND_APPROVER_FROM` (2,000,000 VND). Only notices in force count for

@@ -147,7 +147,7 @@ export const ESCALATION_STATUS_NAMES: Record<EscalationStatus, string> = {
 
 export const NOTICE_STATUS_NAMES: Record<NoticeStatus, string> = {
   draft: "Draft",
-  proposed: "Waiting for accounting",
+  proposed: "Waiting for approval",
   approved: "Approved, not sent",
   sent: "Sent",
   failed: "Send failed",
