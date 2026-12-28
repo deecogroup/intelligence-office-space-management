@@ -2,8 +2,8 @@
 
 Against the Directory and Parking seed on PostgreSQL (see `parking/seed.py`): zone C1 (cars)
 with 4 places in use, C1-005 the only free one and C1-004 disabled, zone S1 (scooters) full,
-cards 0009 to 0012 in stock, and two customers waiting for a scooter space. Orchid has no
-space limit. Everything is fictional.
+cards 0009 to 0012 in stock, and two customers waiting for a scooter space.
+Everything is fictional.
 """
 
 from datetime import timedelta
@@ -98,7 +98,7 @@ def holder_space(db: Session, plate: str) -> str | None:
 
 
 def orchid_cars(*plates: str) -> tuple[str, list[list]]:
-    """A Vehicles sheet adding cars for Orchid's Mai (no space limit)."""
+    """A Vehicles sheet adding cars for Orchid's Mai."""
     return (
         "Vehicles",
         [["Company*", "Owner*", "Plate*", "Vehicle type*"]]
@@ -440,14 +440,14 @@ def test_holder_rules(db: Session) -> None:
     assert messages[12][2] == ["Start date '1 Dec 2026' must be a date written dd/mm/yyyy."]
 
 
-def test_holders_from_the_other_sheets_and_the_space_limit(db: Session) -> None:
+def test_holders_from_the_other_sheets(db: Session) -> None:
     """A holder can be a vehicle the Vehicles sheet adds, for a company the Companies sheet
-    adds with a space limit; a vehicle row with an error skips its registration."""
+    adds; a vehicle row with an error skips its registration."""
     start = ddmmyyyy(2)
     content = book(
         (
             "Companies",
-            [["Company name*", "Scooter space limit"], ["Công ty TNHH Gió Mới", 1]],
+            [["Company name*"], ["Công ty TNHH Gió Mới"]],
         ),
         (
             "Members",
@@ -476,12 +476,8 @@ def test_holders_from_the_other_sheets_and_the_space_limit(db: Session) -> None:
         ),
     )
     checked = run(db, content)
-    assert statuses(checked) == {2: ("new", "new"), 3: ("new", "error"), 4: ("new", "skipped")}
+    assert statuses(checked) == {2: ("new", "new"), 3: ("new", "new"), 4: ("new", "skipped")}
     found = rows(checked)
-    assert found[3].errors == [
-        "Registration: Công ty TNHH Gió Mới would hold 2 scooter spaces, past its limit of 1. "
-        "Raise the limit on the company first."
-    ]
     assert found[4].errors == [
         "Registration: Skipped: the vehicle's row 4 on the Vehicles sheet will not load."
     ]
@@ -490,14 +486,14 @@ def test_holders_from_the_other_sheets_and_the_space_limit(db: Session) -> None:
             company="Công ty TNHH Gió Mới", missing=["notice email", "tax code", "billing address"]
         )
     ]
-    # Two of S3's three places stay free, and two customers wait for a scooter space.
-    assert checked.effects.offers == 2
+    # One of S3's three places stays free, and two customers wait for a scooter space.
+    assert checked.effects.offers == 1
 
     loaded = run(db, content, dry_run=False)
-    assert {n: r.linked_loaded for n, r in rows(loaded).items()} == {2: True, 3: False, 4: False}
+    assert {n: r.linked_loaded for n, r in rows(loaded).items()} == {2: True, 3: True, 4: False}
     # The place with a holder is never offered; the free ones are.
     assert holder_space(db, "59-G1 111.11") == "S3-001"
-    assert (holds(db, "S3-001"), holds(db, "S3-002"), holds(db, "S3-003")) == (0, 1, 1)
+    assert (holds(db, "S3-001"), holds(db, "S3-002"), holds(db, "S3-003")) == (0, 0, 1)
 
 
 def test_one_kind_tab(db: Session) -> None:

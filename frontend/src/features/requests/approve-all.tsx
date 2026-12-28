@@ -445,7 +445,7 @@ export function ApproveAll({
                       : ""}{" "}
                     left for later: no space for it now. It is not approved
                     here, and the request stays open.
-                    {" It keeps its place on the waitlist, or joins it in this request's place (unless the company's lease is full)."}{" "}
+                    {" It keeps its place on the waitlist, or joins it in this request's place."}{" "}
                     {!allApproved && (
                       <button
                         type="button"

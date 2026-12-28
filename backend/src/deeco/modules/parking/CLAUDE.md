@@ -66,7 +66,7 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Correct a registration (DC-70, Admin > Registration "Edit"; staff also add one by hand
   with `POST /parking/allocations`): `update_allocation` (`PATCH`) takes `vehicle_id`,
   `zone_id` and `card_code` besides the dates. Owner and company always follow the vehicle
-  (from Directory), and the new company's lease limit is checked. The vehicle is corrected
+  (from Directory). The vehicle is corrected
   only while the allocation has one history row (after a US-10 change use Change vehicle);
   its cards move with it. A zone move stays within the vehicle type and takes the zone's
   first free space. `_correct_card` returns a wrongly typed active card
@@ -98,11 +98,8 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Space type swap (US-11): `swap_allocation` ends the allocation the day before the effective
   date (`end_reason = 'swapped'`) and starts a new one on a space of the new type for the
   holder's vehicle of that type; card replaced by default or kept (moved, with an event);
-  company lease limit checked without the allocation being left (it ends the day before, so
-  a move within the same type, car to another car space, does not count it twice; DC-85);
-  the holder's swap waitlist entry closes as `allocated`. `SwapPreview.limit_reason` is in
-  English, `limit_reason_vi` in Vietnamese.
-  `preview_swap` (free spaces, limit, card, open entry), `join_swap_waitlist`,
+  the holder's swap waitlist entry closes as `allocated`.
+  `preview_swap` (free spaces, card, open entry), `join_swap_waitlist`,
   `withdraw_waitlist_entry`. Decisions: `docs/decisions/DC-52-us-11-adjust-space.md`.
 - Add cards by range (DC-70, Admin > Parking cards "A range"): `add_card_range`
   (`POST /parking/cards/range`, `first` and `last`) expands the run with `card_range_codes`
@@ -128,7 +125,7 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   saved one is locked `FOR UPDATE`. Each holder plate gets a registration on the zone's
   next free place (`first_free_space`, leaving out the places earlier rows took; when none
   is free the zone grows by one through `_set_capacity(offer=False)`) through
-  `create_allocation(commit=False, card_issued_on=...)` with the usual vehicle and lease
+  `create_allocation(commit=False, card_issued_on=...)` with the usual vehicle
   checks (the start may be in the past; the card's warranty counts from the day the building
   gave it). Then the zone gets its Places (`_set_capacity(offer=False)`; a smaller one is
   refused when too few places are free, an error on the Places row). Matched = same vehicle,
@@ -137,12 +134,9 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
   ignored with one sheet warning (`RetiredColumn`). `_flush` keeps a clash inside a
   savepoint to that savepoint (the session stays usable); outside one it rolls back and
   re-raises as before.
-- Lease limit: `_check_space_limit` refuses an allocation past the company's limit;
-  `company_space_use` (read only, `SpaceUse`) gives the same count for Channels' free-space
-  check, draft and approval screen. Both use `_space_use`, so they cannot disagree.
-  `company_spaces_held` (#73, `GET /parking/companies/{id}/spaces-held`) gives the same
-  count (`_most_held`) for both types whether or not a limit is set, for the company
-  form's warning when a new limit is below it.
+- Companies have no space limit (removed 28 Dec 2026, DC-100). `company_spaces_held` (`GET
+  /parking/companies/{id}/spaces-held`) counts the spaces a company holds per type, those
+  held for its requests included, for "Holds now" on the review page.
 - Approval (US-07) starts from a service request (channels `approval.py`), not from Admin.
   `create_allocation` takes `card_code` (the building's code: from stock, or added and
   issued) and `commit=False` for the caller's transaction; `list_request_allocations` lists
@@ -195,12 +189,10 @@ Cancel a space (#53, US-12, Ti): decisions in `docs/decisions/DC-53-us-12-cancel
 - Hold for a request (US-24 #70, Channels' `holds.py`): a `parking_space_holds` row has a
   `waitlist_entry_id` or a `request_id` with its `company_id` (0029).
   `hold_spaces_for_request` (flushes) holds the first free spaces per type until the
-  caller's `expires_at`, refused past the lease or without enough free spaces;
+  caller's `expires_at`, refused without enough free spaces;
   `get_request_holds`, `confirm_request_holds`, `release_request_holds` (each space goes to
   the queue). `check_availability(for_request_id=)` and `create_allocation` treat them as
-  US-09 holds (converted on approval); `expire_holds` ends them too. Active request holds
-  count in `_space_use` (open-ended from `held_from`) except the request's own
-  (`ignore_request_id`).
+  US-09 holds (converted on approval); `expire_holds` ends them too.
 
 ## Calls
 

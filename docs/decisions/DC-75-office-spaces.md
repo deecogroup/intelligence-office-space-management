@@ -105,6 +105,8 @@
 
 ### 5. A room's parking adds to the company's space limit
 
+> Removed on 28 Dec 2026 (DC-100): companies have no space limit any more.
+
 - Today `directory_companies.car_space_limit` / `scooter_space_limit` are typed by hand, and
   parking refuses an allocation past them (`get_space_limit`).
 - From now on, for a company that has at least one running room lease, the limit is the sum of

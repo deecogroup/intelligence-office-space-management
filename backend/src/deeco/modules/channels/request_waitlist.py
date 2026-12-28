@@ -13,7 +13,7 @@ the queue.
 - vehicles beyond the free spaces of their type join its queue (`parking.join_waitlist`
   with the entry's number), at the request's time: the time it first joined, so a vehicle
   that joins later (a reply adds it, or staff left it for later) is not put behind
-  customers who asked after. Not beyond the lease limit, and not for a type whose entry
+  customers who asked after. Not for a type whose entry
   staff removed or whose offer the customer turned down (staff decide from there);
 - an entry with no vehicle left for it (a reply drops a vehicle, or changes its type) is
   withdrawn, a held space last. A space freed meanwhile never takes an entry out: the
@@ -26,7 +26,7 @@ another request (a new thread), as `requests.waitlist_entry_id` did for one entr
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -218,17 +218,15 @@ def sync(
     *,
     request_id: uuid.UUID,
     member_id: uuid.UUID | None,
-    company_id: uuid.UUID | None,
     extracted: Extracted | None,
     free: dict[str, int],
-    start: date,
     actor: str,
     reason: str,
     leave_out: frozenset[int] = frozenset(),
     join: bool = True,
 ) -> Synced:
     """Queue the request's vehicles beyond the free spaces of their type (`free`: the free
-    count per type from `start`), and withdraw entries with no vehicle left. `leave_out`:
+    count per type from the start date), and withdraw entries with no vehicle left. `leave_out`:
     vehicles staff took off the approval (the email names them but gives no plate). Without
     `join` no vehicle is queued, only existing entries kept in step (DC-100). Flushes; the
     caller commits. `reason` goes into the audit (`check`, `left_for_later`)."""
@@ -268,9 +266,8 @@ def sync(
                 )
         if member_id is None or not join:
             continue
-        target = _target(
-            session, tenant_id, company_id, vehicle_type, len(of_type), free, start, request_id
-        )
+        # Those beyond the free spaces.
+        target = max(len(of_type) - free.get(vehicle_type, 0), 0)
         unpaired = [v for v, e in pairs if e is None]
         wanted = min(max(target - (len(of_type) - len(unpaired)), 0), len(unpaired))
         if wanted == 0 or _staff_decide(found, request_id, vehicle_type):
@@ -378,30 +375,6 @@ def _request_time(found: list[WaitlistEntryRead], request_id: uuid.UUID) -> date
     """When the request first joined the queue: a vehicle joining later keeps that place."""
     own = [e.queued_at for e in found if e.request_id == request_id]
     return min(own) if own else None
-
-
-def _target(
-    session: Session,
-    tenant_id: uuid.UUID,
-    company_id: uuid.UUID | None,
-    vehicle_type: str,
-    count: int,
-    free: dict[str, int],
-    start: date,
-    request_id: uuid.UUID,
-) -> int:
-    """How many of the type's waiting vehicles should be queued: those beyond the free
-    spaces, within what the company's lease still allows."""
-    spare = free.get(vehicle_type, 0)
-    target = max(count - spare, 0)
-    if company_id is None or target == 0:
-        return target
-    use = parking.company_space_use(
-        session, tenant_id, company_id, vehicle_type, start, ignore_request_id=request_id
-    )
-    if use is None:
-        return target
-    return min(target, max(use.room - min(spare, count), 0))
 
 
 def _staff_decide(found: list[WaitlistEntryRead], request_id: uuid.UUID, vehicle_type: str) -> bool:

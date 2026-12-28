@@ -30,12 +30,6 @@ class CompanyRead(_Read):
     phone: str | None
     unit: str | None
     language: str | None
-    # None means no limit set.
-    car_space_limit: int | None
-    scooter_space_limit: int | None
-    # DC-77: the limits are the sum of the company's running room leases (Office spaces),
-    # not typed by staff.
-    space_limit_from_leases: bool = False
 
 
 class MemberRead(_Read):
@@ -105,8 +99,6 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 Language = Literal["vi", "en"]
 Role = Literal["administrator", "member"]
 VehicleType = Literal["car", "scooter"]
-# Whole spaces; the upper bound only catches typing mistakes.
-SpaceLimit = Annotated[int, Field(ge=0, le=10_000, strict=True)]
 
 
 def _blank_to_none(value: object) -> object:
@@ -130,8 +122,6 @@ class CompanyCreate(_Write):
     phone: Text | None = None
     unit: Text | None = None
     language: Language | None = None
-    car_space_limit: SpaceLimit | None = None
-    scooter_space_limit: SpaceLimit | None = None
 
 
 class CompanyUpdate(_Write):
@@ -141,9 +131,6 @@ class CompanyUpdate(_Write):
     phone: Text | None = None
     unit: Text | None = None
     language: Language | None = None
-    # Sending null removes the limit.
-    car_space_limit: SpaceLimit | None = None
-    scooter_space_limit: SpaceLimit | None = None
 
 
 class MemberCreate(_Write):

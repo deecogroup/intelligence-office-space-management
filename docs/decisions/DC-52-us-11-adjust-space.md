@@ -70,6 +70,8 @@ routes, bilingual drafts and 8 tests. Checked against the story:
 
 ### 4. The company's lease limit applies to the new type
 
+> Removed on 28 Dec 2026 (DC-100): companies have no space limit any more.
+
 - **Decision.** The same `_check_space_limit` as US-07, for the new type from the effective
   date. The old allocation ends before the new one starts, so it never counts with it. The
   preview shows the reason in advance.

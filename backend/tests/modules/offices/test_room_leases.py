@@ -8,12 +8,10 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
 
-from deeco.core.tenancy import set_tenant
 from deeco.modules.offices import leases, rules
 
-from .test_floors_and_rooms_api import API, HEADERS, TENANT, add_floor, add_room
+from .test_floors_and_rooms_api import API, HEADERS, add_floor, add_room
 
 TODAY = date(2026, 12, 10)
 DIRECTORY = "/api/v1/directory"
@@ -28,10 +26,6 @@ def company(client: TestClient, name: str) -> dict:
     response = client.post(f"{DIRECTORY}/companies", json={"name": name}, headers=HEADERS)
     assert response.status_code == 201, response.text
     return response.json()
-
-
-def get_company(client: TestClient, company_id: str) -> dict:
-    return client.get(f"{DIRECTORY}/companies/{company_id}", headers=HEADERS).json()
 
 
 @pytest.fixture
@@ -81,9 +75,7 @@ def ok(response) -> dict:
 # Private offices
 
 
-def test_a_private_office_lease_copies_the_fees_and_sets_the_space_limits(
-    client: TestClient, office: dict
-) -> None:
+def test_a_private_office_lease_copies_the_fees(client: TestClient, office: dict) -> None:
     acme = company(client, "Acme")
     made = ok(lease(client, office["id"], acme["id"], "2026-12-01", notes=" Corner "))
     assert {k: made[k] for k in ("kind", "seats", "car_parking", "scooter_parking")} == {
@@ -101,23 +93,6 @@ def test_a_private_office_lease_copies_the_fees_and_sets_the_space_limits(
     assert made["deposit"] == 34_250_000
     assert (made["status"], made["company_name"], made["room_name"]) == ("running", "Acme", "3.02")
     assert made["floor_name"] == "Floor 3" and made["notes"] == "Corner"
-    limits = get_company(client, acme["id"])
-    assert (limits["car_space_limit"], limits["scooter_space_limit"]) == (1, 4)
-    assert limits["space_limit_from_leases"] is True
-    # Staff can no longer type the limits; other fields still change.
-    typed = client.patch(
-        f"{DIRECTORY}/companies/{acme['id']}", json={"car_space_limit": 5}, headers=HEADERS
-    )
-    assert typed.status_code == 422
-    assert "room leases" in typed.json()["detail"]
-    assert (
-        ok(
-            client.patch(
-                f"{DIRECTORY}/companies/{acme['id']}", json={"phone": "0901"}, headers=HEADERS
-            )
-        )["phone"]
-        == "0901"
-    )
 
 
 def test_a_private_office_has_one_company_at_a_time(client: TestClient, office: dict) -> None:
@@ -130,8 +105,6 @@ def test_a_private_office_has_one_company_at_a_time(client: TestClient, office: 
     )
     # From the day after the last day it is free.
     assert ok(lease(client, office["id"], lotus["id"], "2027-03-01"))["status"] == "upcoming"
-    # Lotus's lease has not started, so Lotus's limits are not set yet.
-    assert get_company(client, lotus["id"])["space_limit_from_leases"] is False
 
 
 def test_a_private_office_lease_takes_no_seats_and_at_most_the_rooms_parking(
@@ -206,9 +179,6 @@ def test_the_rooms_list_shows_who_uses_it_today(
         "car_parking_used": 1,
         "scooter_parking_used": 0,
     }
-    # Acme leases a private office (1 car, 4 scooters) and cowork seats (1 car).
-    limits = get_company(client, acme["id"])
-    assert (limits["car_space_limit"], limits["scooter_space_limit"]) == (2, 4)
 
 
 def test_the_quote_shows_fees_deposit_and_what_is_free(client: TestClient, cowork: dict) -> None:
@@ -361,44 +331,6 @@ def test_a_companys_leases_are_listed(client: TestClient, office: dict, cowork: 
         ("3.05", "upcoming"),
         ("3.02", "running"),
     ]
-
-
-def test_the_daily_pass_follows_leases_as_they_start_and_end(
-    client: TestClient, office: dict, monkeypatch
-) -> None:
-    acme = company(client, "Acme")
-    ok(lease(client, office["id"], acme["id"], "2026-12-20", end_date="2027-01-31"))
-    assert get_company(client, acme["id"])["space_limit_from_leases"] is False
-
-    def run(on: date) -> int:
-        with Session(client.app.state.engine) as session:
-            set_tenant(session, TENANT)
-            return leases.refresh_all_space_limits(session, TENANT, on)
-
-    assert run(date(2026, 12, 20)) == 1
-    started = get_company(client, acme["id"])
-    assert (
-        started["car_space_limit"],
-        started["scooter_space_limit"],
-        started["space_limit_from_leases"],
-    ) == (1, 4, True)
-    assert run(date(2026, 12, 21)) == 0  # nothing changed, nothing written
-    assert run(date(2027, 2, 1)) == 1
-    ended = get_company(client, acme["id"])
-    # Released: staff can type the limits again; they keep the last values.
-    assert (
-        ended["car_space_limit"],
-        ended["scooter_space_limit"],
-        ended["space_limit_from_leases"],
-    ) == (1, 4, False)
-    assert (
-        ok(
-            client.patch(
-                f"{DIRECTORY}/companies/{acme['id']}", json={"car_space_limit": 3}, headers=HEADERS
-            )
-        )["car_space_limit"]
-        == 3
-    )
 
 
 @pytest.mark.parametrize(

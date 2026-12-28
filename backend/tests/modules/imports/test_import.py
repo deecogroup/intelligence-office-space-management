@@ -28,8 +28,6 @@ COMPANY_HEADER = [
     "Phone",
     "Unit",
     "Notice language",
-    "Car space limit",
-    "Scooter space limit",
     "Notice emails",
 ]
 MEMBER_HEADER = ["Company*", "Full name*", "Email", "Phone", "Role", "Job title", "Language"]
@@ -233,8 +231,6 @@ def test_new_company_with_its_notice_emails(db: Session) -> None:
         "028 3822 1111",
         "Tầng 3",
         "English",
-        2,
-        "5",
         "ketoan@senvang.example; giamdoc@senvang.example",
     ]
     content = book(("Companies", [COMPANY_HEADER, row]))
@@ -243,12 +239,7 @@ def test_new_company_with_its_notice_emails(db: Session) -> None:
     report = run(db, content, dry_run=False)
     assert rows(report, "Companies")[2].loaded
     saved = company(db, "Công ty TNHH Sen Vàng")
-    assert (saved.tax_code, saved.language, saved.car_space_limit, saved.scooter_space_limit) == (
-        "0311112222",
-        "en",
-        2,
-        5,
-    )
+    assert (saved.tax_code, saved.language) == ("0311112222", "en")
     assert sorted(directory.get_notice_recipients(db, BEBEE, saved.id)) == [
         "giamdoc@senvang.example",
         "ketoan@senvang.example",
@@ -256,6 +247,15 @@ def test_new_company_with_its_notice_emails(db: Session) -> None:
     again = run(db, content, dry_run=False)
     assert rows(again, "Companies")[2].status == "matched"
     assert count(db, Company) == 4
+
+
+def test_an_old_file_with_space_limits_still_loads(db: Session) -> None:
+    header = ["Company name*", "Car space limit", "Số chỗ xe máy"]
+    report = run(db, book(("Companies", [header, ["Công ty TNHH Sen Vàng", 2, "many"]])))
+    assert sheet(report, "Companies").warnings == [
+        "Space limits are ignored: companies no longer have one."
+    ]
+    assert rows(report, "Companies")[2].status == "new"
 
 
 def test_saved_company_gets_blank_fields_only(db: Session) -> None:
@@ -269,8 +269,6 @@ def test_saved_company_gets_blank_fields_only(db: Session) -> None:
         "028 1111 2222",
         None,
         "en",
-        9,
-        None,
         "ketoan@acme.example, new@acme.example",
     ]
     report = run(db, book(("Companies", [COMPANY_HEADER, row])), dry_run=False)
@@ -279,15 +277,13 @@ def test_saved_company_gets_blank_fields_only(db: Session) -> None:
     assert result.warnings == [
         "Not changed: the saved billing address is Tầng 5, 12 Nguyễn Huệ, Quận 1, TP. Hồ Chí Minh.",
         "Not changed: the saved notice language is Vietnamese (default). Change it on the company.",
-        "Not changed: the saved car space limit is 3. Change it on the company.",
     ]
     db.expire_all()
     acme = company(db, ACME)
-    assert (acme.phone, acme.tax_code, acme.language, acme.car_space_limit) == (
+    assert (acme.phone, acme.tax_code, acme.language) == (
         "028 1111 2222",
         "0312345679",
         None,
-        3,
     )
     assert "new@acme.example" in directory.get_notice_recipients(db, BEBEE, acme.id)
 
@@ -306,7 +302,7 @@ def test_company_row_errors(db: Session) -> None:
                 ["Gamma", "0311112222"],
                 ["Delta", "0398765432"],  # Lotus's
                 ["Epsilon", 311113333],  # a number cell
-                ["Zeta", None, None, None, None, "fr", -1, "many", "not-an-email"],
+                ["Zeta", None, None, None, None, "fr", "not-an-email"],
                 [LOTUS],
                 ["Alpha"],
             ],
@@ -324,8 +320,6 @@ def test_company_row_errors(db: Session) -> None:
     assert result[6].errors[0].startswith("Tax code is a number in Excel")
     assert result[7].errors == [
         "Notice language 'fr' is not known. Use vi or en.",
-        "Car space limit '-1' must be a whole number from 0 to 10,000.",
-        "Scooter space limit 'many' must be a whole number from 0 to 10,000.",
         "Notice email 'not-an-email' is not a valid email address.",
     ]
     assert result[8].errors == ["The company is deactivated. Reactivate it first."]

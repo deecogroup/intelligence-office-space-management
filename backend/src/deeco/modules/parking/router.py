@@ -130,8 +130,8 @@ def check_availability(
 def company_spaces_held(
     company_id: uuid.UUID, tenant_id: TenantIdDep, session: SessionDep
 ) -> CompanySpacesHeld:
-    """The most car and scooter spaces the company holds on any day from today, counted as
-    the lease-limit check counts them (#73, the company form's limit warning)."""
+    """The most car and scooter spaces the company holds on any day from today,
+    spaces held for its requests included (the review page's "Holds now")."""
     return service.company_spaces_held(session, tenant_id, company_id)
 
 
@@ -414,7 +414,7 @@ def preview_swap(
     effective_date: date | None = None,
 ) -> SwapPreview:
     """What a swap to `new_vehicle_type` from `effective_date` (default tomorrow, the first
-    day a card can be ready) would find: free spaces, the lease limit, the card and stock,
+    day a card can be ready) would find: free spaces, the card and stock,
     and an open swap waitlist entry. Saves nothing."""
     start = effective_date or service.earliest_start_date(_today())
     return service.preview_swap(session, tenant_id, allocation_id, new_vehicle_type, start)

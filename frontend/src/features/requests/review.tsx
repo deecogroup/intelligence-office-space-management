@@ -58,8 +58,8 @@ type Approved = Record<string, ApprovalResult & { label: string }>;
 
 const VEHICLE = { car: "Car", scooter: "Scooter" } as const;
 
-/** Spaces a company holds and the most its lease allows, per vehicle type (null: no limit). */
-type Lease = Record<"car" | "scooter", { held: number; limit: number | null }>;
+/** Spaces a company holds, per vehicle type. */
+type Held = Record<"car" | "scooter", number>;
 
 /** "1 car space", "2 scooter spaces". */
 function spaces(count: number, type: "car" | "scooter") {
@@ -297,26 +297,14 @@ function ReviewChange(props: ScreenProps) {
   );
   const allDone = newPlateKeys.length > 0 && newPlateKeys.every((p) => doneEarlier[p]);
 
-  // Adjust space: what the company holds per type and what its lease still allows, counted
-  // by Parking as the lease-limit check counts them (holds for requests included).
-  const [lease, setLease] = useState<Lease | null>(null);
+  // Adjust space: what the company holds per type, counted by Parking (spaces held for its
+  // requests included).
+  const [held, setHeld] = useState<Held | null>(null);
   useEffect(() => {
     if (!detail.company_id) return;
-    const id = detail.company_id;
-    void Promise.all([
-      tenantRequest<{ car: number; scooter: number }>(tenantId, `/v1/parking/companies/${id}/spaces-held`),
-      tenantRequest<{ car_space_limit: number | null; scooter_space_limit: number | null }>(
-        tenantId,
-        `/v1/directory/companies/${id}`,
-      ),
-    ])
-      .then(([held, company]) =>
-        setLease({
-          car: { held: held.car, limit: company.car_space_limit },
-          scooter: { held: held.scooter, limit: company.scooter_space_limit },
-        }),
-      )
-      .catch(() => setLease(null));
+    void tenantRequest<Held>(tenantId, `/v1/parking/companies/${detail.company_id}/spaces-held`)
+      .then(setHeld)
+      .catch(() => setHeld(null));
   }, [tenantId, detail.company_id]);
 
   // The vehicles the emails name (plates parked now, else owners' names), worked out again
@@ -911,30 +899,9 @@ function ReviewChange(props: ScreenProps) {
             <dd>
               {!detail.company_id
                 ? "Unknown: the sender is not matched to a company"
-                : lease === null
+                : held === null
                   ? "…"
-                  : `${spaces(lease.car.held, "car")} · ${spaces(lease.scooter.held, "scooter")}`}
-            </dd>
-            <dt>Left on lease</dt>
-            <dd>
-              {lease === null
-                ? "…"
-                : (["car", "scooter"] as const).map((type, i) => {
-                    const { held, limit } = lease[type];
-                    const asked = e?.vehicle_type === type;
-                    const text =
-                      limit === null
-                        ? `${VEHICLE[type]}: no limit set`
-                        : `${spaces(Math.max(limit - held, 0), type)} (total ${limit} space${limit === 1 ? "" : "s"})`;
-                    return (
-                      <span key={type}>
-                        {i > 0 && " · "}
-                        <span className={asked && limit !== null && held >= limit ? "sr-missing-text" : undefined}>
-                          {text}
-                        </span>
-                      </span>
-                    );
-                  })}
+                  : `${spaces(held.car, "car")} · ${spaces(held.scooter, "scooter")}`}
             </dd>
             <dt>Asked</dt>
             <dd>

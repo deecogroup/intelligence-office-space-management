@@ -14,9 +14,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from deeco.core.tenancy import set_tenant
-from deeco.modules.directory import service as directory
-from deeco.modules.directory.schemas import CompanyUpdate
 from deeco.modules.parking import seed as parking_seed
 from deeco.modules.parking.service import tenant_today
 
@@ -150,23 +147,6 @@ def test_a_vehicle_that_does_not_fit_is_refused(
     assert any(
         v["allocation_id"] == row["allocation_id"] and v["plate"] == "51A-999.01" for v in again
     )
-
-
-def test_moving_to_another_company_respects_its_lease_limit(seeded: TestClient) -> None:
-    row = allocate(seeded, vehicle_id=sid("vehicle:car-chi"))  # Lotus
-    with Session(seeded.app.state.engine) as session:
-        set_tenant(session, BEBEE)
-        # Acme holds 2 cars; with a limit of 2 it cannot take a third.
-        directory.update_company(
-            session,
-            BEBEE,
-            parking_seed.seed_id(BEBEE, "company:acme"),
-            CompanyUpdate(car_space_limit=2),
-            "staff",
-        )
-    response = patch(seeded, row["allocation_id"], {"vehicle_id": sid("vehicle:car-em")})
-    assert response.status_code == 422
-    assert "theo hợp đồng" in response.json()["detail"]
 
 
 def test_correcting_the_card_code_returns_the_wrong_card_to_stock(seeded: TestClient) -> None:

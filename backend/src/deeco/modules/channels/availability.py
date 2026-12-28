@@ -35,7 +35,7 @@ from deeco.modules.channels.analysis import Extracted
 from deeco.modules.channels.models import Request, RequestAvailabilityCheck
 from deeco.modules.channels.schemas import RequestRead
 from deeco.modules.parking import service as parking
-from deeco.modules.parking.schemas import SpaceUse, VehicleType
+from deeco.modules.parking.schemas import VehicleType
 
 logger = logging.getLogger("deeco.channels.availability")
 
@@ -117,7 +117,7 @@ def check_request(
     # US-08: vehicles with no space join the queue of their type in the same transaction,
     # one entry each (DC-81).
     synced = _sync_waitlist(
-        session, request, extracted, {r.vehicle_type: r.free_count for r in rows}, start_date, actor
+        session, request, extracted, {r.vehicle_type: r.free_count for r in rows}, actor
     )
     session.commit()
     for row in rows:
@@ -199,29 +199,25 @@ def waitlist_for_draft(
     session: Session,
     request: Request,
     extracted: Extracted,
-    found: list[tuple[str, int, int, SpaceUse | None]],
+    found: list[tuple[str, int, int]],
     *,
     join: bool,
 ) -> list[tuple[str, str | None, int]] | None:
     """US-08 in the reply: each waiting vehicle's (type, plate as the customer wrote it or
     None, place in the queue), for the draft's free-space paragraph, so the customer gets
     one email instead of the reply and the fixed waitlist email. `found` is `free_spaces`'
-    answer. Only when some type has fewer free spaces than asked for and every type's lease
-    has room for what was asked (as `check_request` joins); otherwise the fixed email tells
-    the places. With `join` (an automatic draft) the vehicles join the queue now, as
+    answer. Only when some type has fewer free spaces than asked for (as `check_request`
+    joins). With `join` (an automatic draft) the vehicles join the queue now, as
     `check_request` would right after the draft, and that is committed before the AI call;
     `WaitlistJoined` still comes from the check (staff notice). None when there is no place
     to tell."""
-    if not found or all(free >= count for _, count, free, _ in found):
-        return None
-    if any(use is not None and use.room < count for _, count, _, use in found):
+    if not found or all(free >= count for _, count, free in found):
         return None
     tenant_id = request.tenant_id
     queued = request_waitlist.active(request_waitlist.entries(session, tenant_id, request.id))
     if not queued and join and AUTO_JOIN_WAITLIST:
-        start, _ = _start_date(extracted, parking.tenant_today())
-        free = {vehicle_type: free for vehicle_type, _, free, _ in found}
-        if _sync_waitlist(session, request, extracted, free, start, SYSTEM_ACTOR) is None:
+        free = {vehicle_type: free for vehicle_type, _, free in found}
+        if _sync_waitlist(session, request, extracted, free, SYSTEM_ACTOR) is None:
             return None
         session.commit()
         queued = request_waitlist.active(request_waitlist.entries(session, tenant_id, request.id))
@@ -246,7 +242,6 @@ def _sync_waitlist(
     request: Request,
     extracted: Extracted,
     free: dict[str, int],
-    start: date,
     actor: str,
 ) -> request_waitlist.Synced | None:
     """Queue the request's vehicles with no space, one entry each, and take out entries
@@ -259,10 +254,8 @@ def _sync_waitlist(
         request.tenant_id,
         request_id=request.id,
         member_id=request.member_id,
-        company_id=request.company_id,
         extracted=extracted,
         free=free,
-        start=start,
         actor=actor,
         reason="check",
         join=AUTO_JOIN_WAITLIST,
@@ -283,14 +276,12 @@ def free_spaces(
     session: Session,
     tenant_id: uuid.UUID,
     extracted: Extracted,
-    company_id: uuid.UUID | None = None,
     today: date | None = None,
     request_id: uuid.UUID | None = None,
-) -> tuple[list[tuple[str, int, int, SpaceUse | None]], date | None]:
-    """For the draft: (vehicle type, how many asked for, free count, the company's lease use
-    or None without a limit) per requested type, and the start date asked for (None when
-    none could be read). Reads only, nothing stored: the draft is written when the request
-    is labelled, before or after the stored check."""
+) -> tuple[list[tuple[str, int, int]], date | None]:
+    """For the draft: (vehicle type, how many asked for, free count) per requested type,
+    and the start date asked for (None when none could be read). Reads only, nothing stored:
+    the draft is written when the request is labelled, before or after the stored check."""
     start, source = _start_date(extracted, today or parking.tenant_today())
     found = [
         (
@@ -299,53 +290,10 @@ def free_spaces(
             parking.check_availability(
                 session, tenant_id, VehicleType(vehicle_type), start, for_request_id=request_id
             ).free_count,
-            parking.company_space_use(
-                session, tenant_id, company_id, vehicle_type, start, ignore_request_id=request_id
-            )
-            if company_id
-            else None,
         )
         for vehicle_type, count in analysis.requested_vehicles(extracted)
     ]
     return found, start if source == "requested" else None
-
-
-def lease_shortfall(
-    session: Session, tenant_id: uuid.UUID, request: Request, extracted: Extracted
-) -> list[tuple[str, int, int, bool]]:
-    """For a reply that still asks for details (DC-100): (vehicle type, how many asked for,
-    spaces left, type known) for each type the company's lease has too few spaces left for.
-    Vehicles whose type is not known yet could be of any type: a type they may not fit in is
-    listed with the total number of vehicles and `type known` False. Reads only."""
-    if request.type != CHECKED_TYPE or request.company_id is None:
-        return []
-    if parking.list_request_allocations(session, tenant_id, request.id):
-        # Partly approved: the approved vehicles are already in the company's use.
-        return []
-    today = parking.tenant_today()
-    # The date may be one that has passed (the reply asks for it again).
-    start = max(_start_date(extracted, today)[0], today)
-    typed = dict(analysis.requested_vehicles(extracted))
-    untyped = analysis.untyped_vehicles(extracted)
-    total = sum(typed.values()) + untyped
-    short = []
-    for vehicle_type in VehicleType:
-        count = typed.get(vehicle_type.value, 0)
-        if count + untyped == 0:
-            continue
-        use = parking.company_space_use(
-            session,
-            tenant_id,
-            request.company_id,
-            vehicle_type,
-            start,
-            ignore_request_id=request.id,
-        )
-        if use is None or use.room >= count + untyped:
-            continue
-        known = use.room < count
-        short.append((vehicle_type.value, count if known else total, use.room, known))
-    return short
 
 
 def _start_date(extracted: Extracted, today: date) -> tuple[date, str]:

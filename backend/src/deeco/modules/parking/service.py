@@ -21,7 +21,7 @@ from deeco.core.exceptions import (
     NotFoundError,
 )
 from deeco.modules.directory import service as directory
-from deeco.modules.directory.schemas import CompanyRead, VehicleDetail
+from deeco.modules.directory.schemas import VehicleDetail
 from deeco.modules.parking.models import (
     CARD_STATUSES,
     DEFAULT_OFFER_HOLD_DAYS,
@@ -76,7 +76,6 @@ from deeco.modules.parking.schemas import (
     SpaceHolder,
     SpaceHoldRead,
     SpaceRead,
-    SpaceUse,
     StockCard,
     SwapPreview,
     SwapRequest,
@@ -1104,15 +1103,6 @@ def create_allocation(
     ) or _vehicle_busy(session, tenant_id, vehicle.id, data.start_date, data.end_date):
         # The history also covers vehicles changed out of an allocation (US-10).
         raise ConflictError("Xe này đã có chỗ đậu trong khoảng ngày này.")
-    _check_space_limit(
-        session,
-        tenant_id,
-        company,
-        zone.vehicle_type,
-        data.start_date,
-        data.end_date,
-        ignore_request_id=data.source_request_id,
-    )
     earliest = earliest_start_date(tenant_today())
     if data.start_date < earliest and not data.confirm_short_notice:
         raise ConfirmationRequiredError(
@@ -1322,7 +1312,7 @@ def update_allocation(
 
     Every change is checked as approval checks it (`create_allocation`): the space must fit
     the vehicle type, be active and free for the dates, the vehicle must be active and not
-    parked elsewhere, and the company must stay within its lease limit.
+    parked elsewhere.
     """
     allocation = _open_allocation(session, tenant_id, allocation_id)
     fields = data.model_dump(exclude_unset=True)
@@ -1424,12 +1414,6 @@ def update_allocation(
                 f"Chỗ {space.number} đang được giữ cho khách trong danh sách chờ từ "
                 f"{hold.held_from:%d/%m/%Y}."
             )
-    if new_company or _widens(allocation, start, end):
-        company = directory.get_companies(session, tenant_id, [company_id])[company_id]
-        _check_space_limit(
-            session, tenant_id, company, zone.vehicle_type, start, end, ignore=allocation.id
-        )
-
     _fit_periods(session, tenant_id, allocation, periods, start, end)
     if "vehicle_id" in changes:
         # One history row (checked above): it now names the corrected vehicle.
@@ -1800,80 +1784,17 @@ _TYPE_NAMES = {"car": "ô tô", "scooter": "xe máy"}
 _TYPE_NAMES_EN = {"car": "car", "scooter": "scooter"}
 
 
-def company_space_use(
-    session: Session,
-    tenant_id: uuid.UUID,
-    company_id: uuid.UUID,
-    vehicle_type: VehicleType | str,
-    start: date,
-    end: date | None = None,
-    *,
-    ignore_request_id: uuid.UUID | None = None,
-) -> SpaceUse | None:
-    """How many spaces of this type the company's lease allows and the most it holds on any
-    day from `start` (to `end`), counted as approval counts them. None: no limit set. Reads
-    only, for the free-space check and the approval screen; approval checks again. Spaces
-    held for the company's requests (US-24) count too, except those of `ignore_request_id`
-    (the request being approved: its hold becomes the allocation)."""
-    return _space_use(
-        session,
-        tenant_id,
-        company_id,
-        str(vehicle_type),
-        start,
-        end,
-        ignore_request_id=ignore_request_id,
-    )
-
-
-def _space_use(
-    session: Session,
-    tenant_id: uuid.UUID,
-    company_id: uuid.UUID,
-    vehicle_type: str,
-    start: date,
-    end: date | None,
-    *,
-    ignore: uuid.UUID | None = None,
-    ignore_request_id: uuid.UUID | None = None,
-    lock: bool = False,
-) -> SpaceUse | None:
-    """What counts is the most spaces of this type the company holds on any one day of the
-    new period, from its allocations that are not voided. A space that ends before another
-    starts therefore never counts together with it. That number only rises on a day an
-    allocation starts, so it is enough to count on the new start date and on each later
-    start date. Each allocation counts against the company stored on it, the one it is
-    billed to, even if its member has moved since. A space held for one of the company's
-    requests (US-24) counts from its first day, open-ended, until the hold ends."""
-    limit = directory.get_space_limit(
-        session, tenant_id, company_id, VehicleType(vehicle_type), lock=lock
-    )
-    if limit is None:
-        return None
-    used, busiest = _most_held(
-        session,
-        tenant_id,
-        company_id,
-        vehicle_type,
-        start,
-        end,
-        ignore=ignore,
-        ignore_request_id=ignore_request_id,
-    )
-    return SpaceUse(limit=limit, used=used, day=busiest)
-
-
 def company_spaces_held(
     session: Session, tenant_id: uuid.UUID, company_id: uuid.UUID, start: date | None = None
 ) -> CompanySpacesHeld:
     """The most spaces of each type the company holds on any day from `start` (default
-    today), counted as the lease-limit check counts them, whether or not it has a limit
-    (#73: the company form warns when a new limit is below this). Reads only."""
+    today), spaces held for its requests included (the review page's "Holds now"). Reads
+    only."""
     if directory.get_company(session, tenant_id, company_id) is None:
         raise NotFoundError("Không tìm thấy công ty.")
     start = start or tenant_today()
-    car, _ = _most_held(session, tenant_id, company_id, VehicleType.CAR.value, start, None)
-    scooter, _ = _most_held(session, tenant_id, company_id, VehicleType.SCOOTER.value, start, None)
+    car = _most_held(session, tenant_id, company_id, VehicleType.CAR.value, start)
+    scooter = _most_held(session, tenant_id, company_id, VehicleType.SCOOTER.value, start)
     return CompanySpacesHeld(start=start, car=car, scooter=scooter)
 
 
@@ -1883,13 +1804,13 @@ def _most_held(
     company_id: uuid.UUID,
     vehicle_type: str,
     start: date,
-    end: date | None,
-    *,
-    ignore: uuid.UUID | None = None,
-    ignore_request_id: uuid.UUID | None = None,
-) -> tuple[int, date]:
-    """The most spaces of this type the company holds on one day from `start` (to `end`),
-    and that day; see `_space_use` for how they are counted."""
+) -> int:
+    """The most spaces of this type the company holds on one day from `start`. A space that
+    ends before another starts never counts together with it. That number only rises on a day
+    an allocation starts, so it is enough to count on `start` and on each later start date.
+    Each allocation counts for the company stored on it, the one it is billed to. A space
+    held for one of the company's requests (US-24) counts from its first day, open-ended,
+    until the hold ends."""
     held = (
         select(Allocation.start_date, Allocation.end_date)
         .select_from(Allocation)
@@ -1901,8 +1822,6 @@ def _most_held(
             Allocation.voided_at.is_(None),
             Zone.vehicle_type == vehicle_type,
             or_(Allocation.end_date.is_(None), Allocation.end_date >= start),
-            *([Allocation.start_date <= end] if end is not None else []),
-            *([Allocation.id != ignore] if ignore is not None else []),
         )
     )
     periods = session.execute(held).all()
@@ -1917,62 +1836,14 @@ def _most_held(
             SpaceHold.request_id.is_not(None),
             SpaceHold.status.in_(HOLD_ACTIVE),
             Zone.vehicle_type == vehicle_type,
-            *([SpaceHold.held_from <= end] if end is not None else []),
-            *([SpaceHold.request_id != ignore_request_id] if ignore_request_id is not None else []),
         )
     )
     periods = [
         *periods,
         *((max(held_from, start), None) for held_from in session.scalars(held_for_requests)),
     ]
-    used, busiest = 0, start
-    for day in sorted({start, *(s for s, _ in periods if s > start)}):
-        count = sum(1 for s, e in periods if s <= day and (e is None or e >= day))
-        if count > used:
-            used, busiest = count, day
-    return used, busiest
-
-
-def _check_space_limit(
-    session: Session,
-    tenant_id: uuid.UUID,
-    company: CompanyRead,
-    vehicle_type: str,
-    start: date,
-    end: date | None,
-    *,
-    ignore: uuid.UUID | None = None,
-    ignore_request_id: uuid.UUID | None = None,
-) -> None:
-    """Refuse a space that would take the company past its lease limit for this vehicle type.
-
-    BeBee (24 Nov 2026): the limit blocks, with no override, and spaces starting later count
-    (`_space_use`). Directory locks the company row, so two approvals for one company are
-    counted one after the other.
-    """
-    use = _space_use(
-        session,
-        tenant_id,
-        company.id,
-        vehicle_type,
-        start,
-        end,
-        ignore=ignore,
-        ignore_request_id=ignore_request_id,
-        lock=True,
-    )
-    if use is not None and use.used >= use.limit:
-        raise BusinessRuleError(_space_limit_text(company.name, vehicle_type, use)["vi"])
-
-
-def _space_limit_text(company_name: str, vehicle_type: str, use: SpaceUse) -> dict[str, str]:
-    """Why the lease limit refuses another space, in English and Vietnamese."""
-    return {
-        "en": f"{company_name} has used {use.used}/{use.limit} {_TYPE_NAMES_EN[vehicle_type]} "
-        f"spaces on its lease on {use.day:%d/%m/%Y}, so no more can be approved.",
-        "vi": f"{company_name} đã dùng {use.used}/{use.limit} chỗ {_TYPE_NAMES[vehicle_type]} "
-        f"theo hợp đồng vào ngày {use.day:%d/%m/%Y}, nên không thể duyệt thêm.",
-    }
+    days = {start, *(s for s, _ in periods if s > start)}
+    return max(sum(1 for s, e in periods if s <= d and (e is None or e >= d)) for d in days)
 
 
 def _widens(allocation: Allocation, start: date, end: date | None) -> bool:
@@ -4150,25 +4021,6 @@ def _open_swap_entry(
     )
 
 
-def _limit_reason(
-    session: Session, tenant_id: uuid.UUID, allocation: Allocation, vehicle_type: str, start: date
-) -> dict[str, str] | None:
-    """Why the company's lease limit refuses a space of `vehicle_type` from `start`, in
-    English and Vietnamese; None when it allows it. Read only: approval checks again with
-    the company row locked."""
-    # The allocation itself ends the day before `start`, so it never counts with the new
-    # space: a move within the same type (car to another car space) frees the one it leaves.
-    use = _space_use(
-        session, tenant_id, allocation.company_id, vehicle_type, start, None, ignore=allocation.id
-    )
-    if use is None or use.used < use.limit:
-        return None
-    company = directory.get_companies(session, tenant_id, [allocation.company_id])[
-        allocation.company_id
-    ]
-    return _space_limit_text(company.name, vehicle_type, use)
-
-
 def preview_swap(
     session: Session,
     tenant_id: uuid.UUID,
@@ -4185,7 +4037,6 @@ def preview_swap(
     new_vehicle_type = VehicleType(new_vehicle_type)
     card = _current_card(session, tenant_id, allocation)
     waiting = _open_swap_entry(session, tenant_id, allocation.id)
-    limit = _limit_reason(session, tenant_id, allocation, new_vehicle_type.value, effective_date)
     return SwapPreview(
         allocation=_view(session, tenant_id, allocation.id),
         new_vehicle_type=new_vehicle_type,
@@ -4198,8 +4049,6 @@ def preview_swap(
             effective_date,
             for_entry_id=waiting.id if waiting else None,
         ),
-        limit_reason=(limit or {}).get("en"),
-        limit_reason_vi=(limit or {}).get("vi"),
         current_card=card.code if card else None,
         in_stock=count_cards_in_stock(session, tenant_id),
         waiting=_waitlist_read(session, tenant_id, waiting) if waiting else None,
@@ -4403,22 +4252,6 @@ def swap_allocation(
             f"Chỗ {space.number} đã có đăng ký từ ngày {data.effective_date:%d/%m/%Y}."
             + _next_free_hint(session, tenant_id, new_type, data.effective_date, space.id)
         )
-
-    # The company's lease limit for the new type, as on any approval (decision 4). The old
-    # allocation ends before the new one starts, so it never counts with it, also when the
-    # move stays within the same type.
-    company = directory.get_companies(session, tenant_id, [old_allocation.company_id])[
-        old_allocation.company_id
-    ]
-    _check_space_limit(
-        session,
-        tenant_id,
-        company,
-        new_type,
-        data.effective_date,
-        None,
-        ignore=old_allocation.id,
-    )
 
     # Card: refuse a replacement with an empty stock before anything changes.
     card = _current_card(session, tenant_id, old_allocation)
@@ -5235,8 +5068,8 @@ def hold_spaces_for_request(
     spaces of each vehicle type, the first free ones from `held_from` (the request's start
     date), until `expires_at` (worked out by the caller in working hours).
 
-    Refused when the request already holds spaces, the company's lease has no room for
-    them, or there are not enough free spaces; nothing is held then. Flushes; the caller
+    Refused when the request already holds spaces or there are not enough free spaces;
+    nothing is held then. Flushes; the caller
     commits. The spaces are out of `check_availability` for everyone else until the hold
     is converted, released or expires (`expire_holds`).
     """
@@ -5248,13 +5081,6 @@ def hold_spaces_for_request(
     holds: list[SpaceHold] = []
     for vehicle_type, count in wanted:
         vehicle_type = VehicleType(vehicle_type)
-        use = _space_use(
-            session, tenant_id, company_id, vehicle_type.value, held_from, None, lock=True
-        )
-        if use is not None and use.limit - use.used < count:
-            raise BusinessRuleError(
-                f"{company.name} không còn đủ chỗ {_TYPE_NAMES[vehicle_type.value]} theo hợp đồng."
-            )
         free = check_availability(session, tenant_id, vehicle_type, held_from, limit=_ALL)
         taken = 0
         for candidate in free.candidates:

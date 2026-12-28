@@ -301,35 +301,8 @@ def test_nothing_is_sent_once_the_entry_has_left_the_queue(
     assert parking.list_waitlist(session, account.tenant_id, VehicleType.SCOOTER) == []
 
 
-def test_a_company_at_its_lease_limit_is_not_queued(
-    session: Session, account, wired, mailbox, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No free space would help: the lease is full, so the customer does not join the
-    queue (staff talk to the company). DC-100: the reply says no space is left, no price."""
-    from datetime import date
-
-    from deeco.modules.parking.schemas import SpaceUse
-
-    full = SpaceUse(limit=1, used=1, day=date(2026, 12, 1))
-    monkeypatch.setattr(parking, "company_space_use", lambda *a, **k: full)
-    wired.items += [scooter(), {"body": f"{ACK}\n\n{{{{free_spaces}}}}"}]
-    request_id = ingest(session, account, email())
-
-    read = service.get_request(session, account.tenant_id, request_id)
-    assert read.availability is not None and read.availability.free_count == 0
-    assert read.waitlist == []
-    [(_, reply)] = sent(mailbox, "reply")
-    assert "waitlist" not in reply.body
-    assert "no scooter spaces left" in reply.body and "VND" not in reply.body
-    assert sent(mailbox, "new") == []
-    [check] = read.availability_checks
-    assert (check.space_limit, check.space_used) == (1, 1)
-    [draft] = [d for d in read.drafts if d.status == "current" or d.status == "sent"]
-    assert draft.instruction == replies.DEFAULT_INSTRUCTION
-
-
 def test_the_waitlist_sentence_in_both_languages() -> None:
-    found = [("car", 1, 0, None)]
+    found = [("car", 1, 0)]
     en = replies.availability_sentence(found, None, "en", waitlist=[("car", None, 2)])
     assert "**We currently have no car parking space available.**" in en
     assert "**you are number 2 in the queue for car spaces.**" in en
@@ -396,7 +369,7 @@ def test_several_vehicles_with_automatic_replies_off_get_no_fixed_email(
 
 
 def test_the_waitlist_list_in_both_languages() -> None:
-    found = [("scooter", 3, 0, None)]
+    found = [("scooter", 3, 0)]
     places = [("scooter", "76 E1 - 59803", 1), ("scooter", None, 2)]
     vi = replies.availability_sentence(found, None, "vi", waitlist=places)
     assert "Hiện tại, bãi xe không còn chỗ trống dành cho xe máy." in vi

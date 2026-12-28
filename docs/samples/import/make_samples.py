@@ -43,17 +43,17 @@ def template(name):
     return load_workbook(TEMPLATES / name)
 
 
-# Companies: name, tax code, billing address, phone, unit, notice language, car limit, scooter limit, emails
+# Companies: name, tax code, billing address, phone, unit, notice language, emails
 wb = template("company-list-template.xlsx")
 fill(wb["Companies"], [
     ["Công ty TNHH Hải Âu", "0315551234", "88 Lê Lợi, Phường Bến Thành, Quận 1", "028 3829 5566", "Tầng 4", "en",
-     1, 6, "accounts@haiau.vn"],
+     "accounts@haiau.vn"],
     [ORCHID, None, None, "028 3933 4455"],
     ["CÔNG TY TNHH ACME", "0312345678"],
     [LOTUS, None, None, None, "Tầng 9"],
     ["Công ty TNHH Phương Nam", "12345", None, None, None, "fr"],
     ["Công ty CP Ánh Dương", "0398765432", None, None, "Tầng 2"],
-    ["Công ty TNHH Biển Xanh", None, None, None, None, None, "hai", None, "ketoan@bienxanh"],
+    ["Công ty TNHH Biển Xanh", None, None, None, None, None, "ketoan@bienxanh"],
 ])
 wb.save(OUT / "companies.xlsx")
 
@@ -119,11 +119,11 @@ wb.save(OUT / "monthly-parking-list.xlsx")
 # Whole workbook: every sheet, plus a monthly list tab and a tab the import ignores
 wb = template("import-workbook-template.xlsx")
 fill(wb["Companies"], [
-    [SEN, "0319876543", "12 Nguyễn Huệ, Phường Bến Nghé, Quận 1", "028 3822 1234", "Tầng 3", "vi", 2, 10,
+    [SEN, "0319876543", "12 Nguyễn Huệ, Phường Bến Nghé, Quận 1", "028 3822 1234", "Tầng 3", "vi",
      "ketoan@senvang.vn; admin@senvang.vn"],
     [ACME, None, None, "028 3911 2233", "Tầng 6"],
     [MAI, "12345"],
-    [MAY, None, None, None, None, None, 1],
+    [MAY],
 ])
 fill(wb["Members"], [
     [SEN, "Phan Thị Hạnh", "hanh.phan@senvang.vn", "0903 123 456", "administrator", "Giám đốc", "vi"],

@@ -106,7 +106,7 @@ _SHEET_NOTES = {
         "registration is matched. Places left free are offered to customers on the waitlist "
         "after loading.",
         "The registration follows the usual rules: no other registration for the vehicle on "
-        "those dates, and within the company's space limit. A smaller Places takes free places "
+        "those dates. A smaller Places takes free places "
         "away from the highest number, and is refused when too few are free. Loading never "
         "ends, moves or changes a saved registration.",
     ],

@@ -11,7 +11,7 @@ Approving saves every allocation in one transaction (all or none) and closes the
 
 When the customer names more vehicles than they describe ("3 cars", plates for two), the
 lines with no plate in the email can be taken off (`removed`): they get no space or card,
-are left out of the lease check and the confirmation, and do not keep the request open.
+are left out of the confirmation, and do not keep the request open.
 
 A vehicle with no space it could take now (no type yet, or every free space of its type is
 on another line, `ApprovalLine.can_wait`) can be left for later (`later`): the others are
@@ -23,7 +23,7 @@ Each approved vehicle's own waitlist entry leaves the queue (US-08, one entry pe
 vehicle, DC-81); a vehicle left for later keeps its entry, or joins its type's queue at the
 request's time when it had none (a space was free when the request was checked), so a freed
 space is offered to it like to anyone in the queue (`request_waitlist.sync`). Not for a
-vehicle with no type yet, or when the lease is full (staff talk to the company).
+vehicle with no type yet.
 """
 
 import logging
@@ -39,7 +39,6 @@ from deeco.core.exceptions import BusinessRuleError
 from deeco.modules.channels import (
     approval,
     greeting,
-    replies,
     replying,
     request_waitlist,
     service,
@@ -52,7 +51,6 @@ from deeco.modules.channels.schemas import (
     ApprovalAllChoices,
     ApprovalAllLineChoice,
     ApprovalAllResult,
-    ApprovalCheck,
     ApprovalLine,
     ApprovalReply,
     ApproveAllInput,
@@ -106,11 +104,8 @@ def proposal_all(
     first = (open_lines or lines)[0].proposal
     start, start_source = first.start_date, first.start_date_source
     checks = [c for c in first.checks if c.key in _SHARED]
-    checks += _lease_checks(session, tenant_id, request, open_lines, start)
     for line in lines:
-        line.proposal.checks = [
-            c for c in line.proposal.checks if c.key not in (*_SHARED, "space_limit")
-        ]
+        line.proposal.checks = [c for c in line.proposal.checks if c.key not in _SHARED]
 
     reply = None
     spaces = _confirmed(lines)
@@ -401,10 +396,8 @@ def _queue_waiting(
         tenant_id,
         request_id=request.id,
         member_id=request.member_id,
-        company_id=request.company_id,
         extracted=request.extracted,
         free=free,
-        start=start,
         actor=actor,
         reason="left_for_later",
         leave_out=frozenset(removed),
@@ -448,54 +441,6 @@ def _later(listed: list[EmailVehicle], wanted: list[int], removed: set[int]) -> 
     if any(listed[i].approved for i in later):
         raise BusinessRuleError("An approved vehicle is not left for later.")
     return later
-
-
-def _lease_checks(
-    session: Session,
-    tenant_id: uuid.UUID,
-    request: RequestRead,
-    lines: list[ApprovalLine],
-    start: date,
-) -> list[ApprovalCheck]:
-    """The lease limit for all the vehicles approved together, per type: each line alone
-    could fit while together they do not."""
-    if request.company_id is None:
-        return []
-    company = request.company_name or "the company"
-    wanted = Counter(line.proposal.vehicle_type for line in lines if line.proposal.vehicle_type)
-    checks = []
-    for vehicle_type, count in wanted.items():
-        use = parking.company_space_use(
-            session,
-            tenant_id,
-            request.company_id,
-            vehicle_type,
-            start,
-            ignore_request_id=request.id,
-        )
-        if use is None:
-            continue
-        name = approval._VEHICLE[vehicle_type]
-        lease = f"{use.used} of {use.limit} {name} spaces its lease allows"
-        if use.room < count:
-            checks.append(
-                ApprovalCheck(
-                    key="space_limit",
-                    level="block",
-                    text=f"{company} uses {lease} on {replies.format_date(use.day)}, so only "
-                    f"{use.room} more fit, not {count}. Approve fewer {name}s, tell the "
-                    "customer, or ask BeBee to change the lease limit in Ops Hub.",
-                )
-            )
-        else:
-            checks.append(
-                ApprovalCheck(
-                    key="space_limit",
-                    level="ok",
-                    text=f"{company} uses {lease}: {count} more fit",
-                )
-            )
-    return checks
 
 
 def _confirmed(lines: list[ApprovalLine]) -> list[templates.ConfirmedSpace] | None:

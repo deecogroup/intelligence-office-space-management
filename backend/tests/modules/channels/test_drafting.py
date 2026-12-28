@@ -19,7 +19,6 @@ from deeco.modules.channels.adapters.gmail import build_reply_raw
 from deeco.modules.channels.mock_llm import FixedTransport, MockTransport
 from deeco.modules.channels.models import LlmCall, ReplyDraft, RequestAiResult
 from deeco.modules.channels.schemas import ChannelMessage
-from deeco.modules.parking.schemas import SpaceUse
 
 from .conftest import T0
 
@@ -722,76 +721,3 @@ def test_the_free_space_sentence_says_enough_or_not_per_type(found, language, st
         if language == "vi"
         else "** Please note that all parking requests are subject to confirmation by BeBee staff."
     )
-
-
-@pytest.mark.parametrize(
-    ("found", "language", "text"),
-    [
-        (
-            [("car", 1, 10, SpaceUse(limit=1, used=1, day=date(2026, 12, 1)))],
-            "en",
-            "**Under your company's lease, 1 car space is included and 1 is currently in use, so "
-            "we are unable to register an additional car space at this time.**",
-        ),
-        (
-            [("car", 1, 10, SpaceUse(limit=1, used=1, day=date(2026, 12, 1)))],
-            "vi",
-            "**Theo hợp đồng thuê, công ty Quý khách được sử dụng 1 chỗ ô tô và hiện đã sử dụng "
-            "1 chỗ, vì vậy BeBee chưa thể đăng ký thêm chỗ ô tô cho Quý khách.**",
-        ),
-        (
-            [("car", 3, 10, SpaceUse(limit=3, used=1, day=date(2026, 12, 1)))],
-            "en",
-            "**Under your company's lease, 3 car spaces are included and 1 is currently in use, "
-            "so we can register only 2 more, which is not enough for the 3 cars you requested.**",
-        ),
-        (
-            [("car", 3, 10, SpaceUse(limit=3, used=1, day=date(2026, 12, 1)))],
-            "vi",
-            "**Theo hợp đồng thuê, công ty Quý khách được sử dụng 3 chỗ ô tô và hiện đã sử dụng "
-            "1 chỗ, vì vậy BeBee chỉ có thể đăng ký thêm 2 chỗ, chưa đáp ứng đủ 3 chỗ theo yêu "
-            "cầu của Quý khách.**",
-        ),
-    ],
-)
-def test_a_full_lease_is_told_instead_of_the_free_spaces(found, language, text) -> None:
-    sentence = replies.availability_sentence(found, None, language)
-    assert sentence.startswith(text + " ")
-    # The building's free spaces are not offered when the lease has no room.
-    assert "10" not in sentence and "available" not in sentence
-    assert "free" not in sentence and "còn chỗ trống" not in sentence
-
-
-def test_a_lease_with_room_still_says_there_is_a_free_space() -> None:
-    use = SpaceUse(limit=3, used=1, day=date(2026, 12, 1))
-    sentence = replies.availability_sentence([("car", 1, 4, use)], None, "en")
-    assert sentence.startswith("**We currently have a car parking space available.**")
-
-
-def test_the_free_space_paragraph_comes_before_the_missing_details() -> None:
-    from pydantic import ValidationError
-
-    context = {
-        "placeholders": ["free_spaces", "missing_details"],
-        "required": replies.required_placeholders("ask_missing_details", free_spaces=True),
-    }
-    ok = "Thank you.\n\n{{free_spaces}}\n\nPlease send:\n{{missing_details}}"
-    assert replies.DraftOutput.model_validate({"body": ok}, context=context).body == ok
-    for body in (
-        "Thank you. Please send:\n{{missing_details}}\n\n{{free_spaces}}",
-        "Thank you.\n\n{{free_spaces}}\n\nPlease send:\n{{missing_details}}\n\n{{free_spaces}}",
-        "Thank you. Please send:\n{{missing_details}}",
-    ):
-        with pytest.raises(ValidationError):
-            replies.DraftOutput.model_validate({"body": body}, context=context)
-
-
-def test_the_task_tells_the_model_where_the_free_space_paragraph_goes() -> None:
-    assert replies.task_for("acknowledge", free_spaces=False) == replies.INSTRUCTIONS["acknowledge"]
-    task = replies.task_for("ask_missing_details", free_spaces=True)
-    assert task.endswith(replies.FREE_SPACES_TASK)
-    assert "{{free_spaces}}" in task and "before {{missing_details}}" in task
-    # The follow-up ask has no sentence confirming what was asked: the paragraph goes after
-    # its opening sentence (the thanks), or the model left it out and the draft failed.
-    follow_up = replies.task_for("ask_remaining_details", free_spaces=True)
-    assert "opening sentence (the thanks" in follow_up

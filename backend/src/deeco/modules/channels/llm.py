@@ -710,67 +710,6 @@ def read_hold_answer(
     return result.output.answer
 
 
-# read_remaining_answer (DC-100)
-
-REMAINING_ANSWER_TASK = "read_remaining_answer"
-REMAINING_ANSWER_PROMPT_VERSION = "read_remaining_answer.v1"
-
-REMAINING_ANSWER_TOOL = Tool(
-    name="record_remaining_answer",
-    description="Record whether the customer wants to register the spaces left first.",
-    input_schema={
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["answer"],
-        "properties": {
-            "answer": {
-                "type": "string",
-                "enum": ["accept", "decline", "unclear"],
-                "description": "accept, decline, or unclear when in any doubt.",
-            }
-        },
-    },
-)
-
-
-class RemainingAnswerOutput(BaseModel):
-    answer: Literal["accept", "decline", "unclear"]
-
-
-def read_remaining_answer(
-    session: Session | None,
-    ctx: LlmContext,
-    *,
-    subject: str | None,
-    body: str,
-    settings: Settings,
-    transport: Transport | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-) -> str:
-    """Whether the customer agrees to register only the spaces their company has left
-    (`remaining.py`): `accept`, `decline` or `unclear`. The model sees only the reply's new
-    text, no name or address. Raises like `read_hold_answer`."""
-    latest = strip_quoted(body)[:HOLD_ANSWER_LIMIT]
-    content = (
-        f"<email>\n<subject>{_escape(subject or '')}</subject>\n<body>\n{_escape(latest)}\n"
-        "</body>\n</email>\n\nRecord the answer with the record_remaining_answer tool."
-    )
-    result = call_structured(
-        session,
-        task=REMAINING_ANSWER_TASK,
-        system=_prompt(REMAINING_ANSWER_PROMPT_VERSION),
-        messages=[{"role": "user", "content": content}],
-        tool=REMAINING_ANSWER_TOOL,
-        output_type=RemainingAnswerOutput,
-        ctx=ctx,
-        prompt_version=REMAINING_ANSWER_PROMPT_VERSION,
-        settings=settings,
-        transport=transport,
-        sleep=sleep,
-    )
-    return result.output.answer
-
-
 # read_attachment (US-32 #99)
 
 ATTACHMENT_TASK = "read_attachment"

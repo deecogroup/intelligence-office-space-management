@@ -156,8 +156,6 @@ class MockTransport:
             return _mock_help(params["messages"][-1]["content"])
         if tool == "record_hold_answer":
             return _mock_hold_answer(params["messages"][-1]["content"])
-        if tool == "record_remaining_answer":
-            return _mock_remaining_answer(params["messages"][-1]["content"])
         if tool == "record_attachment":
             # US-32: the mock cannot see an image or a PDF; it finds no vehicle.
             return tool_response(tool, {"rows": []})
@@ -225,12 +223,11 @@ def _mock_draft(text: str) -> MockResponse:
     ask_vehicle = "a scooter or a bicycle" in text
     ask_details = "missing_details" in names
     follow_up = "still needs" in text
-    # US-05: code's free-space paragraph comes first, before anything the reply asks for.
-    free = "\n\n{{free_spaces}}\n\n" if "free_spaces" in names else " "
+    before = " "
     # US-24: code's hold paragraph (spaces, price, deadline) when the spaces are held.
     held = "hold_details" in names
     if held:
-        free = "\n\n{{hold_details}}"
+        before = "\n\n{{hold_details}}"
     confirmed = "for confirming" in text
     if vietnamese:
         about = " cho xe biển số {{plate}}" if plate else ""
@@ -251,7 +248,7 @@ def _mock_draft(text: str) -> MockResponse:
             then = "Bộ phận quản lý bãi xe sẽ kiểm tra và phản hồi sớm."
         body = (
             "Kính gửi Quý khách,\n\n"
-            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}.{free}{then}"
+            f"Chúng tôi đã nhận được yêu cầu{ref} của Quý khách{about}.{before}{then}"
             "\n\nTrân trọng,\nBan quản lý bãi xe BeBee"
         )
     else:
@@ -273,7 +270,7 @@ def _mock_draft(text: str) -> MockResponse:
             then = "BeBee staff will check it and reply soon."
         body = (
             "Dear Customer,\n\n"
-            f"Thank you, we have received your request{ref}{about}.{free}{then}"
+            f"Thank you, we have received your request{ref}{about}.{before}{then}"
             "\n\nKind regards,\nBeBee Parking"
         )
     return tool_response("write_reply", {"body": body}, usage=MockUsage(len(text) // 4, 80))
@@ -288,16 +285,6 @@ def _mock_help(text: str) -> MockResponse:
     guide = re.search(r"<guide_open>([^<]*)</guide_open>", text)
     guide_id = guide.group(1) if guide and guide.group(1) != "none" else None
     return tool_response("pick_guide", {"guide_id": guide_id}, usage=MockUsage(len(text) // 4, 10))
-
-
-def _mock_remaining_answer(text: str) -> MockResponse:
-    """DC-100: accept or decline by the same keywords as the hold answer."""
-    answer = _mock_hold_answer(text).content[0].input["answer"]
-    return tool_response(
-        "record_remaining_answer",
-        {"answer": "accept" if answer == "confirm" else answer},
-        usage=MockUsage(len(text) // 4, 10),
-    )
 
 
 def _mock_hold_answer(text: str) -> MockResponse:

@@ -6,12 +6,7 @@ with the room row locked, so two leases saved at the same moment are checked one
 other: a private office has one company on any day; a cowork room's leases never go past its
 seats or its parking on any day.
 
-The company's space limits follow its running leases: the sum of their parking, set in
-Directory through `set_space_limits_from_leases`. That is done after every lease change for
-today, and by the daily pass (`daily.py`) as leases start and end.
-
-Public functions filter by tenant and commit (the route is the outer caller), except
-`refresh_space_limits`, which flushes for the caller's transaction.
+Public functions filter by tenant and commit (the route is the outer caller).
 """
 
 import logging
@@ -281,7 +276,6 @@ def create_lease(
         entity_id=lease.id,
         changes={"room_id": str(room.id), "company_id": str(company.id), "kind": lease.kind},
     )
-    refresh_space_limits(session, tenant_id, [company.id], today(), actor)
     session.commit()
     return get_lease(session, tenant_id, lease.id)
 
@@ -338,7 +332,6 @@ def update_lease(
             entity_id=lease.id,
             changes=changes,
         )
-        refresh_space_limits(session, tenant_id, [lease.company_id], today(), actor)
     session.commit()
     return get_lease(session, tenant_id, lease.id)
 
@@ -366,79 +359,8 @@ def void_lease(
         entity_id=lease.id,
         changes={"status": "voided"},
     )
-    refresh_space_limits(session, tenant_id, [lease.company_id], today(), actor)
     session.commit()
     return get_lease(session, tenant_id, lease.id)
-
-
-# Space limits (Directory)
-
-
-def refresh_space_limits(
-    session: Session,
-    tenant_id: uuid.UUID,
-    company_ids: Iterable[uuid.UUID],
-    on: date,
-    actor: str,
-) -> int:
-    """Set each company's space limits to the parking of its leases running on `on`; release
-    them (staff may type them again) for a company that no longer leases a room. Returns the
-    companies changed. Flushes; the caller commits."""
-    ids = set(company_ids)
-    if not ids:
-        return 0
-    running = session.scalars(
-        select(RoomLease).where(
-            RoomLease.tenant_id == tenant_id,
-            RoomLease.company_id.in_(ids),
-            RoomLease.status == "active",
-            RoomLease.start_date <= on,
-            or_(RoomLease.end_date.is_(None), RoomLease.end_date >= on),
-        )
-    ).all()
-    flagged = directory.companies_with_limits_from_leases(session, tenant_id)
-    companies = directory.get_companies(session, tenant_id, ids)
-    changed = 0
-    for company_id in sorted(ids):
-        company = companies.get(company_id)
-        if company is None:
-            continue
-        mine = [r for r in running if r.company_id == company_id]
-        if mine:
-            car = sum(r.car_parking for r in mine)
-            scooter = sum(r.scooter_parking for r in mine)
-            if (
-                company.space_limit_from_leases
-                and company.car_space_limit == car
-                and company.scooter_space_limit == scooter
-            ):
-                continue
-            directory.set_space_limits_from_leases(
-                session, tenant_id, company_id, car=car, scooter=scooter, actor=actor
-            )
-        elif company_id in flagged:
-            directory.set_space_limits_from_leases(
-                session, tenant_id, company_id, car=None, scooter=None, actor=actor
-            )
-        else:
-            continue
-        changed += 1
-    return changed
-
-
-def refresh_all_space_limits(session: Session, tenant_id: uuid.UUID, on: date) -> int:
-    """The daily pass: every company with a lease, or whose limits still come from leases."""
-    with_leases = set(
-        session.scalars(
-            select(RoomLease.company_id)
-            .where(RoomLease.tenant_id == tenant_id, RoomLease.status == "active")
-            .distinct()
-        ).all()
-    )
-    ids = with_leases | directory.companies_with_limits_from_leases(session, tenant_id)
-    changed = refresh_space_limits(session, tenant_id, ids, on, SYSTEM_ACTOR)
-    session.commit()
-    return changed
 
 
 # Rooms (called by service.update_room and delete_room)

@@ -299,17 +299,12 @@ def _file_vehicles(
         if not plate or not (plate := directory_service.normalize_plate(plate)):
             continue
         group, vehicle = plans.get(row.number, (None, None))
-        create = (group.create or {}) if group else {}
         found[plate] = parking.FileVehicle(
             row=row.number,
             will_load=row.result.status in _WILL_LOAD,
             vehicle_type=(vehicle.create or {}).get("vehicle_type") if vehicle else None,
             company=group.name if group else text(row.cell("company")) or "",
             company_id=group.company_id if group else None,
-            space_limits={
-                "car": create.get("car_space_limit"),
-                "scooter": create.get("scooter_space_limit"),
-            },
         )
     return found
 

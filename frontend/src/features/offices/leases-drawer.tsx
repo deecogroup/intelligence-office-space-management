@@ -194,8 +194,7 @@ export function LeasesDrawer({
       <p className="ops-note spaces-drawer-lead">
         {room.kind === "cowork"
           ? `Cowork, ${plural(room.max_seats, "seat")} at ${formatVnd(room.monthly_fee)} a seat a month, ${room.car_parking} car and ${room.scooter_parking} scooter spaces shared by its leases.`
-          : `Private office, leased whole to one company at ${formatVnd(room.monthly_fee)} a month, with ${room.car_parking} car and ${room.scooter_parking} scooter spaces.`}{" "}
-        A company&apos;s parking limit in Customer companies is the sum of its running leases&apos; spaces.
+          : `Private office, leased whole to one company at ${formatVnd(room.monthly_fee)} a month, with ${room.car_parking} car and ${room.scooter_parking} scooter spaces.`}
       </p>
       {room.status !== "active" && (
         <Alert type="warning" showIcon className="plan-alert" title="This room is inactive, so it cannot be leased." />

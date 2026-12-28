@@ -68,7 +68,7 @@ const PAGES: Record<ImportPageKind, Page> = {
   },
   companies: {
     title: "Import companies",
-    lead: "Add customer companies with their tax code, billing address, notice emails and space limits from a spreadsheet. The file is checked first; nothing is saved until you load it.",
+    lead: "Add customer companies with their tax code, billing address and notice emails from a spreadsheet. The file is checked first; nothing is saved until you load it.",
     panel: "Company list",
     template: "/templates/company-list-template.xlsx",
     drop: "Drop the company list here, or click to choose a file",
@@ -76,7 +76,7 @@ const PAGES: Record<ImportPageKind, Page> = {
     facts: [
       [
         "Columns",
-        "Company name is required. Tax code, billing address, phone, unit, notice language (vi or en), car and scooter space limits and notice emails are optional. Columns are found by their header, so their order does not matter.",
+        "Company name is required. Tax code, billing address, phone, unit, notice language (vi or en) and notice emails are optional. Columns are found by their header, so their order does not matter.",
       ],
       ["Matching", "By name, ignoring upper and lower case. A tax code another company has is an error."],
       NEVER_CHANGED,
@@ -141,7 +141,7 @@ const PAGES: Record<ImportPageKind, Page> = {
       ],
       [
         "Holders",
-        "A holder plate registers the zone's next free place to that vehicle from the start date (dd/mm/yyyy, may be past), with the usual checks: no other registration on those dates, the company's space limit. When a zone has more holders than free places, it grows to fit them, with a warning. The place still loads if its registration cannot.",
+        "A holder plate registers the zone's next free place to that vehicle from the start date (dd/mm/yyyy, may be past), with the usual checks: no other registration on those dates. When a zone has more holders than free places, it grows to fit them, with a warning. The place still loads if its registration cannot.",
       ],
       [
         "Cards",

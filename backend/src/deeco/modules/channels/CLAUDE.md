@@ -10,7 +10,7 @@ the parking mailbox becomes one request. `llm.py` and the AI test set (#41) are 
 BeBee asked for as few emails to the customer as possible, ideally one, and no confirmation
 from the customer. The customer gets one automatic reply that either asks for missing
 details or confirms the request: staff are reviewing it; for New space also the price, and
-with free spaces and lease room for every vehicle (`holds.py`) when to collect the card at the staff room (3 working hours
+with free spaces for every vehicle (`holds.py`) when to collect the card at the staff room (3 working hours
 after the reply, `service.CARD_READY_WORKING_HOURS`; the email gives the time only). Code holds the spaces and confirms the
 hold itself, so approval is never blocked. After that confirmation a new
 customer email gets no automatic reply (`drafting._told_before`, reason
@@ -29,13 +29,9 @@ DC-100 (23 Dec 2026):
 - The price does not depend on the hold. When no space can be held, the draft is `confirm_price`
   (`holds.quote`): the same paragraph without the card time. No price without a rate card.
   Too few free spaces at BeBee is not mentioned.
-- Past the company's lease limit (`remaining.py`, 27 Dec 2026) the first reply says how many
-  spaces the company has left and asks whether to register those first: next to the missing
-  details, or on its own (`offer_remaining`, sent once, waits in `needs_info`). While a
-  vehicle's type is unknown it counts against each type (`availability.lease_shortfall`). The AI
-  reads the answer (`read_remaining_answer.v1`), code stores it (`Extracted.remaining_answer`).
-  Agreed: the price and hold for the spaces that fit. Declined, unclear after the question was
-  asked on its own, or no space left: a reply without a price, and staff take over.
+- Companies have no space limit (28 Dec 2026): only BeBee's free spaces decide a hold. The
+  offer to register "the spaces left" is gone; replies sent with it (`offer_remaining`) still
+  count as waiting for an answer, and the customer's next email gets the usual reply.
 - A hold code confirmed (`service.held_by_system`) lasts 2 working days from when it was placed
   (`service.hold_times`). The worker pass (`holds.end_unapproved`) reminds staff once after 1
   working day, then releases the spaces (status `released`) and tells staff once. The request
@@ -205,19 +201,12 @@ DC-100 (23 Dec 2026):
   `RequestRead.availability_pending` is `vehicle_type`. Without a readable start date it uses
   `parking.service.earliest_start_date`. Spaces held for a waitlist offer (US-09) are
   Parking's to exclude.
-- Lease limit (DC-46): a company may hold only the spaces its lease allows per type
-  (`car_space_limit`, `scooter_space_limit` in Directory). `parking.company_space_use` is
-  that limit and the most the company holds from the start date, counted as Parking counts
-  it when it refuses an allocation. The draft says the lease is full (or how many more fit)
-  instead of offering the building's free spaces; a company with no room is not put on the
-  waitlist; the approval screen blocks with a `space_limit` check; `AvailabilityCheckRead`
-  carries `space_limit` and `space_used`, worked out when the request is read.
-- Bicycles take a scooter space, count toward the scooter limit and queue, and cost the scooter
+- Bicycles take a scooter space, count toward the scooter queue, and cost the scooter
   rate. The model answers `bicycle` (`analyze_request.v8`); code stores `vehicle_type: scooter`
   with `bicycle: true` and never asks for a plate. `with_bicycle_references` puts Directory's
   reference (`BIKE-3F9A2C`, worked out from the request) in `plate`, so approval, waitlist and
   cards tell bicycles apart as they do plates; it is not shown to the customer. A "bike" with a
-  real plate is a scooter. The reply adds `replies.BICYCLE_NOTE` beside the price or lease limit.
+  real plate is a scooter. The reply adds `replies.BICYCLE_NOTE` beside the price.
 - Several vehicles in one email ("3 motorbikes and 2 cars"): `analyze_request.v3` returns
   `vehicle_counts` (type, count, the words), grounded by `analysis._vehicle_counts` (words in
   the email, digits equal to the count, one per type) into `Extracted.vehicle_counts`.
@@ -247,15 +236,14 @@ DC-100 (23 Dec 2026):
   `approval.proposal(vehicle_index=...)`, with the spaces and cards other lines take kept
   out of its defaults (`taken_spaces`, `taken_cards`, `parking.next_card_codes`). A line's
   choice is a `zone_id` (DC-98); the spaces code takes in the zones staff picked are worked
-  out first and kept out of the other lines. The lease
-  check counts every vehicle together. Approving creates every allocation in one
+  out first and kept out of the other lines. Approving creates every allocation in one
   transaction (all or none, `approval._allocate`), then sends one confirmation
   (`templates.allocations_confirmation`) and closes the request as Sent; lines already
   approved are kept (retry after a failed send). A vehicle is approved when an allocation
   from the request holds its plate. A plate written twice blocks. A line the email gave no
   plate for (`ApprovalLine.removable`: "3 cars", plates for two) can be taken off
-  (`removed` on both calls, one line kept at least): no space or card, left out of the lease
-  check and the confirmation, not waiting, so the request closes as Sent; audit
+  (`removed` on both calls, one line kept at least): no space or card, left out of
+  the confirmation, not waiting, so the request closes as Sent; audit
   `remove_vehicle_lines`. A line with no space it could take now (`ApprovalLine.can_wait`:
   no type yet, or every free space of its type is on another line; only with another open
   line) can be left for later (`later` on the read call; the approve call simply leaves
@@ -266,8 +254,7 @@ DC-100 (23 Dec 2026):
   approved vehicles' entries off the queue (`approval.leave_waitlist`). After a part
   approval the vehicles left for later keep their entries, or join their type's queue at
   the request's time (`approval_all._queue_waiting` → `request_waitlist.sync`, audit
-  `join_waitlist` reason `left_for_later`); lines taken off do not. Not queued when the
-  lease is full after the approval.
+  `join_waitlist` reason `left_for_later`); lines taken off do not.
 - A part of a month ("giữa tháng sau", "early next month", "cuối tháng 12") is read by code
   (`analysis._month_part`): early the 1st, mid the 15th, late the last day, `source`
   `period`; the draft asks the customer to confirm it until an exact date comes.
@@ -333,7 +320,7 @@ DC-100 (23 Dec 2026):
   asks Parking itself (`availability.free_spaces`, reads only, so the order of the
   handlers does not matter), code writes `replies.availability_sentence` (enough or not per
   type; the free count only when short; ends with "staff confirm") as `{{free_spaces}}`.
-  The model only places it (`replies.task_for`): right after confirming what was asked,
+  The model only places it: right after confirming what was asked,
   before any question; validation refuses it after `{{missing_details}}` or twice. The AI
   never states it.
 - Waitlist (US-08 #49, one entry per vehicle DC-81): the check runs
@@ -341,7 +328,7 @@ DC-100 (23 Dec 2026):
   space (`waiting_vehicles`: the email's vehicles less those an allocation from the request
   holds) beyond the free count join its queue (`parking.join_waitlist` with
   `request_vehicle`, the entry's number in the request), at the request's time (its first
-  entry's `queued_at`, a microsecond per number), within the lease room; each entry is
+  entry's `queued_at`, a microsecond per number); each entry is
   linked in `request_waitlist_entries` (also an entry the customer was already on from
   another request). Entries pair with vehicles by plate, then in order (`pair`). An entry
   with no vehicle left (a reply drops one, or changes its type) is withdrawn
@@ -479,7 +466,7 @@ DC-100 (23 Dec 2026):
   the hold is confirmed by code when placed, the text is staff reviewing, price and card time,
   the request goes to `needs_review`; the rest applies to holds placed before): an automatic draft
   (with `AUTO_SEND_AI_REPLIES` on) for a New space request with every detail, free spaces
-  and lease room for every vehicle, and a billing rate card for the fee, holds one space per
+  for every vehicle, and a billing rate card for the fee, holds one space per
   vehicle in Parking (`parking.hold_spaces_for_request`, in the draft's transaction) and is
   the `confirm_hold` instruction with `{{hold_details}}` (code: spaces, monthly fee + VAT
   from `billing.list_rate_cards`, the half first month, 8 working hours and the end time,

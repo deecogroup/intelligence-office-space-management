@@ -88,17 +88,15 @@ def vehicles_text(counts: list[tuple[str, int]], language: ReplyLanguage) -> str
 
 
 def availability_sentence(
-    found: list[tuple],
+    found: list[tuple[str, int, int]],
     start: date | None,
     language: ReplyLanguage,
     *,
     waitlist: list[tuple[str, str | None, int]] | None = None,
 ) -> str:
     """Whether there are enough free spaces, per vehicle type: `found` is (vehicle type,
-    how many asked for, free count) from Parking, and optionally the company's lease use
-    (`SpaceUse`, None without a limit). A lease with no room left says so instead of the
-    building's free spaces; otherwise it says enough or not, the free count only when it
-    falls short. `start` is the date asked for (None: not given). `waitlist`: each waiting
+    how many asked for, free count) from Parking. It says enough or not, the free count only
+    when it falls short. `start` is the date asked for (None: not given). `waitlist`: each waiting
     vehicle's (type, plate as the customer wrote it or None, place in the queue) when there
     is not enough space (US-08, DC-81), told here so the fixed waitlist email is not sent as
     well: one email, not two; only the places, never a date. Ends with the note
@@ -106,13 +104,8 @@ def availability_sentence(
     when = f" từ ngày {format_date(start)}" if language == "vi" and start else ""
     when_en = f" from {format_date(start)}" if start else ""
     lines = []
-    for item in found:
-        vehicle_type, wanted, free = item[:3]
-        use = item[3] if len(item) > 3 else None
+    for vehicle_type, wanted, free in found:
         name = VEHICLE_NAMES[vehicle_type][language]
-        if use is not None and use.room < wanted:
-            lines.append(_limit_sentence(vehicle_type, wanted, use, language))
-            continue
         if language == "vi":
             if free >= wanted:
                 lines.append(
@@ -201,37 +194,6 @@ def _waitlist_list(waitlist: list[tuple[str, str | None, int]], language: ReplyL
     )
 
 
-def _limit_sentence(vehicle_type: str, wanted: int, use, language: ReplyLanguage) -> str:
-    """The company's lease does not leave room for what was asked (`use`: Parking's
-    `SpaceUse`). Numbers come from code."""
-    name = VEHICLE_NAMES[vehicle_type][language]
-    if language == "vi":
-        said = (
-            f"Theo hợp đồng thuê, công ty Quý khách được sử dụng {use.limit} chỗ {name} và "
-            f"hiện đã sử dụng {use.used} chỗ"
-        )
-        if use.room == 0:
-            return f"{said}, vì vậy BeBee chưa thể đăng ký thêm chỗ {name} cho Quý khách."
-        return (
-            f"{said}, vì vậy BeBee chỉ có thể đăng ký thêm {use.room} chỗ, chưa đáp ứng đủ "
-            f"{wanted} chỗ theo yêu cầu của Quý khách."
-        )
-    plural = _VEHICLE_PLURAL_EN[vehicle_type]
-    spaces = f"{use.limit} {name} space" + ("" if use.limit == 1 else "s")
-    included = "is" if use.limit == 1 else "are"
-    in_use = f"{use.used} {'is' if use.used == 1 else 'are'} currently in use"
-    if use.room == 0:
-        return (
-            f"Under your company's lease, {spaces} {included} included and {in_use}, so we are "
-            f"unable to register an additional {name} space at this time."
-        )
-    return (
-        f"Under your company's lease, {spaces} {included} included and {in_use}, so we can "
-        f"register only {use.room} more, which is not enough for the {wanted} {plural} you "
-        "requested."
-    )
-
-
 def format_date(value: date) -> str:
     """dd/mm/yyyy in both languages, the way BeBee writes dates."""
     return value.strftime("%d/%m/%Y")
@@ -261,12 +223,6 @@ PLACEHOLDERS: dict[str, str] = {
     # US-06: made by code from the missing fields, one detail per line, in the reply language.
     "missing_details": (
         "the list of details the customer still needs to send, one per line, each with what to send"
-    ),
-    # DC-100: made by code (`remaining.note`), only when the request is past the company's
-    # lease limit.
-    "free_spaces": (
-        "how many parking spaces the customer's company has left under its lease and, when some "
-        "are left, whether the customer wants to register those first; a few paragraphs"
     ),
     # US-24, DC-100: made by code (`holds.details`): staff are reviewing the request, the
     # price and, when spaces are held, when to collect the card.
@@ -571,7 +527,7 @@ INSTRUCTIONS["confirm_hold"] = (
     "parking card, so do not repeat any of it yourself. Ask for nothing, do not ask the "
     "customer to reply or confirm, and do not promise, approve or refuse anything beyond it."
 )
-# DC-100: every detail is in but no spaces could be held (not enough free, or no lease room):
+# DC-100: every detail is in but no spaces could be held (not enough free):
 # the same price, with no invitation to collect a card.
 INSTRUCTIONS["confirm_price"] = (
     "Thank the customer and confirm in one sentence what they asked for. Put "
@@ -589,14 +545,6 @@ INSTRUCTIONS["hold_confirmed"] = (
     "finish the registration and send the confirmation with the space and the parking card. "
     "Ask for nothing, and do not promise anything else."
 )
-# DC-100: every detail is in, but the request is past the company's lease limit: the customer
-# chooses whether to register the spaces left first. No price until they agree.
-INSTRUCTIONS["offer_remaining"] = (
-    "Thank the customer and confirm in one sentence what they asked for. After the "
-    "{{free_spaces}} paragraph, ask the customer to reply directly to this email with their "
-    "answer and thank them for their cooperation. Ask for nothing else. Do not mention a price "
-    "or a parking card, and do not promise, approve or refuse anything."
-)
 DEFAULT_INSTRUCTION = "acknowledge"
 CONFIRM_HOLD = "confirm_hold"
 CONFIRM_PRICE = "confirm_price"
@@ -607,6 +555,8 @@ ASK_VEHICLE_TYPE = "ask_vehicle_type"
 # Instructions that ask the customer for details: the draft carries {{missing_details}},
 # and sending it puts the request in `needs_info` (US-06).
 ASK_INSTRUCTIONS = (ASK_MISSING_DETAILS, ASK_REMAINING_DETAILS)
+# No longer written: companies have no space limit since 28 Dec 2026. Replies sent before that
+# asked whether to register the spaces left first, and still count as waiting for an answer.
 OFFER_REMAINING = "offer_remaining"
 # Every reply that waits for the customer's answer; the others confirm the request (DC-41).
 WAITING_INSTRUCTIONS = (*ASK_INSTRUCTIONS, ASK_VEHICLE_TYPE, OFFER_REMAINING)
@@ -629,36 +579,9 @@ def instruction_for(
     return DEFAULT_INSTRUCTION
 
 
-# Added to the task when code has a paragraph on the spaces left (US-05, DC-100): the
-# customer reads that first, then what is still needed. It names the opening sentence,
-# not "the sentence that confirms what they asked for": the follow-up ask
-# (`ask_remaining_details`) has no such sentence, and the model then dropped the paragraph
-# or put it after the list, so the draft failed.
-FREE_SPACES_TASK = (
-    "Put {{free_spaces}} on its own lines, exactly once, as the paragraph right after your "
-    "opening sentence (the thanks, or the sentence that confirms what they asked for) and "
-    "before the sentence that asks for anything and before {{missing_details}}; it already "
-    "says how many spaces are left and asks about them, so do not say or ask it again yourself."
-)
-# The same for a reply that asks for no details: there is no list to put it before.
-SPACES_LEFT_TASK = (
-    "Put {{free_spaces}} on its own lines, exactly once, right after the sentence that "
-    "confirms what they asked for; it already says how many spaces are left and anything to ask "
-    "about them, so do not say or ask it again yourself."
-)
-
-
-def task_for(instruction: str, *, free_spaces: bool) -> str:
-    """The task text the model gets for an instruction key."""
-    text = INSTRUCTIONS[instruction]
-    if not free_spaces:
-        return text
-    return f"{text} {FREE_SPACES_TASK if instruction in ASK_INSTRUCTIONS else SPACES_LEFT_TASK}"
-
-
-def required_placeholders(instruction: str, *, free_spaces: bool = False) -> list[str]:
+def required_placeholders(instruction: str) -> list[str]:
     """Placeholders the reply must contain for the instruction to be met."""
-    required = ["free_spaces"] if free_spaces else []
+    required = []
     if instruction in (CONFIRM_HOLD, CONFIRM_PRICE):
         required.append("hold_details")
     if instruction in ASK_INSTRUCTIONS:
@@ -758,14 +681,8 @@ class DraftOutput(BaseModel):
         if required - used:
             # A question must list exactly what is missing; code writes that list.
             raise ValueError(f"missing placeholders: {sorted(required - used)}")
-        order = [m for m in _PLACEHOLDER.findall(body) if m in ("free_spaces", "missing_details")]
-        if order.count("free_spaces") > 1:
-            raise ValueError("free_spaces more than once")
         if _PLACEHOLDER.findall(body).count("hold_details") > 1:
             raise ValueError("hold_details more than once")
-        if "free_spaces" in order and "missing_details" in order[: order.index("free_spaces")]:
-            # The customer reads whether there is space before what is still needed.
-            raise ValueError("free_spaces after missing_details")
         rest = _PLACEHOLDER.sub("", body)
         if "{{" in rest or "}}" in rest:
             raise ValueError("broken placeholder")

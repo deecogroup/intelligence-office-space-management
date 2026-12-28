@@ -17,7 +17,7 @@ Rules (issue #79, DC-98 decision 10):
 - A row with a Holder plate also makes a registration on the zone's next free place
   (`service.first_free_space`, leaving out the places earlier rows take), its own result, so
   the place still loads when the registration cannot. The registration goes through
-  Parking's approval rules: no overlap on the vehicle, the company's space limit. When the
+  Parking's approval rules: no overlap on the vehicle. When the
   holders need more free places than the zone has, it grows by the shortfall (a warning on
   the Places row), but never past `MAX_ZONE_PLACES`: then none of the zone's rows loads (an
   error on the Places row). A Places below the current count is applied after the holders
@@ -218,8 +218,6 @@ class FileVehicle:
     vehicle_type: str | None
     company: str  # the company's name, for messages
     company_id: uuid.UUID | None  # None for a company the Companies sheet adds
-    # A new company's space limits from the Companies sheet (car, scooter): None is no limit.
-    space_limits: dict[str, int | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -234,7 +232,6 @@ class HolderPlan:
     end: date | None
     card_code: str | None
     card_issued_on: date | None
-    space_limits: dict[str, int | None] | None = None  # a new company's (FileVehicle)
 
 
 @dataclass
@@ -306,8 +303,6 @@ class _Checker:
         self.file_vehicles = file_vehicles
         self.plan = SpacesPlan()
         self.today = service.tenant_today()
-        # New registrations planned so far, by `_company_key`, for the space limit.
-        self.planned: dict[tuple[str, str], list[tuple[date, date | None]]] = {}
 
     def check(self, rows: list[SheetRow]) -> SpacesPlan:
         values = {id(row): self._values(row) for row in rows}
@@ -610,7 +605,6 @@ class _Checker:
             end=end,
             card_code=values["card_code"],
             card_issued_on=values["card_issued_on"],
-            space_limits=holder["space_limits"],
         )
         if self._matched(group, holder_plan):
             return holder_plan
@@ -623,7 +617,6 @@ class _Checker:
             return None
         self._waitlist(holder_plan)
         result.status = "new"
-        self.planned.setdefault(_company_key(holder_plan), []).append((start, end))
         self._place(group, plan, holder_plan)
         return holder_plan
 
@@ -642,7 +635,6 @@ class _Checker:
                 "company": saved.company.name,
                 "company_id": saved.company.id,
                 "vehicle_id": saved.id,
-                "space_limits": None,
             }
         in_file = self.file_vehicles.get(plate)
         if in_file is not None:
@@ -656,7 +648,6 @@ class _Checker:
                 "company": in_file.company,
                 "company_id": in_file.company_id,
                 "vehicle_id": None,
-                "space_limits": in_file.space_limits if in_file.company_id is None else None,
             }
         result.error("No active vehicle has this plate. Add it on the Vehicles sheet.")
         return None
@@ -714,40 +705,6 @@ class _Checker:
             or service._vehicle_busy(self.session, self.tenant_id, holder.vehicle_id, start, end)
         ):
             result.error("This vehicle already has a space on these dates.")
-            return
-        self._space_limit(holder)
-
-    def _space_limit(self, holder: HolderPlan) -> None:
-        """The company's lease limit for this vehicle type, counting the saved registrations
-        and those earlier rows of this file add for the same company."""
-        planned = self.planned.get(_company_key(holder), [])
-        overlapping = sum(
-            1
-            for start, end in planned
-            if (end is None or end >= holder.start) and (holder.end is None or start <= holder.end)
-        )
-        if holder.company_id is not None:
-            use = service.company_space_use(
-                self.session,
-                self.tenant_id,
-                holder.company_id,
-                VehicleType(holder.vehicle_type),
-                holder.start,
-                holder.end,
-            )
-            if use is None:
-                return
-            limit, used = use.limit, use.used + overlapping
-        else:
-            limit = (holder.space_limits or {}).get(holder.vehicle_type)
-            if limit is None:
-                return
-            used = overlapping
-        if used >= limit:
-            holder.result.error(
-                f"{holder.company} would hold {used + 1} {_TYPE_NAMES[holder.vehicle_type]} "
-                f"spaces, past its limit of {limit}. Raise the limit on the company first."
-            )
 
     def _card(self, holder: HolderPlan) -> None:
         """No code: no card. A code in stock is issued; a code not saved yet is added."""
@@ -797,11 +754,6 @@ class _Checker:
                 f"{_TYPE_NAMES[holder.vehicle_type]} space. It stays: withdraw it on Waitlist "
                 "if it is no longer needed."
             )
-
-
-def _company_key(holder: HolderPlan) -> tuple[str, str]:
-    """The company (saved, or by name when the file adds it) and the vehicle type."""
-    return (str(holder.company_id or same_text(holder.company)), holder.vehicle_type)
 
 
 def _text_cell(row: SheetRow, name: str, label: str) -> str | None:
