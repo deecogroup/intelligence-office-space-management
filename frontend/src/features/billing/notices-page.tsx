@@ -3,6 +3,7 @@
 import { Alert, App, Button, Input, InputNumber, Modal, Select, Space, Spin, Table, Typography } from "antd";
 import type { TableColumnsType } from "antd";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Chip, ListCard, SectionHeader, StatTile } from "@/components/ops";
 import { useOpsCompany } from "@/components/ops-company";
@@ -346,9 +347,8 @@ function thisMonth() {
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 /** The month in the ?month= query, if it is a valid "YYYY-MM"; otherwise null. */
-function monthFromUrl(): string | null {
-  if (typeof window === "undefined") return null;
-  const m = new URLSearchParams(window.location.search).get("month");
+function monthFromUrl(params: Pick<URLSearchParams, "get">): string | null {
+  const m = params.get("month");
   return m && MONTH_RE.test(m) ? m : null;
 }
 
@@ -479,9 +479,11 @@ export function PaymentNoticesPage() {
   const [tenantId] = useDevTenant();
   // The company chosen in the sidebar narrows the list and the export.
   const { company } = useOpsCompany();
+  // Read through Next, not window, so the server and the browser render the same month.
+  const params = useSearchParams();
   // Start from the ?month= in the URL (if valid), else this month. setMonth writes the
   // choice back to the URL, so a reload keeps the month and the link is shareable.
-  const [month, setMonthState] = useState(() => monthFromUrl() ?? thisMonth());
+  const [month, setMonthState] = useState(() => monthFromUrl(params) ?? thisMonth());
   const setMonth = useCallback((next: string) => {
     setMonthState(next);
     if (typeof window !== "undefined") {
@@ -491,16 +493,14 @@ export function PaymentNoticesPage() {
     }
   }, []);
   const [statusFilter, setStatusFilterState] = useState<StatusFilter>(() => {
-    const v = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("status");
+    const v = params.get("status");
     return isStatusFilter(v) ? v : "all";
   });
   const setStatusFilter = (next: StatusFilter) => {
     setStatusFilterState(next);
     setUrlParam("status", next === "all" ? null : next);
   };
-  const [search, setSearchState] = useState(() =>
-    typeof window === "undefined" ? "" : (new URLSearchParams(window.location.search).get("number") ?? ""),
-  );
+  const [search, setSearchState] = useState(() => params.get("number") ?? "");
   const setSearch = (next: string) => {
     setSearchState(next);
     setUrlParam("number", next.trim() || null);
@@ -897,7 +897,7 @@ export function PaymentNoticesPage() {
           type="error"
           showIcon
           style={{ marginBottom: 16 }}
-          message={loadError}
+          title={loadError}
           action={<Button size="small" onClick={reload}>Retry</Button>}
         />
       )}
@@ -915,7 +915,7 @@ export function PaymentNoticesPage() {
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message={`${outOfSync.size} approved/sent notice(s) charge something other than current data (parking, card fees, office rent, rates or VAT).`}
+          title={`${outOfSync.size} approved/sent notice(s) charge something other than current data (parking, card fees, office rent, rates or VAT).`}
           description="Sync from parking raises a proposed correction for each; review and approve it to replace the sent notice."
           action={
             <Button size="small" loading={syncing} onClick={confirmSyncFromParking}>
