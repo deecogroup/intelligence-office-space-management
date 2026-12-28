@@ -196,7 +196,6 @@ export function CompanyDetail({
     version,
   );
   if (!company) return <DetailShell title="Loading…" chips={null} onClose={onClose}>{null}</DetailShell>;
-  const limit = (n: number | null) => (n === null ? "No limit" : n);
   // Only the company's administrators: the full member list lives on the Members tab.
   const admins = members?.filter((m) => m.role === "administrator") ?? null;
   return (
@@ -213,12 +212,6 @@ export function CompanyDetail({
           ["Floor / office", company.unit],
           ["Phone", company.phone],
           ["Notice language", company.language ? LANGUAGES[company.language] : "Vietnamese (default)"],
-          [
-            "Space limit",
-            `Cars ${limit(company.car_space_limit)} · Scooters ${limit(company.scooter_space_limit)}${
-              company.space_limit_from_leases ? " (from room leases)" : ""
-            }`,
-          ],
         ]}
       />
       <NoticeEmails tenantId={tenantId} company={company} onChanged={reload} />

@@ -6,12 +6,12 @@ All names, emails, plates and tax codes are made up.
 
 | File | Upload on tab | What it shows |
 | --- | --- | --- |
-| `companies.xlsx` | Companies | new, filled-in and already-saved companies; bad tax code, language, limit and email |
+| `companies.xlsx` | Companies | new, filled-in and already-saved companies; bad tax code, language and email |
 | `members.xlsx` | Members | new members, a new company, a same-name member, missing name, unknown role |
 | `vehicles.xlsx` | Vehicles | new and saved vehicles; plate owned elsewhere, unknown owner or company, deactivated owner |
 | `parking-spaces.xlsx` | Parking spaces | new zones and their places, Places, holders and cards, each holder rule, waitlist offers |
 | `monthly-parking-list.xlsx` | Monthly parking list | the list staff keep today ("Parking Tháng") |
-| `whole-workbook.xlsx` | Whole workbook | every sheet together: holders from the file's own sheets, space limit, skipped rows |
+| `whole-workbook.xlsx` | Whole workbook | every sheet together: holders from the file's own sheets, skipped rows |
 
 ## Before you start
 
@@ -49,7 +49,7 @@ Row is the row number in Excel, as on the check screen.
 | 5 | Công ty CP Lotus | Already saved; warns that the saved unit (Tầng 8) is not changed |
 | 6 | Công ty TNHH Phương Nam | Error: tax code `12345`, language `fr` |
 | 7 | Công ty CP Ánh Dương | Error: the tax code is Lotus's |
-| 8 | Công ty TNHH Biển Xanh | Error: car limit `hai`, notice email `ketoan@bienxanh` |
+| 8 | Công ty TNHH Biển Xanh | Error: notice email `ketoan@bienxanh` |
 
 ### members.xlsx
 
@@ -125,7 +125,7 @@ billing address) and Orchid (notice email).
 | Companies | 2 | Sen Vàng: new |
 | Companies | 3 | Acme: filled in; warns the saved unit (Tầng 5) is not changed |
 | Companies | 4 | Hoa Mai: error, tax code `12345` |
-| Companies | 5 | Mây Trắng: new, car limit 1 |
+| Companies | 5 | Mây Trắng: new |
 | Members | 2, 3, 7 | New: Hạnh, Tâm (Sen Vàng), Khoa (Mây Trắng) |
 | Members | 4 | Tran Thi Binh (Acme): filled in, matched by email |
 | Members | 5 | Skipped: its company (row 4) has an error |
@@ -136,7 +136,7 @@ billing address) and Orchid (notice email).
 | Vehicles | 6, 7 | Skipped: the company's or the owner's row has an error |
 | Parking spaces | 2 | C4: Add space + registration, Hạnh's car on C4-001, card 0010 |
 | Parking spaces | 3 | C4: Add space + registration, Mây Trắng's first car on C4-002 |
-| Parking spaces | 4 | C4: Add space only, past Mây Trắng's car limit of 1 (C4-003 stays free) |
+| Parking spaces | 4 | C4: Add space + registration, Mây Trắng's second car on C4-003 |
 | Parking spaces | 5 | S4 (Places 5): Add space + registration on S4-001, new card BB-3001 issued 25/11/2026, ends 31/12/2026 |
 | Parking spaces | 6 | S4: Add space + registration on S4-002; warns Orchid's waitlist entry stays open |
 | Parking spaces | 7 | S4: Add space only, the vehicle's row 7 will not load; S4-003 to S4-005 stay free, two are offered |

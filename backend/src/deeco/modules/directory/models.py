@@ -81,13 +81,10 @@ class Company(TenantRow, _Deactivatable, Base):
     unit: Mapped[str | None] = mapped_column(Text)
     # Notice language; null means Vietnamese.
     language: Mapped[str | None] = mapped_column(Text)
-    # Spaces the lease allows, per vehicle type; null means no limit set. Parking blocks an
-    # allocation past it (`service.get_space_limit`).
+    # Not used since DC-100 (28 Dec 2026): a company has no space limit any more. The three
+    # columns stay in the table with the old numbers, but nothing reads or writes them.
     car_space_limit: Mapped[int | None] = mapped_column(Integer)
     scooter_space_limit: Mapped[int | None] = mapped_column(Integer)
-    # DC-77: set while the company leases a room. The limits above are then the sum of its
-    # running room leases' parking, kept by Office spaces (`set_space_limits_from_leases`),
-    # and staff cannot type them.
     space_limit_from_leases: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false()
     )

@@ -24,7 +24,7 @@ export type ApprovalResult = { text: string; drafts: ConfirmationDraft[] };
 export type ApprovalPlan = {
   /** Required details this vehicle still lacks. */
   missing: string[];
-  /** Another reason it cannot be approved yet ("Checking…", no free space, a lease limit). */
+  /** Another reason it cannot be approved yet ("Checking…", no free space). */
   blocked: string | null;
   /** The "How to fix" guide for what stops it (DC-85), when one is written. */
   guide?: string | null;

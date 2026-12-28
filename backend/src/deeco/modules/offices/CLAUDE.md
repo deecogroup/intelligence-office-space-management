@@ -50,19 +50,16 @@ on the payment notice (#78, DC-78, built in billing). Design and decisions: `doc
   rules: kind, inactive, fewer seats or parking than leased ahead are refused
   (`check_room_change`); a room with any lease is not deleted. `occupancy` gives today's
   companies and use for the rooms list. `quote` gives fees, deposit and what is free.
-- Space limits: after each lease change, and in the daily pass (`daily.py`, worker thread
-  `offices-daily`), `refresh_space_limits` sets each company's car and scooter limits in
-  Directory to the parking of its running leases (`directory.set_space_limits_from_leases`),
-  and releases them (staff may type them again, last values kept) once it leases no room.
+- A lease's parking does not limit the company's parking spaces (removed 28 Dec 2026, DC-100);
+  it is only checked against the room's.
 - Files: `models.py`, `schemas.py`, `service.py`, `router.py`, `rules.py`, `leases.py`,
-  `daily.py`, `detection.py`, `prompts/`.
+  `detection.py`, `prompts/`.
 
 ## Calls
 
 - `platform` for the staff user, and Claude (Anthropic SDK) for room detection. Not
   `channels/llm.py`: see "Shared code" in the design log.
-- `directory.service` for companies (`get_company`, `get_companies`) and their space limits
-  (`set_space_limits_from_leases`, `companies_with_limits_from_leases`). The lease table has a
+- `directory.service` for companies (`get_company`, `get_companies`). The lease table has a
   composite foreign key to `directory_companies` (like parking's), never a query of it.
 - Billing (DC-78) reads `leases.rent_lines(year, month)`: per lease running in the month
   (voided left out), its days in the month and `rules.prorate` of its copied rent and service

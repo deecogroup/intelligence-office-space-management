@@ -8,7 +8,6 @@ import {
   Dropdown,
   Form,
   Input,
-  InputNumber,
   Modal,
   Select,
   Space,
@@ -349,39 +348,10 @@ type CompanyForm = Pick<
   | "phone"
   | "unit"
   | "language"
-  | "car_space_limit"
-  | "scooter_space_limit"
 >;
 
 /** A Vietnamese tax code: 10 digits, or 10 digits, a dash and 3 digits for a branch (#73). */
 const TAX_CODE = /^\d{10}(-\d{3})?$/;
-
-/** Backend `CompanySpacesHeld` (#73): counted as the lease-limit check counts them. */
-type SpacesHeld = { car: number; scooter: number };
-
-/** The limits lowered below what the company holds now, as sentences for the warning. */
-function limitsBelowHeld(name: string, values: CompanyForm, held: SpacesHeld) {
-  const lines: string[] = [];
-  for (const [type, limit] of [
-    ["car", values.car_space_limit],
-    ["scooter", values.scooter_space_limit],
-  ] as const) {
-    const now = held[type];
-    if (limit === null || limit === undefined || limit >= now) continue;
-    lines.push(
-      `${name} holds ${now} ${type} ${now === 1 ? "space" : "spaces"}; a limit of ${limit} refuses new ${type} spaces until it holds fewer.`,
-    );
-  }
-  return lines;
-}
-
-/** "2 / 3" for cars / scooters; a dash where no limit is set. */
-function spaceLimits(row: CompanyListItem) {
-  const show = (limit: number | null) => (limit === null ? "–" : limit);
-  if (row.car_space_limit === null && row.scooter_space_limit === null) return "No limit";
-  const limits = `${show(row.car_space_limit)} / ${show(row.scooter_space_limit)}`;
-  return row.space_limit_from_leases ? `${limits} (leases)` : limits;
-}
 
 function CompaniesTab({ tenantId }: { tenantId: string }) {
   const { rows, loading, reload, toolbar } = useDirectoryList<CompanyListItem>(
@@ -392,7 +362,6 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
   const { selected, setSelected, version, refresh, rowProps } = useSelection(reload);
   const { deactivate, reactivate } = useRowActions(tenantId, "companies", refresh);
   const [editing, setEditing] = useState<CompanyListItem | "new" | null>(null);
-  const { modal } = App.useApp();
 
   const columns: TableColumnsType<CompanyListItem> = [
     { title: "Company", dataIndex: "name", render: (name: string) => <strong style={{ fontWeight: 600 }}>{name}</strong> },
@@ -401,12 +370,6 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
     { title: "Phone", dataIndex: "phone" },
     { title: "Members", dataIndex: "member_count", align: "center" },
     { title: "Vehicles", dataIndex: "vehicle_count", align: "center" },
-    {
-      title: "Space limit (cars / scooters)",
-      key: "space_limits",
-      align: "center",
-      render: (_, row) => spaceLimits(row),
-    },
     { title: "Status", key: "status", render: (_, row) => <StatusTag row={row} /> },
     {
       title: "",
@@ -467,32 +430,6 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
         onClose={() => setEditing(null)}
         onSubmit={async (values) => {
           const body = blanksToNull(values);
-          if (current) {
-            // #73: lowering a limit below what the company holds is allowed, but staff should know.
-            const held = await tenantRequest<SpacesHeld>(
-              tenantId,
-              `/v1/parking/companies/${current.id}/spaces-held`,
-            );
-            const lines = limitsBelowHeld(current.name, body, held);
-            if (
-              lines.length &&
-              !(await modal.confirm({
-                title: "The new limit is below what the company holds",
-                content: (
-                  <>
-                    {lines.map((line) => (
-                      <p key={line}>{line}</p>
-                    ))}
-                    <p>Spaces it holds now are not changed.</p>
-                  </>
-                ),
-                okText: "Save anyway",
-                cancelText: "Back to the form",
-              }))
-            ) {
-              return false;
-            }
-          }
           await (current
             ? tenantRequest(tenantId, `/v1/directory/companies/${current.id}`, "PATCH", body)
             : tenantRequest(tenantId, "/v1/directory/companies", "POST", body));
@@ -543,33 +480,6 @@ function CompaniesTab({ tenantId }: { tenantId: string }) {
             ]}
           />
         </Form.Item>
-        <Space style={{ width: "100%" }} styles={{ item: { flex: 1 } }}>
-          <Form.Item name="car_space_limit" label="Car space limit">
-            <InputNumber
-              min={0}
-              max={10000}
-              precision={0}
-              placeholder="No limit"
-              style={{ width: "100%" }}
-              disabled={current?.space_limit_from_leases}
-            />
-          </Form.Item>
-          <Form.Item name="scooter_space_limit" label="Scooter space limit">
-            <InputNumber
-              min={0}
-              max={10000}
-              precision={0}
-              placeholder="No limit"
-              style={{ width: "100%" }}
-              disabled={current?.space_limit_from_leases}
-            />
-          </Form.Item>
-        </Space>
-        <Typography.Text type="secondary">
-          {current?.space_limit_from_leases
-            ? "From the company's room leases in Office spaces: the parking of its running leases, added up. Change the leases to change them."
-            : "From the lease. A new parking space past the limit is refused. Leave empty for no limit."}
-        </Typography.Text>
       </EditModal>
     </>
   );

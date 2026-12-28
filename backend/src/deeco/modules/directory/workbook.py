@@ -10,8 +10,8 @@ Rules (issue #79):
   email, then by company and full name ignoring case and accents (the #60 rule). Vehicles
   match by normalised plate among active vehicles.
 - An import never overwrites: an empty saved field gets the file's value ("filled"), a
-  different value gives a warning. Space limits and notice language are set only on a new
-  company, since empty already means "no limit" or "Vietnamese".
+  different value gives a warning. The notice language is set only on a new
+  company, since empty already means "Vietnamese".
 - Nothing is deactivated, deleted or moved. Every good row loads; a row whose company or owner
   row has an error is skipped.
 """
@@ -38,6 +38,7 @@ from deeco.shared.spreadsheet import (
     MAX_TEXT,
     Column,
     ParsedSheet,
+    RetiredColumn,
     RowResult,
     SheetRow,
     SheetSpec,
@@ -122,28 +123,26 @@ COMPANIES = SheetSpec(
             width=12,
         ),
         Column(
-            "car_space_limit",
-            "Car space limit",
-            ("Car spaces", "Số chỗ ô tô"),
-            hint="Most car spaces the company may hold, a whole number. Empty means no limit.",
-            example="2",
-            width=12,
-        ),
-        Column(
-            "scooter_space_limit",
-            "Scooter space limit",
-            ("Scooter spaces", "Số chỗ xe máy"),
-            hint="Most scooter spaces the company may hold, a whole number. Empty means no limit.",
-            example="10",
-            width=12,
-        ),
-        Column(
             "notice_emails",
             "Notice emails",
             ("Notice email", "Email nhận thông báo"),
             hint="Where payment notices go. Several addresses are separated by ; or a comma.",
             example="ketoan@senvang.vn; admin@senvang.vn",
             width=36,
+        ),
+    ),
+    # Files made before 28 Dec 2026 give each company's space limits.
+    retired=(
+        RetiredColumn(
+            (
+                "Car space limit",
+                "Car spaces",
+                "Số chỗ ô tô",
+                "Scooter space limit",
+                "Scooter spaces",
+                "Số chỗ xe máy",
+            ),
+            "Space limits are ignored: companies no longer have one.",
         ),
     ),
 )
@@ -556,8 +555,6 @@ class _Checker:
                 "(for example 0312345678-001)."
             )
         values["language"] = _choice(row, "language", _LANGUAGES, "Notice language", "vi or en")
-        for name, label in (("car_space_limit", "Car"), ("scooter_space_limit", "Scooter")):
-            values[name] = _space_limit(row, name, f"{label} space limit")
         values["notice_emails"] = _emails(row)
         return values
 
@@ -570,15 +567,7 @@ class _Checker:
                 return
             group.create = {
                 "name": group.name,
-                **{
-                    name: values[name]
-                    for name in (
-                        *_COMPANY_TEXT,
-                        "language",
-                        "car_space_limit",
-                        "scooter_space_limit",
-                    )
-                },
+                **{name: values[name] for name in (*_COMPANY_TEXT, "language")},
             }
             group.emails = values["notice_emails"]
             result.status = "new"
@@ -601,14 +590,6 @@ class _Checker:
                 f"Not changed: the saved notice language is {_LANGUAGE_NAMES[company.language]}. "
                 "Change it on the company."
             )
-        for name, label in (("car_space_limit", "car"), ("scooter_space_limit", "scooter")):
-            value, saved = values[name], getattr(company, name)
-            if value is not None and value != saved:
-                shown = "no limit" if saved is None else saved
-                result.warnings.append(
-                    f"Not changed: the saved {label} space limit is {shown}. "
-                    "Change it on the company."
-                )
         saved_emails = set(
             self.session.scalars(
                 select(CompanyEmail.email).where(
@@ -1014,22 +995,6 @@ def _choice(
     if choice is None:
         row.result.error(f"{label} '{value}' is not known. Use {allowed}.")
     return choice
-
-
-def _space_limit(row: SheetRow, name: str, label: str) -> int | None:
-    value = row.cell(name)
-    shown = text(value)
-    if shown is None:
-        return None
-    number = None
-    if is_number(value) and float(value).is_integer():
-        number = int(value)
-    elif isinstance(value, str) and shown.isdigit():
-        number = int(shown)
-    if number is None or not 0 <= number <= 10_000:
-        row.result.error(f"{label} '{shown}' must be a whole number from 0 to 10,000.")
-        return None
-    return number
 
 
 def _email(row: SheetRow, name: str, label: str) -> str | None:

@@ -1,7 +1,7 @@
 """US-24 (#70), one reply (DC-41, 22 Dec 2026): hold the spaces while staff review.
 
-When a New space request has every detail it needs, there are free spaces for every vehicle
-and the company's lease has room, code holds one free space per vehicle in Parking
+When a New space request has every detail it needs and there are free spaces for every
+vehicle, code holds one free space per vehicle in Parking
 (`parking.hold_spaces_for_request`) while the automatic reply is drafted (`drafting.py`).
 BeBee asked for as few replies as possible and no confirmation from the customer: the hold
 is confirmed by code at once (`place`) and waits for staff to approve or close the request,
@@ -21,8 +21,7 @@ pass (`run_once`) until they end.
 
 No hold when anything is missing or unsure: the request follows the earlier flow (US-05).
 When only the free spaces are missing, the reply still gives the price (`quote`, instruction
-`confirm_price`), without the card time (DC-100). Past the company's lease limit the price
-waits until the customer agrees to register the spaces left first (`remaining.py`).
+`confirm_price`), without the card time (DC-100).
 """
 
 import logging
@@ -130,16 +129,14 @@ def plan(
     *,
     now: datetime | None = None,
     found: list | None = None,
-    wanted: list[tuple[str, int]] | None = None,
 ) -> HoldPlan | None:
     """What to hold for the request now, or None when it should not be held: not a New
     space request, sender not matched, details missing or unsure, already held or approved,
-    not enough free spaces or lease room for every vehicle, or no rate card for the fee.
-    `found` is `availability.free_spaces` when the caller has it already; `wanted` as for
-    `quote` (then `found` has the same counts). Reads only."""
+    not enough free spaces for every vehicle, or no rate card for the fee. `found` is
+    `availability.free_spaces` when the caller has it already. Reads only."""
     if request.member_id is None or request.company_id is None:
         return None
-    priced = quote(session, tenant_id, request, extracted, wanted=wanted)
+    priced = quote(session, tenant_id, request, extracted)
     if priced is None:
         return None
     assert extracted is not None
@@ -148,16 +145,15 @@ def plan(
     if parking.list_request_allocations(session, tenant_id, request.id):
         return None
     if found is None:
-        found, _ = availability.free_spaces(session, tenant_id, extracted, request.company_id)
-    for vehicle_type, count, free, use in found:
-        if free < count or (use is not None and use.room < count):
+        found, _ = availability.free_spaces(session, tenant_id, extracted)
+    for vehicle_type, count, free in found:
+        if free < count:
             logger.info(
-                "no hold: request=%s vehicle_type=%s wanted=%s free=%s lease_room=%s",
+                "no hold: request=%s vehicle_type=%s wanted=%s free=%s",
                 request.id,
                 vehicle_type,
                 count,
                 free,
-                use.room if use is not None else None,
             )
             return None
     times = service.hold_times(now or datetime.now(UTC))
@@ -169,13 +165,10 @@ def quote(
     tenant_id: uuid.UUID,
     request: Request,
     extracted: Extracted | None,
-    *,
-    wanted: list[tuple[str, int]] | None = None,
 ) -> HoldPlan | None:
     """DC-100: the price of what a New space request asks for, whether or not spaces can be
-    held; None when details are missing or unsure, or there is no rate card. `wanted`
-    replaces what the request asks for: the spaces the customer agreed to register first
-    (`remaining.py`). Reads only."""
+    held; None when details are missing or unsure, or there is no rate card. Reads
+    only."""
     if request.type != HELD_TYPE:
         return None
     if extracted is None or analysis.needs_asking(extracted, request.type):
@@ -185,7 +178,7 @@ def quote(
     start_value = extracted.start_date
     if start_value is None or start_value.value is None or start_value.ambiguous:
         return None
-    wanted = wanted or analysis.requested_vehicles(extracted)
+    wanted = analysis.requested_vehicles(extracted)
     if not wanted:
         return None
     start = max(start_value.value, parking.tenant_today())

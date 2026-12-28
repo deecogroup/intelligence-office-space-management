@@ -24,7 +24,7 @@ import {
  * the vehicle in Directory; a vehicle not in Directory yet can be added here. Zone, dates
  * and card code are the registration's own: staff pick a zone (or any zone) and code takes
  * its first free space (DC-98). Every rule (space free and of the right type,
- * vehicle not parked elsewhere, lease limit, card in stock) is checked by the backend, which
+ * vehicle not parked elsewhere, card in stock) is checked by the backend, which
  * explains a refusal; nothing is decided here.
  */
 

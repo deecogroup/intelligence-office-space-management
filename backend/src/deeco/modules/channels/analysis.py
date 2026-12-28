@@ -244,9 +244,6 @@ class Extracted(BaseModel):
     # reading, only on a reply in a thread). No ordinary reply is written; staff close it.
     # Follows the latest email: a later email that asks again clears it (`merge`).
     withdrawn: bool = False
-    # DC-100: the customer's answer when asked to register only the spaces the company has
-    # left under its lease (`remaining.py`). None: not asked, or no clear answer.
-    remaining_answer: Literal["accept", "decline"] | None = None
     # The vehicle (or every one of `vehicles`) is a bicycle: no plate is asked for.
     bicycle: bool = False
 
@@ -618,7 +615,6 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
         # "For me" is not taken back by a reply that leaves it out.
         kept["owner_is_sender"] = previous.owner_is_sender or latest.owner_is_sender
     kept["count_check"] = _count_check(previous, latest)
-    kept["remaining_answer"] = previous.remaining_answer
     merged = latest.model_copy(update=kept)
     listed = {f for f in latest.missing_fields if f in FIELDS}
     return _finish(merged, request_type, today, listed)

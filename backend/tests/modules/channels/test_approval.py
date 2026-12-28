@@ -701,28 +701,6 @@ def test_any_member_of_the_company_may_ask_for_a_space(client, make_request, mai
     assert response.status_code == 200, response.text
 
 
-def test_the_lease_limit_is_checked_before_approving(client, make_request, mailbox) -> None:
-    from deeco.modules.directory import service as directory
-    from deeco.modules.directory.schemas import CompanyUpdate
-
-    # Acme's lease allows 3 cars and it holds 2.
-    request_id = make_request()
-    body = proposal(client, request_id)
-    limit = next(c for c in body["checks"] if c["key"] == "space_limit")
-    assert limit["level"] == "ok" and "uses 2 of 3 car spaces" in limit["text"]
-
-    with Session(client.app.state.engine) as session:
-        set_tenant(session, BEBEE)
-        acme = parking_seed.seed_id(BEBEE, "company:acme")
-        directory.update_company(session, BEBEE, acme, CompanyUpdate(car_space_limit=2), "staff")
-    full = proposal(client, request_id)
-    limit = next(c for c in full["checks"] if c["key"] == "space_limit")
-    assert limit["level"] == "block" and "already uses 2 of 2 car spaces" in limit["text"]
-    # The request page says the lease is full, not only that the building has a space.
-    assert approve(client, request_id, full).status_code == 422
-    assert allocations(client, request_id) == []
-
-
 # Several vehicles approved together (DC-41)
 
 
@@ -760,22 +738,11 @@ def _two_scooters(plates=("59X1-111.11", "59X1-222.22")) -> dict:
     return extracted
 
 
-def _free_scooters(client: TestClient, limit: int | None = None) -> None:
-    """Zone S2's free scooter spaces (S1 is full in the seed), and Acme's scooter lease
-    limit (3 in the seed; None removes it)."""
-    from deeco.modules.directory import service as directory
-    from deeco.modules.directory.schemas import CompanyUpdate
-
+def _free_scooters(client: TestClient) -> None:
+    """Zone S2's free scooter spaces (S1 is full in the seed)."""
     with Session(client.app.state.engine) as session:
         parking_seed.seed_free_spaces(session, BEBEE)
         session.commit()
-        directory.update_company(
-            session,
-            BEBEE,
-            parking_seed.seed_id(BEBEE, "company:acme"),
-            CompanyUpdate(scooter_space_limit=limit),
-            "test",
-        )
 
 
 def proposal_all(client: TestClient, request_id: str, choices: dict | None = None) -> dict:
@@ -926,15 +893,6 @@ def test_an_ambiguous_start_date_blocks_until_staff_pick_it(client, make_request
     assert not any(c["key"] == "start_date_ambiguous" for c in picked)
 
 
-def test_the_lease_limit_counts_every_vehicle_approved_together(client, make_request) -> None:
-    request_id = make_request(extracted=_two_scooters())
-    # Acme holds 2 scooter spaces: a limit of 3 leaves room for one, not two.
-    _free_scooters(client, limit=3)
-    body = proposal_all(client, request_id)
-    [lease] = [c for c in body["checks"] if c["key"] == "space_limit"]
-    assert lease["level"] == "block" and "only 1 more fit, not 2" in lease["text"]
-
-
 def test_a_vehicle_the_email_did_not_describe_can_be_taken_off(
     client, make_request, mailbox
 ) -> None:
@@ -1024,28 +982,11 @@ def _hold_a_scooter_for(client: TestClient, request_id: str, *, behind: bool = F
         return space
 
 
-def _scooter_limit(client: TestClient, limit: int | None) -> None:
-    """Acme's scooter lease limit (3 in the seed, where Acme holds 2; None removes it)."""
-    from deeco.modules.directory import service as directory
-    from deeco.modules.directory.schemas import CompanyUpdate
-
-    with Session(client.app.state.engine) as session:
-        set_tenant(session, BEBEE)
-        directory.update_company(
-            session,
-            BEBEE,
-            parking_seed.seed_id(BEBEE, "company:acme"),
-            CompanyUpdate(scooter_space_limit=limit),
-            "test",
-        )
-
-
 def test_a_vehicle_with_no_space_is_left_for_later(client, make_request, mailbox) -> None:
     """A request that joined the waitlist for one scooter and then asked for two: approve
     the vehicle on the held space now, and leave the other for later. The other then joins
     the waitlist itself, so a freed space is offered to it."""
     request_id = make_request(extracted=_two_scooters())
-    _scooter_limit(client, None)
     space = _hold_a_scooter_for(client, request_id, behind=True)
 
     body = proposal_all(client, request_id)
@@ -1131,20 +1072,3 @@ def test_a_part_approval_stays_with_staff_and_sends_nothing(client, make_request
     assert [line["can_wait"] for line in body["lines"]] == [False, True]
     assert len(allocations(client, request_id)) == 1
     assert mailbox.sent == []
-
-
-def test_a_vehicle_left_for_later_is_not_queued_when_the_lease_is_full(
-    client, make_request, mailbox
-) -> None:
-    """Acme may hold 3 scooter spaces and holds 2: after vehicle 1 it is full, so a freed
-    space could not go to vehicle 2. It stays with staff, off the queue."""
-    request_id = make_request(extracted=_two_scooters())
-    _hold_a_scooter_for(client, request_id)
-    later = proposal_all(client, request_id, {"later": [1]})
-    result = client.post(
-        f"/api/v1/requests/{request_id}/approve-all",
-        json=_approve_all_body(later),
-        headers=HEADERS,
-    ).json()
-    assert result["request"]["status"] == statuses.NEEDS_REVIEW
-    assert [e["status"] for e in result["request"]["waitlist"]] == ["allocated"]

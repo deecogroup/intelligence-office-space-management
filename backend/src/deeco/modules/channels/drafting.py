@@ -41,7 +41,6 @@ from deeco.modules.channels import (
     greeting,
     holds,
     llm,
-    remaining,
     replies,
     service,
     statuses,
@@ -93,6 +92,9 @@ def draft_request(
     DC-41 (one reply): an automatic draft that would ask for nothing is skipped once the
     customer has the reply that confirms the request; staff read the new email.
     """
+    if instruction == replies.OFFER_REMAINING:
+        # A draft from when companies had a space limit: written again as any other.
+        instruction = None
     if instruction is not None and instruction not in replies.INSTRUCTIONS:
         raise BusinessRuleError(f"Unknown reply instruction: {instruction}")
     if language is not None and language not in replies.REPLY_LANGUAGES:
@@ -102,10 +104,6 @@ def draft_request(
         # US-24: a reply to spaces held for the customer is read first, so the draft
         # follows the answer (it is read once per email; the listener may have read it).
         holds.read_answer(
-            session, tenant_id, request_id, settings=settings, transport=transport, sleep=sleep
-        )
-        # DC-100: likewise the answer to "register the spaces left first?".
-        remaining.read_answer(
             session, tenant_id, request_id, settings=settings, transport=transport, sleep=sleep
         )
     request = _request(session, tenant_id, request_id)
@@ -152,11 +150,7 @@ def draft_request(
         for name, number, row in attachment_files.flagged_rows(session, tenant_id, message.id)
     ]
     to_ask = analysis.needs_asking(extracted, request.type) or bool(vehicle_lines)
-    if (
-        instruction is None
-        or instruction == replies.OFFER_REMAINING
-        or (instruction in replies.ASK_INSTRUCTIONS and not to_ask)
-    ):
+    if instruction is None or (instruction in replies.ASK_INSTRUCTIONS and not to_ask):
         # Nothing left to ask (for example a language switch after the reply came): the
         # instruction follows the details now.
         instruction = replies.instruction_for(
@@ -170,44 +164,16 @@ def draft_request(
     held = parking.get_request_holds(session, tenant_id, request_id)
     # Parking is asked once for the free spaces: for the hold and for the paragraph.
     checked = (
-        availability.free_spaces(session, tenant_id, extracted, request.company_id)
+        availability.free_spaces(session, tenant_id, extracted)
         if not held
         and request.type == availability.CHECKED_TYPE
         and extracted is not None
         and analysis.requested_vehicles(extracted)
         else None
     )
-    # DC-100: past the company's lease limit, the first reply says so and asks whether to
-    # register the spaces left first. The price waits for the customer to agree.
-    short = (
-        availability.lease_shortfall(session, tenant_id, request, extracted)
-        if extracted is not None and not held
-        else []
-    )
-    wanted = analysis.requested_vehicles(extracted)
-    answer = extracted.remaining_answer if extracted is not None else None
     found = checked[0] if checked else None
-    priced = True
-    if short and instruction in replies.ASK_INSTRUCTIONS:
-        if answer is None:
-            extra["free_spaces"] = remaining.note(short, wanted, target)
-    elif short:
-        fits = remaining.fitting(wanted, short)
-        if answer == "accept" and fits:
-            wanted = fits
-            counts = dict(fits)
-            found = [(t, counts[t], free, use) for t, _, free, use in found or [] if t in counts]
-        else:
-            priced = False
-            instruction = replies.DEFAULT_INSTRUCTION
-            if fits and answer is None and not remaining.offered_alone(session, request):
-                instruction = replies.OFFER_REMAINING
-            if instruction == replies.OFFER_REMAINING or not fits:
-                extra["free_spaces"] = remaining.note(short, wanted, target)
     hold_plan = None
-    if not priced:
-        pass
-    elif held:
+    if held:
         if instruction == replies.CONFIRM_HOLD:
             hold_plan = holds.plan_from_held(session, tenant_id, held)
             if hold_plan is None:
@@ -215,15 +181,15 @@ def draft_request(
     elif automatic and settings.auto_send_ai_replies and instruction == replies.DEFAULT_INSTRUCTION:
         # The hold starts with the email that tells the customer, so only when it is sent
         # without staff (DC-41).
-        hold_plan = holds.plan(session, tenant_id, request, extracted, found=found, wanted=wanted)
+        hold_plan = holds.plan(session, tenant_id, request, extracted, found=found)
         if hold_plan is not None:
             instruction = replies.CONFIRM_HOLD
     elif instruction == replies.CONFIRM_HOLD:
         # Staff redraft a hold email after the hold ended: the price without the card time.
         instruction = replies.DEFAULT_INSTRUCTION
-    if priced and instruction in (replies.DEFAULT_INSTRUCTION, replies.CONFIRM_PRICE):
+    if instruction in (replies.DEFAULT_INSTRUCTION, replies.CONFIRM_PRICE):
         # DC-100: nothing is held, but the customer reads the price.
-        hold_plan = holds.quote(session, tenant_id, request, extracted, wanted=wanted)
+        hold_plan = holds.quote(session, tenant_id, request, extracted)
         instruction = replies.CONFIRM_PRICE if hold_plan else replies.DEFAULT_INSTRUCTION
     if (
         automatic
@@ -247,21 +213,15 @@ def draft_request(
         and analysis.requested_vehicles(extracted)
     ):
         # US-05: code checks whether there are enough free spaces per type. DC-41 (one
-        # reply): the customer is no longer told about BeBee's free spaces, only about the
-        # company's lease limit (DC-100, above).
+        # reply): the customer is no longer told about BeBee's free spaces.
         assert extracted is not None
-        found, _start = checked or availability.free_spaces(
-            session, tenant_id, extracted, request.company_id
-        )
+        found, _start = checked or availability.free_spaces(session, tenant_id, extracted)
         # US-08: no space, so the vehicles join the queue (no email about it, DC-41).
         waitlist = availability.waitlist_for_draft(
             session, request, extracted, found, join=automatic
         )
         if waitlist:
             waitlist_position = waitlist[0][2]
-    free_spaces = "free_spaces" in extra
-    if free_spaces and analysis.has_bicycles(extracted):
-        extra["free_spaces"] = f"{replies.BICYCLE_NOTE[target]}\n\n{extra['free_spaces']}"
     facts = replies.facts_for(extracted, target, extra)
     summary_en = request.summary_en
     if attachment_files.used_files(session, tenant_id, request_id):
@@ -278,9 +238,9 @@ def draft_request(
             view,
             facts=facts,
             language=target,
-            instruction=replies.task_for(instruction, free_spaces=free_spaces),
+            instruction=replies.INSTRUCTIONS[instruction],
             settings=settings,
-            required=replies.required_placeholders(instruction, free_spaces=free_spaces),
+            required=replies.required_placeholders(instruction),
             transport=transport,
             sleep=sleep,
         )

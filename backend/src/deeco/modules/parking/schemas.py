@@ -881,10 +881,6 @@ class SwapPreview(BaseModel):
     availability: Availability
     # DC-98: the zones of the new type with their free count, for the zone picker.
     zones: list[ZoneFree] = Field(default_factory=list)
-    # Set when the company's lease limit for the new type is reached: English (the staff
-    # app's language), with the same reason in Vietnamese below it.
-    limit_reason: str | None
-    limit_reason_vi: str | None = None
     # The allocation's card, and how many cards are in stock for a replacement.
     current_card: str | None
     in_stock: int
@@ -913,21 +909,8 @@ class SwapWaitlistResult(BaseModel):
 
 class CompanySpacesHeld(BaseModel):
     """#73: the most spaces of each type a company holds on any one day from `start`,
-    counted as the lease-limit check counts them, whatever its limit."""
+    spaces held for its requests included."""
 
     start: date
     car: int
     scooter: int
-
-
-class SpaceUse(BaseModel):
-    """A company's lease limit for one vehicle type and the most spaces it holds on one day
-    (`day`) from the date asked about. `used >= limit`: no space can be added."""
-
-    limit: int
-    used: int
-    day: date
-
-    @property
-    def room(self) -> int:
-        return max(self.limit - self.used, 0)

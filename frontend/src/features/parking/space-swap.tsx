@@ -26,7 +26,7 @@ import type { CardAction } from "./vehicle-change";
  *
  * Workflow on this panel:
  * 1. Staff pick the allocation, the new type and the effective date; the API previews the
- *    free spaces of that type, the company's lease limit, the card and an open queue entry.
+ *    free spaces of that type, the card and an open queue entry.
  * 2. A space is free: staff pick the holder's vehicle of the new type (or add it), a zone
  *    (or any zone: code takes the first free space, DC-98) and the card choice, and approve. The old allocation ends the day before; the
  *    new one starts on the date (two allocations, because the rate changes).
@@ -50,9 +50,6 @@ type SwapPreview = {
   availability: Availability;
   /** DC-98: the zones of the new type with their free count, for the zone picker. */
   zones: ZoneFree[];
-  /** English, the app's language; the same reason in Vietnamese below it. */
-  limit_reason: string | null;
-  limit_reason_vi: string | null;
   current_card: string | null;
   in_stock: number;
   waiting: WaitlistEntry | null;
@@ -204,10 +201,9 @@ export function SpaceSwapPanel({
       ? null
       : !preview
         ? CHECKING
-        : (preview.limit_reason ??
-          (preview.availability.free_count === 0
-            ? `No ${typeName} space is free from ${formatDate(date)}: join the queue instead.`
-            : null));
+        : preview.availability.free_count === 0
+          ? `No ${typeName} space is free from ${formatDate(date)}: join the queue instead.`
+          : null;
   // DC-85: the "How to fix" guide for what stops the approval, shown in the page's summary.
   const planGuide = !allocationId
     ? null
@@ -215,13 +211,11 @@ export function SpaceSwapPanel({
       ? "adjust:no_date"
       : !preview
         ? null
-        : preview.limit_reason
-          ? "space_limit:block"
-          : preview.availability.free_count === 0
-            ? "adjust:no_free_space"
-            : needsNew && !newPlate.trim()
-              ? "adjust:new_vehicle"
-              : null;
+        : preview.availability.free_count === 0
+          ? "adjust:no_free_space"
+          : needsNew && !newPlate.trim()
+            ? "adjust:new_vehicle"
+            : null;
 
   // Saves the move; the panel's Approve or the page's one calls it.
   const save = async (confirm: boolean): Promise<Outcome> => {
@@ -366,7 +360,6 @@ export function SpaceSwapPanel({
   }
 
   const free = preview.availability.free_count > 0;
-  const blocked = preview.limit_reason;
   const approveMissing = missingText(planMissing);
 
   // Runs one action once, asking again when the backend wants a confirmation.
@@ -450,23 +443,7 @@ export function SpaceSwapPanel({
         />
       ) : null}
 
-      {blocked ? (
-        <Alert
-          type="error"
-          showIcon
-          title={blocked}
-          description={
-            <>
-              {preview.limit_reason_vi && (
-                <span className="sr-note" lang="vi" style={{ display: "block" }}>
-                  {preview.limit_reason_vi}
-                </span>
-              )}
-              <HowToFix guideId="space_limit:block" />
-            </>
-          }
-        />
-      ) : free ? (
+      {free ? (
         <>
           <Alert
             type="success"

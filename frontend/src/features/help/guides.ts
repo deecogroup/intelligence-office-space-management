@@ -395,32 +395,6 @@ export const GUIDES: Record<string, Guide> = {
       },
     ],
   },
-  "space_limit:block": {
-    id: "space_limit:block",
-    title: t("Lease limit reached", "Đã hết hạn mức thuê"),
-    why: t(
-      "The company already uses every space its lease allows.",
-      "Công ty đã dùng hết số chỗ trong hợp đồng thuê.",
-    ),
-    steps: [
-      {
-        where: "email",
-        label: t("Tell the customer", "Báo khách"),
-        text: t(
-          "Explain the limit in the reply, or ask which vehicle to drop.",
-          "Giải thích hạn mức trong thư, hoặc hỏi khách bỏ xe nào.",
-        ),
-      },
-      {
-        where: "button",
-        label: t("Ops Hub · Companies", "Ops Hub · Công ty"),
-        text: t(
-          "If the lease was extended, update the company's spaces there.",
-          "Nếu hợp đồng đã mở rộng, cập nhật số chỗ của công ty tại đây.",
-        ),
-      },
-    ],
-  },
   "card:block": {
     id: "card:block",
     title: t("No parking card", "Chưa có thẻ xe"),
@@ -785,7 +759,6 @@ const KEYWORDS: Record<string, string[]> = {
   "start_date:confirm": ["too soon", "qua gan", "register the card"],
   "space:block": ["no free space", "no space", "space taken", "waitlist", "het cho", "khong con cho", "danh sach cho"],
   "zone_full:block": ["zone full", "zone is full", "another zone", "khu het cho", "khu khac"],
-  "space_limit:block": ["lease", "limit", "han muc", "hop dong"],
   "card:block": ["card", "the xe", "ma the"],
   "sender:block": ["sender", "not a member", "nguoi gui", "quyen"],
   "warn:no_vehicle": ["does not say which", "vehicle to replace", "xe can thay", "khong noi ro"],
@@ -827,7 +800,6 @@ export const FAQ: Faq[] = [
   { q: t("The plate is missing. What now?", "Thiếu biển số thì làm gì?"), guide: "missing:plate" },
   { q: t("The start date is too soon", "Ngày bắt đầu quá gần"), guide: "start_date:confirm" },
   { q: t("Who may request a space?", "Ai được xin chỗ đỗ xe?"), guide: "sender:block" },
-  { q: t("The lease limit is reached", "Đã hết hạn mức thuê"), guide: "space_limit:block" },
 ];
 
 /** The common questions for a guide: its own related ones, other guides' first. */

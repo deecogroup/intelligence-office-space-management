@@ -55,7 +55,6 @@ from deeco.modules.parking import service as parking
 from deeco.modules.parking.schemas import (
     AllocationCreate,
     SpaceCandidate,
-    SpaceUse,
     VehicleType,
     ZoneFree,
 )
@@ -250,18 +249,6 @@ def proposal(
         code = stock.next_code
     card_source = "staff" if typed else ("stock" if code else None)
 
-    space_use = (
-        parking.company_space_use(
-            session,
-            tenant_id,
-            request.company_id,
-            vehicle_type,
-            start,
-            ignore_request_id=request.id,
-        )
-        if request.company_id and vehicle_type
-        else None
-    )
     checks = _checks(
         session,
         tenant_id,
@@ -272,7 +259,6 @@ def proposal(
         registered=registered,
         plate_text=plate_text,
         vehicle_type=vehicle_type,
-        space_use=space_use,
         start=start,
         earliest=earliest,
         free_count=free_count,
@@ -983,7 +969,6 @@ def _checks(
     registered: RegisteredPlate | None,
     plate_text: str | None,
     vehicle_type: str | None,
-    space_use: SpaceUse | None,
     start: date,
     earliest: date,
     free_count: int,
@@ -1104,21 +1089,6 @@ def _checks(
         )
     else:
         add("space", "ok", f"Space {chosen_space.number} is free from {day}")
-
-    if space_use is not None and vehicle_type is not None:
-        # Parking refuses the allocation past the lease limit; say so before staff approve.
-        name = _VEHICLE[vehicle_type]
-        lease = f"{space_use.used} of {space_use.limit} {name} spaces its lease allows"
-        if space_use.room == 0:
-            add(
-                "space_limit",
-                "block",
-                f"{company} already uses {lease} on "
-                f"{replies.format_date(space_use.day)}. Approving another is refused: "
-                "tell the customer, or ask BeBee to change the lease limit in Ops Hub.",
-            )
-        else:
-            add("space_limit", "ok", f"{company} uses {lease}")
 
     if code:
         add("card", "ok", f"Parking card {code} ({stock} in stock)")
