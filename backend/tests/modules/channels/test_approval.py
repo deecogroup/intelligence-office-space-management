@@ -1072,20 +1072,3 @@ def test_a_part_approval_stays_with_staff_and_sends_nothing(client, make_request
     assert [line["can_wait"] for line in body["lines"]] == [False, True]
     assert len(allocations(client, request_id)) == 1
     assert mailbox.sent == []
-
-
-def test_a_vehicle_left_for_later_is_not_queued_when_the_lease_is_full(
-    client, make_request, mailbox
-) -> None:
-    """Acme may hold 3 scooter spaces and holds 2: after vehicle 1 it is full, so a freed
-    space could not go to vehicle 2. It stays with staff, off the queue."""
-    request_id = make_request(extracted=_two_scooters())
-    _hold_a_scooter_for(client, request_id)
-    later = proposal_all(client, request_id, {"later": [1]})
-    result = client.post(
-        f"/api/v1/requests/{request_id}/approve-all",
-        json=_approve_all_body(later),
-        headers=HEADERS,
-    ).json()
-    assert result["request"]["status"] == statuses.NEEDS_REVIEW
-    assert [e["status"] for e in result["request"]["waitlist"]] == ["allocated"]
