@@ -202,7 +202,7 @@ def draft_request(
         return None
     if hold_plan is not None:
         extra["hold_details"] = holds.details(
-            hold_plan, target, bicycles=analysis.has_bicycles(extracted)
+            hold_plan, target, kinds=[kind for kind, _ in analysis.requested_kinds(extracted)]
         )
     # Spaces held for the customer are not checked again.
     hold_paragraph = instruction == replies.CONFIRM_HOLD or bool(held)

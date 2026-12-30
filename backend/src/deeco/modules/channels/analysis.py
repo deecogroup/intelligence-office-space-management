@@ -308,10 +308,6 @@ def requested_kinds(extracted: Extracted | None) -> list[tuple[VehicleKind, int]
     return [(single, 1)] if single else []
 
 
-def has_bicycles(extracted: Extracted | None) -> bool:
-    return any(kind == "bicycle" for kind, _ in requested_kinds(extracted))
-
-
 # The types whose bicycle is one to register or to move onto a space. For the others (a
 # cancellation, a lost card) it is a vehicle BeBee has already, under its own reference.
 _BICYCLE_REFERENCE_TYPES = ("new_space", "change_vehicle", "adjust_space")

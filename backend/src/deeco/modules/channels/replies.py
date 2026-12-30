@@ -46,6 +46,8 @@ VEHICLE_NAMES: dict[str, dict[str, str]] = {
     "bicycle": {"en": "bicycle", "vi": "xe đạp"},
 }
 _VEHICLE_PLURAL_EN = {"car": "cars", "scooter": "scooters", "bicycle": "bicycles"}
+# The scooter spaces of a request with both, and their price.
+SCOOTER_AND_BICYCLE: dict[str, str] = {"en": "scooter/bicycle", "vi": "xe máy/xe đạp"}
 # Told wherever a customer who asked for a bicycle reads about scooter spaces or their price.
 BICYCLE_NOTE: dict[str, str] = {
     "vi": "Xe đạp sử dụng chỗ đậu xe máy, với cùng mức phí như xe máy.",
@@ -62,11 +64,16 @@ def vehicle_label(vehicle_type: str, plate: str | None, language: ReplyLanguage)
     return f"{name} {plate}" if plate else name
 
 
-def spaces_text(counts: list[tuple[str, int]], language: ReplyLanguage) -> str:
-    """`1 car space and 2 scooter spaces` / `1 chỗ ô tô và 2 chỗ xe máy` (US-24)."""
+def spaces_text(
+    counts: list[tuple[str, int]],
+    language: ReplyLanguage,
+    names: dict[str, str] | None = None,
+) -> str:
+    """`1 car space and 2 scooter spaces` / `1 chỗ ô tô và 2 chỗ xe máy` (US-24). `names`
+    replaces the names of the vehicle types."""
     parts = []
     for vehicle_type, count in counts:
-        name = VEHICLE_NAMES[vehicle_type][language]
+        name = (names or {}).get(vehicle_type) or VEHICLE_NAMES[vehicle_type][language]
         if language == "vi":
             parts.append(f"{count} chỗ {name}")
         else:
