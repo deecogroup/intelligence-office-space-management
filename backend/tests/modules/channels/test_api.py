@@ -115,7 +115,7 @@ def test_staff_relabel_through_the_api(client: TestClient, add_member) -> None:
     assert _first_request(client, tenant_id)["type"] == "fee_dispute"
 
 
-def test_relabel_needs_a_known_type_and_a_reason(client: TestClient, add_member) -> None:
+def test_relabel_needs_a_known_type_but_no_reason(client: TestClient, add_member) -> None:
     tenant_id = _seed(client, add_member)
     headers = {"X-Tenant-Id": str(tenant_id)}
     first = _first_request(client, tenant_id)
@@ -124,9 +124,10 @@ def test_relabel_needs_a_known_type_and_a_reason(client: TestClient, add_member)
         client.post(url, json={"type": "parking", "reason": "x"}, headers=headers).status_code
         == 422
     )
-    assert (
-        client.post(url, json={"type": "other", "reason": " "}, headers=headers).status_code == 422
-    )
+    for body in ({"type": "other"}, {"type": "fee_dispute", "reason": " "}):
+        response = client.post(url, json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["corrections"][-1]["reason"] is None
 
 
 def test_retry_label_only_for_not_labelled(client: TestClient, add_member) -> None:

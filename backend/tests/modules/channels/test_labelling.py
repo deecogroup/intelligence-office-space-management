@@ -352,8 +352,6 @@ def test_relabel_rules(session: Session, account, make_message, wired) -> None:
     with pytest.raises(BusinessRuleError):
         _relabel(session, account, request_id, to_type="new_space")
     with pytest.raises(BusinessRuleError):
-        _relabel(session, account, request_id, reason="  ")
-    with pytest.raises(BusinessRuleError):
         _relabel(session, account, request_id, to_type="parking")
 
 
