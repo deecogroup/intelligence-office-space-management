@@ -148,8 +148,25 @@ def test_the_price_says_bicycles_cost_the_same_as_scooters() -> None:
     plan = holds.HoldPlan(wanted=[("scooter", 1)], start=date(2027, 1, 5), prices=[price])
     for language in ("vi", "en"):
         note = replies.BICYCLE_NOTE[language]
-        assert note in holds.details(plan, language, bicycles=True)
+        assert note in holds.details(plan, language, kinds=["bicycle"])
         assert note not in holds.details(plan, language)
+
+
+def test_scooters_and_bicycles_together_are_named_together() -> None:
+    scooter = holds.Price("scooter", 3, 170_000, 17_000, "half", 85_000, 8_500)
+    car = holds.Price("car", 1, 1_500_000, 150_000, "half", 750_000, 75_000)
+    plan = holds.HoldPlan(
+        wanted=[("scooter", 3), ("car", 1)], start=date(2027, 1, 18), prices=[scooter, car]
+    )
+    kinds = ["scooter", "bicycle", "car"]
+    vi = holds.details(plan, "vi", kinds=kinds)
+    assert "**3 chỗ xe máy/xe đạp và 1 chỗ ô tô**" in vi
+    assert vi.count("- Xe máy/xe đạp: ") == 2 and "- Xe máy: " not in vi
+    en = holds.details(plan, "en", kinds=kinds)
+    assert "**3 scooter/bicycle spaces and 1 car space**" in en
+    assert en.count("- Scooter/bicycle: ") == 2 and "- Scooter: " not in en
+    # Bicycles alone keep the name of the space they use.
+    assert "**3 chỗ xe máy và" in holds.details(plan, "vi", kinds=["bicycle", "car"])
 
 
 def test_a_file_row_that_says_bicycle() -> None:

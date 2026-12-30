@@ -28,7 +28,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -239,7 +239,12 @@ def _prices(
     return prices
 
 
-def details(hold: HoldPlan, language: ReplyLanguage, *, bicycles: bool = False) -> str:
+def details(
+    hold: HoldPlan,
+    language: ReplyLanguage,
+    *,
+    kinds: Collection[analysis.VehicleKind] = (),
+) -> str:
     """`{{hold_details}}`: every word and value written by code, in the reply language.
 
     DC-41 (one reply): the request is with BeBee staff, the price, and when to collect the
@@ -247,9 +252,15 @@ def details(hold: HoldPlan, language: ReplyLanguage, *, bicycles: bool = False) 
     gives the time only; left out when no space is held, DC-100). No confirmation is
     asked for. DC-71: one point per paragraph, the totals, the first month
     and the card time in bold (`rich_text`), "space" or "spaces"
-    by how many. `bicycles`: the request has some, so it says they use scooter spaces."""
+    by how many. `kinds`: what the customer asked for (`analysis.requested_kinds`). With a
+    bicycle it says they use scooter spaces; with scooters too, those spaces and their price
+    are named for both ("xe máy/xe đạp")."""
+    bicycles = "bicycle" in kinds
+    names = {p.vehicle_type: replies.VEHICLE_NAMES[p.vehicle_type][language] for p in hold.prices}
+    if bicycles and "scooter" in kinds:
+        names["scooter"] = replies.SCOOTER_AND_BICYCLE[language]
     vnd = replies.format_vnd
-    spaces = replies.spaces_text(hold.wanted, language)
+    spaces = replies.spaces_text(hold.wanted, language, names)
     start = replies.format_date(hold.start)
     ready = working_hours.format_local(hold.card_ready_at, language) if hold.card_ready_at else None
     several = sum(count for _, count in hold.wanted) > 1
@@ -263,7 +274,7 @@ def details(hold: HoldPlan, language: ReplyLanguage, *, bicycles: bool = False) 
             paragraphs.append(replies.BICYCLE_NOTE["vi"])
         fees = ["Phí gửi xe hằng tháng cho mỗi chỗ (đã cộng VAT 10%):"]
         for p in hold.prices:
-            name = replies.VEHICLE_NAMES[p.vehicle_type]["vi"].capitalize()
+            name = names[p.vehicle_type].capitalize()
             fees.append(
                 f"- {name}: {vnd(p.monthly, 'vi')} + VAT {vnd(p.monthly_vat, 'vi')} = "
                 f"**{vnd(p.monthly + p.monthly_vat, 'vi')}/tháng**"
@@ -272,7 +283,7 @@ def details(hold: HoldPlan, language: ReplyLanguage, *, bicycles: bool = False) 
         if hold.prices[0].first_basis == "half":
             firsts = ["Tháng đầu tiên được tính nửa tháng vì ngày bắt đầu từ ngày 15 trở đi:"]
             for p in hold.prices:
-                name = replies.VEHICLE_NAMES[p.vehicle_type]["vi"].capitalize()
+                name = names[p.vehicle_type].capitalize()
                 firsts.append(
                     f"- {name}: {vnd(p.first, 'vi')} + VAT {vnd(p.first_vat, 'vi')} = "
                     f"**{vnd(p.first + p.first_vat, 'vi')}**"
@@ -290,7 +301,7 @@ def details(hold: HoldPlan, language: ReplyLanguage, *, bicycles: bool = False) 
             paragraphs.append(replies.BICYCLE_NOTE["en"])
         fees = ["Monthly fee per space (10% VAT added):"]
         for p in hold.prices:
-            name = replies.VEHICLE_NAMES[p.vehicle_type]["en"].capitalize()
+            name = names[p.vehicle_type].capitalize()
             fees.append(
                 f"- {name}: {vnd(p.monthly, 'en')} + VAT {vnd(p.monthly_vat, 'en')} = "
                 f"**{vnd(p.monthly + p.monthly_vat, 'en')} per month**"
@@ -302,7 +313,7 @@ def details(hold: HoldPlan, language: ReplyLanguage, *, bicycles: bool = False) 
                 f"The first month is billed as half a month, as {starts} on or after the 15th:"
             ]
             for p in hold.prices:
-                name = replies.VEHICLE_NAMES[p.vehicle_type]["en"].capitalize()
+                name = names[p.vehicle_type].capitalize()
                 firsts.append(
                     f"- {name}: {vnd(p.first, 'en')} + VAT {vnd(p.first_vat, 'en')} = "
                     f"**{vnd(p.first + p.first_vat, 'en')}**"
