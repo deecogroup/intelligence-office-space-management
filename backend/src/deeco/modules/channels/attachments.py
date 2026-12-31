@@ -623,7 +623,11 @@ def apply_scans(session: Session, request: Request) -> tuple[int, tuple[str, ...
     only; the caller commits). Code does this, not staff: the rows were checked when the
     file was read, and approving stays with staff. Needs the request's type (labelling
     calls this once it has one). Returns how many files were used and the detail fields
-    that changed."""
+    that changed.
+
+    A request the AI labelled `other` becomes New space when a file lists vehicles to
+    register: the AI reads the email's text only, and "see the file below" says nothing
+    about what is asked. A type staff set is never changed."""
     if request.type is None:
         return 0, ()
     found = list(
@@ -647,6 +651,10 @@ def apply_scans(session: Session, request: Request) -> tuple[int, tuple[str, ...
     changed: list[str] = []
     now = datetime.now(UTC)
     for scan in found:
+        changes: dict[str, object] = {"scan_id": scan.id, "rows": len(scan.rows)}
+        if request.type == "other" and request.type_source == "ai" and _registers(scan.rows):
+            request.type = "new_space"
+            changes |= {"from_type": "other", "to_type": "new_space"}
         changed += _apply_rows(session, request, scan.rows)
         scan.decision, scan.decided_by, scan.decided_at = "continue", SYSTEM_ACTOR, now
         audit.record(
@@ -655,10 +663,34 @@ def apply_scans(session: Session, request: Request) -> tuple[int, tuple[str, ...
             action="attachment_used",
             entity="request",
             entity_id=request.id,
-            changes={"scan_id": scan.id, "rows": len(scan.rows)},
+            changes=changes,
         )
     session.flush()
     return len(found), tuple(dict.fromkeys(changed))
+
+
+def apply_again(session: Session, request: Request, message_id: uuid.UUID) -> None:
+    """Put the rows of this email's used files over the details again, after its text was read
+    again (a customer reply, a relabel). The AI never sees the files: it reads the text and
+    the thread, where our own questions repeat the values the files correct. Flush only."""
+    used = session.scalars(
+        select(AttachmentScan)
+        .where(
+            AttachmentScan.tenant_id == request.tenant_id,
+            AttachmentScan.request_id == request.id,
+            AttachmentScan.message_id == message_id,
+            AttachmentScan.status == "found",
+            AttachmentScan.decision == "continue",
+        )
+        .order_by(AttachmentScan.attachment_index)
+    ).all()
+    for scan in used:
+        _apply_rows(session, request, scan.rows, again=True)
+
+
+def _registers(rows: list[dict]) -> bool:
+    """The file lists vehicles to register: a vehicle or its owner, with a start date."""
+    return any(r.get("start_date_text") and (r.get("plate") or r.get("owner_name")) for r in rows)
 
 
 def _apply_after_scan(session: Session, tenant_id: uuid.UUID, request_id: uuid.UUID) -> None:
@@ -691,11 +723,14 @@ def _apply_after_scan(session: Session, tenant_id: uuid.UUID, request_id: uuid.U
     session.rollback()
 
 
-def _apply_rows(session: Session, request: Request, rows: list[dict]) -> tuple[str, ...]:
+def _apply_rows(
+    session: Session, request: Request, rows: list[dict], *, again: bool = False
+) -> tuple[str, ...]:
     """Merge the file's rows into the request's details, as a customer reply's are
     (`analysis.merge`): what the file gives wins, the rest stays. Returns the fields that
     changed. The values were checked when the file was read; the start date is the
-    earliest readable one of the rows (each row's own date stays on the scan)."""
+    earliest readable one of the rows (each row's own date stays on the scan). `again`: the
+    rows were in the details before (`apply_again`)."""
     assert request.type is not None
     today = _today(datetime.now(UTC))
     latest = analysis.check(_as_output(request, rows), _source_text(rows), today)
@@ -703,7 +738,13 @@ def _apply_rows(session: Session, request: Request, rows: list[dict]) -> tuple[s
     previous = Extracted.model_validate(request.extracted) if request.extracted else None
     merged = latest
     if previous is not None:
-        merged = analysis.merge(previous, latest, request.type, today)
+        if 1 < len(rows) >= len(previous.vehicles):
+            # The whole list sent again: a plate code could not accept is not kept where
+            # the new list leaves it out (the customer was asked to correct it).
+            previous = previous.model_copy(
+                update={"vehicles": [_without_bad_plate(v) for v in previous.vehicles]}
+            )
+        merged = analysis.merge(previous, latest, request.type, today, same_email=again)
         # A file says nothing about taking the request back, or about the email's wording.
         merged = merged.model_copy(
             update={"withdrawn": previous.withdrawn, "unclear": previous.unclear}
@@ -716,6 +757,12 @@ def _apply_rows(session: Session, request: Request, rows: list[dict]) -> tuple[s
     after = request.extracted
     session.flush()
     return tuple(f for f in analysis.FIELDS if before.get(f) != after.get(f))
+
+
+def _without_bad_plate(vehicle: analysis.VehicleDetails) -> analysis.VehicleDetails:
+    if vehicle.bicycle or vehicle.plate is None or vehicle.plate.verified:
+        return vehicle
+    return vehicle.model_copy(update={"plate": None})
 
 
 _MONTH_NAMES = (

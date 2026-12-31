@@ -570,11 +570,19 @@ def for_type(extracted: Extracted, request_type: str) -> Extracted:
     return _with_missing(extracted, request_type, set())
 
 
-def merge(previous: Extracted, latest: Extracted, request_type: str, today: date) -> Extracted:
+def merge(
+    previous: Extracted,
+    latest: Extracted,
+    request_type: str,
+    today: date,
+    *,
+    same_email: bool = False,
+) -> Extracted:
     """The details after a customer reply (US-06): what the reply gives, and what earlier
     emails gave for anything the reply leaves out. A reply that gives a value again replaces
     it (the customer corrects it). Missing fields and the notice warning are worked out
-    again, against the day of the reply."""
+    again, against the day of the reply. `same_email`: an email already in the details is
+    read again (a relabel), so nothing in it answers a question asked after it."""
     before, now = _values(previous), _values(latest)
     kept: dict[str, object] = {f: now[f] if _has_value(now[f]) else before[f] for f in FIELDS}
     if _other_plate(previous.plate, latest.plate) and latest.vehicle_model is None:
@@ -583,7 +591,14 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
         kept["vehicle_model"] = None
     kept["bicycle"], kept["plate"] = _merged_bicycle(previous, latest)
     reply_start = latest.start_date
-    if reply_start is not None and reply_start.ambiguous and _date_was_asked(previous):
+    known = previous.start_date
+    if reply_start is None or not reply_start.ambiguous:
+        pass
+    elif not _date_was_asked(previous) and known and known.value in reply_start.candidates:
+        # The date known already, written in a way that reads two ways (often repeated from
+        # the thread): not a new date, so it is not asked about again.
+        kept["start_date"] = known
+    elif _date_was_asked(previous) and not same_email:
         # Every question about the start date asks for day/month/year (dd/mm/yyyy), so the
         # answer is read that way and not asked about again.
         kept["start_date"] = _past_checked(day_first(reply_start), today)
@@ -610,7 +625,7 @@ def merge(previous: Extracted, latest: Extracted, request_type: str, today: date
     if "owner_is_sender" not in kept:
         # "For me" is not taken back by a reply that leaves it out.
         kept["owner_is_sender"] = previous.owner_is_sender or latest.owner_is_sender
-    kept["count_check"] = _count_check(previous, latest)
+    kept["count_check"] = previous.count_check if same_email else _count_check(previous, latest)
     merged = latest.model_copy(update=kept)
     listed = {f for f in latest.missing_fields if f in FIELDS}
     return _finish(merged, request_type, today, listed)

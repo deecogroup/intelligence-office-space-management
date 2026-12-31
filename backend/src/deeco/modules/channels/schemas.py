@@ -568,22 +568,15 @@ class LabelCorrectionRead(BaseModel):
     from_type: str | None
     from_source: str | None
     to_type: str
-    reason: str
+    reason: str | None
     created_by: str
     created_at: datetime
 
 
 class RelabelInput(BaseModel):
     type: RequestType
-    reason: str = Field(max_length=500)
-
-    @field_validator("reason")
-    @classmethod
-    def _reason_not_blank(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("Give a reason for the new label.")
-        return value
+    # Optional: why the type changes. Blank counts as none.
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class ReplyDraftRead(BaseModel):

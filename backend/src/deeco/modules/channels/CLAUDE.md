@@ -175,7 +175,13 @@ DC-100 (23 Dec 2026):
 - Labelling (`labelling.py`) also reads a customer reply on a labelled request again
   (trigger `reply`), so the language, summary and details follow the latest email. The
   details are merged (`analysis.merge`): the reply's values win, earlier values stay for
-  anything the reply leaves out, missing fields are worked out again.
+  anything the reply leaves out, missing fields are worked out again. A date already known
+  that the reading repeats in a form that reads two ways stays known.
+- Relabel (`labelling.relabel_request`, DC-99): the reason is optional (0047). The latest
+  email is read again for the new type and merged over the details (`same_email`), so what
+  earlier emails and files gave stays. After a relabel or a reply is read, the rows of that
+  email's files go in again on top (`attachments.apply_again`): the AI reads the text and
+  the thread only, where our own questions repeat the wrong values.
 - Drafts (US-04): `drafting.py` drafts after `RequestLabelled` and moves the request to
   `ai_draft_ready`; staff can draft again or switch the language, and the old draft stays as
   `replaced`. `replies.reply_language`: `vi` stays `vi`, anything but `vi`/`en` gets `en` and
@@ -300,7 +306,10 @@ DC-100 (23 Dec 2026):
   type: straight after the scan (`RequestDetailsUpdated(source="attachment")`, so the
   free-space check and the draft follow) or in `labelling.label_request`. The rows merge
   like a reply (`analysis.check` then `analysis.merge`: what the file gives wins, the
-  earliest start date, owners from Directory). A row whose plate is not Vietnamese format
+  earliest start date, owners from Directory). A request the AI labelled `other` ("see the
+  file below") becomes New space when a file lists vehicles or owners with a start date
+  (`attachments._registers`; never a type staff set). When the whole list is sent again, a
+  plate that failed the format check is dropped where the new list has none. A row whose plate is not Vietnamese format
   or whose start date is not a real day is still added; the reply asks the customer to check
   it (`attachment_files.flagged_rows`, `replies.file_row_line`: file name, row number, the
   values as written), only for the files of the email it answers. Once a file's rows are in

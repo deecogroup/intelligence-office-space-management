@@ -118,7 +118,9 @@ def label_request(
     assert result is not None
     _apply(session, request, result, type_source="ai")
     # US-32: rows read from the email's attached files go in now that the type is known.
+    # They may turn `other` into New space.
     attachments.apply_scans(session, request)
+    assert request.type is not None
     if request.status == statuses.NOT_LABELLED:
         service.set_request_status(
             session,
@@ -139,7 +141,7 @@ def label_request(
     session.commit()
     events.publish(
         events.RequestLabelled(
-            tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id, type=result.type
+            tenant_id=tenant_id, request_id=request_id, ai_result_id=row.id, type=request.type
         )
     )
     return "labelled"
@@ -177,20 +179,20 @@ def relabel_request(
     request_id: uuid.UUID,
     *,
     to_type: str,
-    reason: str,
+    reason: str | None = None,
     actor: str,
     settings: Settings,
     transport: llm.Transport | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> RequestRead:
-    """Staff set the type. The correction is logged with the old label, then the details
-    are extracted again for the new type. A failing AI call keeps the new label and the
-    details found before; only the missing fields follow the new type then."""
+    """Staff set the type; a reason is optional. The correction is logged with the old label,
+    then the latest email is read again for the new type, and its files' rows go in again.
+    What earlier emails and files gave stays (`_reextract`). A failing AI
+    call keeps the new label and the details found before; only the missing fields follow the
+    new type then."""
     if to_type not in analysis.REQUEST_TYPES:
         raise BusinessRuleError(f"Unknown request type: {to_type}")
-    reason = reason.strip()
-    if not reason:
-        raise BusinessRuleError("Give a reason for the new label.")
+    reason = (reason or "").strip() or None
     request = _request(session, tenant_id, request_id, lock=True)
     if request.type == to_type:
         session.rollback()
@@ -303,6 +305,8 @@ def reread_reply(
             previous, result.extracted, request_type, _today(message)
         ).model_dump(mode="json")
         _fill_owners(session, request)
+        # US-32: the email's own files win over what the AI read in the thread.
+        attachments.apply_again(session, request, message.id)
     after = request.extracted or {}
     # US-16: which details the reply changed, worked out by code for the staff email.
     changed = tuple(f for f in analysis.FIELDS if before.get(f) != after.get(f))
@@ -357,7 +361,16 @@ def _reextract(
     # Only if no other relabel happened meanwhile.
     updated = result is not None and request.type == to_type
     if updated:
+        # The AI reads the latest email's text only: details from earlier emails and from
+        # attached files stay, as after a customer reply.
+        previous = Extracted.model_validate(request.extracted) if request.extracted else None
         _apply(session, request, result, type_source="staff")
+        if previous is not None:
+            request.extracted = analysis.merge(
+                previous, result.extracted, to_type, _today(message), same_email=True
+            ).model_dump(mode="json")
+            _fill_owners(session, request)
+        attachments.apply_again(session, request, message.id)
     session.commit()
     if updated:
         events.publish(
@@ -402,7 +415,8 @@ def export_label_corrections(session: Session, tenant_id: uuid.UUID) -> list[dic
             "expected": _expected(correction.to_type, language, extracted),
             "notes": (
                 f"Staff relabel from {correction.from_type or 'none'} to {correction.to_type}: "
-                f"{correction.reason}. Details are the AI's after the code checks; check them."
+                f"{correction.reason or 'no reason given'}. "
+                "Details are the AI's after the code checks; check them."
             ),
             "review": "Mask names, addresses, phone numbers, plates, card codes and notice "
             "numbers, and have a second person check the case, before adding it.",

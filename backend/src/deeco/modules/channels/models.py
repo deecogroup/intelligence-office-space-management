@@ -371,7 +371,8 @@ class LabelCorrection(TenantRow, Base):
     from_type: Mapped[str | None] = mapped_column(Text)
     from_source: Mapped[str | None] = mapped_column(Text)
     to_type: Mapped[str] = mapped_column(Text)
-    reason: Mapped[str] = mapped_column(Text)
+    # Staff may leave it out (0047).
+    reason: Mapped[str | None] = mapped_column(Text)
 
 
 DRAFT_LANGUAGES = ("vi", "en")

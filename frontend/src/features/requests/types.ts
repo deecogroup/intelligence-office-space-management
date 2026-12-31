@@ -364,7 +364,8 @@ export type LabelCorrection = {
   from_type: string | null;
   from_source: string | null;
   to_type: string;
-  reason: string;
+  /** Optional: staff may change the type without one. */
+  reason: string | null;
   created_by: string;
   created_at: string;
 };

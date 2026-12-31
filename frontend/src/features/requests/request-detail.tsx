@@ -2168,7 +2168,7 @@ function RelabelPanel({
       tenantId,
       `/v1/requests/${detail.id}/relabel`,
       "POST",
-      { type, reason },
+      { type, reason: reason.trim() || null },
     )
       .then((next) => {
         onChanged(next);
@@ -2205,8 +2205,8 @@ function RelabelPanel({
           }))}
         />
         <Input.TextArea
-          aria-label="Why the type changes"
-          placeholder="Why? For example: the customer asks about a fee, not a new space."
+          aria-label="Why the type changes (optional)"
+          placeholder="Why? (optional) For example: the customer asks about a fee, not a new space."
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           maxLength={500}
@@ -2217,13 +2217,13 @@ function RelabelPanel({
             type="primary"
             onClick={save}
             loading={busy}
-            disabled={!type || !reason.trim()}
+            disabled={!type}
           >
             Save type
           </Button>
           <span className="sr-note">
-            {!type || !reason.trim()
-              ? "Pick a type and give a reason first."
+            {!type
+              ? "Pick a type first."
               : "The change is logged and added to the AI test set for review."}
           </span>
         </div>
@@ -2235,7 +2235,7 @@ function RelabelPanel({
               <span className="sr-inline">
                 <TypeChip type={c.from_type} /> → <TypeChip type={c.to_type} />
               </span>
-              <span>{c.reason}</span>
+              {c.reason && <span>{c.reason}</span>}
               <span className="sr-note">
                 {c.created_by}, {formatDateTime(c.created_at)}
                 {c.from_source === "ai" ? " · corrected the AI" : ""}

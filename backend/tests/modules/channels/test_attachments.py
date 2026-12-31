@@ -654,3 +654,130 @@ def test_a_file_request_gets_the_price_and_the_card_like_a_text_request(
     assert read.hold is not None and [h.space_number for h in read.hold.spaces] == ["01"]
     assert "1.320.000" in draft.body
     assert "để nhận thẻ gửi xe sau **" in draft.body
+
+
+# The list sent again with corrections, then staff change the type (DC-99)
+
+
+def _short_list(*rows: tuple) -> bytes:
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["Chủ xe", "Số xe", "Loại nhãn hiệu xe", "Ngày bắt đầu"])
+    for row in rows:
+        sheet.append(list(row))
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
+
+
+FIRST_LIST = _short_list(
+    ("Nguyễn Văn An", "59F2-123.45", "Vision", "04/01/2027"),
+    ("Lê Văn Cường", "AB", "55D1-xyz", "04/01/2027"),
+    ("Phan Văn Dũng", "BMX", None, "06/01/2027"),
+)
+CORRECTED_LIST = _short_list(
+    ("Nguyễn Văn An", "59F2-123.45", "Vision", "04/01/2027"),
+    ("Lê Văn Cường", "55D1-012.35", "AB", "04/01/2027"),
+    ("Phan Văn Dũng", None, "BMX", "06/01/2027"),
+)
+CORRECTED = [
+    ("Nguyễn Văn An", "59F212345", "Vision"),
+    ("Lê Văn Cường", "55D101235", "AB"),
+    ("Phan Văn Dũng", None, "BMX"),
+]
+
+
+def _vehicles(read) -> list[tuple]:
+    return [
+        (v.vehicle_owner, v.plate and v.plate.normalized, v.vehicle_model)
+        for v in read.extracted.vehicles
+    ]
+
+
+def _send_list(session, account, make_message, mailbox, content: bytes, **fields):
+    message = make_message(attachments=files(("Book1.xlsx", XLSX)), **fields)
+    mailbox.files[(message.external_message_id, "att-0")] = content
+    result = service.ingest(session, account, message)
+    session.rollback()
+    return result
+
+
+def test_a_corrected_list_and_a_relabel_keep_the_files_details(
+    account, session, make_message, mailbox, wired
+) -> None:
+    wired.items += [analysed(type="other")]
+    first = _send_list(
+        session,
+        account,
+        make_message,
+        mailbox,
+        FIRST_LIST,
+        body_text="check the file below",
+        external_thread_id="t-list",
+    )
+    read = service.get_request(session, account.tenant_id, first.request_id)
+    # The text says nothing about what is asked; the file lists vehicles to register.
+    assert (read.type, read.type_source) == ("new_space", "ai")
+    assert "vehicle_type" in read.details_missing
+
+    # The reply's text is read with the thread, which repeats the wrong plate and the date
+    # in a form that reads two ways: the new file wins.
+    stale = analysed(
+        type="other",
+        plate_text="AB",
+        start_date_text="04/01/2027",
+    )
+    wired.items += [stale]
+    _send_list(
+        session,
+        account,
+        make_message,
+        mailbox,
+        CORRECTED_LIST,
+        body_text="I resend the file, not AB, from 04/01/2027",
+        external_thread_id="t-list",
+        is_reply=True,
+    )
+    read = service.get_request(session, account.tenant_id, first.request_id)
+    assert _vehicles(read) == CORRECTED
+    assert read.extracted.start_date.value == date(2027, 1, 4)
+
+    for to_type in ("other", "new_space"):
+        read = labelling.relabel_request(
+            session,
+            account.tenant_id,
+            first.request_id,
+            to_type=to_type,
+            actor="staff-1",
+            settings=SETTINGS,
+            transport=FixedTransport(stale),
+        )
+        assert _vehicles(read) == CORRECTED
+        assert read.extracted.start_date.value == date(2027, 1, 4)
+        assert not read.extracted.start_date.ambiguous
+    assert read.type_source == "staff"
+    assert set(read.details_missing) == {"plate", "vehicle_type"}
+
+
+def test_a_type_staff_set_is_not_changed_by_a_file(account, session, make_message, mailbox) -> None:
+    result = ingest(
+        session,
+        account,
+        make_message,
+        mailbox,
+        {"list.xlsx": monthly_list()},
+        attachments=files(("list.xlsx", XLSX)),
+    )
+    labelling.relabel_request(
+        session,
+        account.tenant_id,
+        result.request_id,
+        to_type="other",
+        actor="staff-1",
+        settings=SETTINGS,
+        transport=FixedTransport(analysed(type="other")),
+    )
+    scan(session, account, mailbox, result.message_id)
+    read = service.get_request(session, account.tenant_id, result.request_id)
+    assert (read.type, read.type_source) == ("other", "staff")
+    assert read.extracted is not None and len(read.extracted.vehicles) == 2
